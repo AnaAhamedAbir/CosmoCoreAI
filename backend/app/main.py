@@ -1241,14 +1241,17 @@ async def websocket_system_alerts(websocket: WebSocket):
     await manager.connect(websocket, "system_alerts")
     # Immediately replay persisted recent alerts so page refresh / WS reconnect never loses incidents
     try:
-        from app.services.log_monitor_service import SYS_ALERTS_HISTORY_KEY
+        from app.services.log_monitor_service import SYS_ALERTS_HISTORY_KEY, is_benign_ignored_alert
         async_r = redis_manager.get_redis()
         if async_r is not None:
             raw_items = await async_r.lrange(SYS_ALERTS_HISTORY_KEY, 0, 99)
             history = []
             for item in raw_items or []:
                 try:
-                    history.append(json.loads(item))
+                    parsed = json.loads(item)
+                    if is_benign_ignored_alert(parsed):
+                        continue
+                    history.append(parsed)
                 except Exception:
                     pass
             await websocket.send_json({

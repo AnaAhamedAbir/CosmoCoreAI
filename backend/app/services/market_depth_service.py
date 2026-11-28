@@ -313,7 +313,7 @@ class MarketDepthService:
                 if not order_book:
                     # ✅ Bypass REST API for Binance to prevent rate limits
                     if base_ex == 'binance':
-                        logger.info(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
+                        logger.debug(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
                         return {"symbol": symbol, "exchange": base_ex, "current_price": 0, "bids": [], "asks": []}
                         
                     order_book = await exchange.fetch_order_book(symbol, limit=depth)
@@ -1077,7 +1077,7 @@ class MarketDepthService:
                 
                 # ✅ Bypass REST API for Binance to prevent rate limits
                 if base_ex == 'binance':
-                    logger.info(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
+                    logger.debug(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
                     return {"symbol": symbol, "exchange": base_ex, "bids": [], "asks": [], "timestamp": None, "datetime": None}
                     
                 order_book = await exchange.fetch_order_book(symbol, limit=limit)

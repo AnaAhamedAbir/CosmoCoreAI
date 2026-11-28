@@ -324,6 +324,74 @@ class TestSysMonitorFixes(unittest.TestCase):
         finally:
             handler.close()
 
+    def test_benign_translation_rate_limit_and_info_logs_suppressed_from_sys_monitor(self):
+        from app.services.log_monitor_service import (
+            classify_log_line,
+            is_benign_ignored_alert,
+            SYS_ALERTS_HISTORY_KEY,
+        )
+        from app.utils import RedisLogHandler
+
+        benign_lines = [
+            'INFO:     172.18.0.9:57088 - "WebSocket /ws?token=abc" [accepted]',
+            "INFO:     connection open",
+            "WARNING:app.services.translation_service:Translation failed (Attempt 1/3): Server Error: You made too many requests to the server.According to google, you are allowed to make 5 requests per secondand up to 200k requests per day. You can wait and try again later oryou can try the translate_batch function",
+            "ERROR:app.services.translation_service:Translation permanently failed for text: 币安人生 Drops 3.57% Amid Broad Crypto Market Selloff ...",
+            "INFO:app.services.market_depth_service:Bypassing Binance REST API for BTCUSDT to prevent rate limits. Relying on WebSocket stream cache.",
+        ]
+        for line in benign_lines:
+            self.assertIsNone(classify_log_line(line), f"Expected benign line to be ignored: {line}")
+
+        self.assertTrue(
+            is_benign_ignored_alert(
+                {
+                    "logger": "app.services.translation_service",
+                    "message": "[BACKEND] Translation permanently failed for text: 币安人生 Drops 3.57%...",
+                    "snippet": ["Translation permanently failed for text: 币安人生 Drops 3.57%..."],
+                }
+            )
+        )
+
+        fake_redis = FakeRedis()
+        handler = RedisLogHandler(max_queue_size=20, container_name="cosmoquant_backend", publish_bot_logs=False)
+        handler.redis_client = fake_redis
+        try:
+            with patch.dict(os.environ, {"DOCKER_HOST": "", "DISABLE_LIVE_TELEGRAM_ALERTS": "1"}, clear=False), \
+                 patch("os.path.exists", return_value=False):
+                handler._process_one_item(
+                    "",
+                    "12:00:00 | ERROR | Translation permanently failed for text: 币安人生...",
+                    "ERROR",
+                    "Translation permanently failed for text: 币安人生 Drops 3.57%...",
+                    "app.services.translation_service",
+                    "python_logging",
+                )
+            self.assertEqual(fake_redis.lrange(SYS_ALERTS_HISTORY_KEY, 0, -1), [])
+            self.assertEqual(handler._ring[-1]["level"], "INFO")
+        finally:
+            handler.close()
+
+    def test_translation_service_rate_limit_circuit_breaker_never_logs_error(self):
+        from app.services.translation_service import TranslationService
+
+        svc = TranslationService()
+        rate_err = RuntimeError(
+            "Server Error: You made too many requests to the server. According to google, "
+            "you are allowed to make 5 requests per second"
+        )
+        svc.translator = MagicMock()
+        svc.translator.translate.side_effect = rate_err
+
+        sample = "币安人生 Drops 3.57% Amid Broad Crypto Market Selloff"
+        with patch("app.services.translation_service.time.sleep", return_value=None):
+            res1 = svc.detect_and_translate(sample)
+            res2 = svc.detect_and_translate(sample)
+
+        self.assertEqual(res1, sample)
+        self.assertEqual(res2, sample)
+        # Circuit breaker trips on first 429; no retries and second call skips network completely
+        self.assertEqual(svc.translator.translate.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -554,45 +554,34 @@ class NewsService:
         feed = await asyncio.to_thread(parse_feed)
         
         results = []
-        translator = GoogleTranslator(source='auto', target='en') if language != 'en' else None
 
         for entry in feed.entries[:50]: # Limit to 50 items
             title = entry.title
             link = entry.link
             published = entry.published
             source = entry.source.title if hasattr(entry, 'source') else 'Google News'
-            
-            # Translate if needed using TranslationService
-            title_en = translation_service.detect_and_translate(title)
-            is_translated = title_en != title
 
-            # --- DEDUPLICATION CHECK ---
-            # Use link or title if link is empty/generic
+            # --- DEDUPLICATION CHECK (BEFORE translation to avoid wasting Google Translate quota) ---
             unique_id = link if link else title
-            # Include model in hash to allow re-analysis if model changes?
-            # Or just accept cached result? 
-            # Prompt implies "Control Speed vs Accuracy". 
-            # If I stick to cache, switching model won't change speed/result if cached.
-            # Let's append model to hash key OR just use different keys.
-            news_hash = self._generate_news_hash(unique_id + model) 
-            
+            news_hash = self._generate_news_hash(unique_id + model)
+
             cached_item = await self._get_processed_news(news_hash)
             if cached_item:
                 # HOTFIX: If cached item lacks impact data (from old code), add it now
                 if 'impact_level' not in cached_item:
-                    # We might need title_en here. Cached item has 'translated_content' or 'content'
                     text_for_impact = cached_item.get('translated_content') or cached_item.get('content')
-                    # Use existing score if available, else 0
                     existing_score = cached_item.get('score', 0)
-                    
+
                     impact_data = impact_analysis_service.calculate_impact(text_for_impact, existing_score)
                     cached_item['impact_level'] = impact_data['level']
                     cached_item['impact_score'] = impact_data['score']
-                    
-                    # Optionally update redis, but just returning fixed data is enough for UI
-                    
+
                 results.append(cached_item)
                 continue
+
+            # Translate off the event loop only for uncached items containing CJK characters
+            title_en = await asyncio.to_thread(translation_service.detect_and_translate, title)
+            is_translated = title_en != title
                 
             analysis_result = await self.analyze_sentiment(title_en, model=model)
             score = analysis_result['score']

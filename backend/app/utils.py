@@ -268,15 +268,25 @@ class RedisLogHandler(logging.Handler):
                 self.redis_client.publish("bot_logs", bot_log_payload)
             except Exception:
                 pass
+        is_ignored = False
+        if level in ("ERROR", "CRITICAL") or _STDERR_ERROR_RE.search(raw_message):
+            try:
+                from app.services.log_monitor_service import is_benign_ignored_line
+                is_ignored = is_benign_ignored_line(raw_message) or bool(
+                    logger_name and is_benign_ignored_line(logger_name)
+                )
+            except Exception:
+                is_ignored = False
+        display_level = "INFO" if (is_ignored and level in ("ERROR", "CRITICAL")) else level
         item = {
             "line": formatted_line,
-            "level": level,
+            "level": display_level,
             "ts": datetime.now(timezone.utc).isoformat(),
         }
         self._ring.append(item)
         self._pending_lines.append(item)
         self._dirty = True
-        if level in ("ERROR", "CRITICAL") or _STDERR_ERROR_RE.search(raw_message):
+        if not is_ignored and (level in ("ERROR", "CRITICAL") or _STDERR_ERROR_RE.search(raw_message)):
             self._maybe_publish_system_alert(raw_message, level, logger_name=logger_name, source=source)
 
     def _flush_live_feed(self) -> None:
@@ -348,9 +358,9 @@ class RedisLogHandler(logging.Handler):
             WARNING_OVERRIDE_PATTERNS,
         )
 
-        # Evaluate full message against benign ignore / warning override rules
+        # Evaluate full message & logger name against benign ignore / warning override rules
         first_line = raw_message.splitlines()[0] if raw_message else ""
-        if is_benign_ignored_line(raw_message):
+        if is_benign_ignored_line(raw_message) or (logger_name and is_benign_ignored_line(logger_name)):
             return
 
         # Reconcile Python log level with pattern classifier

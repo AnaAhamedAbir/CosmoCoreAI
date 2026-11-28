@@ -313,6 +313,7 @@ def get_system_alerts_history(
     import json as _json
     from app.services.log_monitor_service import (
         SYS_ALERTS_HISTORY_KEY,
+        is_benign_ignored_alert,
         is_docker_daemon_configured,
     )
 
@@ -325,6 +326,8 @@ def get_system_alerts_history(
             try:
                 text = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
                 item = _json.loads(text)
+                if is_benign_ignored_alert(item):
+                    continue
                 if severity and str(item.get("severity", "")).upper() != severity.upper():
                     continue
                 if container and item.get("container") != container:

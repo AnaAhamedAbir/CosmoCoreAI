@@ -282,6 +282,16 @@ IGNORE_PATTERNS = [
     re.compile(r'Error sending to client', re.IGNORECASE),
     re.compile(r'Cannot call ["\']send["\'] once a close message has been sent', re.IGNORECASE),
     re.compile(r'God Mode WebSocket (?:Error|connection closed)', re.IGNORECASE),
+    # ── Google Translate / deep_translator Rate-Limit & Fallback Noise ────────
+    # Free Google Translate enforces strict 5 req/sec & IP quotas. When hit,
+    # TranslationService gracefully falls back to the original headline text —
+    # harmless to trading, bots, and backend health.
+    re.compile(r'app\.services\.translation_service', re.IGNORECASE),
+    re.compile(r'Translation\s+(?:permanently\s+)?failed', re.IGNORECASE),
+    re.compile(r'You made too many requests to the server\.?\s*According to google', re.IGNORECASE),
+    re.compile(r'allowed to make 5 requests per second', re.IGNORECASE),
+    re.compile(r'try the translate_batch function', re.IGNORECASE),
+    re.compile(r'Translation rate-limited', re.IGNORECASE),
 ]
 
 # Patterns that look like errors but should be downgraded to WARNING
@@ -424,6 +434,18 @@ def is_benign_ignored_line(line: str) -> bool:
         if pattern.search(line):
             return True
     return False
+
+
+def is_benign_ignored_alert(alert: dict) -> bool:
+    """Return True if a persisted system alert matches any known-benign ignore pattern."""
+    if not isinstance(alert, dict):
+        return False
+    candidates = [
+        str(alert.get("logger") or ""),
+        str(alert.get("message") or ""),
+        *[str(s) for s in (alert.get("snippet") or [])],
+    ]
+    return any(text and is_benign_ignored_line(text) for text in candidates)
 
 
 # ============================================================

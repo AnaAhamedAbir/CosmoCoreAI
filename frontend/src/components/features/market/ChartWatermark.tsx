@@ -26,12 +26,12 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
                 bottom: 26,
             }}
         >
-            <div className="flex items-center gap-3 sm:gap-4 text-slate-900/[0.16] dark:text-white/[0.15]">
+            <div className="flex items-center gap-2.5 sm:gap-3 text-slate-900/[0.16] dark:text-white/[0.15]">
                 {/* Minimalist CosmoQuantAI Geometric Mark (Binance-inspired crisp vector) */}
                 <svg
                     viewBox="0 0 40 40"
                     fill="none"
-                    className={compact ? 'w-10 h-10 shrink-0' : 'w-14 h-14 sm:w-16 sm:h-16 md:w-[72px] md:h-[72px] shrink-0'}
+                    className={compact ? 'w-8 h-8 shrink-0' : 'w-10 h-10 sm:w-12 sm:h-12 shrink-0'}
                 >
                     <path
                         d="M20 3L35 20L20 37L5 20L20 3Z"
@@ -53,8 +53,8 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
                     <span
                         className={`font-sans font-extrabold tracking-[0.04em] whitespace-nowrap ${
                             compact
-                                ? 'text-[34px]'
-                                : 'text-[52px] sm:text-[64px] md:text-[72px]'
+                                ? 'text-[26px]'
+                                : 'text-[36px] sm:text-[42px] md:text-[48px]'
                         }`}
                     >
                         CosmoQuantAI

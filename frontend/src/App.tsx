@@ -14,6 +14,12 @@ import { syncThermalDocumentClass } from '@/utils/deviceProfile';
 import { useViewportProfile } from '@/hooks/useViewportProfile';
 import MaintenanceOverlay from '@/components/common/MaintenanceOverlay';
 import VersionUpdateBanner from '@/components/common/VersionUpdateBanner';
+import {
+  clearAuthTokens,
+  getStoredAccessToken,
+  startSessionKeepAlive,
+  syncTabSessionTokens,
+} from '@/utils/authSession';
 
 // AppState Enum আপডেট
 enum AppState {
@@ -44,7 +50,7 @@ function App() {
   const navigate = useNavigate();
   const [appState, setAppState] = useState<AppState>(() => {
     if (typeof window !== 'undefined') {
-      const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+      const token = getStoredAccessToken();
       if (token) return AppState.LOGGED_IN;
     }
     return AppState.PUBLIC;
@@ -100,14 +106,12 @@ function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    sessionStorage.removeItem('accessToken');
-    sessionStorage.removeItem('refreshToken');
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
+    clearAuthTokens();
     clearPortfolioSessionCache();
     
-    // Broadcast logout to other tabs
+    // Broadcast logout to other tabs (remove immediately after writing; listeners require event.newValue)
     localStorage.setItem('cross-tab-logout', Date.now().toString());
+    localStorage.removeItem('cross-tab-logout');
     
     // Reset React Router to root cleanly without hard reload
     navigate('/', { replace: true });
@@ -132,7 +136,7 @@ function App() {
     window.addEventListener('app:logout', handleAppLogout);
 
     // Check if token exists in current tab's session or local storage
-    const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+    const token = getStoredAccessToken();
     if (token) {
       setAppState(AppState.LOGGED_IN);
     } else {
@@ -142,8 +146,13 @@ function App() {
 
     // Listen for storage events from other tabs
     const handleStorageEvent = (event: StorageEvent) => {
-      // Another tab requested a session sync, and we have a session to share
-      if (event.key === 'request-session-sync' && sessionStorage.getItem('accessToken')) {
+      // Another tab requested a session sync, and we have a complete session to share
+      if (
+        event.key === 'request-session-sync' &&
+        event.newValue &&
+        sessionStorage.getItem('accessToken') &&
+        sessionStorage.getItem('refreshToken')
+      ) {
         localStorage.setItem('session-sync-data', JSON.stringify({
           accessToken: sessionStorage.getItem('accessToken'),
           refreshToken: sessionStorage.getItem('refreshToken')
@@ -156,9 +165,9 @@ function App() {
       if (event.key === 'session-sync-data' && event.newValue) {
         try {
           const data = JSON.parse(event.newValue);
-          if (data.accessToken) {
-            sessionStorage.setItem('accessToken', data.accessToken);
-            if (data.refreshToken) sessionStorage.setItem('refreshToken', data.refreshToken);
+          if (data.accessToken && data.refreshToken) {
+            syncTabSessionTokens(data.accessToken, data.refreshToken);
+            window.dispatchEvent(new CustomEvent('app:settings-refresh'));
             setAppState(AppState.LOGGED_IN);
           }
         } catch (e) {
@@ -166,15 +175,13 @@ function App() {
         }
       }
 
-      // Handle Cross-Tab Logout Sync
-      if (event.key === 'cross-tab-logout') {
-        sessionStorage.removeItem('accessToken');
-        sessionStorage.removeItem('refreshToken');
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('refreshToken');
+      // Handle Cross-Tab Logout Sync (ignore removal events where event.newValue is null)
+      if (event.key === 'cross-tab-logout' && event.newValue) {
+        clearAuthTokens();
         clearPortfolioSessionCache();
         navigate('/', { replace: true });
         window.scrollTo({ top: 0, behavior: 'instant' });
+        window.dispatchEvent(new CustomEvent('app:settings-reset'));
         setAppState(AppState.PUBLIC);
       }
     };
@@ -236,6 +243,12 @@ function App() {
   const isDashboardActive = appState === AppState.LOGGED_IN;
   const isTransitioning = appState === AppState.LOGGING_IN_TRANSITION;
   const isResetScreen = appState === AppState.RESET_PASSWORD_SCREEN && Boolean(resetToken);
+
+  // Keep JWT access token silently refreshed while logged in (handles long WS-only sessions & tab wake)
+  useEffect(() => {
+    if (!isDashboardActive) return;
+    return startSessionKeepAlive();
+  }, [isDashboardActive]);
 
   return (
     <div className={isDashboardActive ? "h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] w-full max-w-[100vw] overflow-hidden font-sans" : "min-h-[var(--app-height,100dvh)] font-sans"}>

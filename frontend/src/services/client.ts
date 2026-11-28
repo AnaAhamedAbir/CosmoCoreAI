@@ -1,4 +1,17 @@
-import axios from 'axios';
+import axios, { InternalAxiosRequestConfig } from 'axios';
+import {
+    getStoredAccessToken,
+    getValidAccessToken,
+    refreshAccessTokenSingleFlight,
+    registerNativeFetch,
+    subscribeAccessTokenUpdates,
+    triggerSessionExpiredLogout,
+} from '@/utils/authSession';
+
+interface RetriableRequestConfig extends InternalAxiosRequestConfig {
+    _retry?: boolean;
+    _sentAccessToken?: string | null;
+}
 
 // ✅ FIX: Use relative path (via Vite Proxy)
 const apiClient = axios.create({
@@ -6,14 +19,26 @@ const apiClient = axios.create({
     headers: { 'Content-Type': 'application/json' },
 });
 
-const PUBLIC_AUTH_PATHS = (url: string): boolean =>
-    url.includes('/api/v1/auth/login') ||
-    url.includes('/api/v1/auth/register') ||
-    url.includes('/api/v1/auth/verify-email') ||
-    url.includes('/api/v1/auth/resend-verification') ||
-    url.includes('/api/v1/auth/forgot-password') ||
-    url.includes('/api/v1/auth/reset-password') ||
-    url.includes('/api/v1/auth/refresh-token');
+subscribeAccessTokenUpdates((nextToken) => {
+    if (nextToken) {
+        apiClient.defaults.headers.common['Authorization'] = `Bearer ${nextToken}`;
+    } else {
+        delete apiClient.defaults.headers.common['Authorization'];
+    }
+});
+
+const PUBLIC_AUTH_PATHS = (url?: string): boolean => {
+    if (!url) return false;
+    return (
+        url.includes('/auth/login') ||
+        url.includes('/auth/register') ||
+        url.includes('/auth/verify-email') ||
+        url.includes('/auth/resend-verification') ||
+        url.includes('/auth/forgot-password') ||
+        url.includes('/auth/reset-password') ||
+        url.includes('/auth/refresh-token')
+    );
+};
 
 let fetchInterceptorInstalled = false;
 
@@ -23,6 +48,7 @@ export const installAuthenticatedFetchInterceptor = (): void => {
     }
     fetchInterceptorInstalled = true;
     const nativeFetch = window.fetch.bind(window);
+    registerNativeFetch(nativeFetch);
 
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -34,37 +60,30 @@ export const installAuthenticatedFetchInterceptor = (): void => {
             return nativeFetch(input, init);
         }
 
-        const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+        // Proactively refresh near-expiry token via the shared single-flight lock
+        const token = (await getValidAccessToken()) || getStoredAccessToken();
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
-        if (token && !headers.has('Authorization')) {
-            headers.set('Authorization', `Bearer ${token}`);
+        const existingAuth = headers.get('Authorization');
+        const callerToken = existingAuth?.replace(/^Bearer\s+/i, '').trim() || null;
+
+        if (token) {
+            if (!existingAuth || (callerToken && callerToken !== token)) {
+                headers.set('Authorization', `Bearer ${token}`);
+            }
         }
+        const sentToken = headers.get('Authorization')?.replace(/^Bearer\s+/i, '').trim() || token;
 
         let res = await nativeFetch(input, { ...init, headers });
 
         if (res.status === 401) {
-            const isSession = !!sessionStorage.getItem('refreshToken');
-            const refreshToken = sessionStorage.getItem('refreshToken') || localStorage.getItem('refreshToken');
-            if (refreshToken) {
-                try {
-                    const refreshRes = await nativeFetch('/api/v1/auth/refresh-token', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ refresh_token: refreshToken }),
-                    });
-                    if (refreshRes.ok) {
-                        const data = await refreshRes.json();
-                        const store = isSession ? sessionStorage : localStorage;
-                        store.setItem('accessToken', data.access_token);
-                        if (data.refresh_token) store.setItem('refreshToken', data.refresh_token);
-                        apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
-                        headers.set('Authorization', `Bearer ${data.access_token}`);
-                        res = await nativeFetch(input, { ...init, headers });
-                    }
-                } catch {
-                    // fall through to original 401
-                }
+            const refreshResult = await refreshAccessTokenSingleFlight(sentToken);
+            if (refreshResult.status === 'ok' && refreshResult.accessToken) {
+                headers.set('Authorization', `Bearer ${refreshResult.accessToken}`);
+                res = await nativeFetch(input, { ...init, headers });
+            } else if (refreshResult.status === 'auth_failed') {
+                triggerSessionExpiredLogout(sentToken);
             }
+            // On 'transient_error' (429, 5xx, network blip), NEVER log out — return original 401
         }
 
         if (res.status === 503) {
@@ -89,13 +108,31 @@ export const installAuthenticatedFetchInterceptor = (): void => {
 
 installAuthenticatedFetchInterceptor();
 
+const setRequestAuthHeader = (config: RetriableRequestConfig, token: string): void => {
+    const bearer = `Bearer ${token}`;
+    if (config.headers && typeof (config.headers as any).set === 'function') {
+        (config.headers as any).set('Authorization', bearer);
+    } else {
+        config.headers = config.headers || ({} as any);
+        (config.headers as any)['Authorization'] = bearer;
+    }
+    config._sentAccessToken = token;
+};
+
 apiClient.interceptors.request.use(
-    (config) => {
-        const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
+    async (config) => {
+        const reqConfig = config as RetriableRequestConfig;
+        if (!PUBLIC_AUTH_PATHS(reqConfig.url)) {
+            if (reqConfig._retry && reqConfig._sentAccessToken) {
+                setRequestAuthHeader(reqConfig, reqConfig._sentAccessToken);
+            } else {
+                const token = (await getValidAccessToken()) || getStoredAccessToken();
+                if (token) {
+                    setRequestAuthHeader(reqConfig, token);
+                }
+            }
         }
-        return config;
+        return reqConfig;
     },
     (error) => Promise.reject(error)
 );
@@ -103,7 +140,7 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
     (response) => response,
     async (error) => {
-        const originalRequest = error.config;
+        const originalRequest = error.config as RetriableRequestConfig | undefined;
 
         if (error.response?.status === 502 || error.response?.status === 504) {
             if (typeof window !== 'undefined') {
@@ -123,49 +160,42 @@ apiClient.interceptors.response.use(
             return Promise.reject(error);
         }
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (
+            error.response?.status === 401 &&
+            originalRequest &&
+            !originalRequest._retry &&
+            !PUBLIC_AUTH_PATHS(originalRequest.url)
+        ) {
             originalRequest._retry = true;
 
-            try {
-                const isSessionStorage = !!sessionStorage.getItem('refreshToken');
-                const refreshToken = sessionStorage.getItem('refreshToken') || localStorage.getItem('refreshToken');
+            const sentToken =
+                originalRequest._sentAccessToken ??
+                (typeof originalRequest.headers?.Authorization === 'string'
+                    ? originalRequest.headers.Authorization.replace(/^Bearer\s+/i, '')
+                    : null);
 
-                if (!refreshToken) {
-                    throw new Error("No refresh token");
-                }
+            const refreshResult = await refreshAccessTokenSingleFlight(sentToken);
 
-                // পাথ আপডেট: /v1/auth/refresh-token
-                const { data } = await axios.post('/api/v1/auth/refresh-token', { refresh_token: refreshToken });
-
-                if (isSessionStorage) {
-                    sessionStorage.setItem('accessToken', data.access_token);
-                    if (data.refresh_token) {
-                        sessionStorage.setItem('refreshToken', data.refresh_token);
-                    }
-                } else {
-                    localStorage.setItem('accessToken', data.access_token);
-                    if (data.refresh_token) {
-                        localStorage.setItem('refreshToken', data.refresh_token);
-                    }
-                }
-
-                apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
-                originalRequest.headers['Authorization'] = `Bearer ${data.access_token}`;
-
+            if (refreshResult.status === 'ok' && refreshResult.accessToken) {
+                setRequestAuthHeader(originalRequest, refreshResult.accessToken);
                 return apiClient(originalRequest);
-
-            } catch (refreshError) {
-                console.error("Session expired", refreshError);
-                sessionStorage.removeItem('accessToken');
-                sessionStorage.removeItem('refreshToken');
-                localStorage.removeItem('accessToken');
-                localStorage.removeItem('refreshToken');
-                if (typeof window !== 'undefined') {
-                    window.dispatchEvent(new CustomEvent('app:logout'));
-                }
-                return Promise.reject(refreshError);
             }
+
+            if (refreshResult.status === 'auth_failed') {
+                console.warn('Session expired — refresh token rejected by server.');
+                triggerSessionExpiredLogout(sentToken);
+                return Promise.reject(refreshResult.error || error);
+            }
+
+            // Transient failure (429 rate-limit, 5xx, network jitter, timeout):
+            // Keep user logged in so active live trading sessions are NEVER interrupted.
+            console.warn(
+                'Transient token refresh failure (session preserved):',
+                refreshResult.httpStatus ?? refreshResult.error
+            );
+            return Promise.reject(error);
         }
+
         return Promise.reject(error);
     }
 );

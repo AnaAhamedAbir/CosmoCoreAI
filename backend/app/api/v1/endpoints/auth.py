@@ -1,7 +1,7 @@
 from datetime import timedelta
 from typing import Any, Optional
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Header, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Form, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
@@ -9,7 +9,7 @@ from app import crud, models, schemas
 from app.api import deps
 from app.core import security
 from app.core.config import settings
-from app.core.rate_limiter import rate_limit_by_ip
+from app.core.rate_limiter import enforce_rate_limit, rate_limit_by_ip
 from app.core.totp import (
     build_otpauth_uri,
     generate_numeric_otp,
@@ -257,9 +257,13 @@ def disable_2fa(
 @router.post(
     "/refresh-token",
     response_model=schemas.Token,
-    dependencies=[Depends(rate_limit_by_ip("auth_refresh", max_requests=30, window_seconds=60))],
+    # Generous IP headroom for multi-tab/multi-monitor/NAT/proxy SaaS users;
+    # per-account rate limiting is enforced below once the token is verified.
+    dependencies=[Depends(rate_limit_by_ip("auth_refresh", max_requests=120, window_seconds=60))],
 )
-def refresh_access_token(token_data: dict, db: Session = Depends(deps.get_db)):
+def refresh_access_token(token_data: dict, response: Response, db: Session = Depends(deps.get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     refresh_token = token_data.get("refresh_token")
     if not refresh_token:
         raise HTTPException(status_code=400, detail="Refresh token missing")
@@ -273,6 +277,11 @@ def refresh_access_token(token_data: dict, db: Session = Depends(deps.get_db)):
         raise HTTPException(status_code=401, detail="Invalid token type for refresh")
 
     email = payload.get("sub")
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid refresh token subject")
+
+    enforce_rate_limit("auth_refresh_user", str(email).strip().lower(), max_requests=40, window_seconds=60)
+
     user = crud.get_user_by_email(db, email=email)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")

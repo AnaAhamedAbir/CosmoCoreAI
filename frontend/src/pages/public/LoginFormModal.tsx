@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import Button from '@/components/common/Button';
 import { loginUser, verifyEmailCode, resendVerificationCode } from '@/services/auth';
 import apiClient from '@/services/client';
+import { storeAuthTokens } from '@/utils/authSession';
 import { Logo, GoogleLogo, GithubLogo } from '@/constants';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 
@@ -53,9 +54,7 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({ onClose, onLoginSuccess
                 otpCode: requires2fa ? otpCode : undefined,
             });
 
-            const storage = rememberMe ? localStorage : sessionStorage;
-            storage.setItem('accessToken', data.access_token);
-            storage.setItem('refreshToken', data.refresh_token);
+            storeAuthTokens(data.access_token, data.refresh_token, rememberMe);
             apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
 
             console.log('Login Successful!', data);

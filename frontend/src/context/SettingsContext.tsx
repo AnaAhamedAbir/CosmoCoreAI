@@ -1,6 +1,7 @@
 import React, { createContext, useState, useContext, useEffect, ReactNode, useCallback } from 'react';
 import { fetchApiKeys, saveApiKey as apiSaveApiKey, deleteApiKey as apiDeleteApiKey } from '@/services/settings';
 import { fetchCurrentUser } from '@/services/auth';
+import { getStoredAccessToken } from '@/utils/authSession';
 import { useToast } from './ToastContext';
 
 // ✅ Updated Interface
@@ -63,7 +64,7 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
     const [is2faEnabled, set2faEnabled] = useState(false);
 
     const loadUserData = useCallback(async () => {
-        const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+        const token = getStoredAccessToken();
         if (!token) return;
 
         try {

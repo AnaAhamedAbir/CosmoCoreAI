@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -42,7 +42,7 @@ import { useToast } from '@/context/ToastContext';
 import { AppView } from '@/types';
 import type { Asset, Exchange } from '@/types';
 import { portfolioService } from '@/services/portfolioService';
-import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
+import { buildAuthenticatedWsUrl, getStoredAccessToken } from '@/utils/wsAuth';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { getPathFromView } from '@/utils/routeUtils';
 import CoinLogo from '@/components/common/CoinLogo';
@@ -61,7 +61,7 @@ type MacroScenario = 'Normal' | 'Recession' | 'High Inflation' | 'Stagflation';
 
 const getUserCacheScope = (): string => {
     try {
-        const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+        const token = getStoredAccessToken();
         if (!token) return 'anon';
         const parts = token.split('.');
         if (parts.length < 2) return 'anon';

@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import Button from '@/components/common/Button';
 import { registerUser, verifyEmailCode, resendVerificationCode, loginUser } from '@/services/auth';
 import apiClient from '@/services/client';
+import { storeAuthTokens } from '@/utils/authSession';
 import { Logo, GoogleLogo, GithubLogo, AppleLogo, UserCircleIcon, KeyIcon } from '@/constants';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 
@@ -84,16 +85,14 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({ onClose, onRegister, 
                     setPendingVerification(true);
                 } else {
                     const data = await loginUser({ email, password });
-                    sessionStorage.setItem('accessToken', data.access_token);
-                    sessionStorage.setItem('refreshToken', data.refresh_token);
+                    storeAuthTokens(data.access_token, data.refresh_token, false);
                     apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
                     onRegister();
                 }
             } else {
                 await verifyEmailCode(email, verificationCode);
                 const data = await loginUser({ email, password });
-                sessionStorage.setItem('accessToken', data.access_token);
-                sessionStorage.setItem('refreshToken', data.refresh_token);
+                storeAuthTokens(data.access_token, data.refresh_token, false);
                 apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
                 onRegister();
             }

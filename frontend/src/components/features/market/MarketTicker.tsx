@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import CoinLogo from '@/components/common/CoinLogo';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
-import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
+import { buildAuthenticatedWsUrl, getStoredAccessToken } from '@/utils/wsAuth';
 
 interface CoinTickerItem {
     id: string;
@@ -200,7 +200,7 @@ const MarketTicker: React.FC<MarketTickerProps> = ({ variant = 'default', onCoin
 
         const connect = async () => {
             if (isUnmounted) return;
-            const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
+            const token = getStoredAccessToken();
             if (!token) {
                 if (variant === 'overlay') {
                     await loadPublicOverview();
@@ -214,7 +214,12 @@ const MarketTicker: React.FC<MarketTickerProps> = ({ variant = 'default', onCoin
             loadPublicOverview().catch(() => {});
 
             const wsUrl = await buildAuthenticatedWsUrl('/ws');
-            if (isUnmounted) return;
+            if (isUnmounted || !wsUrl) {
+                if (!isUnmounted) {
+                    retryTimeout = setTimeout(connect, 5000);
+                }
+                return;
+            }
 
             socket = new WebSocket(wsUrl);
 

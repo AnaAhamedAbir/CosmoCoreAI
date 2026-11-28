@@ -41,8 +41,19 @@ class TelegramAIAgent:
 
     async def get_ai_insights(self, title: str, url: str) -> dict:
         """
-        Uses Gemini to generate Bengali Summary, Trading Verdict, and Hashtags.
+        Uses configured LLM provider to generate Bengali Summary, Trading Verdict, and Hashtags.
+        Skips external article scraping & LLM calls cleanly when all AI keys are muted/unavailable.
         """
+        fallback_payload = {
+            "bengali_summary": f"• {title}",
+            "trading_verdict": "মার্কেট ইমপ্যাক্ট বিশ্লেষণ করা সম্ভব হয়নি।",
+            "hashtags": "#CryptoNews"
+        }
+
+        if hasattr(ai_service, "has_usable_provider") and not ai_service.has_usable_provider():
+            logger.debug(f"[TelegramAIAgent] Skipping AI insight & scrape for '{title[:50]}' (no active LLM key available).")
+            return fallback_payload
+
         article_text = await self.fetch_article_text(url)
         content_to_analyze = f"Headline: {title}\nArticle Snippet: {article_text[:1500]}"
         
@@ -61,20 +72,16 @@ class TelegramAIAgent:
         try:
             # Re-using the private _route_request method from ai_service safely
             raw_response = await ai_service._route_request(system_prompt, content_to_analyze, provider=None)
-            parsed = ai_service._clean_and_parse_json(raw_response)
+            parsed = ai_service._clean_and_parse_json(raw_response, default={})
             
             # Basic validation
-            if "bengali_summary" in parsed and "trading_verdict" in parsed:
+            if isinstance(parsed, dict) and "bengali_summary" in parsed and "trading_verdict" in parsed:
                 return parsed
                 
         except Exception as e:
-            logger.error(f"Gemini Insight Generation failed: {e}")
+            logger.error(f"AI Insight Generation failed: {e}")
             
-        return {
-            "bengali_summary": f"• {title}",
-            "trading_verdict": "মার্কেট ইমপ্যাক্ট বিশ্লেষণ করা সম্ভব হয়নি।",
-            "hashtags": "#CryptoNews"
-        }
+        return fallback_payload
 
     def _clean_tts_text(self, text: str) -> str:
         """Strip HTML tags, markdown, bullet markers, URLs, and excess symbols for speech synthesis."""

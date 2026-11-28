@@ -3,12 +3,14 @@ import json
 import requests
 import re
 import asyncio
+import hashlib
+import time
 import logging
 try:
     from google import genai
 except ImportError:
     genai = None
-    print("Warning: google-genai library not found. AI functionalities may be limited.")
+    logging.getLogger(__name__).warning("google-genai library not found. Gemini AI functionalities may be limited.")
 from dotenv import load_dotenv
 from app.core.config import settings
 import spacy
@@ -20,30 +22,166 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
+_PLACEHOLDER_TOKENS = ("your_", "xxx", "changeme", "placeholder", "replace_me")
+AUTH_COOLDOWN_SEC = 6 * 3600      # 6 hours for 401/403 invalid/revoked/expired keys
+RATE_LIMIT_COOLDOWN_SEC = 90      # 90 seconds for 429 rate-limited keys
+
+# Process-local caches (backed by Redis when available so forked Celery workers share key health)
+_LOCAL_KEY_COOLDOWNS: dict[str, tuple[float, str]] = {}
+_LOCAL_EXHAUSTED_LOG_UNTIL: dict[str, float] = {}
+
+
+def _is_usable_api_key(key: str | None) -> bool:
+    """Return True if the API key looks like a real credential rather than empty or a .env placeholder."""
+    if not key or not isinstance(key, str):
+        return False
+    cleaned = key.strip().strip('"').strip("'")
+    if len(cleaned) < 12:
+        return False
+    lower = cleaned.lower()
+    return not any(tok in lower for tok in _PLACEHOLDER_TOKENS)
+
+
+def _key_fingerprint(api_key: str) -> str:
+    """Short non-reversible fingerprint so changing a key in .env automatically resets its cooldown."""
+    return hashlib.sha256(api_key.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def _format_duration(seconds: int) -> str:
+    if seconds >= 3600 and seconds % 3600 == 0:
+        return f"{seconds // 3600}h"
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{seconds // 60}m"
+    return f"{seconds}s"
+
+
+def _extract_concise_api_reason(error_str: str) -> tuple[int, str]:
+    """Extract (http_status, concise_reason) from _call_openai_compatible error strings."""
+    if not error_str:
+        return 0, "empty response"
+    m = re.match(r"API Error (\d{3}):\s*(.*)", error_str, re.DOTALL)
+    if not m:
+        short = error_str.splitlines()[0][:80]
+        return 0, short
+
+    status = int(m.group(1))
+    body = m.group(2).strip()
+    detail = ""
+    if body.startswith("{"):
+        try:
+            parsed = json.loads(body)
+            err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+            if isinstance(err_obj, dict):
+                detail = err_obj.get("code") or err_obj.get("type") or ""
+        except Exception:
+            detail = ""
+
+    if status == 401:
+        label = "invalid/expired key"
+    elif status == 403:
+        label = f"forbidden ({detail})" if detail else "forbidden/restricted key"
+    elif status == 429:
+        label = "rate limit"
+    else:
+        label = detail or "upstream failure"
+    return status, f"HTTP {status} {label}"
+
+
+def _get_key_cooldown_reason(provider: str, api_key: str) -> str | None:
+    """Return the active mute reason if this key is on cooldown (in-memory or Redis), else None."""
+    fp = _key_fingerprint(api_key)
+    cache_key = f"{provider}:{fp}"
+    now = time.time()
+
+    local_entry = _LOCAL_KEY_COOLDOWNS.get(cache_key)
+    if local_entry is not None:
+        expires_at, reason = local_entry
+        if now < expires_at:
+            return reason
+        _LOCAL_KEY_COOLDOWNS.pop(cache_key, None)
+
+    try:
+        from app.utils import get_redis_client
+        r = get_redis_client()
+        rkey = f"ai:key_cooldown:{cache_key}"
+        pipe = r.pipeline(transaction=False)
+        pipe.ttl(rkey)
+        pipe.get(rkey)
+        ttl_val, raw_reason = pipe.execute()
+        if isinstance(ttl_val, int) and ttl_val > 0 and raw_reason:
+            reason_str = raw_reason.decode("utf-8", errors="replace") if isinstance(raw_reason, bytes) else str(raw_reason)
+            _LOCAL_KEY_COOLDOWNS[cache_key] = (now + ttl_val, reason_str)
+            return reason_str
+    except Exception:
+        pass
+
+    return None
+
+
+def _set_key_cooldown(provider: str, api_key: str, cooldown_sec: int, reason: str) -> None:
+    """Mute a failing API key locally and in Redis so all workers stop hammering it."""
+    fp = _key_fingerprint(api_key)
+    cache_key = f"{provider}:{fp}"
+    _LOCAL_KEY_COOLDOWNS[cache_key] = (time.time() + cooldown_sec, reason)
+    try:
+        from app.utils import get_redis_client
+        r = get_redis_client()
+        r.setex(f"ai:key_cooldown:{cache_key}", cooldown_sec, reason)
+    except Exception:
+        pass
+
+
+def _should_log_provider_exhausted(provider: str, keys: list[str], window_sec: int) -> bool:
+    """Ensure 'all keys unavailable' is logged at most once per cooldown window across all workers."""
+    combo_raw = f"{provider}:" + ",".join(_key_fingerprint(k) for k in keys)
+    combo_hash = hashlib.sha256(combo_raw.encode("utf-8")).hexdigest()[:12]
+    now = time.time()
+
+    until = _LOCAL_EXHAUSTED_LOG_UNTIL.get(combo_hash, 0.0)
+    if now < until:
+        return False
+    _LOCAL_EXHAUSTED_LOG_UNTIL[combo_hash] = now + window_sec
+
+    try:
+        from app.utils import get_redis_client
+        r = get_redis_client()
+        acquired = r.set(f"ai:exhausted_log:{combo_hash}", "1", nx=True, ex=window_sec)
+        return bool(acquired)
+    except Exception:
+        return True
+
+
 # 1. Global AI Clients Setup (Dual Key Rotation)
 gemini_client = None
-gemini_clients = [] 
+gemini_clients = []
 
-if getattr(settings, 'LLM_PROVIDER', '').lower() == 'gemini':
+if genai is not None:
+    _seen_gemini: set[str] = set()
     for _key in [getattr(settings, 'GEMINI_API_KEY', None), getattr(settings, 'GEMINI_API_KEY_2', None)]:
-        if _key:
+        if _is_usable_api_key(_key):
+            _clean_gkey = _key.strip()
+            if _clean_gkey in _seen_gemini:
+                continue
+            _seen_gemini.add(_clean_gkey)
             try:
-                _client = genai.Client(api_key=_key)
+                _client = genai.Client(api_key=_clean_gkey)
                 gemini_clients.append(_client)
             except Exception as e:
-                print(f"⚠️ Gemini Client Init Warning: {e}")
+                logger.warning(f"[AIService] Gemini client init skipped: {e}")
 
     if gemini_clients:
         gemini_client = gemini_clients[0]
-        print(f"✅ {len(gemini_clients)} Gemini client(s) initialized.")
+        logger.info(f"[AIService] {len(gemini_clients)} Gemini client(s) initialized.")
 
-groq_keys = []
+groq_keys: list[str] = []
 for _key in [getattr(settings, 'GROQ_API_KEY', None), getattr(settings, 'GROQ_API_KEY_2', None)]:
-    if _key:
-        groq_keys.append(_key)
+    if _is_usable_api_key(_key):
+        _clean_k = _key.strip()
+        if _clean_k not in groq_keys:
+            groq_keys.append(_clean_k)
 
 if groq_keys:
-    print(f"✅ {len(groq_keys)} Groq client(s) initialized.")
+    logger.info(f"[AIService] {len(groq_keys)} Groq key(s) loaded.")
 # 2. Global Spacy Model (Singleton)
 _nlp_model = None
 
@@ -60,6 +198,33 @@ class AIService:
         if requested_provider:
             return requested_provider.lower()
         return settings.LLM_PROVIDER.lower() if hasattr(settings, 'LLM_PROVIDER') else "gemini"
+
+    def has_usable_provider(self, requested_provider: str = None) -> bool:
+        """
+        Fast zero-network check: returns True if the active (or fallback) LLM provider
+        has at least one configured, non-placeholder API key that is NOT currently muted.
+        """
+        active_provider = self._get_provider(requested_provider)
+
+        if active_provider == "groq":
+            if any(_get_key_cooldown_reason("groq", k) is None for k in groq_keys):
+                return True
+            return bool(gemini_clients)
+
+        if active_provider == "gemini":
+            if gemini_clients:
+                return True
+            return any(_get_key_cooldown_reason("groq", k) is None for k in groq_keys)
+
+        if active_provider == "openai":
+            okey = getattr(settings, "OPENAI_API_KEY", None)
+            return _is_usable_api_key(okey) and _get_key_cooldown_reason("openai", okey) is None
+
+        if active_provider == "deepseek":
+            dkey = getattr(settings, "DEEPSEEK_API_KEY", None)
+            return _is_usable_api_key(dkey) and _get_key_cooldown_reason("deepseek", dkey) is None
+
+        return False
 
     # --- Core Generation Methods ---
 
@@ -279,72 +444,150 @@ class AIService:
 
     # --- Internal Routing & API Calls ---
 
+    async def _call_groq_with_rotation(self, system_prompt: str, user_content: str) -> str | None:
+        """
+        Try healthy Groq keys in order, muting invalid (401/403 -> 6h) or rate-limited (429 -> 90s)
+        keys across workers via Redis + memory, and emitting at most one concise log message.
+        Returns generated text on success, or None if all Groq keys are unavailable.
+        """
+        if not groq_keys:
+            if _should_log_provider_exhausted("groq", ["missing"], AUTH_COOLDOWN_SEC):
+                logger.warning("[AIService] No valid Groq API keys configured — using fallback.")
+            return None
+
+        muted_summaries: list[str] = []
+        candidates: list[tuple[int, str]] = []
+        for idx, k in enumerate(groq_keys):
+            muted_reason = _get_key_cooldown_reason("groq", k)
+            if muted_reason:
+                muted_summaries.append(f"key #{idx + 1}: {muted_reason}")
+            else:
+                candidates.append((idx, k))
+
+        if not candidates:
+            logger.debug(
+                f"[AIService] Skipping Groq call — all {len(groq_keys)} key(s) in cooldown "
+                f"({', '.join(muted_summaries)})."
+            )
+            return None
+
+        newly_muted: list[tuple[int, str, int]] = []
+        transient_failures: list[str] = []
+
+        for idx, k in candidates:
+            res_temp = await self._call_openai_compatible(
+                k,
+                "https://api.groq.com/openai/v1",
+                "llama-3.3-70b-versatile",
+                system_prompt,
+                user_content,
+                max_retries=1,
+            )
+            if res_temp and (res_temp.startswith("API Error ") or res_temp.startswith("Connection Error:")):
+                status_code, short_reason = _extract_concise_api_reason(res_temp)
+                if status_code in (401, 403):
+                    _set_key_cooldown("groq", k, AUTH_COOLDOWN_SEC, short_reason)
+                    newly_muted.append((idx + 1, short_reason, AUTH_COOLDOWN_SEC))
+                elif status_code == 429:
+                    _set_key_cooldown("groq", k, RATE_LIMIT_COOLDOWN_SEC, short_reason)
+                    newly_muted.append((idx + 1, short_reason, RATE_LIMIT_COOLDOWN_SEC))
+                else:
+                    transient_failures.append(f"key #{idx + 1}: {short_reason}")
+                continue
+
+            if newly_muted:
+                muted_desc = ", ".join(
+                    f"key #{k_num} muted {_format_duration(ttl)} ({rsn})"
+                    for k_num, rsn, ttl in newly_muted
+                )
+                logger.info(f"[AIService] Groq {muted_desc}; request succeeded via key #{idx + 1}.")
+            return res_temp
+
+        all_reasons = (
+            muted_summaries
+            + [f"key #{k_num}: {rsn}" for k_num, rsn, _ in newly_muted]
+            + transient_failures
+        )
+        all_auth_failed = bool(newly_muted) and not transient_failures and all(
+            "401" in rsn or "403" in rsn for _, rsn, _ in newly_muted
+        )
+        log_window = AUTH_COOLDOWN_SEC if all_auth_failed else 300
+
+        if _should_log_provider_exhausted("groq", groq_keys, log_window):
+            mute_label = f"keys muted for {_format_duration(log_window)}" if newly_muted else "retrying after cooldown"
+            logger.warning(
+                f"[AIService] All {len(groq_keys)} Groq key(s) unavailable "
+                f"({', '.join(all_reasons)}) — {mute_label}, using fallback."
+            )
+        return None
+
     async def _route_request(self, system_prompt: str, user_content: str, provider: str = None) -> str:
         """
-        Routes the request to the appropriate LLM provider.
+        Routes the request to the appropriate LLM provider with smart key circuit-breaking and fallback.
         """
         active_provider = self._get_provider(provider)
         full_prompt = f"{system_prompt}\n\n{user_content}"
 
         try:
             async with self._concurrent_limit:
-                # ✅ Syntax Error Fix: Ensure if/elif chain is clean
                 if active_provider == "gemini":
                     return await self._call_gemini(full_prompt)
                 
                 elif active_provider == "openai":
-                    return await self._call_openai_compatible(
-                        settings.OPENAI_API_KEY, 
+                    okey = getattr(settings, "OPENAI_API_KEY", None)
+                    if not _is_usable_api_key(okey) or _get_key_cooldown_reason("openai", okey):
+                        return self._generate_fallback_summary(user_content)
+                    res = await self._call_openai_compatible(
+                        okey, 
                         settings.OPENAI_BASE_URL, 
                         "gpt-4o", 
                         system_prompt, 
                         user_content
                     )
+                    if res.startswith("API Error "):
+                        sc, rsn = _extract_concise_api_reason(res)
+                        if sc in (401, 403):
+                            _set_key_cooldown("openai", okey, AUTH_COOLDOWN_SEC, rsn)
+                            logger.warning(f"[AIService] OpenAI key unavailable ({rsn}) — muted for 6h, using fallback.")
+                        return self._generate_fallback_summary(user_content)
+                    return res
                 
                 elif active_provider == "deepseek":
-                    return await self._call_openai_compatible(
-                        settings.DEEPSEEK_API_KEY, 
+                    dkey = getattr(settings, "DEEPSEEK_API_KEY", None)
+                    if not _is_usable_api_key(dkey) or _get_key_cooldown_reason("deepseek", dkey):
+                        return self._generate_fallback_summary(user_content)
+                    res = await self._call_openai_compatible(
+                        dkey, 
                         settings.DEEPSEEK_BASE_URL, 
                         "deepseek-chat", 
                         system_prompt, 
                         user_content
                     )
+                    if res.startswith("API Error "):
+                        sc, rsn = _extract_concise_api_reason(res)
+                        if sc in (401, 403):
+                            _set_key_cooldown("deepseek", dkey, AUTH_COOLDOWN_SEC, rsn)
+                            logger.warning(f"[AIService] DeepSeek key unavailable ({rsn}) — muted for 6h, using fallback.")
+                        return self._generate_fallback_summary(user_content)
+                    return res
 
                 elif active_provider == "groq":
-                    res_temp = "❌ Groq Keys missing"
-                    for index, _ckey in enumerate(groq_keys):
-                        res_temp = await self._call_openai_compatible(
-                            _ckey, 
-                            "https://api.groq.com/openai/v1", 
-                            "llama-3.3-70b-versatile", 
-                            system_prompt, 
-                            user_content
-                        )
-                        if res_temp and any(err in res_temp for err in ("API Error 429", "API Error 401", "API Error 403")):
-                            print(f"⚠️ Groq Error on Key {index+1}, trying next...")
-                            continue
-                        break
-                    return res_temp
+                    groq_res = await self._call_groq_with_rotation(system_prompt, user_content)
+                    if groq_res is not None:
+                        return groq_res
+                    if gemini_clients:
+                        return await self._call_gemini(full_prompt)
+                    return self._generate_fallback_summary(user_content)
             
                 else:
                     return f"❌ Error: Unknown Provider '{active_provider}'"
 
         except Exception as e:
-            print(f"❌ AI Error ({active_provider}): {e}")
+            logger.warning(f"[AIService] {active_provider} call unavailable ({type(e).__name__}) — trying fallback.")
             if active_provider == "gemini" and groq_keys:
-                print("🔄 Falling back from Gemini to Groq API...")
-                res_fb = ""
-                for index, _ckey in enumerate(groq_keys):
-                    res_fb = await self._call_openai_compatible(
-                        _ckey,
-                        "https://api.groq.com/openai/v1",
-                        "llama-3.3-70b-versatile",
-                        system_prompt,
-                        user_content
-                    )
-                    if res_fb and any(err in res_fb for err in ("API Error 429", "API Error 401", "API Error 403")):
-                        continue
-                    return res_fb
+                groq_fb = await self._call_groq_with_rotation(system_prompt, user_content)
+                if groq_fb is not None:
+                    return groq_fb
             
             # Final Fallback: Rule-based Summary
             return self._generate_fallback_summary(user_content)
@@ -440,19 +683,17 @@ class AIService:
                             return data['choices'][0]['message']['content'].strip()
                         elif response.status == 429:
                             error_text = await response.text()
-                            # 429 Too Many Requests - Implement Exponential Backoff with Jitter
+                            if attempt == max_retries - 1:
+                                return f"API Error 429: Rate Limit Exceeded. {error_text}"
+
+                            # 429 Too Many Requests - Exponential Backoff with Jitter (only when retrying)
                             wait_time = (2 ** attempt) + random.uniform(0, 1)
-                            
-                            # Check if the API provides a Retry-After header
                             retry_after = response.headers.get("Retry-After")
                             if retry_after and retry_after.replace('.','',1).isdigit():
                                 wait_time = float(retry_after) + random.uniform(0.1, 1.0)
                             
-                            print(f"⚠️ [API 429 Rate Limit] {base_url} (Attempt {attempt+1}/{max_retries}). Waiting {wait_time:.2f}s...")
+                            logger.debug(f"[AIService] 429 rate limit on {base_url} (attempt {attempt+1}/{max_retries}), waiting {wait_time:.2f}s")
                             await asyncio.sleep(wait_time)
-                            
-                            if attempt == max_retries - 1:
-                                return f"API Error 429: Rate Limit Exceeded. {error_text}"
                             continue
                         else:
                             error_text = await response.text()
@@ -516,6 +757,12 @@ class AIService:
 
     def _clean_and_parse_json(self, text: str, default=None):
         if default is None: default = []
+        if not text or not isinstance(text, str):
+            return default
+        stripped = text.strip()
+        # Skip noisy JSON parse warnings when AI is muted/unavailable and returned a fallback sentinel
+        if stripped.startswith(("❌", "API Error ", "Connection Error:")) or "(AI Unavailable, using heuristics)" in stripped:
+            return default
         try:
             import re
             # Extract anything between the first { and last } or first [ and last ]

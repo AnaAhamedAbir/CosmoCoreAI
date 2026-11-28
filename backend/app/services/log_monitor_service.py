@@ -241,10 +241,12 @@ IGNORE_PATTERNS = [
     re.compile(r'\[vite\].*ws proxy.*error', re.IGNORECASE),   # Vite HMR WebSocket disconnect
     re.compile(r'ws proxy socket error', re.IGNORECASE),
     re.compile(r'TCP\.onStreamRead', re.IGNORECASE),
-    # ── Gemini API / Fallback Noise ──────────────────────────────────────────
-    # These are handled gracefully by the fallback system
+    # ── Gemini / Groq / LLM API Key Fallback & Cooldown Noise ────────────────
+    # These are handled gracefully by the AI key circuit-breaker & fallback system
     re.compile(r'Quota\s+error:.*?trying\s+next', re.IGNORECASE),
     re.compile(r'Gemini\s+success:', re.IGNORECASE),
+    re.compile(r'Groq\s+Error\s+on\s+Key\s+\d+', re.IGNORECASE),
+    re.compile(r'\[AIService\].*(?:muted|unavailable|using fallback|succeeded via key|init skipped)', re.IGNORECASE),
     re.compile(r'Failed to parse JSON:.*using heuristics', re.IGNORECASE),
     re.compile(r'AI JSON Parse issue', re.IGNORECASE),
     re.compile(r'Invalid control character at: line \d+ column \d+', re.IGNORECASE),

@@ -1,4 +1,4 @@
-﻿import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     AreaChart,
@@ -30,15 +30,33 @@ import {
     FlaskConical,
     Sparkles,
     ChevronRight,
+    Play,
+    Square,
+    ShieldCheck,
+    CheckCircle2,
+    Circle,
+    History,
+    OctagonAlert,
 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
 import { useSettings } from '@/context/SettingsContext';
-import { getDashboardSummary, DashboardSummary } from '@/services/dashboard';
+import { useToast } from '@/context/ToastContext';
+import { useLatencyGuard } from '@/context/LatencyGuardContext';
+import {
+    getDashboardSummary,
+    toggleUnifiedBot,
+    DashboardSummary,
+    BotSummary,
+    BotEngineType,
+} from '@/services/dashboard';
 import { getPerformanceMetrics, PerformanceMetrics } from '@/services/analytics';
+import { botService } from '@/services/botService';
 import WhaleMovementWidget from './WhaleMovementWidget';
 import SystemHealthWidget from '@/components/features/system/SystemHealthWidget';
 import MarketStatusWidget from '@/components/features/market/MarketStatusWidget';
 import EconomicCalendarWidget from '@/components/features/market/EconomicCalendarWidget';
+import LiveMarketPulseBar from '@/components/features/dashboard/LiveMarketPulseBar';
+import SaasQuotaAndActivityPanel from '@/components/features/dashboard/SaasQuotaAndActivityPanel';
 import { useMarketStore } from '@/store/marketStore';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
@@ -48,9 +66,10 @@ import { AppView } from '@/types';
 
 const formatCurrencyValue = (val: number, showSign = false): string => {
     const abs = Math.abs(val);
-    const formatted = abs >= 1000
-        ? abs.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })
-        : abs.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const formatted =
+        abs >= 1000
+            ? abs.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })
+            : abs.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     if (val < 0) return `-$${formatted}`;
     if (showSign && val > 0) return `+$${formatted}`;
     return `$${formatted}`;
@@ -119,6 +138,7 @@ interface KpiCardProps {
     decimals?: number;
     change?: number;
     subtext?: string;
+    badge?: string;
     icon: React.ReactNode;
     accentColor: 'cyan' | 'emerald' | 'indigo' | 'purple' | 'rose';
     compact?: boolean;
@@ -165,6 +185,7 @@ const KpiCard: React.FC<KpiCardProps> = ({
     decimals = 1,
     change,
     subtext,
+    badge,
     icon,
     accentColor,
     compact = false,
@@ -182,9 +203,16 @@ const KpiCard: React.FC<KpiCardProps> = ({
 
             <div className="flex items-start justify-between gap-2.5">
                 <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 truncate">
-                        {title}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                        <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 truncate">
+                            {title}
+                        </p>
+                        {badge && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[9px] font-mono font-black uppercase text-slate-600 dark:text-cyan-300 shrink-0">
+                                {badge}
+                            </span>
+                        )}
+                    </div>
                     <h3
                         className={`${
                             compact ? 'text-xl mt-1' : 'text-2xl xl:text-[26px] mt-1.5'
@@ -207,7 +235,7 @@ const KpiCard: React.FC<KpiCardProps> = ({
                                         : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
                                 }`}
                             >
-                                {change >= 0 ? 'â–²' : 'â–¼'} {Math.abs(change).toFixed(2)}%
+                                {change >= 0 ? '▲' : '▼'} {Math.abs(change).toFixed(2)}%
                             </span>
                         )}
                         {subtext && (
@@ -258,12 +286,45 @@ const ActiveShape = (props: any) => {
     );
 };
 
+const ENGINE_META: Record<BotEngineType, { label: string; view: AppView; badgeClass: string }> = {
+    wall_hunter: {
+        label: 'WallHunter',
+        view: AppView.ORDER_FLOW_HEATMAP,
+        badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+    },
+    standard: {
+        label: 'Bot Lab',
+        view: AppView.BOT_LAB,
+        badgeClass: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
+    },
+    grid: {
+        label: 'Grid',
+        view: AppView.GRID_BOT,
+        badgeClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+    },
+    lead_lag: {
+        label: 'Lead-Lag',
+        view: AppView.LEAD_LAG_BOT,
+        badgeClass: 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30',
+    },
+    arbitrage: {
+        label: 'Arbitrage',
+        view: AppView.ARBITRAGE_BOT,
+        badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    },
+};
+
 const DashboardSkeleton: React.FC = () => (
     <div className="space-y-5 animate-pulse p-1">
-        <div className="h-20 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10" />
+        <div className="h-24 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="h-28 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10" />
+            ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {[1, 2, 3].map((i) => (
+                <div key={i} className="h-36 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10" />
             ))}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -277,7 +338,9 @@ const Dashboard: React.FC = () => {
     const navigate = useNavigate();
     const { theme } = useTheme();
     const { userProfile, apiKeys } = useSettings();
-    const { activeMarket } = useMarketStore();
+    const { showToast } = useToast();
+    const { confirmIfHighLatency } = useLatencyGuard();
+    const { activeMarket, setGlobalSymbol } = useMarketStore();
     const deviceProfile = useDeviceProfile();
     const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
     const isThermalGuard = deviceProfile.isThermalGuardActive;
@@ -286,29 +349,35 @@ const Dashboard: React.FC = () => {
 
     const axisColor = theme === 'dark' ? '#94A3B8' : '#64748B';
     const gridColor = theme === 'dark' ? 'rgba(148,163,184,0.12)' : '#E2E8F0';
-    const tooltipStyle = theme === 'dark'
-        ? {
-            backgroundColor: '#0a101d',
-            border: '1px solid rgba(6, 182, 212, 0.35)',
-            borderRadius: '12px',
-            color: '#F8FAFC',
-            boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
-        }
-        : {
-            backgroundColor: '#FFFFFF',
-            border: '1px solid #CBD5E1',
-            borderRadius: '12px',
-            color: '#0F172A',
-            boxShadow: '0 10px 25px rgba(15,23,42,0.08)',
-        };
+    const tooltipStyle =
+        theme === 'dark'
+            ? {
+                  backgroundColor: '#0a101d',
+                  border: '1px solid rgba(6, 182, 212, 0.35)',
+                  borderRadius: '12px',
+                  color: '#F8FAFC',
+                  boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+              }
+            : {
+                  backgroundColor: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '12px',
+                  color: '#0F172A',
+                  boxShadow: '0 10px 25px rgba(15,23,42,0.08)',
+              };
 
     const [activeIndex, setActiveIndex] = useState<number | null>(null);
     const [dashboardData, setDashboardData] = useState<DashboardSummary | null>(null);
     const [analyticsData, setAnalyticsData] = useState<PerformanceMetrics | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isRefreshing, setIsRefreshing] = useState(false);
+    const [isSyncingExchanges, setIsSyncingExchanges] = useState(false);
     const [wsStatus, setWsStatus] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
     const [activeTimeframe, setActiveTimeframe] = useState<'1W' | '1M' | '1Y' | 'ALL'>('1M');
+    const [botFilter, setBotFilter] = useState<'all' | 'active' | BotEngineType>('all');
+    const [togglingBotKey, setTogglingBotKey] = useState<string | null>(null);
+    const [isStoppingAll, setIsStoppingAll] = useState(false);
+    const [activityTab, setActivityTab] = useState<'trades' | 'monitors'>('trades');
 
     const onPieEnter = useCallback((_: any, index: number) => {
         setActiveIndex(index);
@@ -318,32 +387,50 @@ const Dashboard: React.FC = () => {
         setActiveIndex(null);
     }, []);
 
-    const fetchDashboard = useCallback(async (manual = false) => {
-        if (manual) setIsRefreshing(true);
-        try {
-            const [data, analytics] = await Promise.all([
-                getDashboardSummary(),
-                getPerformanceMetrics().catch(() => null),
-            ]);
-            setDashboardData(data);
-            if (analytics) setAnalyticsData(analytics);
-        } catch (error) {
-            console.error('Failed to fetch dashboard data:', error);
-        } finally {
-            setIsLoading(false);
-            setIsRefreshing(false);
-        }
-    }, []);
+    const fetchDashboard = useCallback(
+        async (manual = false, syncLive = false, tfOverride?: '1W' | '1M' | '1Y' | 'ALL') => {
+            if (manual) setIsRefreshing(true);
+            if (syncLive) setIsSyncingExchanges(true);
+            try {
+                const tf = tfOverride ?? activeTimeframe;
+                const [data, analytics] = await Promise.all([
+                    getDashboardSummary(tf, syncLive),
+                    getPerformanceMetrics().catch(() => null),
+                ]);
+                setDashboardData(data);
+                if (analytics) setAnalyticsData(analytics);
+                if (syncLive) {
+                    showToast(
+                        data.equity_source === 'live_exchange'
+                            ? `Synced live exchange equity: ${formatCurrencyValue(data.total_equity)}`
+                            : 'Dashboard refreshed with latest database state.',
+                        'success'
+                    );
+                }
+            } catch (error) {
+                console.error('Failed to fetch dashboard data:', error);
+                if (manual || syncLive) {
+                    showToast('Failed to refresh dashboard data.', 'error');
+                }
+            } finally {
+                setIsLoading(false);
+                setIsRefreshing(false);
+                setIsSyncingExchanges(false);
+            }
+        },
+        [activeTimeframe, showToast]
+    );
 
     useEffect(() => {
-        fetchDashboard(false);
-    }, [fetchDashboard]);
+        fetchDashboard(false, false, activeTimeframe);
+    }, [activeTimeframe]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         let cancelled = false;
         let ws: WebSocket | null = null;
+        let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-        (async () => {
+        const connect = async () => {
             const wsUrl = await buildAuthenticatedWsUrl('/api/v1/dashboard/ws');
             if (!wsUrl || cancelled) return;
 
@@ -352,7 +439,12 @@ const Dashboard: React.FC = () => {
                 if (!cancelled) setWsStatus('live');
             };
             ws.onclose = () => {
-                if (!cancelled) setWsStatus('reconnecting');
+                if (!cancelled) {
+                    setWsStatus('reconnecting');
+                    reconnectTimer = setTimeout(() => {
+                        if (!cancelled) void connect();
+                    }, 5000);
+                }
             };
             ws.onerror = () => {
                 if (!cancelled) setWsStatus('reconnecting');
@@ -361,26 +453,107 @@ const Dashboard: React.FC = () => {
                 try {
                     const message = JSON.parse(event.data);
                     if (message.type === 'DASHBOARD_UPDATE' && message.data) {
-                        setDashboardData((prev) => (prev ? { ...prev, ...message.data } : message.data));
+                        // Only merge partial WS deltas once full REST summary is loaded
+                        setDashboardData((prev) => (prev ? { ...prev, ...message.data } : prev));
                     }
                 } catch (err) {
                     console.error('WS Message Error', err);
                 }
             };
-        })();
+        };
+
+        void connect();
 
         return () => {
             cancelled = true;
+            if (reconnectTimer) clearTimeout(reconnectTimer);
             if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
                 ws.close();
             }
         };
     }, []);
 
-    const goToView = useCallback((view: AppView, section?: string) => {
-        const base = getPathFromView(view);
-        navigate(section ? `${base}/${section}` : base);
-    }, [navigate]);
+    const goToView = useCallback(
+        (view: AppView, section?: string) => {
+            const base = getPathFromView(view);
+            navigate(section ? `${base}/${section}` : base);
+        },
+        [navigate]
+    );
+
+    const handleToggleBot = async (e: React.MouseEvent, bot: BotSummary) => {
+        e.stopPropagation();
+        const isRunning = bot.status === 'active';
+        const nextAction: 'start' | 'stop' = isRunning ? 'stop' : 'start';
+
+        if (bot.engine === 'arbitrage' && nextAction === 'start') {
+            goToView(AppView.ARBITRAGE_BOT);
+            return;
+        }
+
+        let overriddenHighLatency = false;
+        if (nextAction === 'start') {
+            const verdict = await confirmIfHighLatency({
+                actionLabel: `Start ${bot.name}`,
+                details: `${bot.market} • ${bot.strategy} (${bot.is_paper_trading ? 'Paper' : 'LIVE'})`,
+            });
+            if (!verdict.proceed) return;
+            overriddenHighLatency = verdict.overriddenHighLatency;
+        }
+
+        const key = `${bot.engine}-${bot.id}`;
+        setTogglingBotKey(key);
+        try {
+            await toggleUnifiedBot(bot, nextAction, { confirmHighLatency: overriddenHighLatency });
+            showToast(
+                `${bot.name} ${nextAction === 'start' ? 'started' : 'stopped'} successfully.`,
+                nextAction === 'start' ? 'success' : 'info'
+            );
+            await fetchDashboard(false, false);
+        } catch (err: any) {
+            const detail = err?.response?.data?.detail || err?.message || `Failed to ${nextAction} bot`;
+            showToast(String(detail), 'error');
+        } finally {
+            setTogglingBotKey(null);
+        }
+    };
+
+    const handleStopAllBots = async () => {
+        if (!window.confirm('Stop all active trading bots across all engines immediately?')) return;
+        setIsStoppingAll(true);
+        try {
+            const activeList = (dashboardData?.bots || []).filter((b) => b.status === 'active');
+            const tasks: Promise<any>[] = [];
+
+            const hasStandard = activeList.some((b) => b.engine === 'standard' || b.engine === 'wall_hunter');
+            if (hasStandard) {
+                tasks.push(botService.panicStop('all', undefined, false));
+            }
+
+            let arbStopped = false;
+            for (const b of activeList) {
+                if (b.engine === 'grid' || b.engine === 'lead_lag') {
+                    tasks.push(toggleUnifiedBot(b, 'stop'));
+                } else if (b.engine === 'arbitrage' && !arbStopped) {
+                    arbStopped = true;
+                    tasks.push(toggleUnifiedBot(b, 'stop'));
+                }
+            }
+
+            const results = await Promise.allSettled(tasks);
+            const failed = results.filter((r) => r.status === 'rejected').length;
+            if (failed === 0) {
+                showToast('All active bots across all engines stopped.', 'info');
+            } else {
+                showToast(`Stop signal sent (${failed} engine stop(s) reported an issue).`, 'error');
+            }
+            await fetchDashboard(false, false);
+        } catch (err: any) {
+            showToast(err?.response?.data?.detail || 'Failed to stop bots.', 'error');
+        } finally {
+            setIsStoppingAll(false);
+        }
+    };
 
     const displayName = useMemo(() => {
         const raw = userProfile?.fullName?.trim();
@@ -391,36 +564,40 @@ const Dashboard: React.FC = () => {
     }, [userProfile?.fullName, userProfile?.username]);
 
     const totalPortfolioValue = dashboardData?.total_equity || 0;
+    const equitySource = dashboardData?.equity_source || 'none';
     const profit24h = dashboardData?.total_profit_24h || 0;
     const equityChange24h = dashboardData?.equity_change_24h || 0;
     const totalBots = dashboardData?.active_bots || 0;
+    const totalBotsConfigured = dashboardData?.total_bots_count ?? (dashboardData?.bots?.length || 0);
     const winRate = dashboardData?.avg_win_rate || 0;
     const bots = dashboardData?.bots || [];
     const recentBacktests = dashboardData?.recent_backtests || [];
+    const recentTrades = dashboardData?.recent_trades || [];
+    const activeMonitors = dashboardData?.active_monitors || [];
     const portfolioValueData = dashboardData?.portfolio_value || [];
     const portfolioAllocationData = dashboardData?.portfolio_allocation || [];
+    const connectedKeysCount = Math.max(apiKeys.length, dashboardData?.connected_exchanges_count || 0);
 
-    const filteredCurveData = useMemo(() => {
-        if (portfolioValueData.length === 0) return [];
-        const limits: Record<'1W' | '1M' | '1Y' | 'ALL', number> = {
-            '1W': 7,
-            '1M': 30,
-            '1Y': 90,
-            ALL: portfolioValueData.length,
-        };
-        const count = limits[activeTimeframe];
-        return portfolioValueData.length > count
-            ? portfolioValueData.slice(portfolioValueData.length - count)
-            : portfolioValueData;
-    }, [portfolioValueData, activeTimeframe]);
+    const filteredBots = useMemo(() => {
+        if (botFilter === 'all') return bots;
+        if (botFilter === 'active') return bots.filter((b) => b.status === 'active');
+        return bots.filter((b) => b.engine === botFilter);
+    }, [bots, botFilter]);
 
     const curveDeltaPct = useMemo(() => {
-        if (filteredCurveData.length < 2) return null;
-        const first = Number(filteredCurveData[0]?.value || 0);
-        const last = Number(filteredCurveData[filteredCurveData.length - 1]?.value || 0);
+        if (portfolioValueData.length < 2) return null;
+        const first = Number(portfolioValueData[0]?.value || 0);
+        const last = Number(portfolioValueData[portfolioValueData.length - 1]?.value || 0);
         if (first <= 0) return null;
         return ((last - first) / first) * 100;
-    }, [filteredCurveData]);
+    }, [portfolioValueData]);
+
+    const equitySourceBadge = useMemo(() => {
+        if (equitySource === 'live_exchange') return { label: 'LIVE EXCHANGE', cls: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300' };
+        if (equitySource === 'synced_balance') return { label: 'SYNCED', cls: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-700 dark:text-cyan-300' };
+        if (equitySource === 'paper_wallet') return { label: 'PAPER WALLET', cls: 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300' };
+        return { label: 'CONNECT API', cls: 'bg-slate-200/80 dark:bg-white/10 border-slate-300 dark:border-white/15 text-slate-600 dark:text-gray-300' };
+    }, [equitySource]);
 
     const pulseInfo = useMemo(() => {
         if (equityChange24h > 0.1 || profit24h > 0) {
@@ -444,24 +621,54 @@ const Dashboard: React.FC = () => {
         };
     }, [equityChange24h, profit24h]);
 
+    // Show interactive onboarding checklist only until core desk setup is complete
+    const onboardingSteps = useMemo(
+        () => [
+            {
+                id: 'api',
+                done: connectedKeysCount > 0,
+                label: 'Connect Exchange API Key',
+                sub: 'Pull real balances & live execution',
+                action: () => goToView(AppView.SETTINGS, 'api-keys'),
+            },
+            {
+                id: 'backtest',
+                done: recentBacktests.length > 0,
+                label: 'Validate Strategy in Backtester',
+                sub: 'Verify Sharpe & Drawdown before capital',
+                action: () => goToView(AppView.BACKTESTER),
+            },
+            {
+                id: 'bot',
+                done: totalBotsConfigured > 0,
+                label: 'Deploy WallHunter or Quant Bot',
+                sub: 'Start Paper or Live automated execution',
+                action: () => goToView(AppView.ORDER_FLOW_HEATMAP),
+            },
+        ],
+        [connectedKeysCount, recentBacktests.length, totalBotsConfigured, goToView]
+    );
+    const completedOnboarding = onboardingSteps.filter((s) => s.done).length;
+    const showOnboarding = completedOnboarding < onboardingSteps.length;
+
     const quickActions = [
         {
             label: 'WallHunter L2',
-            sub: 'Orderbook Bot',
+            sub: 'Orderbook Sniper',
             icon: <Zap className="w-4 h-4 text-amber-500" />,
             view: AppView.ORDER_FLOW_HEATMAP,
             accent: 'hover:border-amber-500/50 bg-amber-500/5 dark:bg-amber-500/10',
         },
         {
             label: 'Bot Lab',
-            sub: 'Manage Bots',
+            sub: 'All Automation',
             icon: <Cpu className="w-4 h-4 text-cyan-500" />,
             view: AppView.BOT_LAB,
             accent: 'hover:border-cyan-500/50 bg-cyan-500/5 dark:bg-cyan-500/10',
         },
         {
             label: 'Market Trade',
-            sub: 'Live Charts',
+            sub: 'Smart Brackets',
             icon: <TrendingUp className="w-4 h-4 text-emerald-500" />,
             view: AppView.MARKET,
             accent: 'hover:border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-500/10',
@@ -475,14 +682,14 @@ const Dashboard: React.FC = () => {
         },
         {
             label: 'AI Foundry',
-            sub: 'ML Models',
+            sub: 'Auto-ML Models',
             icon: <Sparkles className="w-4 h-4 text-purple-500" />,
             view: AppView.AI_FOUNDRY,
             accent: 'hover:border-purple-500/50 bg-purple-500/5 dark:bg-purple-500/10',
         },
         {
             label: 'Portfolio',
-            sub: 'Balances',
+            sub: 'Multi-Exchange',
             icon: <PieChartIcon className="w-4 h-4 text-pink-500" />,
             view: AppView.PORTFOLIO,
             accent: 'hover:border-pink-500/50 bg-pink-500/5 dark:bg-pink-500/10',
@@ -495,7 +702,7 @@ const Dashboard: React.FC = () => {
 
     return (
         <div className={`${isPhoneMobileUI ? 'space-y-3.5' : 'space-y-5'} pb-4`}>
-            {/* â”€â”€ Top SaaS Command Header Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Top SaaS Command Header Bar ────────────────────────────────────── */}
             <div className="relative rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/25 p-4 lg:p-5 shadow-sm dark:shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
                 <div className="h-[2px] w-full absolute top-0 left-0 bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 opacity-85" />
 
@@ -503,13 +710,24 @@ const Dashboard: React.FC = () => {
                     <div className="space-y-1.5 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/30 text-cyan-700 dark:text-cyan-300 text-[10px] font-mono font-black uppercase tracking-wider">
-                                <span className={`w-1.5 h-1.5 rounded-full ${wsStatus === 'live' ? 'bg-emerald-400' : 'bg-amber-400'} ${!isThermalGuard ? 'animate-pulse' : ''}`} />
-                                {wsStatus === 'live' ? 'Live Telemetry' : wsStatus === 'connecting' ? 'Connecting WS' : 'Syncing'}
+                                <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                        wsStatus === 'live' ? 'bg-emerald-400' : 'bg-amber-400'
+                                    } ${!isThermalGuard ? 'animate-pulse' : ''}`}
+                                />
+                                {wsStatus === 'live' ? 'Live Telemetry' : wsStatus === 'connecting' ? 'Connecting WS' : 'Reconnecting'}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black uppercase ${equitySourceBadge.cls}`}>
+                                {equitySourceBadge.label}
                             </span>
                             {userProfile?.plan_tier && (
-                                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-[10px] font-mono font-black uppercase">
-                                    {userProfile.plan_tier} PLAN
-                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => goToView(AppView.SETTINGS, 'billing')}
+                                    className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-[10px] font-mono font-black uppercase cursor-pointer"
+                                >
+                                    {userProfile.is_superuser ? 'OWNER UNLIMITED' : `${userProfile.plan_tier} PLAN`}
+                                </button>
                             )}
                             <button
                                 type="button"
@@ -518,7 +736,9 @@ const Dashboard: React.FC = () => {
                                 title="Manage Exchange API Keys"
                             >
                                 <KeyRound className="w-3 h-3 text-cyan-500" />
-                                <span>{apiKeys.length} API {apiKeys.length === 1 ? 'Key' : 'Keys'}</span>
+                                <span>
+                                    {connectedKeysCount} {connectedKeysCount === 1 ? 'Exchange' : 'Exchanges'}
+                                </span>
                             </button>
                         </div>
 
@@ -526,7 +746,7 @@ const Dashboard: React.FC = () => {
                             <span>Command Center</span>
                         </h1>
                         <p className="text-xs sm:text-sm text-slate-500 dark:text-gray-400">
-                            Welcome back, <span className="text-cyan-600 dark:text-cyan-300 font-bold">{displayName}</span>. Monitor equity, active automation, and risk telemetry in real time.
+                            Welcome back, <span className="text-cyan-600 dark:text-cyan-300 font-bold">{displayName}</span>. Monitor live exchange capital, multi-engine bots, derivatives funding, and execution risk in real time.
                         </p>
                     </div>
 
@@ -536,9 +756,22 @@ const Dashboard: React.FC = () => {
                             <span>{pulseInfo.label}</span>
                         </div>
 
+                        {connectedKeysCount > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => fetchDashboard(true, true)}
+                                disabled={isSyncingExchanges}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-black transition-colors cursor-pointer disabled:opacity-50"
+                                title="Fetch fresh live balances from connected exchanges"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingExchanges ? 'animate-spin' : ''}`} />
+                                <span>{isSyncingExchanges ? 'Syncing...' : 'Sync Exchanges'}</span>
+                            </button>
+                        )}
+
                         <button
                             type="button"
-                            onClick={() => fetchDashboard(true)}
+                            onClick={() => fetchDashboard(true, false)}
                             disabled={isRefreshing}
                             className="p-2 rounded-xl bg-slate-100 dark:bg-[#0a101d] hover:bg-slate-200 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-gray-300 transition-colors cursor-pointer disabled:opacity-50"
                             title="Refresh Dashboard Metrics"
@@ -558,14 +791,65 @@ const Dashboard: React.FC = () => {
                 </div>
             </div>
 
-            {/* â”€â”€ Row 1: 4 SaaS KPI Cards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Interactive Desk Readiness Banner (Only shown until setup complete) ── */}
+            {showOnboarding && (
+                <div className="rounded-2xl bg-gradient-to-r from-cyan-500/[0.08] via-indigo-500/[0.08] to-emerald-500/[0.06] border border-cyan-500/30 p-4 shadow-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                        <div>
+                            <h2 className="text-sm font-black text-slate-900 dark:text-white tracking-tight">
+                                Activate Your Live Trading Desk ({completedOnboarding}/{onboardingSteps.length} Complete)
+                            </h2>
+                            <p className="text-xs text-slate-600 dark:text-gray-300">
+                                Complete these quick steps to stream live balances, equity history, and automated execution telemetry.
+                            </p>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-300 text-[10.5px] font-mono font-black self-start sm:self-center">
+                            {Math.round((completedOnboarding / onboardingSteps.length) * 100)}% READY
+                        </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        {onboardingSteps.map((step) => (
+                            <button
+                                key={step.id}
+                                type="button"
+                                onClick={step.action}
+                                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                    step.done
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+                                        : 'bg-white/80 dark:bg-[#070b14]/90 border-slate-200 dark:border-white/10 hover:border-cyan-500/50'
+                                }`}
+                            >
+                                {step.done ? (
+                                    <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+                                ) : (
+                                    <Circle className="w-5 h-5 text-cyan-500 shrink-0" />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-black text-slate-900 dark:text-white truncate">{step.label}</p>
+                                    <p className="text-[10.5px] text-slate-500 dark:text-gray-400 truncate">{step.sub}</p>
+                                </div>
+                                <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* ── Row 1: 4 Real Live KPI Cards ───────────────────────────────────── */}
             <div className={`grid ${isPhoneMobileUI ? 'grid-cols-2 gap-2.5' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4'}`}>
                 <KpiCard
                     title="Total Equity"
                     value={totalPortfolioValue}
                     isCurrency
                     change={dashboardData?.equity_change_24h}
-                    subtext="24h"
+                    badge={equitySource === 'live_exchange' ? 'Live' : equitySource === 'paper_wallet' ? 'Paper' : undefined}
+                    subtext={
+                        equitySource === 'none'
+                            ? 'Connect exchange'
+                            : equitySource === 'live_exchange'
+                                ? `${connectedKeysCount} exchange${connectedKeysCount === 1 ? '' : 's'}`
+                                : 'paper bots'
+                    }
                     icon={<Wallet className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />}
                     accentColor="cyan"
                     compact={isPhoneMobileUI}
@@ -577,38 +861,55 @@ const Dashboard: React.FC = () => {
                     isCurrency
                     signedCurrency
                     change={dashboardData?.profit_change_24h}
-                    subtext="24h"
-                    icon={profit24h >= 0 ? <TrendingUp className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} /> : <TrendingDown className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />}
+                    subtext={
+                        dashboardData?.unrealized_bot_pnl
+                            ? `Bots ${formatCurrencyValue(dashboardData.unrealized_bot_pnl, true)}`
+                            : '24h realized + mark'
+                    }
+                    icon={
+                        profit24h >= 0 ? (
+                            <TrendingUp className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />
+                        ) : (
+                            <TrendingDown className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />
+                        )
+                    }
                     accentColor={profit24h >= 0 ? 'emerald' : 'rose'}
                     compact={isPhoneMobileUI}
                 />
                 <KpiCard
-                    title="Active Bots"
+                    title="Active Bot Fleet"
                     value={totalBots}
                     decimals={0}
-                    subtext={`${bots.length} monitored`}
+                    subtext={`${totalBotsConfigured} total • ${dashboardData?.active_monitors_count ?? 0} guards`}
                     icon={<Cpu className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />}
                     accentColor="indigo"
                     compact={isPhoneMobileUI}
                     onClick={() => goToView(AppView.BOT_LAB)}
                 />
                 <KpiCard
-                    title="Avg Win Rate"
+                    title="Execution Win Rate"
                     value={winRate}
                     suffix="%"
                     decimals={1}
-                    change={dashboardData?.win_rate_change_24h}
-                    subtext={analyticsData ? `${analyticsData.total_trades} trades` : 'all bots'}
+                    change={dashboardData?.win_rate_change_24h || undefined}
+                    subtext={
+                        analyticsData && analyticsData.total_trades > 0
+                            ? `${analyticsData.total_trades} trades • PF ${(dashboardData?.profit_factor || 0).toFixed(2)}`
+                            : 'Closed executions'
+                    }
                     icon={<Activity className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />}
                     accentColor="purple"
                     compact={isPhoneMobileUI}
                 />
             </div>
 
-            {/* â”€â”€ Row 2: Equity Curve + Capital Allocation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Row 2: Live Market Intelligence Pulse (F&G, Funding/OI, Latency, Top Tape) ── */}
+            <LiveMarketPulseBar />
+
+            {/* ── Row 3: Equity Curve + Capital Allocation ───────────────────────── */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 {/* Portfolio Performance Curve */}
-                <div className="lg:col-span-8 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex flex-col">
+                <div className="lg:col-span-8 min-w-0 overflow-hidden rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex flex-col">
                     <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
                         <div>
                             <div className="flex items-center gap-2">
@@ -623,12 +924,13 @@ const Dashboard: React.FC = () => {
                                                 : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
                                         }`}
                                     >
-                                        {curveDeltaPct >= 0 ? '+' : ''}{curveDeltaPct.toFixed(2)}% ({activeTimeframe})
+                                        {curveDeltaPct >= 0 ? '+' : ''}
+                                        {curveDeltaPct.toFixed(2)}% ({activeTimeframe})
                                     </span>
                                 )}
                             </div>
                             <p className="text-xs text-slate-500 dark:text-gray-400">
-                                Net asset value progression across connected accounts
+                                Verified snapshot &amp; closed-execution progression (zero simulated curves)
                             </p>
                         </div>
 
@@ -650,10 +952,10 @@ const Dashboard: React.FC = () => {
                         </div>
                     </div>
 
-                    <div className="h-64 sm:h-72 w-full min-h-[240px]">
-                        {filteredCurveData.length > 0 ? (
-                            <ResponsiveContainer debounce={220} width="100%" height="100%">
-                                <AreaChart data={filteredCurveData}>
+                    <div className="h-64 sm:h-72 w-full min-w-0 min-h-[240px] overflow-hidden">
+                        {portfolioValueData.length >= 2 ? (
+                            <ResponsiveContainer debounce={0} width="100%" height="100%">
+                                <AreaChart data={portfolioValueData}>
                                     <defs>
                                         <linearGradient id="portfolioGradientSaaS" x1="0" y1="0" x2="0" y2="1">
                                             <stop offset="5%" stopColor="#06B6D4" stopOpacity={0.35} />
@@ -693,23 +995,43 @@ const Dashboard: React.FC = () => {
                         ) : (
                             <div className="h-full flex flex-col items-center justify-center text-center rounded-xl bg-slate-50 dark:bg-[#0a101d]/60 border border-dashed border-slate-200 dark:border-white/10 p-6">
                                 <BarChart3 className="w-8 h-8 text-cyan-500/60 mb-2" />
-                                <p className="text-sm font-bold text-slate-700 dark:text-gray-200">No Equity History Yet</p>
-                                <p className="text-xs text-slate-500 dark:text-gray-400 mt-1 max-w-xs">
-                                    Connect an exchange API key or execute your first bot cycle to start tracking equity curves.
+                                <p className="text-sm font-bold text-slate-700 dark:text-gray-200">
+                                    Building Your Real Equity History
                                 </p>
+                                <p className="text-xs text-slate-500 dark:text-gray-400 mt-1 max-w-sm">
+                                    We never display synthetic curves. Connect an exchange API key or complete bot trades to record verified live NAV snapshots automatically.
+                                </p>
+                                <div className="flex items-center gap-2 mt-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => goToView(AppView.SETTINGS, 'api-keys')}
+                                        className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-xs font-mono font-bold cursor-pointer"
+                                    >
+                                        Connect Exchange
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => goToView(AppView.BACKTESTER)}
+                                        className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 text-xs font-mono font-bold cursor-pointer"
+                                    >
+                                        Run Backtest
+                                    </button>
+                                </div>
                             </div>
                         )}
                     </div>
                 </div>
 
                 {/* Capital Allocation Donut */}
-                <div className="lg:col-span-4 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex flex-col">
+                <div className="lg:col-span-4 min-w-0 overflow-hidden rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex flex-col">
                     <div className="flex items-center justify-between mb-2">
                         <div>
                             <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
                                 Capital Allocation
                             </h2>
-                            <p className="text-xs text-slate-500 dark:text-gray-400">Holdings distribution</p>
+                            <p className="text-xs text-slate-500 dark:text-gray-400">
+                                {equitySource === 'live_exchange' ? 'Live exchange holdings' : 'Active bot capital split'}
+                            </p>
                         </div>
                         <button
                             type="button"
@@ -724,145 +1046,250 @@ const Dashboard: React.FC = () => {
                     {portfolioAllocationData.length > 0 ? (() => {
                         const totalAlloc = portfolioAllocationData.reduce((acc, item) => acc + Number(item.value || 0), 0);
                         return (
-                        <>
-                            <div className="h-[205px] w-full relative">
-                                {activeIndex === null && (
-                                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                                        <span className="text-[10px] font-mono uppercase text-slate-500 dark:text-gray-400 font-bold">Total</span>
-                                        <span className="text-sm font-mono font-black text-slate-900 dark:text-white">
-                                            {formatCurrencyValue(totalAlloc || totalPortfolioValue)}
-                                        </span>
-                                    </div>
-                                )}
-                                <ResponsiveContainer debounce={220} width="100%" height="100%">
-                                    <PieChart>
-                                        <Pie
-                                            data={portfolioAllocationData}
-                                            cx="50%"
-                                            cy="50%"
-                                            innerRadius={56}
-                                            outerRadius={76}
-                                            dataKey="value"
-                                            isAnimationActive={!isThermalGuard}
-                                            {...({ activeIndex: activeIndex !== null ? activeIndex : undefined } as any)}
-                                            activeShape={ActiveShape}
-                                            onMouseEnter={onPieEnter}
-                                            onMouseLeave={onPieLeave}
-                                            paddingAngle={4}
-                                            cornerRadius={4}
-                                        >
-                                            {portfolioAllocationData.map((_, index) => (
-                                                <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} stroke="none" />
-                                            ))}
-                                        </Pie>
-                                    </PieChart>
-                                </ResponsiveContainer>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100 dark:border-white/10">
-                                {portfolioAllocationData.slice(0, 6).map((item, idx) => {
-                                    const pct = totalAlloc > 0 ? ((Number(item.value || 0) / totalAlloc) * 100).toFixed(0) : '0';
-                                    return (
-                                        <div key={item.name} className="flex items-center justify-between text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-50 dark:bg-[#0a101d]">
-                                            <span className="flex items-center gap-1.5 truncate text-slate-700 dark:text-gray-300 font-bold">
-                                                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[idx % COLORS.length] }} />
-                                                <span className="truncate">{item.name}</span>
+                            <>
+                                <div className="h-[205px] w-full min-w-0 overflow-hidden relative">
+                                    {activeIndex === null && (
+                                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                                            <span className="text-[10px] font-mono uppercase text-slate-500 dark:text-gray-400 font-bold">
+                                                Total
                                             </span>
-                                            <span className="text-slate-500 dark:text-gray-400 shrink-0 ml-1">
-                                                {pct}%
+                                            <span className="text-sm font-mono font-black text-slate-900 dark:text-white">
+                                                {formatCurrencyValue(totalAlloc || totalPortfolioValue)}
                                             </span>
                                         </div>
-                                    );
-                                })}
-                            </div>
-                        </>
+                                    )}
+                                    <ResponsiveContainer debounce={0} width="100%" height="100%">
+                                        <PieChart>
+                                            <Pie
+                                                data={portfolioAllocationData}
+                                                cx="50%"
+                                                cy="50%"
+                                                innerRadius={56}
+                                                outerRadius={76}
+                                                dataKey="value"
+                                                isAnimationActive={!isThermalGuard}
+                                                {...({ activeIndex: activeIndex !== null ? activeIndex : undefined } as any)}
+                                                activeShape={ActiveShape}
+                                                onMouseEnter={onPieEnter}
+                                                onMouseLeave={onPieLeave}
+                                                paddingAngle={4}
+                                                cornerRadius={4}
+                                            >
+                                                {portfolioAllocationData.map((_, index) => (
+                                                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} stroke="none" />
+                                                ))}
+                                            </Pie>
+                                        </PieChart>
+                                    </ResponsiveContainer>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100 dark:border-white/10">
+                                    {portfolioAllocationData.slice(0, 6).map((item, idx) => {
+                                        const pct = totalAlloc > 0 ? ((Number(item.value || 0) / totalAlloc) * 100).toFixed(0) : '0';
+                                        return (
+                                            <div
+                                                key={`${item.name}-${idx}`}
+                                                className="flex items-center justify-between text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-50 dark:bg-[#0a101d]"
+                                            >
+                                                <span className="flex items-center gap-1.5 truncate text-slate-700 dark:text-gray-300 font-bold">
+                                                    <span
+                                                        className="w-2 h-2 rounded-full shrink-0"
+                                                        style={{ backgroundColor: COLORS[idx % COLORS.length] }}
+                                                    />
+                                                    <span className="truncate">{item.name}</span>
+                                                </span>
+                                                <span className="text-slate-500 dark:text-gray-400 shrink-0 ml-1 tabular-nums">
+                                                    {pct}%
+                                                </span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </>
                         );
                     })() : (
                         <div className="flex-1 flex flex-col items-center justify-center text-center rounded-xl bg-slate-50 dark:bg-[#0a101d]/60 border border-dashed border-slate-200 dark:border-white/10 p-6 min-h-[220px]">
                             <PieChartIcon className="w-8 h-8 text-indigo-500/60 mb-2" />
-                            <p className="text-sm font-bold text-slate-700 dark:text-gray-200">No Allocation Data</p>
+                            <p className="text-sm font-bold text-slate-700 dark:text-gray-200">No Live Holdings Yet</p>
+                            <p className="text-xs text-slate-500 dark:text-gray-400 mt-1 max-w-[220px]">
+                                Add a read/trade exchange API key to visualize real spot &amp; stablecoin distribution.
+                            </p>
                             <button
                                 type="button"
                                 onClick={() => goToView(AppView.PORTFOLIO)}
-                                className="mt-2 px-3 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-mono font-bold cursor-pointer"
+                                className="mt-2.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-mono font-bold cursor-pointer"
                             >
-                                Sync Balances
+                                Open Portfolio
                             </button>
                         </div>
                     )}
                 </div>
             </div>
 
-            {/* â”€â”€ Row 3: Balanced Operations Grid â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* ── Row 4: Balanced Operations Grid ────────────────────────────────── */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                {/* Left Column (7/12): Active Bot Matrix + Risk Analytics + Recent Backtests */}
+                {/* Left Column (7/12): Unified Interactive Bot Fleet + Trades/Monitors + Risk Analytics + Recent Backtests */}
                 <div className="lg:col-span-7 space-y-4">
-                    {/* Active Bot Matrix */}
+                    {/* Unified Bot Fleet Matrix (Interactive Start/Stop across all 4 engines) */}
                     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
-                        <div className="flex justify-between items-center mb-3.5">
+                        <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
                             <div className="flex items-center gap-2">
                                 <div className="p-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/25 text-cyan-600 dark:text-cyan-300">
                                     <Cpu className="w-4 h-4" />
                                 </div>
                                 <div>
                                     <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
-                                        Active Bot Matrix
+                                        Unified Bot Fleet
                                     </h2>
                                     <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                                        {bots.length > 0 ? `${totalBots} active automated engines` : 'No running bots detected'}
+                                        {totalBots > 0
+                                            ? `${totalBots} running of ${totalBotsConfigured} bots across all engines`
+                                            : totalBotsConfigured > 0
+                                                ? `${totalBotsConfigured} configured bots ready to deploy`
+                                                : 'No bots deployed yet'}
                                     </p>
                                 </div>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => goToView(AppView.BOT_LAB)}
-                                className="text-xs font-mono font-bold text-cyan-600 dark:text-cyan-400 hover:underline flex items-center gap-0.5 cursor-pointer"
-                            >
-                                <span>Manage All</span>
-                                <ArrowUpRight className="w-3.5 h-3.5" />
-                            </button>
+
+                            <div className="flex items-center gap-2">
+                                {totalBots > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={handleStopAllBots}
+                                        disabled={isStoppingAll}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-600 dark:text-rose-300 text-[11px] font-mono font-black cursor-pointer disabled:opacity-50"
+                                    >
+                                        <OctagonAlert className="w-3.5 h-3.5" />
+                                        <span>{isStoppingAll ? 'Stopping...' : 'Stop All'}</span>
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => goToView(AppView.BOT_LAB)}
+                                    className="text-xs font-mono font-bold text-cyan-600 dark:text-cyan-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                                >
+                                    <span>Manage All</span>
+                                    <ArrowUpRight className="w-3.5 h-3.5" />
+                                </button>
+                            </div>
                         </div>
 
-                        {bots.length > 0 ? (
+                        {/* Engine Filter Pills */}
+                        {bots.length > 0 && (
+                            <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-2.5 custom-scrollbar">
+                                {(
+                                    [
+                                        { id: 'all', label: `All (${bots.length})` },
+                                        { id: 'active', label: `Running (${totalBots})` },
+                                        { id: 'wall_hunter', label: 'WallHunter' },
+                                        { id: 'standard', label: 'Standard' },
+                                        { id: 'grid', label: 'Grid' },
+                                        { id: 'lead_lag', label: 'Lead-Lag' },
+                                        { id: 'arbitrage', label: 'Arbitrage' },
+                                    ] as const
+                                ).map((tab) => (
+                                    <button
+                                        key={tab.id}
+                                        type="button"
+                                        onClick={() => setBotFilter(tab.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-mono font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                                            botFilter === tab.id
+                                                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                                : 'bg-slate-100 dark:bg-[#0a101d] border-slate-200 dark:border-white/10 text-slate-600 dark:text-gray-300 hover:border-cyan-500/40'
+                                        }`}
+                                    >
+                                        {tab.label}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+
+                        {filteredBots.length > 0 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                {bots.map((bot) => {
+                                {filteredBots.slice(0, 8).map((bot) => {
+                                    const isRunning = bot.status === 'active';
                                     const isProfit = bot.pnl >= 0;
                                     const progressWidth = Math.min(Math.max(Math.abs(bot.pnl_percent) * 4, 8), 100);
+                                    const engineMeta = ENGINE_META[bot.engine] || ENGINE_META.standard;
+                                    const botKey = `${bot.engine}-${bot.id}`;
+                                    const isToggling = togglingBotKey === botKey;
+
                                     return (
                                         <div
-                                            key={bot.id}
-                                            onClick={() => goToView(AppView.BOT_LAB)}
-                                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200 dark:border-white/10 hover:border-cyan-500/45 transition-all cursor-pointer group"
+                                            key={botKey}
+                                            onClick={() => goToView(engineMeta.view)}
+                                            className={`p-3.5 rounded-xl border transition-all cursor-pointer group ${
+                                                isRunning
+                                                    ? 'bg-slate-50 dark:bg-[#0a101d] border-cyan-500/30 hover:border-cyan-500/60'
+                                                    : 'bg-slate-50/70 dark:bg-[#0a101d]/60 border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20'
+                                            }`}
                                         >
                                             <div className="flex items-start justify-between gap-2">
-                                                <div className="flex items-center gap-2 min-w-0">
-                                                    <span
-                                                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                                                            isProfit ? 'bg-emerald-500' : 'bg-rose-500'
-                                                        } ${!isThermalGuard ? 'animate-pulse' : ''}`}
-                                                    />
-                                                    <div className="min-w-0">
-                                                        <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-cyan-600 dark:group-hover:text-cyan-300 transition-colors truncate">
-                                                            {bot.name}
-                                                        </h4>
-                                                        <p className="text-[11px] font-mono text-slate-500 dark:text-gray-400 truncate">
-                                                            {bot.market} â€¢ {bot.strategy}
-                                                        </p>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                                                        <span
+                                                            className={`w-2 h-2 rounded-full shrink-0 ${
+                                                                isRunning ? 'bg-emerald-500' : 'bg-slate-400'
+                                                            } ${isRunning && !isThermalGuard ? 'animate-pulse' : ''}`}
+                                                        />
+                                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-black uppercase border ${engineMeta.badgeClass}`}>
+                                                            {engineMeta.label}
+                                                        </span>
+                                                        <span
+                                                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-black uppercase border ${
+                                                                bot.is_paper_trading
+                                                                    ? 'bg-slate-200/80 dark:bg-white/5 text-slate-600 dark:text-gray-300 border-slate-300/60 dark:border-white/10'
+                                                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                                            }`}
+                                                        >
+                                                            {bot.is_paper_trading ? 'PAPER' : 'LIVE'}
+                                                        </span>
                                                     </div>
+                                                    <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-cyan-600 dark:group-hover:text-cyan-300 transition-colors truncate">
+                                                        {bot.name}
+                                                    </h4>
+                                                    <p className="text-[11px] font-mono text-slate-500 dark:text-gray-400 truncate">
+                                                        {bot.market} • {bot.strategy}
+                                                    </p>
                                                 </div>
 
-                                                <div className="text-right shrink-0 font-mono">
-                                                    <p className={`font-black text-sm ${isProfit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                                        {formatCurrencyValue(bot.pnl, true)}
-                                                    </p>
-                                                    <p className="text-[10.5px] text-slate-500 dark:text-gray-400">
-                                                        {bot.pnl_percent >= 0 ? '+' : ''}{bot.pnl_percent}%
-                                                    </p>
+                                                <div className="flex flex-col items-end gap-1.5 shrink-0 font-mono">
+                                                    <div className="text-right">
+                                                        <p
+                                                            className={`font-black text-sm tabular-nums ${
+                                                                isProfit
+                                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                                    : 'text-rose-600 dark:text-rose-400'
+                                                            }`}
+                                                        >
+                                                            {formatCurrencyValue(bot.pnl, true)}
+                                                        </p>
+                                                        <p className="text-[10px] text-slate-500 dark:text-gray-400 tabular-nums">
+                                                            {bot.pnl_percent >= 0 ? '+' : ''}
+                                                            {bot.pnl_percent}%
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handleToggleBot(e, bot)}
+                                                        disabled={isToggling}
+                                                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black uppercase border transition-colors cursor-pointer disabled:opacity-50 ${
+                                                            isRunning
+                                                                ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-600 dark:text-rose-300'
+                                                                : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                                                        }`}
+                                                        title={isRunning ? `Stop ${bot.name}` : `Start ${bot.name}`}
+                                                    >
+                                                        {isRunning ? <Square className="w-2.5 h-2.5 fill-current" /> : <Play className="w-2.5 h-2.5 fill-current" />}
+                                                        <span>{isToggling ? '...' : isRunning ? 'Stop' : 'Start'}</span>
+                                                    </button>
                                                 </div>
                                             </div>
 
                                             <div className="w-full bg-slate-200 dark:bg-white/10 h-1 rounded-full mt-2.5 overflow-hidden">
                                                 <div
-                                                    className={`h-full rounded-full transition-all duration-300 ${isProfit ? 'bg-emerald-500' : 'bg-rose-500'}`}
+                                                    className={`h-full rounded-full transition-all duration-300 ${
+                                                        isProfit ? 'bg-emerald-500' : 'bg-rose-500'
+                                                    }`}
                                                     style={{ width: `${progressWidth}%` }}
                                                 />
                                             </div>
@@ -874,18 +1301,20 @@ const Dashboard: React.FC = () => {
                             <div className="rounded-xl bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 p-6 text-center space-y-2.5">
                                 <Layers className="w-7 h-7 text-cyan-500/60 mx-auto" />
                                 <div>
-                                    <p className="text-sm font-bold text-slate-800 dark:text-gray-200">No Active Bots Running</p>
+                                    <p className="text-sm font-bold text-slate-800 dark:text-gray-200">
+                                        {bots.length > 0 ? 'No Bots Match This Filter' : 'No Bots Deployed Yet'}
+                                    </p>
                                     <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                                        Deploy an L2 WallHunter sniper or configure a Grid/DCA strategy in Bot Lab.
+                                        Deploy a WallHunter L2 orderbook sniper, Grid Bot, Lead-Lag bot, or custom strategy.
                                     </p>
                                 </div>
-                                <div className="flex items-center justify-center gap-2 pt-1">
+                                <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
                                     <button
                                         type="button"
                                         onClick={() => goToView(AppView.ORDER_FLOW_HEATMAP)}
                                         className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold cursor-pointer"
                                     >
-                                        âš¡ Launch WallHunter
+                                        ⚡ Launch WallHunter
                                     </button>
                                     <button
                                         type="button"
@@ -899,6 +1328,168 @@ const Dashboard: React.FC = () => {
                         )}
                     </div>
 
+                    {/* Active Protection Monitors & Recent Executions */}
+                    <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+                            <div className="flex items-center gap-2">
+                                <div className="p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/25 text-emerald-600 dark:text-emerald-300">
+                                    {activityTab === 'trades' ? <History className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                                </div>
+                                <div>
+                                    <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
+                                        {activityTab === 'trades' ? 'Recent Executions' : 'Active Trade Guards'}
+                                    </h2>
+                                    <p className="text-[11px] text-slate-500 dark:text-gray-400">
+                                        {activityTab === 'trades'
+                                            ? 'Verified bot fills and closed P&L ledger'
+                                            : 'Live Smart Chase, Trailing SL & OTOCO monitors'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="flex bg-slate-100 dark:bg-[#0a101d] p-0.5 rounded-lg border border-slate-200 dark:border-white/10 gap-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setActivityTab('trades')}
+                                    className={`text-[11px] font-mono px-2.5 py-1 rounded-md font-extrabold cursor-pointer ${
+                                        activityTab === 'trades'
+                                            ? 'bg-cyan-500 text-slate-950'
+                                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    Trades ({recentTrades.length})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActivityTab('monitors')}
+                                    className={`text-[11px] font-mono px-2.5 py-1 rounded-md font-extrabold cursor-pointer ${
+                                        activityTab === 'monitors'
+                                            ? 'bg-cyan-500 text-slate-950'
+                                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    Guards ({activeMonitors.length})
+                                </button>
+                            </div>
+                        </div>
+
+                        {activityTab === 'trades' ? (
+                            recentTrades.length > 0 ? (
+                                <div className="space-y-2">
+                                    {recentTrades.slice(0, 6).map((t) => {
+                                        const isBuy = t.side === 'BUY' || t.side === 'LONG';
+                                        const isProfit = t.pnl >= 0;
+                                        return (
+                                            <div
+                                                key={`${t.source}-${t.id}`}
+                                                className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/70 dark:border-white/10 font-mono"
+                                            >
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <span
+                                                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-black border shrink-0 ${
+                                                            isBuy
+                                                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                                                                : 'bg-rose-500/15 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                                                        }`}
+                                                    >
+                                                        {t.side}
+                                                    </span>
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                                            {t.symbol}{' '}
+                                                            <span className="text-[10px] font-normal text-slate-500 dark:text-gray-400">
+                                                                ({t.status})
+                                                            </span>
+                                                        </p>
+                                                        <p className="text-[10.5px] text-slate-500 dark:text-gray-400 truncate">
+                                                            Entry ${t.entry_price.toLocaleString()}
+                                                            {t.exit_price ? ` → $${t.exit_price.toLocaleString()}` : ''} •{' '}
+                                                            {new Date(t.timestamp).toLocaleString([], {
+                                                                month: 'short',
+                                                                day: 'numeric',
+                                                                hour: '2-digit',
+                                                                minute: '2-digit',
+                                                            })}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <div className="text-right shrink-0">
+                                                    <p
+                                                        className={`text-xs font-black tabular-nums ${
+                                                            isProfit
+                                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                                : 'text-rose-600 dark:text-rose-400'
+                                                        }`}
+                                                    >
+                                                        {formatCurrencyValue(t.pnl, true)}
+                                                    </p>
+                                                    {t.pnl_percent !== 0 && (
+                                                        <p className="text-[10px] text-slate-500 dark:text-gray-400 tabular-nums">
+                                                            {t.pnl_percent >= 0 ? '+' : ''}
+                                                            {t.pnl_percent.toFixed(2)}%
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                <div className="rounded-xl bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 p-5 text-center">
+                                    <p className="text-xs font-mono text-slate-500 dark:text-gray-400">
+                                        No bot executions recorded yet. Executed trades will stream into this ledger automatically.
+                                    </p>
+                                </div>
+                            )
+                        ) : activeMonitors.length > 0 ? (
+                            <div className="space-y-2">
+                                {activeMonitors.map((m) => (
+                                    <div
+                                        key={m.monitor_id}
+                                        onClick={() => {
+                                            if (m.symbol) setGlobalSymbol(m.symbol);
+                                            goToView(AppView.MARKET);
+                                        }}
+                                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-cyan-500/25 hover:border-cyan-500/50 transition-colors cursor-pointer font-mono"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <span className="text-xs font-black text-slate-900 dark:text-white">{m.symbol}</span>
+                                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[9px] font-black uppercase">
+                                                    {m.kind.replace('_', ' ')}
+                                                </span>
+                                                {m.breakeven_activated && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-black uppercase">
+                                                        BE Armed
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="text-[10.5px] text-slate-500 dark:text-gray-400 mt-0.5">
+                                                Entry ${m.entry_price.toLocaleString()}
+                                                {m.trigger_price ? ` • SL $${m.trigger_price.toLocaleString()}` : ''}
+                                                {m.tp_price ? ` • TP $${m.tp_price.toLocaleString()}` : ''}
+                                            </p>
+                                        </div>
+                                        <ArrowUpRight className="w-4 h-4 text-cyan-500 shrink-0" />
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="rounded-xl bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 p-5 text-center">
+                                <p className="text-xs font-mono text-slate-500 dark:text-gray-400">
+                                    No active Smart Chase / Trailing SL / OTOCO bracket guards running.
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => goToView(AppView.MARKET)}
+                                    className="mt-2 px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-bold cursor-pointer"
+                                >
+                                    Open Live Market Terminal
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
                     {/* Risk & Quant Telemetry Card */}
                     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] space-y-3">
                         <div className="flex items-center justify-between">
@@ -907,37 +1498,55 @@ const Dashboard: React.FC = () => {
                                     <ShieldAlert className="w-4 h-4" />
                                 </div>
                                 <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
-                                    Risk & Execution Telemetry
+                                    Risk &amp; Quant Telemetry
                                 </h2>
                             </div>
                             <span className="text-[10.5px] font-mono text-slate-500 dark:text-gray-400">
-                                Cumulative Analytics
+                                Verified Closed Trades
                             </span>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
                                 <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Sharpe Ratio</p>
-                                <p className="text-lg font-mono font-black text-cyan-600 dark:text-cyan-300 mt-0.5">
+                                <p className="text-lg font-mono font-black text-cyan-600 dark:text-cyan-300 mt-0.5 tabular-nums">
                                     {analyticsData?.sharpe_ratio?.toFixed(2) || '0.00'}
                                 </p>
                             </div>
                             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
-                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Win Rate</p>
-                                <p className="text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                                    {analyticsData?.win_rate?.toFixed(1) || '0.0'}%
+                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Profit Factor</p>
+                                <p className="text-lg font-mono font-black text-indigo-600 dark:text-indigo-300 mt-0.5 tabular-nums">
+                                    {(dashboardData?.profit_factor || 0).toFixed(2)}
                                 </p>
                             </div>
                             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
-                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Total Trades</p>
-                                <p className="text-lg font-mono font-black text-slate-900 dark:text-white mt-0.5">
+                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Realized PnL</p>
+                                <p
+                                    className={`text-lg font-mono font-black mt-0.5 tabular-nums ${
+                                        (analyticsData?.total_pnl || 0) >= 0
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                >
+                                    {formatCurrencyValue(analyticsData?.total_pnl || 0, true)}
+                                </p>
+                            </div>
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
+                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Closed Trades</p>
+                                <p className="text-lg font-mono font-black text-slate-900 dark:text-white mt-0.5 tabular-nums">
                                     {analyticsData?.total_trades ?? 0}
                                 </p>
                             </div>
                             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
-                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Total PnL</p>
-                                <p className={`text-lg font-mono font-black mt-0.5 ${(analyticsData?.total_pnl || 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                    {formatCurrencyValue(analyticsData?.total_pnl || 0, true)}
+                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Avg Win</p>
+                                <p className="text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+                                    {formatCurrencyValue(dashboardData?.avg_win || 0, true)}
+                                </p>
+                            </div>
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0a101d] border border-slate-200/80 dark:border-white/10">
+                                <p className="text-[10px] font-mono font-bold text-slate-500 dark:text-gray-400 uppercase">Avg Loss</p>
+                                <p className="text-lg font-mono font-black text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">
+                                    {dashboardData?.avg_loss ? `-${formatCurrencyValue(dashboardData.avg_loss)}` : '$0.00'}
                                 </p>
                             </div>
                         </div>
@@ -947,7 +1556,7 @@ const Dashboard: React.FC = () => {
                                 <span className="text-[11px] font-mono font-black text-rose-700 dark:text-rose-300 uppercase tracking-wider">
                                     Max Drawdown Guard
                                 </span>
-                                <span className="text-sm font-mono font-black text-rose-700 dark:text-rose-300">
+                                <span className="text-sm font-mono font-black text-rose-700 dark:text-rose-300 tabular-nums">
                                     {analyticsData?.max_drawdown?.toFixed(2) || '0.00'}%
                                 </span>
                             </div>
@@ -960,7 +1569,7 @@ const Dashboard: React.FC = () => {
                         </div>
                     </div>
 
-                    {/* Recent Backtests */}
+                    {/* Recent Backtests (Real user backtests only — zero auto-seeded dummies) */}
                     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
                         <div className="flex justify-between items-center mb-3">
                             <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
@@ -987,17 +1596,18 @@ const Dashboard: React.FC = () => {
                                         <div className="min-w-0">
                                             <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{result.strategy}</p>
                                             <p className="text-[11px] font-mono text-slate-500 dark:text-gray-400">
-                                                {result.market} â€¢ {result.timeframe} â€¢ WR {result.win_rate}% â€¢ Sharpe {result.sharpe_ratio}
+                                                {result.market} • {result.timeframe} • WR {result.win_rate}% • Sharpe {result.sharpe_ratio}
                                             </p>
                                         </div>
                                         <span
-                                            className={`px-2 py-1 rounded-lg text-xs font-mono font-black shrink-0 ${
+                                            className={`px-2 py-1 rounded-lg text-xs font-mono font-black shrink-0 tabular-nums ${
                                                 result.profit_percent >= 0
                                                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                                                     : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
                                             }`}
                                         >
-                                            {result.profit_percent > 0 ? '+' : ''}{result.profit_percent}%
+                                            {result.profit_percent > 0 ? '+' : ''}
+                                            {result.profit_percent}%
                                         </span>
                                     </div>
                                 ))}
@@ -1005,12 +1615,12 @@ const Dashboard: React.FC = () => {
                         ) : (
                             <div className="rounded-xl bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 p-5 text-center">
                                 <p className="text-xs font-mono text-slate-500 dark:text-gray-400">
-                                    No recent backtests recorded.
+                                    No backtests executed yet. Run your first historical simulation to benchmark strategy edge.
                                 </p>
                                 <button
                                     type="button"
                                     onClick={() => goToView(AppView.BACKTESTER)}
-                                    className="mt-2 px-3 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-mono font-bold cursor-pointer"
+                                    className="mt-2.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-mono font-bold cursor-pointer"
                                 >
                                     Run Strategy Backtest
                                 </button>
@@ -1019,7 +1629,7 @@ const Dashboard: React.FC = () => {
                     </div>
                 </div>
 
-                {/* Right Column (5/12): Quick Launch Command Grid + System & Market Intelligence */}
+                {/* Right Column (5/12): Quick Launch + Quotas & Activity + Sessions/Macro + System Health + Live Whale Tape */}
                 <div className="lg:col-span-5 space-y-4">
                     {/* Quick Launch Command Grid */}
                     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/25 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
@@ -1057,13 +1667,16 @@ const Dashboard: React.FC = () => {
                         </div>
                     </div>
 
-                    {/* TradFi Session & Calendar Widgets */}
-                    <MarketStatusWidget />
-                    <EconomicCalendarWidget />
+                    {/* SaaS Quotas & Live Execution Notifications */}
+                    <SaasQuotaAndActivityPanel quota={dashboardData?.quota} />
 
-                    {/* System Health & Whale Feed (Crypto Active) */}
+                    {/* Live Global Sessions & Macro Economic Catalysts (Useful in Crypto + TradFi) */}
+                    <MarketStatusWidget />
+                    <EconomicCalendarWidget limit={4} />
+
+                    {/* System Health & Live Institutional Whale Tape */}
                     {activeMarket === 'crypto' && <SystemHealthWidget />}
-                    {activeMarket === 'crypto' && <WhaleMovementWidget />}
+                    {activeMarket === 'crypto' && <WhaleMovementWidget limit={6} />}
                 </div>
             </div>
         </div>

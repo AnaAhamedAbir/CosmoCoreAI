@@ -74,7 +74,7 @@ const EconomicCalendarWidget: React.FC<{ limit?: number }> = ({ limit = 5 }) => 
     };
 
     return (
-        <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+        <div className="h-full flex flex-col rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
             <div className="flex justify-between items-center mb-3.5">
                 <div className="flex items-center gap-2">
                     <div className="p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/25 text-amber-600 dark:text-amber-300">

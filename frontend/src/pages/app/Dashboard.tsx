@@ -1629,7 +1629,7 @@ const Dashboard: React.FC = () => {
                     </div>
                 </div>
 
-                {/* Right Column (5/12): Quick Launch + Quotas & Activity + Sessions/Macro + System Health + Live Whale Tape */}
+                {/* Right Column (5/12): Quick Launch + Quotas & Activity */}
                 <div className="lg:col-span-5 space-y-4">
                     {/* Quick Launch Command Grid */}
                     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/25 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
@@ -1669,15 +1669,19 @@ const Dashboard: React.FC = () => {
 
                     {/* SaaS Quotas & Live Execution Notifications */}
                     <SaasQuotaAndActivityPanel quota={dashboardData?.quota} />
-
-                    {/* Live Global Sessions & Macro Economic Catalysts (Useful in Crypto + TradFi) */}
-                    <MarketStatusWidget />
-                    <EconomicCalendarWidget limit={4} />
-
-                    {/* System Health & Live Institutional Whale Tape */}
-                    {activeMarket === 'crypto' && <SystemHealthWidget />}
-                    {activeMarket === 'crypto' && <WhaleMovementWidget limit={6} />}
                 </div>
+            </div>
+
+            {/* ── Row 5: Side-by-Side Market, Macro, System & Whale Intelligence Grid ── */}
+            <div
+                className={`grid grid-cols-1 md:grid-cols-2 ${
+                    activeMarket === 'crypto' ? '2xl:grid-cols-4' : ''
+                } gap-4 items-stretch`}
+            >
+                <MarketStatusWidget />
+                {activeMarket === 'crypto' && <SystemHealthWidget />}
+                <EconomicCalendarWidget limit={4} />
+                {activeMarket === 'crypto' && <WhaleMovementWidget limit={4} />}
             </div>
         </div>
     );

@@ -201,23 +201,23 @@ export const VolumeProfileWidget: React.FC<VolumeProfileWidgetProps> = ({
 
                     const pocLabel = `POC ${formatCompactOrderflowNumber(maxVol)}`;
                     const isCompactW = timeWidth < 460;
-                    ctx.font = isCompactW ? '900 18px monospace' : '900 24px monospace';
+                    ctx.font = isCompactW ? '900 12px monospace' : '900 16px monospace';
                     const tw = ctx.measureText(pocLabel).width;
-                    const badgePadX = isCompactW ? 8 : 10;
-                    const badgeH = isCompactW ? 24 : 30;
+                    const badgePadX = isCompactW ? 5 : 7;
+                    const badgeH = isCompactW ? 17 : 21;
                     const badgeW = tw + badgePadX * 2;
                     const badgeX = Math.min(leftOff + timeWidth - badgeW - 6, leftOff + maxBarW + 8);
                     const clampedPocY = Math.max(badgeH / 2 + 2, Math.min(cssH - badgeH / 2 - 2, pocY));
                     ctx.fillStyle = dark ? 'rgba(113, 63, 18, 0.92)' : 'rgba(254, 243, 199, 0.96)';
                     ctx.beginPath();
                     if (ctx.roundRect) {
-                        ctx.roundRect(badgeX, clampedPocY - badgeH / 2, badgeW, badgeH, 6);
+                        ctx.roundRect(badgeX, clampedPocY - badgeH / 2, badgeW, badgeH, 4);
                     } else {
                         ctx.rect(badgeX, clampedPocY - badgeH / 2, badgeW, badgeH);
                     }
                     ctx.fill();
                     ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.85)' : 'rgba(217, 119, 6, 0.85)';
-                    ctx.lineWidth = 1.5;
+                    ctx.lineWidth = 1.2;
                     ctx.stroke();
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'middle';

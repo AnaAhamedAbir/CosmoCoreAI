@@ -52,8 +52,8 @@ const FONT_CELL_BOLD = '900 9.5px monospace';
 const FONT_BADGE = 'bold 8.5px monospace';
 const FONT_MICRO = 'bold 8px monospace';
 const FONT_STAR = 'bold 11px monospace';
-const FONT_POC_3X = '900 24px monospace';
-const FONT_POC_3X_COMPACT = '900 18px monospace';
+const FONT_POC_2X = '900 16px monospace';
+const FONT_POC_2X_COMPACT = '900 12px monospace';
 
 /**
  * Exocharts / ATAS-Style Institutional Footprint Renderer:
@@ -161,8 +161,8 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             ctx.clip();
 
             const isCompactWidth = timeWidth < 460;
-            const pocFont = isCompactWidth ? FONT_POC_3X_COMPACT : FONT_POC_3X;
-            const pocBadgeH = isCompactWidth ? 24 : 30;
+            const pocFont = isCompactWidth ? FONT_POC_2X_COMPACT : FONT_POC_2X;
+            const pocBadgeH = isCompactWidth ? 17 : 21;
             const placedPocLabelYs: number[] = [];
 
             const drawPocPill = (
@@ -175,7 +175,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                 ctx.save();
                 ctx.font = pocFont;
                 const tw = ctx.measureText(label).width;
-                const padX = isCompactWidth ? 7 : 10;
+                const padX = isCompactWidth ? 5 : 7;
                 const pillW = tw + padX * 2;
                 const clampedY = Math.max(pocBadgeH / 2 + 2, Math.min(cssH - pocBadgeH / 2 - 2, centerY));
                 let px = anchorX;

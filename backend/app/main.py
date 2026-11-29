@@ -673,12 +673,22 @@ async def startup_event():
             conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS owner_id INTEGER REFERENCES users(id);"))
         from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
         from app.models.orderflow_history import FootprintBarHistory, L2HeatmapSnapshotHistory
+        from app.models.sentinel import (
+            SentinelWatchlist,
+            SentinelWatchlistItem,
+            SentinelAlert,
+            SentinelAlertEvent,
+        )
         for _tbl in (
             AdminAuditLog.__table__,
             Subscription.__table__,
             PaymentTransaction.__table__,
             FootprintBarHistory.__table__,
             L2HeatmapSnapshotHistory.__table__,
+            SentinelWatchlist.__table__,
+            SentinelWatchlistItem.__table__,
+            SentinelAlert.__table__,
+            SentinelAlertEvent.__table__,
         ):
             _tbl.create(bind=engine, checkfirst=True)
         print("✅ Database schema auto-patched successfully.")
@@ -1041,6 +1051,13 @@ async def startup_event():
     running_tasks.add(autopilot_task)
     autopilot_task.add_done_callback(running_tasks.discard)
 
+    # Task Q: 24/7 Server-Side Sentinel Alert Engine & Live Ticker Feed
+    try:
+        from app.services.sentinel import sentinel_engine
+        await sentinel_engine.start()
+    except Exception as _sentinel_err:
+        logger.warning(f"⚠️ Sentinel Alert Engine startup failed (non-fatal): {_sentinel_err}")
+
 @app.on_event("shutdown")
 async def shutdown_event():
     print("🛑 Server Shutdown Initiated...")
@@ -1124,6 +1141,13 @@ async def shutdown_event():
         await orderflow_persistence_service.stop()
     except Exception as ofe:
         logger.warning(f"[Shutdown] orderflow_persistence_service.stop() failed (non-fatal): {ofe}")
+
+    # Stop 24/7 Sentinel Alert Engine
+    try:
+        from app.services.sentinel import sentinel_engine
+        await sentinel_engine.stop()
+    except Exception as se:
+        logger.warning(f"[Shutdown] sentinel_engine.stop() failed (non-fatal): {se}")
 
     print("✅ All background tasks stopped.")
 
@@ -1365,6 +1389,34 @@ async def websocket_notifications(websocket: WebSocket, token: str = None):
             await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(websocket, channel_id)
+
+
+@app.websocket("/ws/sentinels")
+async def websocket_sentinels(websocket: WebSocket, token: str = None):
+    """Per-user real-time Sentinel live ticker & alert trigger stream (JWT authenticated)."""
+    from app.core.ws_auth import authenticate_websocket
+    from app.db.session import SessionLocal
+    from app.services.sentinel import sentinel_engine
+
+    db = SessionLocal()
+    try:
+        user = await authenticate_websocket(websocket, db, query_token=token)
+        if not user:
+            return
+        user_id = int(user.id)
+    finally:
+        db.close()
+
+    await sentinel_engine.register_ws(user_id, websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        sentinel_engine.unregister_ws(user_id, websocket)
 
 @app.websocket("/ws/godmode/{symbol:path}")
 async def websocket_godmode(websocket: WebSocket, symbol: str):

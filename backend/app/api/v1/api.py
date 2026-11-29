@@ -88,6 +88,9 @@ api_router.include_router(nlp_api.router, prefix="/nlp-sentiment", tags=["nlp-se
 from app.api.v1.endpoints import sys_notifications
 api_router.include_router(sys_notifications.router, prefix="/sys-notifications", tags=["sys-notifications"])
 
+from app.api.v1.endpoints import sentinels
+api_router.include_router(sentinels.router, prefix="/sentinels", tags=["sentinels"])
+
 # Forex Automated Trading Router (Isolated Domain)
 from app.forex import router as forex_router
 api_router.include_router(forex_router.router, prefix="/forex", tags=["forex"])

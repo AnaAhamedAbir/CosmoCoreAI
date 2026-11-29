@@ -2,7 +2,7 @@
 import React from 'react';
 import CoinLogo from '@/components/common/CoinLogo';
 // FIX: Added all missing type imports to resolve 'Cannot find name' errors.
-import type { Asset, ActiveBot, BacktestResult, PricingTier, Candle, SentimentData, SentimentSource, SentimentLabel, InsiderFiling, OnChainMetric, MarketRegime, TokenUnlockEvent, RegimeDataPoint, CointegratedPair, CustomMLModel, ModelVersion, MarketplaceModel, FinancialStatementData, FinancialStatementRow, EconomicEvent, NewsArticle, ScreenerResult, SectorPerformance, Watchlist, Alert, AnalystRating, ResearchReport, BlockTrade, DarkPoolPrint, UnusualVolumeSpike, UnusualOptionTrade, StrategyTemplate, SampleJob, Holding, Trade, Exchange, BlogPost, StrategyOfTheWeek, PortfolioProject, ClientTestimonial, EducationResource, CmcArticle, CmcTrendingCoin, CmcGlossaryTerm, CmcLearnCampaign } from './types';
+import type { Asset, ActiveBot, BacktestResult, PricingTier, Candle, SentimentData, SentimentSource, SentimentLabel, InsiderFiling, OnChainMetric, MarketRegime, TokenUnlockEvent, RegimeDataPoint, CointegratedPair, CustomMLModel, ModelVersion, MarketplaceModel, FinancialStatementData, FinancialStatementRow, EconomicEvent, NewsArticle, ScreenerResult, SectorPerformance, AnalystRating, ResearchReport, BlockTrade, DarkPoolPrint, UnusualVolumeSpike, UnusualOptionTrade, StrategyTemplate, SampleJob, Holding, Trade, Exchange, BlogPost, StrategyOfTheWeek, PortfolioProject, ClientTestimonial, EducationResource, CmcArticle, CmcTrendingCoin, CmcGlossaryTerm, CmcLearnCampaign } from './types';
 
 // Official Coin Logo Components (delegating to modular CoinLogo)
 export const BtcLogo = ({ className = "h-8 w-8" }: { className?: string }) => (
@@ -990,20 +990,6 @@ export const MOCK_SECTOR_PERFORMANCE: SectorPerformance[] = [
     { name: 'Consumer Staples', performance: -1.2 },
     { name: 'Utilities', performance: -3.4 },
     { name: 'Energy', performance: -5.8 },
-];
-
-// MOCK DATA FOR ALERTS & WATCHLIST
-export const MOCK_WATCHLISTS: Watchlist[] = [
-    { id: 'w1', name: 'My Crypto', assets: ['BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'ADA/USDT'] },
-    { id: 'w2', name: 'Tech Stocks', assets: ['AAPL', 'MSFT', 'GOOGL', 'NVDA'] },
-    { id: 'w3', name: 'Potential Shorts', assets: ['PFE', 'TSLA'] },
-];
-
-export const MOCK_ALERTS: Alert[] = [
-    { id: 'a1', asset: 'BTC/USDT', condition: 'Price > $70,000', triggerType: 'Price', status: 'Active', notificationChannels: ['Email', 'Push'] },
-    { id: 'a2', asset: 'ETH/USDT', condition: 'RSI(14) < 30', triggerType: 'RSI', status: 'Active', notificationChannels: ['Email'] },
-    { id: 'a3', asset: 'TSLA', condition: 'Price < $170.00', triggerType: 'Price', status: 'Triggered', notificationChannels: ['SMS'] },
-    { id: 'a4', asset: 'NVDA', condition: 'Volume Spike > 2x Avg', triggerType: 'Volume Spike', status: 'Active', notificationChannels: ['Push'] },
 ];
 
 export const MOCK_ANALYST_RATINGS: Record<string, AnalystRating[]> = {

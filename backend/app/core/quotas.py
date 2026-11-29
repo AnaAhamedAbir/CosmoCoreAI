@@ -147,6 +147,68 @@ def check_ml_training_access(user: models.User) -> None:
         )
 
 
+def _count_user_active_sentinels(db: Session, user_id: int) -> int:
+    return (
+        db.query(models.SentinelAlert)
+        .filter(
+            models.SentinelAlert.user_id == user_id,
+            models.SentinelAlert.status == "active",
+        )
+        .count()
+    )
+
+
+def _count_user_watchlists(db: Session, user_id: int) -> int:
+    return (
+        db.query(models.SentinelWatchlist)
+        .filter(models.SentinelWatchlist.user_id == user_id)
+        .count()
+    )
+
+
+def check_sentinel_quota(db: Session, user: models.User) -> None:
+    limits = get_plan_limits(user)
+    if limits.max_active_sentinels is None:
+        return
+    active_count = _count_user_active_sentinels(db, user.id)
+    if active_count >= limits.max_active_sentinels:
+        _raise_quota_exceeded("active sentinel alert(s)", limits.max_active_sentinels, limits.tier)
+
+
+def check_indicator_sentinel_access(user: models.User) -> None:
+    limits = get_plan_limits(user)
+    if not limits.indicator_sentinels_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "PLAN_LIMIT_EXCEEDED: Technical indicator Sentinels (RSI, SMA Cross, Volume Spike) "
+                "require a Pro or Enterprise plan."
+            ),
+        )
+
+
+def check_watchlist_quota(db: Session, user: models.User) -> None:
+    limits = get_plan_limits(user)
+    if limits.max_watchlists is None:
+        return
+    current = _count_user_watchlists(db, user.id)
+    if current >= limits.max_watchlists:
+        _raise_quota_exceeded("watchlist(s)", limits.max_watchlists, limits.tier)
+
+
+def check_watchlist_symbol_quota(db: Session, user: models.User, watchlist_id: int) -> None:
+    limits = get_plan_limits(user)
+    if limits.max_watchlist_symbols is None:
+        return
+    current = (
+        db.query(models.SentinelWatchlistItem)
+        .filter(models.SentinelWatchlistItem.watchlist_id == watchlist_id)
+        .count()
+    )
+    if current >= limits.max_watchlist_symbols:
+        _raise_quota_exceeded("symbols per watchlist", limits.max_watchlist_symbols, limits.tier)
+
+
 def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
     limits = get_plan_limits(user)
     tier = resolve_user_plan_tier(user)
@@ -159,6 +221,8 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "active_bots": _count_user_active_bots(db, user.id),
             "backtests_this_month": _redis_counter_get(_backtest_month_key(user.id)),
             "ai_calls_today": _redis_counter_get(_ai_day_key(user.id)),
+            "active_sentinels": _count_user_active_sentinels(db, user.id),
+            "watchlists": _count_user_watchlists(db, user.id),
         },
         "limits": {
             "max_exchanges": limits.max_exchanges,
@@ -166,5 +230,9 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "max_backtests_per_month": limits.max_backtests_per_month,
             "max_ai_calls_per_day": limits.max_ai_calls_per_day,
             "ml_training_enabled": limits.ml_training_enabled,
+            "max_active_sentinels": limits.max_active_sentinels,
+            "max_watchlists": limits.max_watchlists,
+            "max_watchlist_symbols": limits.max_watchlist_symbols,
+            "indicator_sentinels_enabled": limits.indicator_sentinels_enabled,
         },
     }

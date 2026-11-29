@@ -119,3 +119,4 @@ from .ml_model import CustomMLModel, ModelVersion, ModelStatus
 from .model_training import ModelTrainingJob, TrainingStatus
 from .training_preset import TrainingPreset
 from .manual_trade_monitor import ManualTradeMonitor
+from .sentinel import SentinelWatchlist, SentinelWatchlistItem, SentinelAlert, SentinelAlertEvent

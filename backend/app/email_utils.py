@@ -91,3 +91,49 @@ async def send_verification_email(email: EmailStr, otp_code: str) -> bool:
     fm = FastMail(conf)
     await fm.send_message(message)
     return True
+
+
+def is_smtp_configured() -> bool:
+    """Return True if SMTP credentials are configured in environment settings."""
+    return _get_mail_config() is not None
+
+
+async def send_sentinel_alert_email(
+    email: EmailStr,
+    title: str,
+    symbol: str,
+    market: str,
+    condition_label: str,
+    details: str,
+    price: Optional[float] = None,
+) -> bool:
+    """Send a triggered Sentinel market alert email if SMTP is configured."""
+    conf = _get_mail_config()
+    if conf is None:
+        return False
+
+    price_row = (
+        f"<p style='margin:6px 0'><strong>Live Price:</strong> ${price:,.6g}</p>"
+        if price is not None
+        else ""
+    )
+    html = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="margin: 0 0 12px 0; color: #0f172a;">{title}</h2>
+        <p style="margin: 6px 0;"><strong>Asset:</strong> {symbol} ({market.upper()})</p>
+        <p style="margin: 6px 0;"><strong>Rule:</strong> {condition_label}</p>
+        {price_row}
+        <p style="margin: 12px 0; color: #334155;">{details}</p>
+        <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
+        <p style="font-size: 12px; color: #64748b;">Sent by {settings.PROJECT_NAME} 24/7 Sentinel Engine</p>
+    </div>
+    """
+    message = MessageSchema(
+        subject=f"[{settings.PROJECT_NAME} Sentinel] {title}",
+        recipients=[email],
+        body=html,
+        subtype=MessageType.html,
+    )
+    fm = FastMail(conf)
+    await fm.send_message(message)
+    return True

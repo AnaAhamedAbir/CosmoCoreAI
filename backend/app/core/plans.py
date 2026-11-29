@@ -19,6 +19,11 @@ class PlanLimits:
     max_ai_calls_per_day: Optional[int]
     ml_training_enabled: bool
     live_trading_enabled: bool
+    # Sentinels (server-side market alerts & watchlists)
+    max_active_sentinels: Optional[int] = 5          # active (armed) alert rules; None = unlimited
+    max_watchlists: Optional[int] = 3
+    max_watchlist_symbols: Optional[int] = 30        # per watchlist
+    indicator_sentinels_enabled: bool = False        # RSI / SMA cross / Volume spike rules
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -31,6 +36,10 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_ai_calls_per_day=5,
         ml_training_enabled=False,
         live_trading_enabled=True,
+        max_active_sentinels=5,
+        max_watchlists=3,
+        max_watchlist_symbols=30,
+        indicator_sentinels_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -41,6 +50,10 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_ai_calls_per_day=200,
         ml_training_enabled=True,
         live_trading_enabled=True,
+        max_active_sentinels=100,
+        max_watchlists=20,
+        max_watchlist_symbols=100,
+        indicator_sentinels_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -51,6 +64,10 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_ai_calls_per_day=None,
         ml_training_enabled=True,
         live_trading_enabled=True,
+        max_active_sentinels=None,
+        max_watchlists=None,
+        max_watchlist_symbols=200,
+        indicator_sentinels_enabled=True,
     ),
 }
 

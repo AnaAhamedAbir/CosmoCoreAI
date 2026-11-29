@@ -205,7 +205,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; currentPrice: number; showFootprint: boolean; showCVD: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], currentPrice, showFootprint, showCVD, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -366,8 +366,17 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     footprintDataRef.current = footprintData;
     const cvdDataRef = useRef(cvdData);
     cvdDataRef.current = cvdData;
-    const showHeatmapOverlay = Boolean(showVPVR || indicatorSettings.showHeatmap);
-    const { heatmapData: realHeatmapData, bucketSize: heatmapBucketSize } = useHeatmapData(symbol, exchange, showHeatmapOverlay, interval, bids, asks);
+    const showHeatmapOverlay = Boolean(showHeatmap || indicatorSettings.showHeatmap);
+    const { heatmapData: realHeatmapData, bucketSize: heatmapBucketSize } = useHeatmapData(
+        symbol,
+        exchange,
+        showHeatmapOverlay,
+        interval,
+        bids,
+        asks,
+        heatmapLevels,
+        liveHeatmapBucketSize
+    );
     useIcebergEvents(symbol);
     const mlSetup = useMLSetupEvents(symbol);
     const showGodMode = Boolean(indicatorSettings.showLiquidationHeatmap);
@@ -6072,6 +6081,7 @@ const OrderFlowChartPanel = React.memo<{
     onRemove: (id: string) => void;
     showFootprint: boolean;
     showCVD: boolean;
+    showHeatmap: boolean;
     showVPVR: boolean;
     indicatorSettings: IndicatorSettings;
     onIndicatorSettingsChange: (id: string, settings: IndicatorSettings) => void;
@@ -6112,6 +6122,7 @@ const OrderFlowChartPanel = React.memo<{
     onRemove, 
     showFootprint, 
     showCVD, 
+    showHeatmap,
     showVPVR, 
     indicatorSettings,
     onIndicatorSettingsChange,
@@ -6180,7 +6191,7 @@ const OrderFlowChartPanel = React.memo<{
     
     const isShared = isMain && !!parentL2Data;
     const fallbackL2 = useLevel2MarketData(isShared ? '' : config.symbol, isShared ? '' : config.exchange);
-    const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent } = isShared ? parentL2Data : fallbackL2;
+    const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize } = isShared ? parentL2Data : fallbackL2;
     const bestBid = useMemo(() => {
         if (panelDeviceProfile.isThermalGuardActive && !showBidAsk) return 0;
         if (liveBestBid && liveBestBid > 0) return liveBestBid;
@@ -6393,7 +6404,7 @@ const OrderFlowChartPanel = React.memo<{
                 ) : (
                     <OrderFlowChart 
                         chartId={config.id}
-                        exchange={config.exchange} symbol={config.symbol} interval={config.interval} walls={filteredWalls} bids={bids} asks={asks} currentPrice={currentPrice} showFootprint={showFootprint} showCVD={showCVD} showVPVR={showVPVR} indicatorSettings={indicatorSettings} tradeEvent={tradeEvent} botStatus={botStatus} openOrders={openOrders} activePosition={activePosition} advancedMetrics={advancedMetrics} advancedMetricsData={advancedMetricsData} selectedApiKeyId={selectedApiKeyId} predictionResult={predictionResult} activeMLModelId={activeMLModelId} showCrosshairAIPredict={showCrosshairAIPredict} bestBid={bestBid} bestAsk={bestAsk} showLastPriceLine={showLastPriceLine} showBidAsk={showBidAsk} showMarkPrice={showMarkPrice}
+                        exchange={config.exchange} symbol={config.symbol} interval={config.interval} walls={filteredWalls} bids={bids} asks={asks} heatmapLevels={heatmapLevels} heatmapBucketSize={heatmapBucketSize} currentPrice={currentPrice} showFootprint={showFootprint} showCVD={showCVD} showHeatmap={showHeatmap} showVPVR={showVPVR} indicatorSettings={indicatorSettings} tradeEvent={tradeEvent} botStatus={botStatus} openOrders={openOrders} activePosition={activePosition} advancedMetrics={advancedMetrics} advancedMetricsData={advancedMetricsData} selectedApiKeyId={selectedApiKeyId} predictionResult={predictionResult} activeMLModelId={activeMLModelId} showCrosshairAIPredict={showCrosshairAIPredict} bestBid={bestBid} bestAsk={bestAsk} showLastPriceLine={showLastPriceLine} showBidAsk={showBidAsk} showMarkPrice={showMarkPrice}
                         isActiveChart={isActive || allChartsCount === 1}
                         totalChartsCount={allChartsCount}
                         chartSlotIndex={chartSlotIndex}
@@ -6735,7 +6746,7 @@ const OrderFlowHeatmap: React.FC = () => {
     const [isIndicatorModalOpen, setIsIndicatorModalOpen] = useState(false);
     const [isAIDeploymentModalOpen, setIsAIDeploymentModalOpen] = useState(false);
     const deviceProfile = useDeviceProfile();
-    const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent } = useLevel2MarketData(symbol, exchange);
+    const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize } = useLevel2MarketData(symbol, exchange);
     const { volumeThreshold, setVolumeThreshold, volumeMode, setVolumeMode } = useVolumeFilter(5000000);
     const mainChartBotId = activeBotsByChartId['main'] || null;
     const { statusData: botStatus, isConnected: botWsConnected } = useWallHunterStatus(selectedHudBotId);
@@ -6938,8 +6949,8 @@ const OrderFlowHeatmap: React.FC = () => {
     }, [handleModalDragBracketStart, handleModalDragBracketMove, handleModalDragBracketEnd]);
 
     const mainParentL2Data = useMemo(
-        () => ({ bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent }),
-        [bids, asks, walls, currentPrice, liveBestBid, liveBestAsk, tradeEvent]
+        () => ({ bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize }),
+        [bids, asks, walls, currentPrice, liveBestBid, liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize]
     );
     const noopCallback = useCallback(() => {}, []);
 
@@ -7708,7 +7719,8 @@ const OrderFlowHeatmap: React.FC = () => {
                     chartsCount={allCharts.length}
                     showFootprint={Boolean(activeChartSettings.showFootprint)}
                     showCVD={Boolean(activeChartSettings.showCVD)}
-                    showVPVR={Boolean(activeChartSettings.showHeatmap)}
+                    showHeatmap={Boolean(activeChartSettings.showHeatmap)}
+                    showVPVR={Boolean(activeChartSettings.showVPVR)}
                     showLastPriceLine={showLastPriceLine}
                     showBidAsk={showBidAsk}
                     showMarkPrice={showMarkPrice}
@@ -7724,10 +7736,16 @@ const OrderFlowHeatmap: React.FC = () => {
                             showCVD: !activeChartSettings.showCVD,
                         })
                     }
-                    onToggleVPVR={() =>
+                    onToggleHeatmap={() =>
                         handleActiveChartSettingsChange({
                             ...activeChartSettings,
                             showHeatmap: !activeChartSettings.showHeatmap,
+                        })
+                    }
+                    onToggleVPVR={() =>
+                        handleActiveChartSettingsChange({
+                            ...activeChartSettings,
+                            showVPVR: !activeChartSettings.showVPVR,
                         })
                     }
                     onToggleLastPriceLine={handleToggleLastPriceLine}
@@ -7807,7 +7825,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                 onRemove={removeChart} 
                                 showFootprint={Boolean(chartSettings.showFootprint)} 
                                 showCVD={Boolean(chartSettings.showCVD)} 
-                                showVPVR={Boolean(chartSettings.showHeatmap)} 
+                                showHeatmap={Boolean(chartSettings.showHeatmap)}
+                                showVPVR={Boolean(chartSettings.showVPVR)} 
                                 indicatorSettings={chartSettings}
                                 onIndicatorSettingsChange={handleChartIndicatorSettingsChange}
                                 onResetIndicators={handleResetChartIndicators}

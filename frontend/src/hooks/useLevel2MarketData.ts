@@ -8,6 +8,7 @@ import {
 
 export type {
     OrderBookLevel,
+    PreBucketedHeatmapLevel,
     TradeTickEvent,
     BboTickEvent,
     MarkPriceEvent,

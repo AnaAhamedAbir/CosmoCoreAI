@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException, Query, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket
 from typing import Any, Optional
 import json
 import asyncio
+from app.core.rate_limiter import rate_limit_by_ip
 from app.services.market_depth_service import market_depth_service
 from app.services.orderbook_snapshot_service import orderbook_snapshot_service
 from datetime import datetime
@@ -107,7 +108,11 @@ from app.services.l2_heatmap_recorder import l2_heatmap_recorder
 from app.services.footprint_recorder import footprint_recorder
 
 
-@router.get("/orderflow/cvd", response_model=Any)
+@router.get(
+    "/orderflow/cvd",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("orderflow_cvd", max_requests=90, window_seconds=60))],
+)
 async def get_orderflow_cvd(
     symbol: str = Query(..., description="Trading pair, e.g., 'BTC/USDT'"),
     exchange: str = Query("binance", description="Exchange ID"),
@@ -126,7 +131,11 @@ async def get_orderflow_cvd(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/orderflow/heatmap-history", response_model=Any)
+@router.get(
+    "/orderflow/heatmap-history",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("orderflow_heatmap_hist", max_requests=90, window_seconds=60))],
+)
 async def get_orderflow_heatmap_history(
     symbol: str = Query(..., description="Trading pair"),
     exchange: str = Query("binance", description="Exchange ID"),
@@ -148,7 +157,11 @@ async def get_orderflow_heatmap_history(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/orderflow/footprint", response_model=Any)
+@router.get(
+    "/orderflow/footprint",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("orderflow_footprint", max_requests=90, window_seconds=60))],
+)
 async def get_orderflow_footprint(
     symbol: str = Query(..., description="Trading pair"),
     exchange: str = Query("binance", description="Exchange ID"),
@@ -166,6 +179,173 @@ async def get_orderflow_footprint(
             interval=interval,
             limit=limit,
         )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get(
+    "/orderflow/recent-trades",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("orderflow_recent_trades", max_requests=30, window_seconds=60))],
+)
+async def get_orderflow_recent_trades(
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    since_ms: Optional[int] = Query(None, description="Return trades strictly newer than this Unix ms timestamp"),
+    limit: int = Query(1000, ge=10, le=1000, description="Maximum number of trades to backfill"),
+) -> Any:
+    """
+    Lossless trade gap backfill endpoint for browser tab wake-up / WebSocket reconnect recovery.
+    Uses official Binance REST `aggTrades` when available, falling back to Redis `recent_trades` or CCXT `fetch_trades`.
+    Protected by SaaS IP rate-limiting + 2s Redis micro-cache to shield VPS IP weight.
+    """
+    try:
+        norm_sym = str(symbol or "").strip().upper()
+        base_ex, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        if base_ex == "oanda":
+            return {"symbol": norm_sym, "exchange": base_ex, "source": "none", "trades": []}
+
+        # 2-second shared Redis micro-cache coalesces simultaneous SaaS mobile wake-ups into 1 upstream REST call
+        since_bucket = (int(since_ms) // 5000) * 5000 if since_ms and since_ms > 0 else 0
+        micro_cache_key = f"orderflow_recent_trades:{internal_ex}:{norm_sym}:{since_bucket}:{limit}"
+        redis_cache = redis_manager.get_redis()
+        if redis_cache:
+            try:
+                cached_raw = await redis_cache.get(micro_cache_key)
+                if cached_raw:
+                    return json.loads(cached_raw)
+            except Exception:
+                pass
+
+        start_ms = int(since_ms) + 1 if since_ms and since_ms > 0 else None
+        trades_out: list[dict[str, Any]] = []
+        source = "redis"
+
+        # 1. Try Binance official REST aggTrades when a gap window is requested
+        if base_ex == "binance":
+            try:
+                import time as _time
+                from app.services.orderflow_cvd_service import orderflow_cvd_service
+
+                ex_inst = await market_depth_service.get_exchange_instance(base_ex, norm_sym)
+                raw_sym = orderflow_cvd_service._binance_rest_symbol(norm_sym)
+                params: dict[str, Any] = {"symbol": raw_sym, "limit": limit}
+                if start_ms:
+                    # Binance Futures aggTrades rejects startTime > 1h ago without endTime (HTTP 400);
+                    # clamp to last 55 minutes so laptop/mobile sleep wake-ups never fail.
+                    now_ms = int(_time.time() * 1000)
+                    max_lookback_ms = now_ms - (55 * 60 * 1000)
+                    params["startTime"] = max(start_ms, max_lookback_ms)
+
+                is_futures = ":" in norm_sym
+                raw_agg = None
+                if is_futures:
+                    pair_p, settle_p = norm_sym.split(":", 1)
+                    base_coin = pair_p.split("/", 1)[0] if "/" in pair_p else pair_p
+                    if settle_p.upper() == base_coin.upper() and hasattr(ex_inst, "dapiPublicGetAggTrades"):
+                        raw_agg = await ex_inst.dapiPublicGetAggTrades(params)
+                    elif hasattr(ex_inst, "fapiPublicGetAggTrades"):
+                        raw_agg = await ex_inst.fapiPublicGetAggTrades(params)
+                elif hasattr(ex_inst, "publicGetAggTrades"):
+                    raw_agg = await ex_inst.publicGetAggTrades(params)
+
+                if isinstance(raw_agg, list) and raw_agg:
+                    source = "binance_aggTrades"
+                    for item in raw_agg:
+                        try:
+                            px = float(item.get("p") or 0.0)
+                            qty = float(item.get("q") or 0.0)
+                            ts = int(item.get("T") or 0)
+                            is_maker = bool(item.get("m"))
+                            if px <= 0 or qty <= 0 or ts <= 0:
+                                continue
+                            if since_ms and ts <= since_ms:
+                                continue
+                            trades_out.append({
+                                "id": str(item.get("a") or ""),
+                                "price": px,
+                                "quantity": qty,
+                                "volume": qty,
+                                "isBuyerMaker": is_maker,
+                                "side": "sell" if is_maker else "buy",
+                                "timestamp": ts,
+                            })
+                        except (TypeError, ValueError):
+                            continue
+            except Exception:
+                pass
+
+        # 2. Fallback to Redis recent_trades buffer (instant, all exchanges)
+        if not trades_out:
+            redis = redis_manager.get_redis()
+            if redis:
+                try:
+                    raw_list = await redis.lrange(f"recent_trades:{internal_ex}:{norm_sym}", -limit, -1)
+                    for raw_item in raw_list or []:
+                        s = raw_item.decode("utf-8", errors="ignore") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
+                        t = json.loads(s)
+                        ts = int(t.get("timestamp") or 0)
+                        px = float(t.get("price") or 0.0)
+                        qty = float(t.get("amount") or t.get("qty") or 0.0)
+                        if px <= 0 or qty <= 0 or ts <= 0:
+                            continue
+                        if since_ms and ts <= since_ms:
+                            continue
+                        side = str(t.get("side") or "buy").lower()
+                        trades_out.append({
+                            "id": str(t.get("id") or ""),
+                            "price": px,
+                            "quantity": qty,
+                            "volume": qty,
+                            "isBuyerMaker": side == "sell",
+                            "side": "sell" if side == "sell" else "buy",
+                            "timestamp": ts,
+                        })
+                    if trades_out:
+                        source = "redis"
+                except Exception:
+                    pass
+
+        # 3. Final fallback: CCXT REST fetch_trades for non-Binance exchanges if Redis had none
+        if not trades_out and base_ex != "binance":
+            try:
+                ex_inst = await market_depth_service.get_exchange_instance(base_ex, norm_sym)
+                raw_ccxt = await ex_inst.fetch_trades(norm_sym, since=start_ms, limit=min(limit, 500))
+                for t in raw_ccxt or []:
+                    ts = int(t.get("timestamp") or 0)
+                    px = float(t.get("price") or 0.0)
+                    qty = float(t.get("amount") or 0.0)
+                    if px <= 0 or qty <= 0 or ts <= 0:
+                        continue
+                    if since_ms and ts <= since_ms:
+                        continue
+                    side = str(t.get("side") or "buy").lower()
+                    trades_out.append({
+                        "id": str(t.get("id") or ""),
+                        "price": px,
+                        "quantity": qty,
+                        "volume": qty,
+                        "isBuyerMaker": side == "sell",
+                        "side": "sell" if side == "sell" else "buy",
+                        "timestamp": ts,
+                    })
+                if trades_out:
+                    source = "ccxt_rest"
+            except Exception:
+                pass
+
+        result_payload = {
+            "symbol": norm_sym,
+            "exchange": base_ex,
+            "source": source,
+            "trades": trades_out[-limit:],
+        }
+        if redis_cache and trades_out:
+            try:
+                await redis_cache.setex(micro_cache_key, 2, json.dumps(result_payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return result_payload
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

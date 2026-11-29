@@ -36,8 +36,14 @@ export const useOrderFlowData = (
     const [error, setError] = useState<string | null>(null);
     const includeFootprintRef = useRef<boolean>(includeFootprint);
     includeFootprintRef.current = includeFootprint;
+    // Shared refs so toggling Footprint ON later hydrates server clusters into live state permanently
+    const activeFootprintsRef = useRef<FootprintCandleData[]>([]);
+    const activeTickStepRef = useRef<number>(0);
 
     useEffect(() => {
+        activeFootprintsRef.current = [];
+        activeTickStepRef.current = 0;
+
         if (!enabled || !symbol || !exchange || !interval) {
             setVpvrData([]);
             setCvdData([]);
@@ -57,12 +63,14 @@ export const useOrderFlowData = (
         let isMounted = true;
         let cvdHistoryResolved = false;
         const fetchStartedAtMs = Date.now();
-        let activeFootprints: FootprintCandleData[] = [];
-        let activeTickStep = 0;
 
         // Per-candle lossless delta buffer (prevents cross-candle bleed and zero-delta volume drops)
         const pendingCvdByBar = new Map<number, { delta: number; buy: number; sell: number }>();
         const preResolveBuffer: TradeTickEvent[] = [];
+        const seenTradeIds = new Set<string>();
+        let lastAppliedTradeTsMs = 0;
+        let hiddenAtMs = 0;
+        let backfillInFlight = false;
         let hasPendingFootprint = false;
         let orderFlowThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -119,7 +127,7 @@ export const useOrderFlowData = (
             }
             if (hasPendingFootprint) {
                 hasPendingFootprint = false;
-                setFootprintData(cloneFootprintsForState(activeFootprints));
+                setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
             }
             orderFlowThrottleTimer = null;
         };
@@ -136,18 +144,34 @@ export const useOrderFlowData = (
             const amount = Number(tick.quantity ?? tick.volume ?? 0);
             if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amount) || amount <= 0) return;
 
+            // Deduplicate replayed backfill ticks by trade ID (bounded ring set <= 2000 IDs)
+            if (tick.id) {
+                if (seenTradeIds.has(tick.id)) return;
+                seenTradeIds.add(tick.id);
+                if (seenTradeIds.size > 2000) {
+                    const firstId = seenTradeIds.values().next().value;
+                    if (firstId !== undefined) seenTradeIds.delete(firstId);
+                }
+            }
+
             const isBuy = tick.side ? tick.side === 'buy' : !tick.isBuyerMaker;
             const rawTs = tick.timestamp || Date.now();
-            const tsSec = toUnixSec(rawTs);
+            const tsMs = rawTs < 10000000000 ? rawTs * 1000 : rawTs;
+            if (tsMs > lastAppliedTradeTsMs) {
+                lastAppliedTradeTsMs = tsMs;
+            }
+            const tsSec = toUnixSec(tsMs);
             const currentCandleTime = alignCandleBucketSec(tsSec, interval);
 
+            const activeFootprints = activeFootprintsRef.current;
             if (activeFootprints.length > 0 && currentCandleTime < Number(activeFootprints[activeFootprints.length - 1].time)) {
                 return;
             }
 
-            if (!activeTickStep || activeTickStep <= 0) {
-                activeTickStep = computeAdaptivePriceStep(price, 0.0004);
+            if (!activeTickStepRef.current || activeTickStepRef.current <= 0) {
+                activeTickStepRef.current = computeAdaptivePriceStep(price, 0.0004);
             }
+            const activeTickStep = activeTickStepRef.current;
 
             const cvdDelta = isBuy ? amount : -amount;
 
@@ -337,7 +361,7 @@ export const useOrderFlowData = (
                     const realFpMap = new Map<number, FootprintCandleData>();
                     if (fpRes && Array.isArray(fpRes.candles)) {
                         if (Number(fpRes.tick_step) > 0) {
-                            activeTickStep = Number(fpRes.tick_step);
+                            activeTickStepRef.current = Number(fpRes.tick_step);
                         }
                         for (let i = 0; i < fpRes.candles.length; i++) {
                             const rc = fpRes.candles[i];
@@ -354,7 +378,7 @@ export const useOrderFlowData = (
                                     hasDeltaDivergence: Boolean(rc.hasDeltaDivergence),
                                     divergenceType: rc.divergenceType || undefined,
                                     isRealCluster: true,
-                                    tickStep: Number(rc.tickStep || activeTickStep || 0),
+                                    tickStep: Number(rc.tickStep || activeTickStepRef.current || 0),
                                     ticks: rc.ticks.map((t: any) => ({
                                         price: Number(t.price),
                                         bidVolume: Number(t.bidVolume || 0),
@@ -373,9 +397,10 @@ export const useOrderFlowData = (
                     }
 
                     const lastClose = parsedKlines[parsedKlines.length - 1].close;
-                    if (!activeTickStep || activeTickStep <= 0) {
-                        activeTickStep = computeAdaptivePriceStep(lastClose, 0.0004);
+                    if (!activeTickStepRef.current || activeTickStepRef.current <= 0) {
+                        activeTickStepRef.current = computeAdaptivePriceStep(lastClose, 0.0004);
                     }
+                    const activeTickStep = activeTickStepRef.current;
 
                     // Use REAL trade clusters wherever recorded; for older unrecorded bars, build clean
                     // body-weighted profile using TRUE taker buy/sell volumes (no fake equal-split bars).
@@ -448,7 +473,7 @@ export const useOrderFlowData = (
                         mergedFootprints.push(enriched);
                     }
 
-                    activeFootprints = mergedFootprints;
+                    activeFootprintsRef.current = mergedFootprints;
                     // Replay any live trades that arrived after fetchStartedAtMs while REST was in flight
                     if (preResolveBuffer.length > 0) {
                         const dirtyBars = new Set<FootprintCandleData>();
@@ -462,13 +487,13 @@ export const useOrderFlowData = (
                         dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
                         preResolveBuffer.length = 0;
                     }
-                    setFootprintData(cloneFootprintsForState(activeFootprints));
+                    setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
                     if (pendingCvdByBar.size > 0) {
                         scheduleOrderFlowFlush();
                     }
                 } else {
                     setVpvrData([]);
-                    activeFootprints = [];
+                    activeFootprintsRef.current = [];
                     if (preResolveBuffer.length > 0) {
                         const dirtyBars = new Set<FootprintCandleData>();
                         for (let i = 0; i < preResolveBuffer.length; i++) {
@@ -478,7 +503,7 @@ export const useOrderFlowData = (
                         dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
                         preResolveBuffer.length = 0;
                     }
-                    setFootprintData(cloneFootprintsForState(activeFootprints));
+                    setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
                     if (pendingCvdByBar.size > 0) {
                         scheduleOrderFlowFlush();
                     }
@@ -494,19 +519,80 @@ export const useOrderFlowData = (
 
         fetchOrderFlowData();
 
+        const backfillMissedTrades = async () => {
+            if (!isMounted || !cvdHistoryResolved || backfillInFlight) return;
+            if (!symbol || !exchange || exchange.toLowerCase() === 'oanda') return;
+            const sinceMs = lastAppliedTradeTsMs || hiddenAtMs;
+            if (!sinceMs || Date.now() - sinceMs < 2500) return;
+
+            backfillInFlight = true;
+            try {
+                const res = await marketDepthService.getOrderflowRecentTrades(
+                    symbol.toUpperCase(),
+                    exchange,
+                    sinceMs,
+                    1000
+                );
+                if (!isMounted || !res || !Array.isArray(res.trades) || res.trades.length === 0) return;
+
+                const dirtyBars = new Set<FootprintCandleData>();
+                for (let i = 0; i < res.trades.length; i++) {
+                    const tr = res.trades[i];
+                    const touched = applyLiveTickToState({
+                        id: tr.id ? String(tr.id) : undefined,
+                        price: Number(tr.price),
+                        quantity: Number(tr.quantity ?? tr.volume ?? 0),
+                        volume: Number(tr.volume ?? tr.quantity ?? 0),
+                        side: tr.side === 'sell' ? 'sell' : 'buy',
+                        isBuyerMaker: Boolean(tr.isBuyerMaker),
+                        timestamp: Number(tr.timestamp || 0),
+                    });
+                    if (touched) dirtyBars.add(touched);
+                }
+                dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
+                if (isMounted && (pendingCvdByBar.size > 0 || hasPendingFootprint)) {
+                    flushOrderFlow();
+                }
+            } catch (bfErr) {
+                console.debug('Order flow gap backfill skipped:', bfErr);
+            } finally {
+                backfillInFlight = false;
+            }
+        };
+
         const handleVisibilityChange = () => {
-            if (
-                typeof document !== 'undefined' &&
-                !document.hidden &&
-                isMounted &&
-                (pendingCvdByBar.size > 0 || hasPendingFootprint)
-            ) {
+            if (typeof document === 'undefined') return;
+            if (document.hidden) {
+                hiddenAtMs = Date.now();
+                return;
+            }
+            if (!isMounted) return;
+            const hiddenDurationMs = hiddenAtMs > 0 ? Date.now() - hiddenAtMs : 0;
+            hiddenAtMs = 0;
+            if (pendingCvdByBar.size > 0 || hasPendingFootprint) {
                 flushOrderFlow();
+            }
+            // Smart Android/Mobile wake-up recovery (Galaxy A34 / Redmi Pad 2 Pro):
+            // - Short sleep (2.5s..3m): lightweight lossless @aggTrade gap replay
+            // - Long sleep (>= 3m): full server re-hydrate (saves mobile CPU & avoids 1000-trade cap gaps)
+            if (hiddenDurationMs >= 180000) {
+                void fetchOrderFlowData();
+            } else if (hiddenDurationMs >= 2500) {
+                void backfillMissedTrades();
+            }
+        };
+
+        const handleOnline = () => {
+            if (isMounted) {
+                void backfillMissedTrades();
             }
         };
 
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', handleVisibilityChange);
+        }
+        if (typeof window !== 'undefined') {
+            window.addEventListener('online', handleOnline);
         }
 
         let unsubscribeLiveBatch: (() => void) | null = null;
@@ -539,6 +625,9 @@ export const useOrderFlowData = (
             isMounted = false;
             if (typeof document !== 'undefined') {
                 document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', handleOnline);
             }
             if (orderFlowThrottleTimer) {
                 clearTimeout(orderFlowThrottleTimer);
@@ -592,16 +681,28 @@ export const useOrderFlowData = (
                     });
                 }
                 if (realMap.size === 0) return;
-                setFootprintData((prev) => {
-                    if (prev.length === 0) {
-                        return Array.from(realMap.values()).sort((a, b) => a.time - b.time);
-                    }
-                    const latestTime = prev[prev.length - 1].time;
-                    return prev.map((bar) => {
+                if (step > 0 && activeTickStepRef.current <= 0) {
+                    activeTickStepRef.current = step;
+                }
+                // Merge directly into live activeFootprintsRef so subsequent live trade flushes NEVER overwrite hydrated clusters
+                const curBars = activeFootprintsRef.current;
+                let mergedBars: FootprintCandleData[];
+                if (curBars.length === 0) {
+                    mergedBars = Array.from(realMap.values()).sort((a, b) => a.time - b.time);
+                } else {
+                    const latestTime = curBars[curBars.length - 1].time;
+                    mergedBars = curBars.map((bar) => {
                         if (bar.time === latestTime && bar.isRealCluster) return bar;
                         return realMap.get(bar.time) || bar;
                     });
-                });
+                }
+                activeFootprintsRef.current = mergedBars;
+                setFootprintData(
+                    mergedBars.slice(-200).map((c) => ({
+                        ...c,
+                        ticks: c.ticks.map((t) => ({ ...t })),
+                    }))
+                );
             })
             .catch(() => {});
         return () => {

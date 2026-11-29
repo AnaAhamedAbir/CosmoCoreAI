@@ -126,6 +126,7 @@ export interface IndicatorSettings {
     smcShowSwingPatterns: boolean;
     // ── Order Flow Visual Overlays ──
     showHeatmap?: boolean;
+    showVPVR?: boolean;
     showCVD?: boolean;
     showFootprint?: boolean;
     // ── Dual Engine Command Center ──
@@ -281,6 +282,8 @@ interface IndicatorSelectorProps {
     onSettingsChange: (settings: IndicatorSettings) => void;
     showHeatmap?: boolean;
     onToggleHeatmap?: () => void;
+    showVPVR?: boolean;
+    onToggleVPVR?: () => void;
     showCVD?: boolean;
     onToggleCVD?: () => void;
     showFootprint?: boolean;
@@ -360,6 +363,8 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     onSettingsChange,
     showHeatmap,
     onToggleHeatmap,
+    showVPVR,
+    onToggleVPVR,
     showCVD,
     onToggleCVD,
     showFootprint,
@@ -379,6 +384,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
 
     const isHeatmapActive = showHeatmap !== undefined ? showHeatmap : !!settings.showHeatmap;
+    const isVPVRActive = showVPVR !== undefined ? showVPVR : !!settings.showVPVR;
     const isCVDActive = showCVD !== undefined ? showCVD : !!settings.showCVD;
     const isFootprintActive = showFootprint !== undefined ? showFootprint : !!settings.showFootprint;
 
@@ -480,6 +486,17 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
             onSettingsChange({
                 ...settings,
                 showHeatmap: !isHeatmapActive,
+            });
+        }
+    };
+
+    const handleToggleVPVR = () => {
+        if (onToggleVPVR) {
+            onToggleVPVR();
+        } else {
+            onSettingsChange({
+                ...settings,
+                showVPVR: !isVPVRActive,
             });
         }
     };
@@ -2817,21 +2834,43 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                 </span>
                             </div>
 
-                            {/* Show Heatmap */}
+                            {/* Show L2 Heatmap */}
                             <div className="flex items-center justify-between py-1 group/item">
                                 <label className="flex items-center cursor-pointer flex-1 select-none">
                                     <input
                                         type="checkbox"
                                         checked={isHeatmapActive}
                                         onChange={handleToggleHeatmap}
-                                        className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 accent-blue-600"
+                                        className="w-4 h-4 text-amber-600 bg-gray-100 border-gray-300 rounded focus:ring-amber-500 dark:focus:ring-amber-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 accent-amber-500"
                                     />
-                                    <span className="ml-3 text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover/item:text-blue-500 dark:group-hover/item:text-blue-400 transition-colors">
-                                        Show Heatmap
+                                    <span className="ml-3 text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover/item:text-amber-500 dark:group-hover/item:text-amber-400 transition-colors">
+                                        Show L2 Heatmap
                                     </span>
                                 </label>
                                 <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold transition-all ${
                                     isHeatmapActive
+                                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40 shadow-[0_0_8px_rgba(245,158,11,0.25)]'
+                                        : 'bg-gray-100 dark:bg-white/5 text-gray-500 border border-gray-200 dark:border-transparent'
+                                }`}>
+                                    L2 Book
+                                </span>
+                            </div>
+
+                            {/* Show VPVR (Volume Profile) */}
+                            <div className="flex items-center justify-between py-1 group/item">
+                                <label className="flex items-center cursor-pointer flex-1 select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={isVPVRActive}
+                                        onChange={handleToggleVPVR}
+                                        className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 accent-blue-600"
+                                    />
+                                    <span className="ml-3 text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover/item:text-blue-500 dark:group-hover/item:text-blue-400 transition-colors">
+                                        Show Volume Profile
+                                    </span>
+                                </label>
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold transition-all ${
+                                    isVPVRActive
                                         ? 'bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/40 shadow-[0_0_8px_rgba(59,130,246,0.25)]'
                                         : 'bg-gray-100 dark:bg-white/5 text-gray-500 border border-gray-200 dark:border-transparent'
                                 }`}>

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { marketDepthService } from '../services/marketDepthService';
 import { HeatmapDataPoint } from '../components/features/market/LiquidityHeatmapRenderer';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
-import { OrderBookLevel } from '@/services/liveMarketHub';
+import { OrderBookLevel, PreBucketedHeatmapLevel } from '@/services/liveMarketHub';
 import {
     computeAdaptivePriceStep,
     snapPriceToStep,
@@ -60,7 +60,9 @@ export const useHeatmapData = (
     enabled: boolean = true,
     interval: string = '1m',
     liveBids: OrderBookLevel[] = [],
-    liveAsks: OrderBookLevel[] = []
+    liveAsks: OrderBookLevel[] = [],
+    liveHeatmapLevels?: PreBucketedHeatmapLevel[],
+    liveHeatmapBucketSize?: number
 ) => {
     const [heatmapData, setHeatmapData] = useState<HeatmapDataPoint[]>([]);
     const [bucketSize, setBucketSize] = useState<number>(0);
@@ -174,22 +176,43 @@ export const useHeatmapData = (
         };
     }, [symbol, exchange, interval, enabled]);
 
-    // 2. Real-time candle-aligned heatmap updates directly from liveMarketHub L2 bids/asks (0 REST calls!)
+    // 2. Real-time candle-aligned heatmap updates directly from liveMarketHub:
+    //    Prefers 250-level pre-bucketed `liveHeatmapLevels` (0 depth flicker vs backend history!)
+    //    and falls back cleanly to 50-level `liveBids`/`liveAsks` before the first 2Hz deep frame arrives.
     useEffect(() => {
         if (!enabled || !symbol || !exchange) return;
-        if (liveBids.length === 0 && liveAsks.length === 0) return;
+        const hasDeepPreBucketed = Array.isArray(liveHeatmapLevels) && liveHeatmapLevels.length > 0;
+        if (!hasDeepPreBucketed && liveBids.length === 0 && liveAsks.length === 0) return;
 
         const nowMs = Date.now();
-        const minThrottleMs = isThermalGuardActive() ? 2000 : 750;
+        const minThrottleMs = isThermalGuardActive() ? 1800 : 480;
         if (nowMs - lastLiveMergeAtRef.current < minThrottleMs) return;
         lastLiveMergeAtRef.current = nowMs;
 
         const barTime = alignCandleBucketSec(Math.floor(nowMs / 1000), interval);
-        const { levels, bucketSize: calcBucket } = aggregateLiveBookToLevels(
-            liveBids,
-            liveAsks,
-            bucketSizeRef.current > 0 ? bucketSizeRef.current : undefined
-        );
+        let levels: HeatmapDataPoint['levels'];
+        let calcBucket: number;
+
+        if (hasDeepPreBucketed) {
+            calcBucket =
+                liveHeatmapBucketSize && liveHeatmapBucketSize > 0
+                    ? liveHeatmapBucketSize
+                    : bucketSizeRef.current;
+            levels = liveHeatmapLevels!.map((lv) => ({
+                price: Number(lv.price),
+                volume: Number(lv.volume),
+                notional: Number(lv.notional || Number(lv.price) * Number(lv.volume)),
+                type: lv.type === 'bid' ? 'bid' : 'ask',
+            }));
+        } else {
+            const agg = aggregateLiveBookToLevels(
+                liveBids,
+                liveAsks,
+                bucketSizeRef.current > 0 ? bucketSizeRef.current : undefined
+            );
+            levels = agg.levels;
+            calcBucket = agg.bucketSize;
+        }
         if (levels.length === 0) return;
 
         if (calcBucket > 0 && bucketSizeRef.current === 0) {
@@ -229,7 +252,7 @@ export const useHeatmapData = (
             const next = [...prev, livePoint];
             return next.length > 240 ? next.slice(-240) : next;
         });
-    }, [enabled, symbol, exchange, interval, liveBids, liveAsks]);
+    }, [enabled, symbol, exchange, interval, liveBids, liveAsks, liveHeatmapLevels, liveHeatmapBucketSize]);
 
     return { heatmapData, bucketSize, loading, error };
 };

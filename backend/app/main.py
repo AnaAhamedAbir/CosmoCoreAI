@@ -672,7 +672,14 @@ async def startup_event():
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_2fa_enabled BOOLEAN DEFAULT FALSE;"))
             conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS owner_id INTEGER REFERENCES users(id);"))
         from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
-        for _tbl in (AdminAuditLog.__table__, Subscription.__table__, PaymentTransaction.__table__):
+        from app.models.orderflow_history import FootprintBarHistory, L2HeatmapSnapshotHistory
+        for _tbl in (
+            AdminAuditLog.__table__,
+            Subscription.__table__,
+            PaymentTransaction.__table__,
+            FootprintBarHistory.__table__,
+            L2HeatmapSnapshotHistory.__table__,
+        ):
             _tbl.create(bind=engine, checkfirst=True)
         print("✅ Database schema auto-patched successfully.")
     except Exception as e:
@@ -853,6 +860,20 @@ async def startup_event():
     snapshot_task = asyncio.create_task(orderbook_snapshot_service.start_recording_loop())
     running_tasks.add(snapshot_task)
     snapshot_task.add_done_callback(running_tasks.discard)
+
+    # Task G2: Long-Term OrderFlow DB Persistence + 24/7 Raw Binance L2/Footprint Pre-Warmer
+    async def start_orderflow_persistence_and_warmer():
+        try:
+            from app.services.orderflow_persistence_service import orderflow_persistence_service
+            from app.services.binance_raw_orderflow_engine import binance_raw_orderflow_engine
+            await orderflow_persistence_service.start()
+            await binance_raw_orderflow_engine.start_prewarm_pairs()
+        except Exception as of_err:
+            logger.warning(f"⚠️ OrderFlow persistence/warmer startup failed (non-fatal): {of_err}")
+
+    orderflow_boot_task = asyncio.create_task(start_orderflow_persistence_and_warmer())
+    running_tasks.add(orderflow_boot_task)
+    orderflow_boot_task.add_done_callback(running_tasks.discard)
 
     # Task H: Binance Real-time Liquidation Stream
     binance_liq_task = asyncio.create_task(liquidation_stream.start())
@@ -1096,6 +1117,13 @@ async def shutdown_event():
         await subminute_candle_recorder.stop()
     except Exception as sre:
         logger.warning(f"[Shutdown] subminute_candle_recorder.stop() failed (non-fatal): {sre}")
+
+    # Flush & Stop Long-Term OrderFlow Persistence Service
+    try:
+        from app.services.orderflow_persistence_service import orderflow_persistence_service
+        await orderflow_persistence_service.stop()
+    except Exception as ofe:
+        logger.warning(f"[Shutdown] orderflow_persistence_service.stop() failed (non-fatal): {ofe}")
 
     print("✅ All background tasks stopped.")
 

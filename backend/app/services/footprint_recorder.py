@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from app.core.redis import redis_manager
 from app.helpers.candle_time import align_candle_bucket_sec, parse_timestamp_ms
+from app.services.orderflow_persistence_service import orderflow_persistence_service
+from app.services.subminute_footprint_store import subminute_footprint_store
 
 logger = logging.getLogger(__name__)
 
@@ -168,11 +170,12 @@ class FootprintRecorder:
       so reloading the page preserves genuine institutional footprint clusters!
     """
 
-    MAX_BASE_BARS: int = 180          # 3 hours of real 1m footprint bars per active pair
+    MAX_BASE_BARS: int = 360          # 6 hours of hot 1m footprint bars in RAM/Redis (48h+ in DB)
     MAX_TRACKED_SYMBOLS: int = 40     # Cap resident in-memory symbols to prevent unbounded RAM growth
-    REDIS_TTL_SECONDS: int = 10800    # 3 hours TTL
+    REDIS_TTL_SECONDS: int = 21600    # 6 hours TTL in Redis
     FLUSH_INTERVAL_SEC: float = 2.0
     PRUNE_INTERVAL_SEC: float = 60.0
+    DB_CACHE_TTL_SEC: float = 30.0
 
     def __init__(self) -> None:
         # key -> OrderedDict[bar_sec_1m: int, raw_bar_dict]
@@ -183,6 +186,7 @@ class FootprintRecorder:
         self._last_access: Dict[str, float] = {}
         self._hydrated: set[str] = set()
         self._hydrate_locks: Dict[str, asyncio.Lock] = {}
+        self._db_cache: Dict[str, tuple[float, List[Dict[str, Any]]]] = {}
 
     def _evict_if_over_cap(self, keep_key: str) -> None:
         if len(self._bars) <= self.MAX_TRACKED_SYMBOLS:
@@ -200,6 +204,7 @@ class FootprintRecorder:
             self._last_access.pop(victim, None)
             self._hydrated.discard(victim)
             self._hydrate_locks.pop(victim, None)
+            self._db_cache.pop(victim, None)
 
     @staticmethod
     def _make_key(exchange_id: str, symbol: str) -> str:
@@ -288,14 +293,32 @@ class FootprintRecorder:
         if (now_mono - self._last_flush.get(key, 0.0)) >= self.FLUSH_INTERVAL_SEC:
             await self._flush_key(key)
 
+        # Feed parallel 1-second sub-minute footprint cluster store (1s/5s/15s/30s scalping history)
+        try:
+            await subminute_footprint_store.record_trades(
+                exchange_id=exchange_id,
+                symbol=symbol,
+                trades=trades,
+                compute_step_fn=compute_adaptive_footprint_step,
+            )
+        except Exception as sub_err:
+            logger.debug(f"[FootprintRecorder] subminute store hook err for {key}: {sub_err}")
+
+    async def flush_all_dirty(self) -> None:
+        """Flushes any remaining dirty 1m & 1s bars (e.g., quiet altcoin tails or shutdown)."""
+        for key in list(self._dirty.keys()):
+            if self._dirty.get(key):
+                await self._flush_key(key)
+        try:
+            await subminute_footprint_store.flush_all_dirty()
+        except Exception as e:
+            logger.debug(f"[FootprintRecorder] subminute flush_all_dirty err: {e}")
+
     async def _flush_key(self, key: str) -> None:
         dirty = self._dirty.get(key)
         if not dirty:
             return
         self._last_flush[key] = time.monotonic()
-        redis = redis_manager.get_redis()
-        if not redis:
-            return
         series = self._bars.get(key)
         if not series:
             dirty.clear()
@@ -305,13 +328,17 @@ class FootprintRecorder:
         flushed_bars = [b for b in dirty if b in series]
         dirty.clear()
 
+        ex_part, sym_part = (key.split(":", 1) + [""])[:2]
         mapping: Dict[str, str] = {}
         for b_sec in flushed_bars:
             bar = series.get(b_sec)
             if bar is not None:
                 mapping[str(b_sec)] = json.dumps(bar, separators=(",", ":"))
+                # Enqueue for long-term off-loop DB persistence (48h+ retention)
+                orderflow_persistence_service.enqueue_footprint_bar(ex_part, sym_part, bar)
 
-        if not mapping:
+        redis = redis_manager.get_redis()
+        if not redis or not mapping:
             return
 
         rkey = self._redis_key(key)
@@ -360,16 +387,16 @@ class FootprintRecorder:
         base_ex, internal_ex = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
         key = self._make_key(internal_ex, norm_sym)
         raw_interval_sec = market_depth_service._timeframe_to_seconds(interval)
-        # Base recorder stores 1m bars; for sub-minute intervals (<60s), return empty so frontend
-        # builds exact sub-minute live clusters aligned to every 1s/5s/15s/30s bar.
+        # For sub-minute intervals (<60s), serve real trade-clustered 1s/5s/15s/30s bars from SubminuteFootprintStore
         if raw_interval_sec < 60:
-            return {
-                "symbol": norm_sym,
-                "exchange": base_ex,
-                "interval": interval,
-                "tick_step": 0.0,
-                "candles": [],
-            }
+            return await subminute_footprint_store.get_subminute_candles(
+                internal_ex=internal_ex,
+                base_ex=base_ex,
+                norm_sym=norm_sym,
+                interval=interval,
+                limit=limit,
+                enrich_fn=enrich_footprint_candle,
+            )
 
         self._last_access[key] = time.time()
 
@@ -404,7 +431,31 @@ class FootprintRecorder:
                             logger.debug(f"[FootprintRecorder] Redis hydrate err for {key}: {e}")
 
         series = self._bars.get(key)
-        base_bars = list(series.values()) if series else []
+        hot_bars = list(series.values()) if series else []
+
+        # Merge persisted 1m footprint bars from DB (up to 48h, cached 30s) with hot RAM/Redis bars
+        now_mono = time.monotonic()
+        cached_db = self._db_cache.get(key)
+        if cached_db is not None and (now_mono - cached_db[0]) < self.DB_CACHE_TTL_SEC:
+            db_bars = cached_db[1]
+        else:
+            db_bars = await orderflow_persistence_service.load_footprint_bars(
+                exchange_id=internal_ex,
+                symbol=norm_sym,
+            )
+            self._db_cache[key] = (now_mono, db_bars)
+
+        merged_bars: Dict[int, Dict[str, Any]] = {}
+        for b in db_bars:
+            bt = int(b.get("time") or 0)
+            if bt > 0:
+                merged_bars[bt] = b
+        for b in hot_bars:
+            bt = int(b.get("time") or 0)
+            if bt > 0:
+                merged_bars[bt] = b
+
+        base_bars = list(merged_bars.values())
         if not base_bars:
             return {
                 "symbol": norm_sym,

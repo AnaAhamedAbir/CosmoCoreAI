@@ -1,5 +1,6 @@
 import { getThermalProfile, isThermalGuardActive } from '@/utils/deviceProfile';
 import { isFloatingModalDragging, subscribeFloatingModalDragEnd } from '@/hooks/useFloatingModalDrag';
+import { buildDirectExchangeStreamSpecs, DirectExchangeStreamSpec } from './exchangePublicStreams';
 
 export interface OrderBookLevel {
     price: number;
@@ -7,7 +8,15 @@ export interface OrderBookLevel {
     total: number;
 }
 
+export interface PreBucketedHeatmapLevel {
+    price: number;
+    volume: number;
+    notional?: number;
+    type: 'bid' | 'ask';
+}
+
 export interface TradeTickEvent {
+    id?: string;
     price: number;
     high?: number;
     low?: number;
@@ -52,6 +61,8 @@ export interface MarketDepthData {
     bestAsk?: number;
     markPrice?: number;
     tradeEvent: TradeTickEvent | null;
+    heatmapLevels?: PreBucketedHeatmapLevel[];
+    heatmapBucketSize?: number;
 }
 
 export const EMPTY_MARKET_DEPTH_DATA: MarketDepthData = {
@@ -63,6 +74,8 @@ export const EMPTY_MARKET_DEPTH_DATA: MarketDepthData = {
     bestAsk: 0,
     markPrice: 0,
     tradeEvent: null,
+    heatmapLevels: undefined,
+    heatmapBucketSize: 0,
 };
 
 interface LiveMarketChannelState {
@@ -108,6 +121,7 @@ interface SharedMarketConnection {
     worker: Worker | null;
     reconnectTimer: ReturnType<typeof setTimeout> | null;
     directReconnectTimers: Map<number, ReturnType<typeof setTimeout>>;
+    directPingTimers: Map<number, ReturnType<typeof setInterval>>;
     directBackoffMs: Map<number, number>;
     healthTimer: ReturnType<typeof setInterval> | null;
     unsubscribeDragEnd: (() => void) | null;
@@ -121,6 +135,7 @@ interface SharedMarketConnection {
     lastBackendTradeAt: number;
     lastBackendBboAt: number;
     lastBackendAnyAt: number;
+    lastHeatmapLevelEmitAt: number;
     lastAcceptedBid: number;
     lastAcceptedAsk: number;
     connectToBackend: () => void;
@@ -658,38 +673,6 @@ export function subscribeFeedHealth(
     };
 }
 
-function buildBinancePublicStreamUrls(symbol: string): string[] {
-    const clean = symbol.trim();
-    if (!clean.includes('/')) return [];
-    const isFutures = clean.includes(':');
-    const [pairPart, settleRaw] = clean.split(':');
-    const [baseRaw, quoteRaw] = pairPart.split('/');
-    if (!baseRaw || !quoteRaw) return [];
-    const base = baseRaw.toLowerCase();
-    const quote = quoteRaw.toLowerCase();
-    const settle = (settleRaw || '').toLowerCase();
-
-    if (isFutures) {
-        if (settle && settle === base) {
-            // COIN-M Delivery/Perp supports combined aggTrade + bookTicker + markPrice on /stream
-            const streamSym = `${base}${quote}_perp`;
-            return [
-                `wss://dstream.binance.com/stream?streams=${streamSym}@aggTrade/${streamSym}@bookTicker/${streamSym}@markPrice@1s`,
-            ];
-        }
-        // USDT-M Futures enforces route separation:
-        //  - /public/stream delivers @bookTicker (silently drops @aggTrade/@markPrice)
-        //  - /market/stream delivers @aggTrade and @markPrice@1s (silently drops @bookTicker)
-        const streamSym = `${base}${quote}`;
-        return [
-            `wss://fstream.binance.com/public/stream?streams=${streamSym}@bookTicker`,
-            `wss://fstream.binance.com/market/stream?streams=${streamSym}@aggTrade/${streamSym}@markPrice@1s`,
-        ];
-    }
-    const streamSym = `${base}${quote}`;
-    return [`wss://stream.binance.com:9443/stream?streams=${streamSym}@aggTrade/${streamSym}@bookTicker`];
-}
-
 function closeSocketSafely(socket: WebSocket | null) {
     if (!socket) return;
     socket.onclose = null;
@@ -757,6 +740,7 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
         worker: null,
         reconnectTimer: null,
         directReconnectTimers: new Map(),
+        directPingTimers: new Map(),
         directBackoffMs: new Map(),
         healthTimer: null,
         unsubscribeDragEnd: null,
@@ -770,6 +754,7 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
         lastBackendTradeAt: 0,
         lastBackendBboAt: 0,
         lastBackendAnyAt: 0,
+        lastHeatmapLevelEmitAt: 0,
         lastAcceptedBid: 0,
         lastAcceptedAsk: 0,
         connectToBackend: () => {},
@@ -804,6 +789,11 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
             ...conn.currentData,
             ...nextPatch,
             tradeEvent: nextPatch.tradeEvent !== undefined ? nextPatch.tradeEvent : conn.currentData.tradeEvent,
+            heatmapLevels: nextPatch.heatmapLevels !== undefined ? nextPatch.heatmapLevels : conn.currentData.heatmapLevels,
+            heatmapBucketSize:
+                nextPatch.heatmapBucketSize !== undefined
+                    ? nextPatch.heatmapBucketSize
+                    : conn.currentData.heatmapBucketSize,
         };
         conn.currentData = nextData;
 
@@ -899,6 +889,17 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
 
                 if (e.data.type === 'DATA_READY') {
                     const incoming = { ...e.data.data };
+                    // On Mobile/Tablet Thermal Guard (Galaxy A34, Redmi Pad 2 Pro), throttle 250-level
+                    // heatmapLevels patch updates to <= 1.5s to save battery & React reconciliation cycles.
+                    if (incoming.heatmapLevels) {
+                        const hmMinInterval = isThermalGuardActive() ? 1500 : 450;
+                        if (now - conn.lastHeatmapLevelEmitAt < hmMinInterval) {
+                            delete incoming.heatmapLevels;
+                            delete incoming.heatmapBucketSize;
+                        } else {
+                            conn.lastHeatmapLevelEmitAt = now;
+                        }
+                    }
                     if (
                         directTradeLive ||
                         backendTradeLive ||
@@ -1042,105 +1043,79 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
     };
 
     conn.connectDirectBinance = () => {
-        if (conn.disposed || exchange.toLowerCase() !== 'binance') return;
+        if (conn.disposed) return;
         conn.directReconnectTimers.forEach((t) => clearTimeout(t));
         conn.directReconnectTimers.clear();
+        conn.directPingTimers.forEach((t) => clearInterval(t));
+        conn.directPingTimers.clear();
         conn.directBackoffMs.clear();
         conn.directBinanceSockets.forEach((s) => closeSocketSafely(s));
         conn.directBinanceSockets = [];
 
-        const streamUrls = buildBinancePublicStreamUrls(symbol);
-        if (streamUrls.length === 0) return;
+        const specs: DirectExchangeStreamSpec[] = buildDirectExchangeStreamSpecs(exchange, symbol);
+        if (specs.length === 0) return;
 
-        const handleDirectMessage = (ev: MessageEvent) => {
-            if (conn.disposed) return;
-            try {
-                const msg = JSON.parse(ev.data);
-                const d = msg?.data || msg;
-                if (!d) return;
+        const handleParsedPayload = (parsed: ReturnType<DirectExchangeStreamSpec['parseMessage']>) => {
+            if (!parsed || conn.disposed) return;
+            const now = Date.now();
 
-                if (d.e === 'aggTrade' || d.e === 'trade') {
-                    const price = Number(d.p || 0);
-                    const qty = Number(d.q || 0);
-                    if (price > 0) {
-                        const now = Date.now();
-                        const ts = normalizeTsMs(Number(d.T || d.E || now));
-                        const isBuyerMaker = Boolean(d.m);
-                        conn.lastDirectTradeTs = ts;
-                        conn.lastDirectTradeAt = now;
-                        const tick: TradeTickEvent = {
-                            price,
-                            volume: qty,
-                            quantity: qty,
-                            timestamp: ts,
-                            side: isBuyerMaker ? 'sell' : 'buy',
-                            isBuyerMaker,
-                        };
-                        emitLiveTradeTick(symbol, exchange, tick, 'direct');
-                        conn.pendingData = {
-                            ...(conn.pendingData || {}),
-                            currentPrice: price,
-                            tradeEvent: tick,
-                        };
-                        scheduleFlush();
-                        publishHealth(now);
-                    }
-                } else if (d.e === 'markPriceUpdate') {
-                    const markPrice = Number(d.p || 0);
-                    if (markPrice > 0) {
-                        const now = Date.now();
-                        conn.lastDirectMarkAt = now;
-                        const indexPrice = Number(d.i || 0);
-                        const fundingRate = d.r !== undefined ? Number(d.r) : undefined;
-                        const nextFundingTime = d.T !== undefined ? Number(d.T) : undefined;
-                        const ts = normalizeTsMs(Number(d.E || now));
-                        emitLiveMarkPrice(symbol, exchange, {
-                            markPrice,
-                            indexPrice: indexPrice > 0 ? indexPrice : undefined,
-                            fundingRate: Number.isFinite(fundingRate) ? fundingRate : undefined,
-                            nextFundingTime: Number.isFinite(nextFundingTime) ? nextFundingTime : undefined,
-                            timestamp: ts,
-                        });
-                        conn.pendingData = {
-                            ...(conn.pendingData || {}),
-                            markPrice,
-                        };
-                        scheduleFlush();
-                        publishHealth(now);
-                    }
-                } else if (d.b !== undefined && d.a !== undefined) {
-                    const bestBid = Number(d.b || 0);
-                    const bestAsk = Number(d.a || 0);
-                    const bidQty = Number(d.B || 0);
-                    const askQty = Number(d.A || 0);
-                    if (bestBid > 0 && bestAsk > 0 && bestAsk >= bestBid) {
-                        const now = Date.now();
-                        conn.lastDirectBboAt = now;
-                        const bboChanged = bestBid !== conn.lastAcceptedBid || bestAsk !== conn.lastAcceptedAsk;
-                        conn.lastAcceptedBid = bestBid;
-                        conn.lastAcceptedAsk = bestAsk;
-                        const ts = normalizeTsMs(Number(d.T || d.E || now));
-                        if (!bboChanged) {
-                            const ch = liveMarketChannels.get(key);
-                            if (ch && ch.latestBbo) {
-                                ch.latestBbo = {
-                                    ...ch.latestBbo,
-                                    bidQty: bidQty > 0 ? bidQty : ch.latestBbo.bidQty,
-                                    askQty: askQty > 0 ? askQty : ch.latestBbo.askQty,
-                                    timestamp: ts,
-                                };
-                                ch.lastBboWallAt = now;
-                            }
-                            publishHealth(now);
-                            return;
+            if (parsed.trades && parsed.trades.length > 0) {
+                let latestTick: TradeTickEvent | null = null;
+                for (let i = 0; i < parsed.trades.length; i++) {
+                    const tick = parsed.trades[i];
+                    conn.lastDirectTradeTs = tick.timestamp;
+                    conn.lastDirectTradeAt = now;
+                    emitLiveTradeTick(symbol, exchange, tick, 'direct');
+                    latestTick = tick;
+                }
+                if (latestTick) {
+                    conn.pendingData = {
+                        ...(conn.pendingData || {}),
+                        currentPrice: latestTick.price,
+                        tradeEvent: latestTick,
+                    };
+                    scheduleFlush();
+                    publishHealth(now);
+                }
+            }
+
+            if (parsed.mark && parsed.mark.markPrice > 0) {
+                conn.lastDirectMarkAt = now;
+                emitLiveMarkPrice(symbol, exchange, parsed.mark);
+                conn.pendingData = {
+                    ...(conn.pendingData || {}),
+                    markPrice: parsed.mark.markPrice,
+                };
+                scheduleFlush();
+                publishHealth(now);
+            }
+
+            if (parsed.bbo) {
+                const { bestBid, bestAsk, bidQty, askQty, timestamp: ts } = parsed.bbo;
+                if (bestBid > 0 && bestAsk > 0 && bestAsk >= bestBid) {
+                    conn.lastDirectBboAt = now;
+                    const bboChanged = bestBid !== conn.lastAcceptedBid || bestAsk !== conn.lastAcceptedAsk;
+                    conn.lastAcceptedBid = bestBid;
+                    conn.lastAcceptedAsk = bestAsk;
+                    if (!bboChanged) {
+                        const ch = liveMarketChannels.get(key);
+                        if (ch && ch.latestBbo) {
+                            ch.latestBbo = {
+                                ...ch.latestBbo,
+                                bidQty: bidQty && bidQty > 0 ? bidQty : ch.latestBbo.bidQty,
+                                askQty: askQty && askQty > 0 ? askQty : ch.latestBbo.askQty,
+                                timestamp: ts,
+                            };
+                            ch.lastBboWallAt = now;
                         }
-                        emitLiveBboTick(symbol, exchange, {
-                            bestBid,
-                            bestAsk,
-                            bidQty: bidQty > 0 ? bidQty : undefined,
-                            askQty: askQty > 0 ? askQty : undefined,
-                            timestamp: ts,
-                        }, 'direct');
+                        publishHealth(now);
+                    } else {
+                        emitLiveBboTick(
+                            symbol,
+                            exchange,
+                            { bestBid, bestAsk, bidQty, askQty, timestamp: ts },
+                            'direct'
+                        );
                         conn.pendingData = {
                             ...(conn.pendingData || {}),
                             bestBid,
@@ -1150,38 +1125,71 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
                         publishHealth(now);
                     }
                 }
-            } catch {
-                // ignore malformed frame
             }
         };
 
-        const openRoutedSocket = (url: string, slotIndex: number) => {
+        const openRoutedSocket = (spec: DirectExchangeStreamSpec, slotIndex: number) => {
             if (conn.disposed) return;
             const prevTimer = conn.directReconnectTimers.get(slotIndex);
             if (prevTimer) {
                 clearTimeout(prevTimer);
                 conn.directReconnectTimers.delete(slotIndex);
             }
+            const prevPing = conn.directPingTimers.get(slotIndex);
+            if (prevPing) {
+                clearInterval(prevPing);
+                conn.directPingTimers.delete(slotIndex);
+            }
             try {
-                const directWs = new WebSocket(url);
+                const directWs = new WebSocket(spec.url);
                 conn.directBinanceSockets[slotIndex] = directWs;
                 directWs.onopen = () => {
                     conn.directBackoffMs.set(slotIndex, 2000);
+                    if (spec.subscribePayloads) {
+                        for (let i = 0; i < spec.subscribePayloads.length; i++) {
+                            try {
+                                directWs.send(spec.subscribePayloads[i]);
+                            } catch {}
+                        }
+                    }
+                    if (spec.pingIntervalMs && spec.pingPayload) {
+                        const pingTimer = setInterval(() => {
+                            if (directWs.readyState === WebSocket.OPEN) {
+                                try {
+                                    directWs.send(spec.pingPayload!);
+                                } catch {}
+                            }
+                        }, spec.pingIntervalMs);
+                        conn.directPingTimers.set(slotIndex, pingTimer);
+                    }
                 };
-                directWs.onmessage = handleDirectMessage;
+                directWs.onmessage = (ev: MessageEvent) => {
+                    if (conn.disposed) return;
+                    try {
+                        const parsed = spec.parseMessage(String(ev.data ?? ''));
+                        if (parsed) handleParsedPayload(parsed);
+                    } catch {
+                        // ignore malformed frame
+                    }
+                };
                 directWs.onerror = () => {
                     try {
                         directWs.close();
                     } catch {}
                 };
                 directWs.onclose = () => {
+                    const activePing = conn.directPingTimers.get(slotIndex);
+                    if (activePing) {
+                        clearInterval(activePing);
+                        conn.directPingTimers.delete(slotIndex);
+                    }
                     if (conn.disposed) return;
                     const delay = conn.directBackoffMs.get(slotIndex) ?? 2000;
                     conn.directBackoffMs.set(slotIndex, Math.min(delay * 2, 30000));
                     const timer = setTimeout(() => {
                         conn.directReconnectTimers.delete(slotIndex);
                         if (!conn.disposed && conn.directBinanceSockets[slotIndex] === directWs) {
-                            openRoutedSocket(url, slotIndex);
+                            openRoutedSocket(spec, slotIndex);
                         }
                     }, delay);
                     conn.directReconnectTimers.set(slotIndex, timer);
@@ -1191,7 +1199,7 @@ function createSharedConnection(symbol: string, exchange: string): SharedMarketC
             }
         };
 
-        streamUrls.forEach((url, idx) => openRoutedSocket(url, idx));
+        specs.forEach((spec, idx) => openRoutedSocket(spec, idx));
     };
 
     conn.forceReconnect = () => {
@@ -1261,6 +1269,8 @@ function disposeSharedConnection(conn: SharedMarketConnection) {
     }
     conn.directReconnectTimers.forEach((t) => clearTimeout(t));
     conn.directReconnectTimers.clear();
+    conn.directPingTimers.forEach((t) => clearInterval(t));
+    conn.directPingTimers.clear();
     conn.directBackoffMs.clear();
     if (conn.healthTimer) {
         clearInterval(conn.healthTimer);

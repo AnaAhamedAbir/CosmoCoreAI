@@ -235,6 +235,7 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         smcShowSwingPatterns: true,
         // ── Order Flow Visual Overlays ──
         showHeatmap: false,
+        showVPVR: false,
         showCVD: false,
         showFootprint: false,
         // Dual Engine Defaults
@@ -405,6 +406,7 @@ export const CLEAN_INDICATOR_SETTINGS: IndicatorSettings = sanitizeIndicatorSett
     showLiquidationHeatmap: false,
     showSMC: false,
     showHeatmap: false,
+    showVPVR: false,
     showCVD: false,
     showFootprint: false,
     showDualEngine: false,

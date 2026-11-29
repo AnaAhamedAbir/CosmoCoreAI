@@ -60,5 +60,18 @@ export const marketDepthService = {
             params: { symbol, exchange, interval, limit }
         });
         return response.data;
+    },
+    getOrderflowRecentTrades: async (
+        symbol: string,
+        exchange: string,
+        sinceMs?: number,
+        limit: number = 1000
+    ) => {
+        const params: Record<string, any> = { symbol, exchange, limit };
+        if (sinceMs !== undefined && Number.isFinite(sinceMs) && sinceMs > 0) {
+            params.since_ms = Math.floor(sinceMs);
+        }
+        const response = await apiClient.get('/market-depth/orderflow/recent-trades', { params });
+        return response.data;
     }
 };

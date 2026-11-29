@@ -4,11 +4,20 @@ export interface OrderBookLevel {
     total: number;
 }
 
+export interface PreBucketedHeatmapLevel {
+    price: number;
+    volume: number;
+    notional?: number;
+    type: 'bid' | 'ask';
+}
+
 export interface MarketDepthData {
     bids: OrderBookLevel[];
     asks: OrderBookLevel[];
     walls: { price: number; type: 'buy' | 'sell'; size: number }[];
     currentPrice: number;
+    heatmapLevels?: PreBucketedHeatmapLevel[];
+    heatmapBucketSize?: number;
 }
 
 // Ensure this file is treated as a module or dedicated worker file
@@ -61,7 +70,13 @@ self.onmessage = (event: MessageEvent) => {
                 bids: parsed.bids || [],
                 asks: parsed.asks || [],
                 walls: parsed.walls || [],
-                currentPrice: parsed.currentPrice || 0
+                currentPrice: parsed.currentPrice || 0,
+                ...(Array.isArray(parsed.heatmapLevels) && parsed.heatmapLevels.length > 0
+                    ? {
+                          heatmapLevels: parsed.heatmapLevels,
+                          heatmapBucketSize: Number(parsed.heatmapBucketSize || 0),
+                      }
+                    : {}),
             };
 
             // Calculate totals if they aren't provided by backend (simulating heavy work)

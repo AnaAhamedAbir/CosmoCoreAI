@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart3, Flame, Layers, Plus } from 'lucide-react';
+import { BarChart2, BarChart3, Flame, Layers, Plus } from 'lucide-react';
 import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
@@ -22,12 +22,14 @@ interface HeatmapSubNavProps {
     chartsCount?: number;
     showFootprint?: boolean;
     showCVD?: boolean;
+    showHeatmap?: boolean;
     showVPVR?: boolean;
     showLastPriceLine?: boolean;
     showBidAsk?: boolean;
     showMarkPrice?: boolean;
     onToggleFootprint?: () => void;
     onToggleCVD?: () => void;
+    onToggleHeatmap?: () => void;
     onToggleVPVR?: () => void;
     onToggleLastPriceLine?: () => void;
     onToggleBidAsk?: () => void;
@@ -49,35 +51,57 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     chartsCount = 1,
     showFootprint = false,
     showCVD = false,
+    showHeatmap,
     showVPVR = false,
     showLastPriceLine = true,
     showBidAsk = false,
     showMarkPrice = false,
     onToggleFootprint,
     onToggleCVD,
+    onToggleHeatmap,
     onToggleVPVR,
     onToggleLastPriceLine,
     onToggleBidAsk,
     onToggleMarkPrice,
 }) => {
+    const isHeatmapOn = showHeatmap !== undefined ? showHeatmap : showVPVR;
+    const handleHeatmapClick = onToggleHeatmap || onToggleVPVR;
+    const hasIndependentVpvr = Boolean(onToggleHeatmap && onToggleVPVR);
+
     return (
         <div className="cosmo-heatmap-subnav flex flex-wrap items-center justify-between bg-slate-50/90 dark:bg-[#050811] border-b border-slate-200 dark:border-white/10 px-3 py-1.5 gap-2">
             {/* Left: 1-Click Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
-            <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-1 bg-white dark:bg-[#0b101d] p-0.5 rounded-xl border border-slate-200 dark:border-white/10">
-                    {onToggleVPVR && (
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+                <div className="flex items-center gap-1 bg-white dark:bg-[#0b101d] p-0.5 rounded-xl border border-slate-200 dark:border-white/10 max-w-full overflow-x-auto hide-scrollbar">
+                    {handleHeatmapClick && (
                         <button
                             type="button"
-                            onClick={onToggleVPVR}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                                showVPVR
+                            onClick={handleHeatmapClick}
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                isHeatmapOn
                                     ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
-                            title="Toggle L2 Liquidity Heatmap & Volume Profile (VPVR)"
+                            title="Toggle L2 Liquidity Heatmap (250-Level Bookmap)"
                         >
-                            <Flame className="w-3 h-3 text-amber-500" />
+                            <Flame className="w-3 h-3 text-amber-500 shrink-0" />
                             <span>L2 Heatmap</span>
+                        </button>
+                    )}
+
+                    {hasIndependentVpvr && (
+                        <button
+                            type="button"
+                            onClick={onToggleVPVR}
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                showVPVR
+                                    ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/40'
+                                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                            title="Toggle Volume Profile Visible Range (VPVR)"
+                        >
+                            <BarChart2 className="w-3 h-3 text-blue-500 shrink-0" />
+                            <span>VPVR</span>
                         </button>
                     )}
 
@@ -85,14 +109,14 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         <button
                             type="button"
                             onClick={onToggleFootprint}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                                 showFootprint
                                     ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                             title="Toggle Bid/Ask Footprint Clusters"
                         >
-                            <Layers className="w-3 h-3 text-cyan-500" />
+                            <Layers className="w-3 h-3 text-cyan-500 shrink-0" />
                             <span>Footprint</span>
                         </button>
                     )}
@@ -101,14 +125,14 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         <button
                             type="button"
                             onClick={onToggleCVD}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                                 showCVD
                                     ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                             title="Toggle Cumulative Volume Delta (CVD) Sub-Pane"
                         >
-                            <BarChart3 className="w-3 h-3 text-emerald-500" />
+                            <BarChart3 className="w-3 h-3 text-emerald-500 shrink-0" />
                             <span>CVD</span>
                         </button>
                     )}
@@ -117,7 +141,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         <button
                             type="button"
                             onClick={onToggleLastPriceLine}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                                 showLastPriceLine
                                     ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
@@ -125,7 +149,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                             title="Toggle Main Last Traded Price Line"
                         >
                             <span
-                                className={`w-1.5 h-1.5 rounded-full ${
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                     showLastPriceLine ? 'bg-sky-400' : 'bg-slate-400'
                                 }`}
                             />
@@ -137,7 +161,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         <button
                             type="button"
                             onClick={onToggleBidAsk}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                                 showBidAsk
                                     ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
@@ -145,7 +169,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                             title="Toggle Live Best Bid / Best Ask Spread Lines & Corridor"
                         >
                             <span
-                                className={`w-1.5 h-1.5 rounded-full ${
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                     showBidAsk ? 'bg-emerald-400' : 'bg-slate-400'
                                 }`}
                             />
@@ -157,7 +181,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         <button
                             type="button"
                             onClick={onToggleMarkPrice}
-                            className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                                 showMarkPrice
                                     ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-500/40'
                                     : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
@@ -165,7 +189,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                             title="Toggle Futures Mark Price Line & Last–Mark Basis"
                         >
                             <span
-                                className={`w-1.5 h-1.5 rounded-full ${
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                     showMarkPrice ? 'bg-purple-400' : 'bg-slate-400'
                                 }`}
                             />

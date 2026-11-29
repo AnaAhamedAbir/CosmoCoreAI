@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.core.redis import redis_manager
 from app.helpers.candle_time import align_candle_bucket_sec
+from app.services.orderflow_persistence_service import orderflow_persistence_service
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +53,61 @@ class L2HeatmapRecorder:
     """
 
     RECORD_INTERVAL_SEC: float = 5.0
-    MAX_SNAPSHOTS: int = 720          # 720 * 5s = 1 hour of resting liquidity history
+    MAX_SNAPSHOTS: int = 360          # 360 * 5s = 30m of ultra-fine 5s snapshots in RAM/Redis (24h+ persisted in DB)
     MAX_TRACKED_SYMBOLS: int = 40     # Cap resident in-memory symbols to prevent unbounded RAM growth
-    REDIS_TTL_SECONDS: int = 7200     # 2 hours TTL
+    REDIS_TTL_SECONDS: int = 3600     # 1 hour TTL in Redis (24h+ persisted in DB)
     MAX_LEVELS_PER_SIDE: int = 35
     PRUNE_INTERVAL_SEC: float = 60.0
+    DB_CACHE_TTL_SEC: float = 30.0
+
+    @staticmethod
+    def _pack_levels(levels: List[Dict[str, Any]]) -> List[tuple[float, float, int]]:
+        """
+        Packs [{"price": p, "volume": v, "type": "bid"|"ask"}, ...] into ultra-compact
+        3-tuples `(price, volume, 0|1)` to cut VPS Python RAM by >80% (~64B vs ~350B/level).
+        """
+        packed: List[tuple[float, float, int]] = []
+        for lv in levels:
+            if isinstance(lv, (list, tuple)) and len(lv) >= 3:
+                try:
+                    p, v = float(lv[0]), float(lv[1])
+                    s_flag = 0 if (lv[2] == 0 or lv[2] == "bid") else 1
+                    if p > 0 and v > 0:
+                        packed.append((p, v, s_flag))
+                except (TypeError, ValueError):
+                    continue
+            elif isinstance(lv, dict):
+                try:
+                    p = float(lv.get("price") or 0.0)
+                    v = float(lv.get("volume") or 0.0)
+                    s_flag = 0 if str(lv.get("type") or "bid") == "bid" else 1
+                    if p > 0 and v > 0:
+                        packed.append((p, v, s_flag))
+                except (TypeError, ValueError):
+                    continue
+        return packed
+
+    @staticmethod
+    def _unpack_levels(levels: List[Any]) -> List[Dict[str, Any]]:
+        """Unpacks compact `(price, volume, 0|1)` tuples OR legacy dicts into API response dicts."""
+        out: List[Dict[str, Any]] = []
+        for lv in levels or []:
+            if isinstance(lv, (list, tuple)) and len(lv) >= 3:
+                try:
+                    p, v = float(lv[0]), float(lv[1])
+                    side = "bid" if (lv[2] == 0 or lv[2] == "bid") else "ask"
+                    if p > 0 and v > 0:
+                        out.append({
+                            "price": p,
+                            "volume": round(v, 6),
+                            "notional": round(p * v, 2),
+                            "type": side,
+                        })
+                except (TypeError, ValueError):
+                    continue
+            elif isinstance(lv, dict):
+                out.append(lv)
+        return out
 
     def __init__(self) -> None:
         # key = "{internal_ex}:{SYMBOL}" -> OrderedDict[ts_sec: int, snapshot_dict]
@@ -66,6 +117,7 @@ class L2HeatmapRecorder:
         self._last_access_ts: Dict[str, float] = {}
         self._hydrated: set[str] = set()
         self._hydrate_locks: Dict[str, asyncio.Lock] = {}
+        self._db_cache: Dict[str, tuple[float, List[Dict[str, Any]]]] = {}
 
     def _evict_if_over_cap(self, keep_key: str) -> None:
         if len(self._history) <= self.MAX_TRACKED_SYMBOLS:
@@ -82,6 +134,7 @@ class L2HeatmapRecorder:
             self._last_access_ts.pop(victim, None)
             self._hydrated.discard(victim)
             self._hydrate_locks.pop(victim, None)
+            self._db_cache.pop(victim, None)
 
     @staticmethod
     def _make_key(exchange_id: str, symbol: str) -> str:
@@ -173,19 +226,32 @@ class L2HeatmapRecorder:
             return
 
         ts_sec = int(now // self.RECORD_INTERVAL_SEC) * int(self.RECORD_INTERVAL_SEC)
-        snapshot = {
+        packed_levels = self._pack_levels(levels)
+        compact_snapshot = {
             "time": ts_sec,
             "mid_price": mid_price,
             "bucket_size": b_size,
-            "levels": levels,
+            "levels": packed_levels,
         }
 
         series = self._history.setdefault(key, OrderedDict())
-        series[ts_sec] = snapshot
+        series[ts_sec] = compact_snapshot
         while len(series) > self.MAX_SNAPSHOTS:
             series.popitem(last=False)
         self._last_access_ts[key] = now
         self._evict_if_over_cap(key)
+
+        # Queue for long-term off-loop DB persistence (throttled internally to 15s cadence)
+        orderflow_persistence_service.enqueue_l2_snapshot(
+            exchange_id,
+            symbol,
+            {
+                "time": ts_sec,
+                "mid_price": mid_price,
+                "bucket_size": b_size,
+                "levels": [list(t) for t in packed_levels],
+            },
+        )
 
         redis = redis_manager.get_redis()
         if not redis:
@@ -194,7 +260,7 @@ class L2HeatmapRecorder:
         rkey = self._redis_key(key)
         try:
             async with redis.pipeline(transaction=False) as pipe:
-                pipe.hset(rkey, str(ts_sec), json.dumps(snapshot, separators=(",", ":")))
+                pipe.hset(rkey, str(ts_sec), json.dumps(compact_snapshot, separators=(",", ":")))
                 pipe.expire(rkey, self.REDIS_TTL_SECONDS)
                 await pipe.execute()
 
@@ -253,6 +319,7 @@ class L2HeatmapRecorder:
                                         val_s = raw_v.decode() if isinstance(raw_v, (bytes, bytearray)) else str(raw_v)
                                         parsed = json.loads(val_s)
                                         if isinstance(parsed, dict) and parsed.get("levels"):
+                                            parsed["levels"] = self._pack_levels(parsed["levels"])
                                             series[ts_k] = parsed
                                     except Exception:
                                         continue
@@ -266,7 +333,31 @@ class L2HeatmapRecorder:
                             logger.debug(f"[L2HeatmapRecorder] Redis hydrate err for {key}: {e}")
 
         series = self._history.get(key)
-        raw_snaps: List[Dict[str, Any]] = list(series.values()) if series else []
+        hot_snaps: List[Dict[str, Any]] = list(series.values()) if series else []
+
+        # Merge long-term DB history (up to 24h) cached for 30s so higher timeframes & fresh loads
+        # immediately display real historical resting walls without hammering PostgreSQL on 12s polls.
+        now_mono = time.monotonic()
+        cached_db = self._db_cache.get(key)
+        if cached_db is not None and (now_mono - cached_db[0]) < self.DB_CACHE_TTL_SEC:
+            db_snaps = cached_db[1]
+        else:
+            db_snaps = await orderflow_persistence_service.load_l2_snapshots(
+                exchange_id=internal_ex,
+                symbol=norm_sym,
+            )
+            self._db_cache[key] = (now_mono, db_snaps)
+
+        merged_by_ts: Dict[int, Dict[str, Any]] = {}
+        for snap in db_snaps:
+            ts_val = int(snap.get("time") or 0)
+            if ts_val > 0:
+                merged_by_ts[ts_val] = snap
+        for snap in hot_snaps:
+            ts_val = int(snap.get("time") or 0)
+            if ts_val > 0:
+                merged_by_ts[ts_val] = snap
+        raw_snaps: List[Dict[str, Any]] = [merged_by_ts[k] for k in sorted(merged_by_ts.keys())]
 
         # If no recorded snapshots exist yet, synthesize 1 instant snapshot from latest Redis orderbook
         if not raw_snaps:
@@ -316,7 +407,7 @@ class L2HeatmapRecorder:
                     "time": bar_time,
                     "bucket_size": bar_b_sz,
                     "mid_price": bar_mid,
-                    "levels": last_snap.get("levels", []),
+                    "levels": self._unpack_levels(last_snap.get("levels", [])),
                 })
                 continue
 
@@ -344,10 +435,15 @@ class L2HeatmapRecorder:
                 snap_merged: Dict[tuple[float, str], float] = {}
                 for lv in s.get("levels") or []:
                     try:
-                        raw_p = float(lv.get("price") or 0.0)
-                        v = float(lv.get("volume") or 0.0)
-                        side = "bid" if str(lv.get("type") or "bid") == "bid" else "ask"
-                    except (TypeError, ValueError):
+                        if isinstance(lv, (list, tuple)) and len(lv) >= 3:
+                            raw_p = float(lv[0])
+                            v = float(lv[1])
+                            side = "bid" if (lv[2] == 0 or lv[2] == "bid") else "ask"
+                        else:
+                            raw_p = float(lv.get("price") or 0.0)
+                            v = float(lv.get("volume") or 0.0)
+                            side = "bid" if str(lv.get("type") or "bid") == "bid" else "ask"
+                    except (TypeError, ValueError, AttributeError):
                         continue
                     if raw_p <= 0 or v <= 0:
                         continue

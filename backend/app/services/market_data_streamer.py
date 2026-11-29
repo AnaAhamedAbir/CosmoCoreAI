@@ -11,6 +11,7 @@ from app.services.liquidity_absorption_service import liquidity_absorption_servi
 from app.services.subminute_candle_recorder import subminute_candle_recorder
 from app.services.l2_heatmap_recorder import l2_heatmap_recorder
 from app.services.footprint_recorder import footprint_recorder
+from app.services.binance_raw_orderflow_engine import binance_raw_orderflow_engine
 from app.helpers.candle_time import parse_timestamp_ms
 
 logger = logging.getLogger(__name__)
@@ -48,8 +49,9 @@ class MarketDataStreamer:
     IDLE_STREAM_TTL_SECONDS: float = 300.0   # Auto-stop idle HTTP-warmed streams after 5 min
     WS_RELEASE_GRACE_SECONDS: float = 45.0   # Short grace after last WS client disconnects
     REAPER_INTERVAL_SECONDS: float = 20.0
-    MAX_CONCURRENT_STREAMS: int = 16
+    MAX_CONCURRENT_STREAMS: int = 48         # Raw Binance WS uses minimal RAM/CPU; CCXT streams also stay bounded
     ORDERBOOK_MIN_INTERVAL_SEC: float = 0.05 # Max 20 Hz per stream
+    HEATMAP_LIVE_INTERVAL_SEC: float = 0.5   # 2 Hz pre-bucketed 250-level live heatmap frames
     TRADES_FLUSH_INTERVAL_SEC: float = 0.025 # Batch trade Redis pushes at <= 40 Hz
     BBO_MIN_INTERVAL_SEC: float = 0.025      # Max 40 Hz when BBO actually changes
     BBO_KEEPALIVE_SEC: float = 3.0           # Refresh BBO ts <= 3.0s on flat books without flooding Redis
@@ -76,7 +78,14 @@ class MarketDataStreamer:
         self._reaper_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
+        self._raw_engine_streams: Set[str] = set()
+        binance_raw_orderflow_engine.set_bbo_callback(self._on_raw_bbo_update)
         self._initialized = True
+
+    def _on_raw_bbo_update(self, stream_key: str, bid_p: float, ask_p: float, ts_wall: float) -> None:
+        if bid_p > 0 and ask_p > 0:
+            self._bbo_stream_active.add(stream_key)
+            self._latest_bbo_mem[stream_key] = (bid_p, ask_p, ts_wall)
 
     EXCHANGE_ALIASES: Dict[str, str] = {
         "gateio": "gate",
@@ -141,6 +150,8 @@ class MarketDataStreamer:
                 for sk in list(self._active_streams):
                     if self._subscriber_counts.get(sk, 0) > 0:
                         continue
+                    if binance_raw_orderflow_engine.is_prewarmed(sk):
+                        continue
                     last_touch = self._last_touch_ts.get(sk, 0.0)
                     ttl = self._stream_idle_ttl.get(sk, self.IDLE_STREAM_TTL_SECONDS)
                     if (now - last_touch) >= ttl:
@@ -160,7 +171,9 @@ class MarketDataStreamer:
         idle_candidates = [
             (self._last_touch_ts.get(sk, 0.0), sk)
             for sk in list(self._active_streams)
-            if sk != keep_key and self._subscriber_counts.get(sk, 0) <= 0
+            if sk != keep_key
+            and self._subscriber_counts.get(sk, 0) <= 0
+            and not binance_raw_orderflow_engine.is_prewarmed(sk)
         ]
         idle_candidates.sort(key=lambda item: item[0])
         while len(self._active_streams) >= self.MAX_CONCURRENT_STREAMS and idle_candidates:
@@ -184,6 +197,14 @@ class MarketDataStreamer:
 
             await self._evict_if_over_cap(stream_key)
             self._active_streams.add(stream_key)
+
+            # Prefer dedicated ultra-low-latency raw Binance WS (@depth@100ms + @aggTrade + REST snapshot sync)
+            # for all Binance Spot, USD-M, and COIN-M markets; fall back transparently to CCXT Pro for all other exchanges.
+            if internal_exchange_id == "binance":
+                raw_key = await binance_raw_orderflow_engine.start_symbol(symbol)
+                if raw_key:
+                    self._raw_engine_streams.add(stream_key)
+                    return stream_key
 
             task_ob = asyncio.create_task(self._stream_order_book(internal_exchange_id, symbol, stream_key))
             task_trades = asyncio.create_task(self._stream_trades(internal_exchange_id, symbol, stream_key))
@@ -344,6 +365,7 @@ class MarketDataStreamer:
 
         consecutive_errors = 0
         last_publish_mono = 0.0
+        last_hm_live_mono = 0.0
         last_bbo_write_mono = 0.0
         last_bbo_pair: Tuple[float, float] = (0.0, 0.0)
         # Request deep institutional L2 depth (respecting exchange-specific WS caps such as Gate/Bybit Options <= 100)
@@ -413,6 +435,10 @@ class MarketDataStreamer:
                 if not current_price or current_price <= 0:
                     current_price = mid_price
 
+                # Feed full deep book (up to 250 levels/side) to both 2 Hz live heatmap payload & 5s recorder
+                hm_bids = [{"price": float(b[0]), "size": float(b[1])} for b in raw_bids[:250]]
+                hm_asks = [{"price": float(a[0]), "size": float(a[1])} for a in raw_asks[:250]]
+
                 payload = {
                     "type": "orderbook",
                     "bids": bids,
@@ -423,6 +449,16 @@ class MarketDataStreamer:
                     "ts": now_wall,
                 }
 
+                if (now_mono - last_hm_live_mono) >= self.HEATMAP_LIVE_INTERVAL_SEC:
+                    last_hm_live_mono = now_mono
+                    try:
+                        hm_levels, hm_bucket, _ = l2_heatmap_recorder.aggregate_orderbook_levels(hm_bids, hm_asks)
+                        if hm_levels:
+                            payload["heatmapLevels"] = hm_levels
+                            payload["heatmapBucketSize"] = hm_bucket
+                    except Exception:
+                        pass
+
                 # Serialize ONCE and send both setex + publish in a single Redis pipeline
                 if redis:
                     payload_str = json.dumps(payload, separators=(",", ":"))
@@ -432,9 +468,6 @@ class MarketDataStreamer:
                         await pipe.execute()
 
                 try:
-                    # Feed full deep book (up to 250 levels/side) to the 5s L2 heatmap recorder for wide Bookmap coverage
-                    hm_bids = [{"price": float(b[0]), "size": float(b[1])} for b in raw_bids[:250]]
-                    hm_asks = [{"price": float(a[0]), "size": float(a[1])} for a in raw_asks[:250]]
                     await l2_heatmap_recorder.record_orderbook(
                         exchange_id=exchange_id,
                         symbol=symbol,
@@ -744,9 +777,12 @@ class MarketDataStreamer:
                     return
                 await asyncio.sleep(2)
 
-    async def stop_streaming(self, stream_key: str):
+    async def stop_streaming(self, stream_key: str, force: bool = False):
         """Stops a specific market data stream and cleans up its tasks."""
         if stream_key not in self._active_streams:
+            return
+        if not force and binance_raw_orderflow_engine.is_prewarmed(stream_key):
+            # Preserve 24/7 prewarmed core streams and their BBO cache without reaper churn
             return
 
         logger.info(f"🛑 Stopping stream: {stream_key}")
@@ -758,6 +794,11 @@ class MarketDataStreamer:
         self._last_traded_prices.pop(stream_key, None)
         self._last_price_redis_ts.pop(stream_key, None)
         self._latest_bbo_mem.pop(stream_key, None)
+
+        if stream_key in self._raw_engine_streams:
+            self._raw_engine_streams.discard(stream_key)
+            await binance_raw_orderflow_engine.stop_symbol(stream_key, force=force)
+            return
 
         if stream_key in self._tasks:
             for task in self._tasks[stream_key]:
@@ -794,6 +835,12 @@ class MarketDataStreamer:
         self._subscriber_counts.clear()
         self._last_touch_ts.clear()
         self._stream_idle_ttl.clear()
+
+        self._raw_engine_streams.clear()
+        try:
+            await binance_raw_orderflow_engine.stop_all()
+        except Exception as e:
+            logger.debug(f"[MarketDataStreamer] binance_raw_orderflow_engine.stop_all err: {e}")
 
         for task_list in self._tasks.values():
             for task in task_list:

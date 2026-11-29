@@ -79,7 +79,7 @@ export const useBinanceMarketData = (isOpen: boolean, baseMarket: string = 'USDT
         };
 
         const connectWebSocket = () => {
-            const ws = new WebSocket('wss://stream.binance.com:9443/ws/!ticker@arr');
+            const ws = new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr');
             
             ws.onmessage = (event) => {
                 if (isFloatingModalDragging()) return;
@@ -92,8 +92,14 @@ export const useBinanceMarketData = (isOpen: boolean, baseMarket: string = 'USDT
                     const isMatch = baseMarket === 'All' ? true : t.s.endsWith(baseMarket);
                     if (isMatch) {
                         const volume = parseFloat(t.q);
-                        const priceChangePercent = parseFloat(t.P);
                         const currentPrice = parseFloat(t.c);
+                        const openPrice = parseFloat(t.o);
+                        const priceChangePercent =
+                            t.P !== undefined
+                                ? parseFloat(t.P)
+                                : openPrice > 0
+                                  ? ((currentPrice - openPrice) / openPrice) * 100
+                                  : 0;
                         
                         const existing = dataMapRef.current.get(t.s);
                         let priceHistory = existing ? [...existing.priceHistory] : [currentPrice];

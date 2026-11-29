@@ -3,7 +3,7 @@ Sentinel Live Market Feed (100% Real Binance Spot & USD-M Futures Data — Zero 
 ===========================================================================================
 Maintains:
 1. Live exchange symbol catalog (exchangeInfo) for Spot & USD-M Perpetual Futures.
-2. Live real-time 24h ticker snapshots via Binance !ticker@arr WebSocket streams
+2. Live real-time 24h ticker snapshots via Binance !miniTicker@arr WebSocket streams
    (seeded immediately via REST /ticker/24hr on boot so first-second requests are live).
 3. Cached real OHLCV klines for sparklines and closed-candle technical indicator evaluation.
 """
@@ -33,11 +33,11 @@ FUTURES_REST_BASES = (
 )
 
 SPOT_WS_URLS = (
-    "wss://stream.binance.com:9443/ws/!ticker@arr",
-    "wss://data-stream.binance.vision/ws/!ticker@arr",
+    "wss://stream.binance.com:9443/ws/!miniTicker@arr",
+    "wss://data-stream.binance.vision/ws/!miniTicker@arr",
 )
 FUTURES_WS_URLS = (
-    "wss://fstream.binance.com/ws/!ticker@arr",
+    "wss://fstream.binance.com/market/ws/!miniTicker@arr",
 )
 
 COMMON_QUOTES = ("USDT", "USDC", "FDUSD", "BUSD", "BTC", "ETH", "BNB", "EUR", "TRY", "TUSD")
@@ -329,6 +329,11 @@ class SentinelMarketFeed:
                 price = float(item.get("c") or 0.0)
                 if price <= 0:
                     continue
+                if item.get("P") is not None:
+                    chg_pct = float(item.get("P") or 0.0)
+                else:
+                    open_px = float(item.get("o") or 0.0)
+                    chg_pct = ((price - open_px) / open_px) * 100.0 if open_px > 0 else 0.0
                 info = cat.get(sym)
                 base, quote = (info.base_asset, info.quote_asset) if info else split_symbol_fallback(sym)
                 store[sym] = TickerSnapshot(
@@ -337,7 +342,7 @@ class SentinelMarketFeed:
                     quote_asset=quote,
                     market=market,
                     price=price,
-                    change_percent_24h=float(item.get("P") or 0.0),
+                    change_percent_24h=chg_pct,
                     high_24h=float(item.get("h") or price),
                     low_24h=float(item.get("l") or price),
                     volume_24h=float(item.get("v") or 0.0),

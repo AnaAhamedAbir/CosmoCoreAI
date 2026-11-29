@@ -99,6 +99,7 @@ from app.forex import router as forex_router
 api_router.include_router(forex_router.router, prefix="/forex", tags=["forex"])
 
 # Sole-Owner Admin & SaaS Billing Routers
-from app.api.v1.endpoints import admin as admin_endpoints, billing as billing_endpoints
+from app.api.v1.endpoints import admin as admin_endpoints, billing as billing_endpoints, ai_foundry as ai_foundry_endpoints
 api_router.include_router(admin_endpoints.router, prefix="/admin", tags=["owner-admin"])
 api_router.include_router(billing_endpoints.router, prefix="/billing", tags=["billing"])
+api_router.include_router(ai_foundry_endpoints.router, prefix="/ai-foundry", tags=["ai-foundry"])

@@ -262,6 +262,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
             position_sizing=position_sizing,
             position_size_value=position_size_value,
             direction=direction,
+            user_id=user_id,
         )
         if result.get("status") == "success":
             generate_report(self.request.id, result.get("daily_returns", "{}"), symbol, timeframe)
@@ -396,6 +397,7 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
             position_sizing=position_sizing,
             position_size_value=position_size_value,
             direction=direction,
+            user_id=user_id,
         )
         
         try:
@@ -469,7 +471,8 @@ def run_walk_forward_task(self, symbol, timeframe, strategy_name, initial_cash, 
             custom_data_file=custom_data_file,
             stop_loss=stop_loss, take_profit=take_profit, trailing_stop=trailing_stop,
             position_sizing=position_sizing, position_size_value=position_size_value, direction=direction,
-            progress_callback=progress_callback
+            progress_callback=progress_callback,
+            user_id=user_id,
         )
         
         if result.get("status") == "success":

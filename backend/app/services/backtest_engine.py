@@ -130,7 +130,8 @@ class BacktestEngine:
             stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0,
             indicator_id: int = None, # ✅ NEW: Custom Indicator ID
             position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both",
-            df_data: pd.DataFrame = None): # ✅ NEW ARGUMENT
+            df_data: pd.DataFrame = None,
+            user_id: int = None): # ✅ NEW ARGUMENT
         
         resample_compression = 1
         base_timeframe = timeframe
@@ -275,7 +276,7 @@ class BacktestEngine:
             clean_params['params'] = indicator.parameters
             
         else:
-            strategy_class = self._load_strategy_class(strategy_name)
+            strategy_class = self._load_strategy_class(strategy_name, user_id=user_id)
             if not strategy_class:
                 return {"error": f"Strategy '{strategy_name}' not found via Map or File."}
         
@@ -861,7 +862,8 @@ class BacktestEngine:
                  opt_target: str = "profit", # ✅ New
                  min_trades: int = 5,        # ✅ New
                  stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0,
-                 position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both"):
+                 position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both",
+                 user_id: int = None):
         
         df = None
 
@@ -917,7 +919,7 @@ class BacktestEngine:
         
         # ✅ 2. OPTIMIZATION: Load Strategy Class ONCE before the loop
         # This prevents disk I/O (file check/import) in every iteration
-        strategy_class = self._load_strategy_class(strategy_name)
+        strategy_class = self._load_strategy_class(strategy_name, user_id=user_id)
         if not strategy_class:
             return {"error": f"Strategy '{strategy_name}' not found."}
 
@@ -1015,7 +1017,8 @@ class BacktestEngine:
                      custom_data_file: str = None,
                      stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0,
                      position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both",
-                     progress_callback=None):
+                     progress_callback=None,
+                     user_id: int = None):
         
         print(f"🚀 Starting Walk-Forward Analysis for {symbol}...")
 
@@ -1098,6 +1101,7 @@ class BacktestEngine:
                 min_trades=min_trades,  # ✅ Pass
                 stop_loss=stop_loss, take_profit=take_profit, trailing_stop=trailing_stop,
                 position_sizing=position_sizing, position_size_value=position_size_value, direction=direction,
+                user_id=user_id,
             )
 
             # সেরা প্যারামিটার নির্বাচন
@@ -1120,7 +1124,8 @@ class BacktestEngine:
                 commission=commission, slippage=slippage, leverage=leverage,
                 stop_loss=stop_loss, take_profit=take_profit, trailing_stop=trailing_stop,
                 position_sizing=position_sizing, position_size_value=position_size_value, direction=direction,
-                df_data=test_slice_df # 👈 Sliced Testing Data
+                df_data=test_slice_df, # 👈 Sliced Testing Data
+                user_id=user_id,
             )
 
             if test_result.get('status') == 'success':
@@ -1350,53 +1355,68 @@ class BacktestEngine:
             }
 
     # ... (বাকি মেথডগুলো অপরিবর্তিত রাখুন) ...
-    def _load_strategy_class(self, strategy_name):
-        # ১. ম্যাপ থেকে চেক করা (স্ট্যান্ডার্ড স্ট্র্যাটেজি)
-        strategy_class = STRATEGY_MAP.get(strategy_name)
-        
-        # ২. ফাইল থেকে লোড করা (কাস্টম স্ট্র্যাটেজি — strict path traversal protection)
-        if not strategy_class:
-            try:
-                from app.core.storage_isolation import sanitize_identifier, ensure_within_directory
+    def _load_strategy_class(self, strategy_name, user_id: int = None):
+        from app.core.storage_isolation import sanitize_identifier, ensure_within_directory, resolve_user_file_path
 
-                current_file_dir = os.path.dirname(os.path.abspath(__file__))
-                custom_strategies_dir = os.path.normpath(os.path.join(current_file_dir, '..', 'strategies', 'custom'))
-                
+        current_file_dir = os.path.dirname(os.path.abspath(__file__))
+        custom_strategies_dir = os.path.normpath(os.path.join(current_file_dir, '..', 'strategies', 'custom'))
+
+        def _load_from_py_file(file_path: str, module_name: str):
+            if not os.path.exists(file_path):
+                return None
+            if module_name in sys.modules:
+                del sys.modules[module_name]
+            spec = importlib.util.spec_from_file_location(module_name, file_path)
+            if not (spec and spec.loader):
+                return None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+            for _, obj in inspect.getmembers(module):
+                if inspect.isclass(obj) and issubclass(obj, bt.Strategy) and obj is not bt.Strategy:
+                    if obj.__module__ == module_name:
+                        return obj
+            return None
+
+        # 1. User-scoped custom strategy file first (always reload fresh from disk)
+        if user_id:
+            try:
                 raw_stem = str(strategy_name).removesuffix(".py")
                 safe_stem = sanitize_identifier(raw_stem)
-                file_name = f"{safe_stem}.py"
-                file_path = ensure_within_directory(
+                user_file_path = resolve_user_file_path(
                     custom_strategies_dir,
-                    os.path.join(custom_strategies_dir, file_name),
+                    int(user_id),
+                    f"{safe_stem}.py",
+                    fallback_shared=False,
+                    allowed_extensions=(".py",),
                 )
-                
-                if os.path.exists(file_path):
-                    module_name = safe_stem
-                    
-                    # পুরোনো মডিউল ক্যাশ থেকে সরানো (রিলোড নিশ্চিত করতে)
-                    if module_name in sys.modules: 
-                        del sys.modules[module_name]
-                        
-                    spec = importlib.util.spec_from_file_location(module_name, file_path)
-                    if spec and spec.loader:
-                        module = importlib.util.module_from_spec(spec)
-                        sys.modules[module_name] = module
-                        spec.loader.exec_module(module)
-                    else: 
-                        return None
-                    
-                    # ✅ ফিক্স: শুধু এই মডিউলে ডিফাইন করা ক্লাসটিই রিটার্ন করবে
-                    # এটি ইম্পোর্ট করা অন্য ক্লাস (যেমন BaseStrategy) ইগনোর করবে
-                    for name, obj in inspect.getmembers(module):
-                        if inspect.isclass(obj) and issubclass(obj, bt.Strategy) and obj is not bt.Strategy:
-                            # 🔴 গুরুত্বপূর্ণ চেক: ক্লাসটি কি এই ফাইলেই ডিফাইন করা হয়েছে?
-                            if obj.__module__ == module_name:
-                                return obj
-                                
-            except Exception as e: 
-                print(f"❌ Exception loading custom strategy '{strategy_name}': {e}")
-                
-        return strategy_class
+                loaded = _load_from_py_file(user_file_path, f"custom_u{int(user_id)}_{safe_stem}")
+                if loaded:
+                    return loaded
+            except Exception as e:
+                print(f"❌ Exception loading user-scoped custom strategy '{strategy_name}': {e}")
+
+        # 2. Standard / Built-in STRATEGY_MAP
+        strategy_class = STRATEGY_MAP.get(strategy_name)
+        if strategy_class:
+            return strategy_class
+
+        # 3. Legacy shared custom strategy file fallback (strict path traversal protection)
+        try:
+            raw_stem = str(strategy_name).removesuffix(".py")
+            safe_stem = sanitize_identifier(raw_stem)
+            file_name = f"{safe_stem}.py"
+            file_path = ensure_within_directory(
+                custom_strategies_dir,
+                os.path.join(custom_strategies_dir, file_name),
+            )
+            loaded = _load_from_py_file(file_path, safe_stem)
+            if loaded:
+                return loaded
+        except Exception as e:
+            print(f"❌ Exception loading custom strategy '{strategy_name}': {e}")
+
+        return None
 
     # ✅ অপটিমাইজড প্যারামিটার ফিল্টার (Smart Matcher)
     def _smart_filter_params(self, strategy_class, params):

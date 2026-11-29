@@ -209,6 +209,26 @@ def check_watchlist_symbol_quota(db: Session, user: models.User, watchlist_id: i
         _raise_quota_exceeded("symbols per watchlist", limits.max_watchlist_symbols, limits.tier)
 
 
+def _count_user_active_trader_tasks(db: Session, user_id: int) -> int:
+    return (
+        db.query(models.TraderTask)
+        .filter(
+            models.TraderTask.user_id == user_id,
+            models.TraderTask.status != "completed",
+        )
+        .count()
+    )
+
+
+def check_trader_task_quota(db: Session, user: models.User) -> None:
+    limits = get_plan_limits(user)
+    if limits.max_trader_tasks is None:
+        return
+    current = _count_user_active_trader_tasks(db, user.id)
+    if current >= limits.max_trader_tasks:
+        _raise_quota_exceeded("active missions in Task Command", limits.max_trader_tasks, limits.tier)
+
+
 def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
     limits = get_plan_limits(user)
     tier = resolve_user_plan_tier(user)
@@ -223,6 +243,7 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "ai_calls_today": _redis_counter_get(_ai_day_key(user.id)),
             "active_sentinels": _count_user_active_sentinels(db, user.id),
             "watchlists": _count_user_watchlists(db, user.id),
+            "active_trader_tasks": _count_user_active_trader_tasks(db, user.id),
         },
         "limits": {
             "max_exchanges": limits.max_exchanges,
@@ -234,5 +255,6 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "max_watchlists": limits.max_watchlists,
             "max_watchlist_symbols": limits.max_watchlist_symbols,
             "indicator_sentinels_enabled": limits.indicator_sentinels_enabled,
+            "max_trader_tasks": limits.max_trader_tasks,
         },
     }

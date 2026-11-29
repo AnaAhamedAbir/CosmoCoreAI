@@ -91,6 +91,9 @@ api_router.include_router(sys_notifications.router, prefix="/sys-notifications",
 from app.api.v1.endpoints import sentinels
 api_router.include_router(sentinels.router, prefix="/sentinels", tags=["sentinels"])
 
+from app.api.v1.endpoints import task_command
+api_router.include_router(task_command.router, prefix="/task-command", tags=["task-command"])
+
 # Forex Automated Trading Router (Isolated Domain)
 from app.forex import router as forex_router
 api_router.include_router(forex_router.router, prefix="/forex", tags=["forex"])

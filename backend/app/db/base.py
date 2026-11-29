@@ -8,6 +8,7 @@ from app.models.manual_trade_monitor import ManualTradeMonitor
 from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
 from app.models.orderflow_history import FootprintBarHistory, L2HeatmapSnapshotHistory
 from app.models.sentinel import SentinelWatchlist, SentinelWatchlistItem, SentinelAlert, SentinelAlertEvent
+from app.models.trader_task import TraderTask
 
 # Forex specific models (isolated domain)
 from app.forex.models import ForexBot, ForexTrade

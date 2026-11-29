@@ -24,6 +24,8 @@ class PlanLimits:
     max_watchlists: Optional[int] = 3
     max_watchlist_symbols: Optional[int] = 30        # per watchlist
     indicator_sentinels_enabled: bool = False        # RSI / SMA cross / Volume spike rules
+    # Task Command (active non-completed missions)
+    max_trader_tasks: Optional[int] = 25
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -40,6 +42,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlists=3,
         max_watchlist_symbols=30,
         indicator_sentinels_enabled=False,
+        max_trader_tasks=25,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -54,6 +57,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlists=20,
         max_watchlist_symbols=100,
         indicator_sentinels_enabled=True,
+        max_trader_tasks=250,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -68,6 +72,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlists=None,
         max_watchlist_symbols=200,
         indicator_sentinels_enabled=True,
+        max_trader_tasks=None,
     ),
 }
 

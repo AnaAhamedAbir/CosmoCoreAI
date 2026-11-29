@@ -679,6 +679,7 @@ async def startup_event():
             SentinelAlert,
             SentinelAlertEvent,
         )
+        from app.models.trader_task import TraderTask
         for _tbl in (
             AdminAuditLog.__table__,
             Subscription.__table__,
@@ -689,6 +690,7 @@ async def startup_event():
             SentinelWatchlistItem.__table__,
             SentinelAlert.__table__,
             SentinelAlertEvent.__table__,
+            TraderTask.__table__,
         ):
             _tbl.create(bind=engine, checkfirst=True)
         print("✅ Database schema auto-patched successfully.")

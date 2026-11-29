@@ -200,18 +200,29 @@ export const VolumeProfileWidget: React.FC<VolumeProfileWidgetProps> = ({
                     ctx.setLineDash([]);
 
                     const pocLabel = `POC ${formatCompactOrderflowNumber(maxVol)}`;
-                    ctx.font = 'bold 8.5px monospace';
+                    const isCompactW = timeWidth < 460;
+                    ctx.font = isCompactW ? '900 18px monospace' : '900 24px monospace';
                     const tw = ctx.measureText(pocLabel).width;
-                    const badgeX = leftOff + maxBarW + 6;
+                    const badgePadX = isCompactW ? 8 : 10;
+                    const badgeH = isCompactW ? 24 : 30;
+                    const badgeW = tw + badgePadX * 2;
+                    const badgeX = Math.min(leftOff + timeWidth - badgeW - 6, leftOff + maxBarW + 8);
+                    const clampedPocY = Math.max(badgeH / 2 + 2, Math.min(cssH - badgeH / 2 - 2, pocY));
                     ctx.fillStyle = dark ? 'rgba(113, 63, 18, 0.92)' : 'rgba(254, 243, 199, 0.96)';
-                    ctx.fillRect(badgeX, pocY - 7, tw + 8, 14);
-                    ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.7)' : 'rgba(217, 119, 6, 0.7)';
-                    ctx.lineWidth = 0.8;
-                    ctx.strokeRect(badgeX, pocY - 7, tw + 8, 14);
+                    ctx.beginPath();
+                    if (ctx.roundRect) {
+                        ctx.roundRect(badgeX, clampedPocY - badgeH / 2, badgeW, badgeH, 6);
+                    } else {
+                        ctx.rect(badgeX, clampedPocY - badgeH / 2, badgeW, badgeH);
+                    }
+                    ctx.fill();
+                    ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.85)' : 'rgba(217, 119, 6, 0.85)';
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'middle';
-                    ctx.fillStyle = dark ? '#fef08a' : '#92400e';
-                    ctx.fillText(pocLabel, badgeX + 4, pocY);
+                    ctx.fillStyle = dark ? '#fef08a' : '#78350f';
+                    ctx.fillText(pocLabel, badgeX + badgePadX, clampedPocY + 1);
                 }
             }
 

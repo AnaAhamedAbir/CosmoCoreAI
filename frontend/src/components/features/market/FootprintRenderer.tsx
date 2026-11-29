@@ -52,6 +52,8 @@ const FONT_CELL_BOLD = '900 9.5px monospace';
 const FONT_BADGE = 'bold 8.5px monospace';
 const FONT_MICRO = 'bold 8px monospace';
 const FONT_STAR = 'bold 11px monospace';
+const FONT_POC_3X = '900 24px monospace';
+const FONT_POC_3X_COMPACT = '900 18px monospace';
 
 /**
  * Exocharts / ATAS-Style Institutional Footprint Renderer:
@@ -158,7 +160,65 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             ctx.rect(leftOff, 0, timeWidth, cssH);
             ctx.clip();
 
-            // 0A. Naked POC (nPOC) Auto-Terminating Forward Rays
+            const isCompactWidth = timeWidth < 460;
+            const pocFont = isCompactWidth ? FONT_POC_3X_COMPACT : FONT_POC_3X;
+            const pocBadgeH = isCompactWidth ? 24 : 30;
+            const placedPocLabelYs: number[] = [];
+
+            const drawPocPill = (
+                label: string,
+                anchorX: number,
+                centerY: number,
+                align: 'left' | 'right' | 'center',
+                variant: 'npoc' | 'dpoc' | 'poc'
+            ) => {
+                ctx.save();
+                ctx.font = pocFont;
+                const tw = ctx.measureText(label).width;
+                const padX = isCompactWidth ? 7 : 10;
+                const pillW = tw + padX * 2;
+                const clampedY = Math.max(pocBadgeH / 2 + 2, Math.min(cssH - pocBadgeH / 2 - 2, centerY));
+                let px = anchorX;
+                if (align === 'right') px = anchorX - pillW;
+                else if (align === 'center') px = anchorX - pillW / 2;
+                px = Math.max(leftOff + 4, Math.min(leftOff + timeWidth - pillW - 4, px));
+                const py = clampedY - pocBadgeH / 2;
+
+                const bg =
+                    variant === 'dpoc'
+                        ? (dark ? 'rgba(120, 53, 15, 0.88)' : 'rgba(254, 243, 199, 0.95)')
+                        : variant === 'poc'
+                          ? (dark ? 'rgba(161, 98, 7, 0.92)' : 'rgba(254, 240, 138, 0.96)')
+                          : (dark ? 'rgba(15, 23, 42, 0.86)' : 'rgba(255, 251, 235, 0.94)');
+                const border =
+                    variant === 'dpoc'
+                        ? (dark ? 'rgba(251, 191, 36, 0.85)' : 'rgba(217, 119, 6, 0.85)')
+                        : (dark ? 'rgba(250, 204, 21, 0.9)' : 'rgba(180, 83, 9, 0.85)');
+                const textColor =
+                    variant === 'poc'
+                        ? (dark ? '#fef9c3' : '#713f12')
+                        : (dark ? '#fde047' : '#92400e');
+
+                ctx.fillStyle = bg;
+                ctx.beginPath();
+                if (ctx.roundRect) {
+                    ctx.roundRect(px, py, pillW, pocBadgeH, 6);
+                } else {
+                    ctx.rect(px, py, pillW, pocBadgeH);
+                }
+                ctx.fill();
+                ctx.strokeStyle = border;
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = textColor;
+                ctx.fillText(label, px + padX, clampedY + 1);
+                ctx.restore();
+            };
+
+            // 0A. Naked POC (nPOC) Auto-Terminating Forward Rays (3x Bold Labels with anti-collision)
             if (showNpocRef.current && candles.length >= 3) {
                 const startLook = Math.max(0, candles.length - 100);
                 const rightEdge = leftOff + timeWidth;
@@ -187,36 +247,39 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
 
                     drawnRays++;
                     ctx.save();
-                    ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.45)' : 'rgba(202, 138, 4, 0.55)';
-                    ctx.lineWidth = 1;
-                    ctx.setLineDash([4, 4]);
+                    ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.65)';
+                    ctx.lineWidth = 1.4;
+                    ctx.setLineDash([5, 4]);
                     ctx.beginPath();
                     ctx.moveTo(startX, y);
                     ctx.lineTo(rightEdge - 2, y);
                     ctx.stroke();
                     ctx.setLineDash([]);
-
-                    ctx.font = FONT_MICRO;
-                    ctx.textAlign = 'right';
-                    ctx.textBaseline = 'bottom';
-                    ctx.fillStyle = dark ? 'rgba(253, 224, 71, 0.85)' : 'rgba(161, 98, 7, 0.9)';
-                    ctx.fillText('nPOC', rightEdge - 4, y - 2);
                     ctx.restore();
+
+                    if (!placedPocLabelYs.some((py) => Math.abs(py - y) < pocBadgeH + 4)) {
+                        placedPocLabelYs.push(y);
+                        drawPocPill('nPOC', rightEdge - 6, y, 'right', 'npoc');
+                    }
                 }
             }
 
-            // 0B. Developing POC (dPOC) Connecting Gold Line across visible bars
+            // 0B. Developing POC (dPOC) Connecting Gold Line across visible bars + 3x dPOC Badge
+            let lastDpocPoint: { x: number; y: number } | null = null;
+            let midDpocPoint: { x: number; y: number } | null = null;
             if (showDpocRef.current && visibleCandles.length >= 2) {
                 ctx.save();
-                ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.42)' : 'rgba(202, 138, 4, 0.5)';
-                ctx.lineWidth = 1.25;
+                ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.62)';
+                ctx.lineWidth = 1.6;
                 ctx.beginPath();
                 let started = false;
+                const dpocPts: Array<{ x: number; y: number }> = [];
                 for (let v = 0; v < visibleCandles.length; v++) {
                     const { candle, x } = visibleCandles[v];
                     if (!candle.pocPrice) continue;
                     const py = series.priceToCoordinate(candle.pocPrice);
                     if (py === null) continue;
+                    dpocPts.push({ x, y: py });
                     if (!started) {
                         ctx.moveTo(x, py);
                         started = true;
@@ -226,6 +289,11 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                 }
                 if (started) ctx.stroke();
                 ctx.restore();
+
+                if (dpocPts.length > 0) {
+                    lastDpocPoint = dpocPts[dpocPts.length - 1];
+                    midDpocPoint = dpocPts[Math.max(0, Math.floor(dpocPts.length * 0.65))];
+                }
             }
 
             ctx.font = FONT_CELL;
@@ -521,6 +589,21 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillText(divText, x, cursorY, maxAllowedW);
                     }
                 }
+            }
+
+            // 8. Prominent 3x POC & dPOC Badges (drawn on top of clusters for crisp legibility)
+            const latestVis = visibleCandles[visibleCandles.length - 1];
+            if (latestVis && latestVis.candle.pocPrice) {
+                const livePocY = series.priceToCoordinate(latestVis.candle.pocPrice);
+                if (livePocY !== null && livePocY >= 12 && livePocY <= cssH - 12) {
+                    const pocAnchorX = latestVis.x + Math.min(48, Math.max(18, candleSpacing * 0.52));
+                    drawPocPill('POC', pocAnchorX, livePocY, 'left', 'poc');
+                }
+            }
+            if (midDpocPoint && (!lastDpocPoint || Math.abs(midDpocPoint.x - lastDpocPoint.x) > 48)) {
+                drawPocPill('dPOC', midDpocPoint.x, midDpocPoint.y - pocBadgeH * 0.72, 'center', 'dpoc');
+            } else if (lastDpocPoint) {
+                drawPocPill('dPOC', lastDpocPoint.x, lastDpocPoint.y - pocBadgeH * 0.85, 'center', 'dpoc');
             }
 
             ctx.restore();

@@ -446,7 +446,7 @@ async def fetch_market_data_background():
             NON_MARKET_CHANNELS = {
                 "general", "backtest", "block_trades", "dashboard",
                 "options_live", "correlation_feed", "system_alerts", "container_logs",
-                "training_visualizer", "app_notifications"
+                "training_visualizer", "app_notifications", "portfolio_prices"
             }
             
             current_target_symbols = set()
@@ -460,11 +460,13 @@ async def fetch_market_data_background():
                         or symbol.startswith("status_")
                         or symbol.startswith("godmode_")
                         or symbol.startswith("user_notif_")
+                        or symbol.startswith("backtest_user_")
                     ):
                         continue
                     
-                    # Distinguish Forex vs Crypto (Forex typically has '_', like 'EUR_USD')
-                    is_forex = "_" in symbol
+                    # Distinguish Forex vs Crypto (Forex instruments are like 'EUR_USD' or 'XAU_USD')
+                    parts = symbol.split("_")
+                    is_forex = len(parts) == 2 and all(p.isalnum() and 2 <= len(p) <= 6 for p in parts)
                     
                     if is_forex:
                         current_target_symbols.add(symbol)

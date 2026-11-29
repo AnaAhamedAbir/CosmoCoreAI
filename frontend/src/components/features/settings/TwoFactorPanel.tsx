@@ -3,7 +3,8 @@ import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import { setup2fa, enable2fa, disable2fa } from '@/services/auth';
-import { ShieldCheck, KeyRound, Copy, Check } from 'lucide-react';
+import { ShieldCheck, KeyRound, Copy, Check, ExternalLink } from 'lucide-react';
+import { SETTINGS_INPUT_CLASS } from './SettingsPrimitives';
 
 const TwoFactorPanel: React.FC = () => {
     const { showToast } = useToast();
@@ -74,6 +75,7 @@ const TwoFactorPanel: React.FC = () => {
         try {
             await navigator.clipboard.writeText(setupData.secret);
             setCopied(true);
+            showToast('Setup secret copied!', 'success');
             setTimeout(() => setCopied(false), 2000);
         } catch {
             showToast('Copy failed. Please select and copy manually.', 'warning');
@@ -81,25 +83,35 @@ const TwoFactorPanel: React.FC = () => {
     };
 
     return (
-        <div className="p-4 bg-gray-50 dark:bg-[#0A0A0A]/30 rounded-lg border border-gray-200 dark:border-[#1A1A1A] space-y-4">
+        <div className="p-5 rounded-xl bg-slate-50 dark:bg-white/[0.025] border border-slate-200 dark:border-white/10 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-start gap-3">
-                    <div className={`p-2 rounded-lg ${is2faEnabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-cyan-500/10 text-cyan-500'}`}>
+                    <div
+                        className={`p-2.5 rounded-xl border ${
+                            is2faEnabled
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                                : 'bg-cyan-500/10 border-cyan-500/25 text-cyan-500'
+                        }`}
+                    >
                         <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                        <div className="flex items-center gap-2">
-                            <h3 className="font-medium text-slate-900 dark:text-white">Two-Factor Authentication (TOTP)</h3>
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                                is2faEnabled
-                                    ? 'bg-emerald-500/15 text-emerald-500 border border-emerald-500/30'
-                                    : 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
-                            }`}>
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                                Two-Factor Authentication (TOTP)
+                            </h3>
+                            <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                                    is2faEnabled
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                                }`}
+                            >
                                 {is2faEnabled ? 'Enabled' : 'Not Enabled'}
                             </span>
                         </div>
-                        <p className="text-sm text-gray-500">
-                            Protect logins and exchange API operations with Google Authenticator or Authy.
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Protect logins and exchange API operations with Google Authenticator, Authy, or 1Password.
                         </p>
                     </div>
                 </div>
@@ -111,38 +123,56 @@ const TwoFactorPanel: React.FC = () => {
                 )}
 
                 {is2faEnabled && !showDisableForm && (
-                    <Button variant="secondary" onClick={() => { setShowDisableForm(true); setOtpCode(''); }}>
+                    <Button
+                        variant="secondary"
+                        onClick={() => {
+                            setShowDisableForm(true);
+                            setOtpCode('');
+                        }}
+                    >
                         Disable 2FA
                     </Button>
                 )}
             </div>
 
             {setupData && !is2faEnabled && (
-                <form onSubmit={handleEnable} className="pt-4 border-t border-gray-200 dark:border-[#1A1A1A] space-y-4">
-                    <div className="text-xs text-gray-600 dark:text-gray-300 space-y-2">
-                        <p className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                            <KeyRound className="w-4 h-4 text-cyan-500" />
-                            Step 1: Add this setup key to Google Authenticator / Authy
-                        </p>
-                        <div className="flex items-center gap-2 bg-white dark:bg-black/50 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2">
-                            <code className="text-sm font-mono tracking-wider text-cyan-600 dark:text-cyan-400 break-all flex-1">
+                <form onSubmit={handleEnable} className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-4">
+                    <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                <KeyRound className="w-4 h-4 text-cyan-500" />
+                                Step 1: Add this setup key to your Authenticator app
+                            </p>
+                            {setupData.otpauth_uri && (
+                                <a
+                                    href={setupData.otpauth_uri}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline"
+                                >
+                                    Open in Authenticator App
+                                    <ExternalLink className="w-3 h-3" />
+                                </a>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2 bg-white dark:bg-black/50 border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5">
+                            <code className="text-sm font-mono tracking-wider text-cyan-600 dark:text-cyan-400 break-all flex-1 select-all">
                                 {setupData.secret}
                             </code>
                             <button
                                 type="button"
                                 onClick={handleCopySecret}
-                                className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-white/10 text-gray-500"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 text-slate-600 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
                                 title="Copy Secret"
                             >
-                                {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                                {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                                {copied ? 'Copied' : 'Copy'}
                             </button>
                         </div>
                     </div>
 
                     <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
                         <div className="flex-1">
-                            <label className="block text-xs font-medium text-gray-500 mb-1">
-                                Step 2: Enter the 6-digit code from your app
+                            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                                Step 2: Enter the 6-digit verification code
                             </label>
                             <input
                                 type="text"
@@ -151,12 +181,14 @@ const TwoFactorPanel: React.FC = () => {
                                 value={otpCode}
                                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                                 placeholder="000000"
-                                className="w-full bg-white dark:bg-[#0A0A0A]/50 border border-brand-border-light dark:border-[#1A1A1A] rounded-md p-2 text-slate-900 dark:text-white font-mono tracking-widest"
+                                className={`${SETTINGS_INPUT_CLASS} font-mono tracking-[0.35em] text-center sm:text-left`}
                                 required
                             />
                         </div>
                         <div className="flex gap-2">
-                            <Button type="button" variant="secondary" onClick={() => setSetupData(null)}>Cancel</Button>
+                            <Button type="button" variant="secondary" onClick={() => setSetupData(null)}>
+                                Cancel
+                            </Button>
                             <Button type="submit" variant="primary" disabled={busy || otpCode.length !== 6}>
                                 {busy ? 'Verifying...' : 'Verify & Activate'}
                             </Button>
@@ -166,20 +198,24 @@ const TwoFactorPanel: React.FC = () => {
             )}
 
             {showDisableForm && is2faEnabled && (
-                <form onSubmit={handleDisable} className="pt-4 border-t border-gray-200 dark:border-[#1A1A1A] space-y-3">
+                <form onSubmit={handleDisable} className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                            <label className="block text-xs font-medium text-gray-500 mb-1">Current Password</label>
+                            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                                Current Password
+                            </label>
                             <input
                                 type="password"
                                 value={disablePassword}
                                 onChange={(e) => setDisablePassword(e.target.value)}
-                                className="w-full bg-white dark:bg-[#0A0A0A]/50 border border-brand-border-light dark:border-[#1A1A1A] rounded-md p-2 text-slate-900 dark:text-white"
+                                className={SETTINGS_INPUT_CLASS}
                                 required
                             />
                         </div>
                         <div>
-                            <label className="block text-xs font-medium text-gray-500 mb-1">6-Digit Authenticator Code</label>
+                            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                                6-Digit Authenticator Code
+                            </label>
                             <input
                                 type="text"
                                 inputMode="numeric"
@@ -187,14 +223,20 @@ const TwoFactorPanel: React.FC = () => {
                                 value={otpCode}
                                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                                 placeholder="000000"
-                                className="w-full bg-white dark:bg-[#0A0A0A]/50 border border-brand-border-light dark:border-[#1A1A1A] rounded-md p-2 text-slate-900 dark:text-white font-mono tracking-widest"
+                                className={`${SETTINGS_INPUT_CLASS} font-mono tracking-[0.35em]`}
                                 required
                             />
                         </div>
                     </div>
                     <div className="flex justify-end gap-2">
-                        <Button type="button" variant="secondary" onClick={() => setShowDisableForm(false)}>Cancel</Button>
-                        <Button type="submit" variant="primary" disabled={busy || otpCode.length !== 6 || !disablePassword}>
+                        <Button type="button" variant="secondary" onClick={() => setShowDisableForm(false)}>
+                            Cancel
+                        </Button>
+                        <Button
+                            type="submit"
+                            variant="danger"
+                            disabled={busy || otpCode.length !== 6 || !disablePassword}
+                        >
                             {busy ? 'Disabling...' : 'Confirm Disable'}
                         </Button>
                     </div>

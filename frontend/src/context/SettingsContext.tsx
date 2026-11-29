@@ -35,7 +35,7 @@ export interface UserProfile {
 interface SettingsContextType {
     apiKeys: ApiKeyConfig[]; // ✅ Array instead of Record
     loadUserData: () => Promise<void>; // Exposed for manual refresh
-    saveApiKeyToBackend: (data: { exchange: string; name: string; apiKey: string; secretKey: string; passphrase?: string }) => Promise<void>;
+    saveApiKeyToBackend: (data: { exchange: string; name: string; apiKey: string; secretKey: string; passphrase?: string }) => Promise<boolean>;
     deleteApiKey: (id: number) => Promise<void>; // Placeholder for now
     isLoading: boolean;
     userProfile: UserProfile;
@@ -46,6 +46,24 @@ interface SettingsContextType {
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
 
+const USER_PREFS_STORAGE_KEY = 'cosmo_user_prefs_v1';
+
+const readStoredUserPrefs = (): { timezone: string; currency: string } => {
+    try {
+        const raw = localStorage.getItem(USER_PREFS_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw) as { timezone?: string; currency?: string };
+            return {
+                timezone: parsed.timezone || 'UTC',
+                currency: parsed.currency || 'USD',
+            };
+        }
+    } catch {
+        // ignore storage read error
+    }
+    return { timezone: 'UTC', currency: 'USD' };
+};
+
 export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { showToast } = useToast();
     const [isLoading, setIsLoading] = useState(false);
@@ -53,12 +71,15 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
     // ✅ State is now an Array
     const [apiKeys, setApiKeys] = useState<ApiKeyConfig[]>([]);
 
-    const [userProfile, setUserProfile] = useState<UserProfile>({
-        fullName: 'Loading...',
-        email: '...',
-        username: '...',
-        timezone: 'UTC',
-        currency: 'USD'
+    const [userProfile, setUserProfile] = useState<UserProfile>(() => {
+        const storedPrefs = readStoredUserPrefs();
+        return {
+            fullName: 'Loading...',
+            email: '...',
+            username: '...',
+            timezone: storedPrefs.timezone,
+            currency: storedPrefs.currency,
+        };
     });
 
     const [is2faEnabled, set2faEnabled] = useState(false);
@@ -89,13 +110,14 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
 
             if (userData) {
                 const twoFaActive = Boolean(userData.is_2fa_enabled);
+                const storedPrefs = readStoredUserPrefs();
                 set2faEnabled(twoFaActive);
                 setUserProfile({
                     fullName: userData.full_name || 'Trader',
                     email: userData.email,
                     username: userData.email.split('@')[0],
-                    timezone: 'UTC',
-                    currency: 'USD',
+                    timezone: storedPrefs.timezone,
+                    currency: storedPrefs.currency,
                     is_pro: Boolean(userData.is_pro),
                     plan_tier: userData.plan_tier || (userData.is_pro ? 'pro' : 'free'),
                     is_superuser: Boolean(userData.is_superuser),
@@ -143,10 +165,10 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
         };
     }, [loadUserData]);
 
-    const saveApiKeyToBackend = async (data: { exchange: string; name: string; apiKey: string; secretKey: string; passphrase?: string }) => {
+    const saveApiKeyToBackend = async (data: { exchange: string; name: string; apiKey: string; secretKey: string; passphrase?: string }): Promise<boolean> => {
         if (!data.apiKey || !data.secretKey) {
             showToast('Please enter valid API and Secret keys', 'warning');
-            return;
+            return false;
         }
 
         setIsLoading(true);
@@ -161,11 +183,13 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
 
             showToast(`${data.name} (${data.exchange}) connected successfully!`, 'success');
             await loadUserData(); // Refresh list
+            return true;
 
         } catch (error: any) {
             console.error(error);
             const detail = error?.response?.data?.message || error?.response?.data?.detail || 'Failed to save API keys.';
             showToast(detail, 'error');
+            return false;
         } finally {
             setIsLoading(false);
         }
@@ -190,7 +214,20 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
     };
 
     const updateUserProfile = (updates: Partial<UserProfile>) => {
-        setUserProfile(prev => ({ ...prev, ...updates }));
+        setUserProfile(prev => {
+            const next = { ...prev, ...updates };
+            if (updates.timezone !== undefined || updates.currency !== undefined) {
+                try {
+                    localStorage.setItem(
+                        USER_PREFS_STORAGE_KEY,
+                        JSON.stringify({ timezone: next.timezone, currency: next.currency })
+                    );
+                } catch {
+                    // ignore storage write error
+                }
+            }
+            return next;
+        });
     };
 
     return (

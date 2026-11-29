@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
 import { notificationService, NotificationSettings } from '@/services/notification';
-import { Bot, Link as LinkIcon, Settings as SettingsIcon, Unlink, ExternalLink, CheckCircle2 } from 'lucide-react';
+import { Bot, Link as LinkIcon, Settings as SettingsIcon, Unlink, ExternalLink, CheckCircle2, BellRing } from 'lucide-react';
+import { SettingsConfirmModal } from './SettingsPrimitives';
 
 interface Props {
     settings: NotificationSettings;
@@ -15,10 +16,19 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
     const [mode, setMode] = useState<'quick' | 'advanced'>(
         settings.use_master_bot === false && settings.telegram_bot_token ? 'advanced' : 'quick'
     );
+    const [hasSyncedInitialMode, setHasSyncedInitialMode] = useState(false);
+
+    useEffect(() => {
+        if (!hasSyncedInitialMode && settings.user_id > 0) {
+            setMode(settings.use_master_bot === false && settings.telegram_bot_token ? 'advanced' : 'quick');
+            setHasSyncedInitialMode(true);
+        }
+    }, [hasSyncedInitialMode, settings.user_id, settings.use_master_bot, settings.telegram_bot_token]);
     const [isTesting, setIsTesting] = useState(false);
     const [isDisconnecting, setIsDisconnecting] = useState(false);
     const [connectLink, setConnectLink] = useState<string | null>(null);
     const [isLoadingLink, setIsLoadingLink] = useState(false);
+    const [isDisconnectModalOpen, setIsDisconnectModalOpen] = useState(false);
 
     useEffect(() => {
         if (mode === 'quick' && !connectLink) {
@@ -53,9 +63,6 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
     };
 
     const handleDisconnect = async () => {
-        if (!window.confirm('Are you sure you want to disconnect Telegram notifications? You will no longer receive alerts.')) {
-            return;
-        }
         setIsDisconnecting(true);
         try {
             await notificationService.disconnectTelegram();
@@ -63,6 +70,7 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                 telegram_chat_id: '',
                 telegram_bot_token: '',
             });
+            setIsDisconnectModalOpen(false);
             showToast('Telegram disconnected successfully!', 'success');
         } catch (e: any) {
             showToast(`Failed to disconnect: ${e.response?.data?.detail || e.message}`, 'error');
@@ -74,31 +82,33 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
     const isConnected = settings.use_master_bot ? Boolean(settings.telegram_chat_id) : Boolean(settings.telegram_bot_token && settings.telegram_chat_id);
 
     return (
-        <div className="bg-white dark:bg-[#0A0A0A]/50 border border-gray-200 dark:border-[#1A1A1A] rounded-xl overflow-hidden mb-6">
-            <div className="flex border-b border-gray-200 dark:border-[#1A1A1A]">
+        <div className="bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200 dark:border-white/10 rounded-xl overflow-hidden">
+            <div className="flex border-b border-slate-200 dark:border-white/10">
                 <button
+                    type="button"
                     onClick={() => {
                         setMode('quick');
                         onChange({ use_master_bot: true });
                     }}
-                    className={`flex-1 py-3 px-4 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
+                    className={`flex-1 py-3 px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                         mode === 'quick'
-                            ? 'bg-brand-primary/10 text-brand-primary border-b-2 border-brand-primary'
-                            : 'text-gray-500 hover:text-slate-900 dark:hover:text-white hover:bg-gray-50 dark:hover:bg-white/5'
+                            ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-b-2 border-cyan-500'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/5'
                     }`}
                 >
                     <LinkIcon className="w-4 h-4" />
                     Quick Connect (Recommended)
                 </button>
                 <button
+                    type="button"
                     onClick={() => {
                         setMode('advanced');
                         onChange({ use_master_bot: false });
                     }}
-                    className={`flex-1 py-3 px-4 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
+                    className={`flex-1 py-3 px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                         mode === 'advanced'
-                            ? 'bg-brand-primary/10 text-brand-primary border-b-2 border-brand-primary'
-                            : 'text-gray-500 hover:text-slate-900 dark:hover:text-white hover:bg-gray-50 dark:hover:bg-white/5'
+                            ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-b-2 border-cyan-500'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/5'
                     }`}
                 >
                     <SettingsIcon className="w-4 h-4" />
@@ -138,8 +148,9 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                                         </div>
                                     </div>
                                     <Button
+                                        type="button"
                                         variant="danger"
-                                        onClick={handleDisconnect}
+                                        onClick={() => setIsDisconnectModalOpen(true)}
                                         disabled={isDisconnecting || isTesting}
                                         className="!px-3 !py-1.5 text-xs flex items-center gap-1.5 !bg-red-500/15 hover:!bg-red-500/25 !text-red-400 !border !border-red-500/30 !rounded-lg shrink-0"
                                         title="Disconnect Telegram Account"
@@ -166,13 +177,17 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                                 </a>
                             ) : (
                                 <>
-                                    <Button 
+                                    <Button
+                                        type="button"
                                         variant="secondary" 
                                         onClick={handleTestNotification} 
                                         disabled={isTesting || isDisconnecting}
                                         className="text-xs py-2 px-4"
                                     >
-                                        {isTesting ? 'Sending...' : '🔔 Test Alert'}
+                                        <span className="flex items-center gap-1.5">
+                                            <BellRing className="w-3.5 h-3.5" />
+                                            {isTesting ? 'Sending...' : 'Test Alert'}
+                                        </span>
                                     </Button>
                                     <a
                                         href={connectLink || '#'}
@@ -233,8 +248,9 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                                     Currently configured with custom Telegram Bot.
                                 </span>
                                 <Button
+                                    type="button"
                                     variant="danger"
-                                    onClick={handleDisconnect}
+                                    onClick={() => setIsDisconnectModalOpen(true)}
                                     disabled={isDisconnecting || isTesting}
                                     className="!px-3 !py-1.5 text-xs flex items-center gap-1.5 !bg-red-500/15 hover:!bg-red-500/25 !text-red-400 !border !border-red-500/30 !rounded-lg"
                                 >
@@ -246,6 +262,17 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                     </div>
                 )}
             </div>
+
+            <SettingsConfirmModal
+                isOpen={isDisconnectModalOpen}
+                title="Disconnect Telegram Bot"
+                description="Are you sure you want to disconnect Telegram notifications? You will stop receiving real-time trade, session, and server alerts on Telegram."
+                confirmLabel="Disconnect"
+                variant="danger"
+                isBusy={isDisconnecting}
+                onConfirm={handleDisconnect}
+                onCancel={() => setIsDisconnectModalOpen(false)}
+            />
         </div>
     );
 };

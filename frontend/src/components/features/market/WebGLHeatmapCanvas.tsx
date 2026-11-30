@@ -21,6 +21,7 @@ interface WebGLHeatmapCanvasProps {
     mode?: HeatmapMode;
     renderEngine?: HeatmapRenderEngine;
     showVolumeDots?: boolean;
+    minDotNotionalUsd?: number;
     symbol?: string;
     exchange?: string;
     interval?: string;
@@ -37,6 +38,7 @@ interface VolumeDotBubble {
     tsMs: number;
     price: number;
     volume: number;
+    notional: number;
     isBuy: boolean;
 }
 
@@ -133,6 +135,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     mode = 'candle',
     renderEngine = 'webgl2',
     showVolumeDots = true,
+    minDotNotionalUsd = 10000,
     symbol,
     exchange,
     interval = '1m',
@@ -172,6 +175,8 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     engineRef.current = renderEngine;
     const dotsRef = useRef(showVolumeDots);
     dotsRef.current = showVolumeDots;
+    const minDotNotionalRef = useRef(minDotNotionalUsd);
+    minDotNotionalRef.current = minDotNotionalUsd;
     const intervalRef = useRef(interval);
     intervalRef.current = interval;
     const isDarkRef = useRef(isDark);
@@ -189,9 +194,10 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         bubblesRef.current = [];
     }, [symbol, exchange]);
 
-    // Pre-seed Bookmap immediately + record sub-second L2 slices
+    // Pre-seed Bookmap immediately + record sub-second L2 slices (thermal-throttled on Galaxy A34 / Redmi Pad 2 Pro)
     useEffect(() => {
         if (mode !== 'bookmap') return;
+        if (typeof document !== 'undefined' && document.hidden) return;
         const latestLevels =
             liveLevels && liveLevels.length > 0
                 ? liveLevels
@@ -200,46 +206,91 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                   : null;
         if (!latestLevels || latestLevels.length === 0) return;
 
+        const thermal = isThermalGuardActive();
+        const sliceStepMs = thermal ? 360 : 180;
+        const maxSlices = thermal ? 85 : 220;
         const nowMs = Date.now();
         const slices = bookmapSlicesRef.current;
         if (slices.length === 0) {
-            // Seed two slices 400ms apart so the ribbon is visible instantaneously when clicking Live Map
-            slices.push({ tsMs: nowMs - 400, levels: latestLevels });
+            // Seed two slices so the ribbon is visible instantaneously when clicking Live Map
+            slices.push({ tsMs: nowMs - sliceStepMs, levels: latestLevels });
             slices.push({ tsMs: nowMs, levels: latestLevels });
-        } else if (nowMs - slices[slices.length - 1].tsMs < 180) {
+        } else if (nowMs - slices[slices.length - 1].tsMs < sliceStepMs) {
             slices[slices.length - 1] = { tsMs: nowMs, levels: latestLevels };
         } else {
             slices.push({ tsMs: nowMs, levels: latestLevels });
-            if (slices.length > 220) slices.splice(0, slices.length - 220);
+            if (slices.length > maxSlices) slices.splice(0, slices.length - maxSlices);
         }
     }, [mode, liveLevels, data]);
 
-    // Subscribe to lossless trade batches for Volume Dots (enabled in BOTH Candle and Bookmap modes)
+    // Subscribe to lossless trade batches for coalesced Bookmap Whale Volume Dots
     useEffect(() => {
         if (!symbol || !exchange || !showVolumeDots) return;
+        let lastRepaintAt = 0;
+        let repaintTimer: number | null = null;
+        const scheduleSafeRepaint = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            const minGapMs = isThermalGuardActive() ? 200 : 60;
+            const now = Date.now();
+            const elapsed = now - lastRepaintAt;
+            if (elapsed >= minGapMs) {
+                lastRepaintAt = now;
+                primitiveRef.current?.requestUpdate();
+            } else if (repaintTimer === null && typeof window !== 'undefined') {
+                repaintTimer = window.setTimeout(() => {
+                    repaintTimer = null;
+                    lastRepaintAt = Date.now();
+                    if (typeof document === 'undefined' || !document.hidden) {
+                        primitiveRef.current?.requestUpdate();
+                    }
+                }, minGapMs - elapsed);
+            }
+        };
+
         const unsub = subscribeLiveTradeBatch(symbol, exchange, (ticks) => {
             const arr = bubblesRef.current;
             const nowMs = Date.now();
+            const thermal = isThermalGuardActive();
+            const maxBubbles = thermal ? 120 : 260;
             for (let i = 0; i < ticks.length; i++) {
                 const t = ticks[i];
                 const px = Number(t.price);
                 const vol = Number(t.quantity ?? t.volume ?? 0);
                 if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(vol) || vol <= 0) continue;
+                const tsMs = t.timestamp && t.timestamp > 0 ? t.timestamp : nowMs;
+                const notional = px * vol;
                 const isBuy = t.side ? t.side === 'buy' : !t.isBuyerMaker;
-                arr.push({
-                    tsMs: t.timestamp && t.timestamp > 0 ? t.timestamp : nowMs,
-                    price: px,
-                    volume: vol,
-                    isBuy,
-                });
+                const prev = arr.length > 0 ? arr[arr.length - 1] : null;
+                // Coalesce burst market sweeps of same direction within 450ms into one clean VWAP Whale Bubble
+                if (prev && prev.isBuy === isBuy && Math.abs(tsMs - prev.tsMs) <= 450) {
+                    const totalVol = prev.volume + vol;
+                    const totalNotional = prev.notional + notional;
+                    prev.price = totalNotional / Math.max(totalVol, 1e-12);
+                    prev.volume = totalVol;
+                    prev.notional = totalNotional;
+                    prev.tsMs = tsMs;
+                } else {
+                    arr.push({
+                        tsMs,
+                        price: px,
+                        volume: vol,
+                        notional,
+                        isBuy,
+                    });
+                }
             }
-            const cutoff = nowMs - 180000; // Keep last 3 min / max 220 bubbles
-            while (arr.length > 220 || (arr.length > 0 && arr[0].tsMs < cutoff)) {
+            const cutoff = nowMs - 180000;
+            while (arr.length > maxBubbles || (arr.length > 0 && arr[0].tsMs < cutoff)) {
                 arr.shift();
             }
-            primitiveRef.current?.requestUpdate();
+            scheduleSafeRepaint();
         });
-        return unsub;
+        return () => {
+            if (repaintTimer !== null && typeof window !== 'undefined') {
+                window.clearTimeout(repaintTimer);
+            }
+            unsub();
+        };
     }, [symbol, exchange, showVolumeDots]);
 
     // Initialize offscreen WebGL2 GPU instanced quad pipeline
@@ -625,19 +676,24 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.restore();
                 }
 
-                // Draw Trade Volume Dots (both Bookmap ribbon AND Candle mode)
+                // Draw Bookmap-Style Coalesced Whale Trade Volume Dots + In-Bubble Labels (Bookmap & Candle modes)
                 if (dotsRef.current && bubblesRef.current.length > 0) {
+                    const minNotional = minDotNotionalRef.current || 0;
                     const bubbles = bubblesRef.current;
-                    let maxBubbleVol = 0.0001;
+                    let maxBubbleNotional = Math.max(minNotional, 1);
                     for (let b = 0; b < bubbles.length; b++) {
-                        if (bubbles[b].volume > maxBubbleVol) maxBubbleVol = bubbles[b].volume;
+                        if (bubbles[b].notional >= minNotional && bubbles[b].notional > maxBubbleNotional) {
+                            maxBubbleNotional = bubbles[b].notional;
+                        }
                     }
                     const ivSec = Math.max(1, intervalToSec(intervalRef.current));
                     const minTs = slices.length > 0 ? slices[0].tsMs : Date.now() - 60000;
                     const maxTs = slices.length > 0 ? Math.max(slices[slices.length - 1].tsMs, minTs + 1000) : Date.now();
+                    const placedLabels: Array<{ x: number; y: number }> = [];
 
                     for (let b = 0; b < bubbles.length; b++) {
                         const bub = bubbles[b];
+                        if (bub.notional < minNotional) continue;
                         let bx: number | null = null;
                         if (activeMode === 'bookmap' && slices.length > 0 && bub.tsMs >= minTs) {
                             const frac = Math.min(1, Math.max(0, (bub.tsMs - minTs) / (maxTs - minTs)));
@@ -653,16 +709,46 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         if (bx === null || bx < 0 || bx > cssW) continue;
                         const by = series.priceToCoordinate(bub.price);
                         if (by === null || by < 4 || by > cssH - 4) continue;
-                        const r = 2.5 + Math.sqrt(bub.volume / maxBubbleVol) * 10;
+
+                        const fracSize = Math.sqrt(Math.min(1, bub.notional / maxBubbleNotional));
+                        const r = 3.5 + fracSize * 16.5;
+                        const isWhale = bub.notional >= Math.max(25000, maxBubbleNotional * 0.45);
+
+                        if (isWhale) {
+                            ctx.beginPath();
+                            ctx.arc(bx, by, r + 3, 0, Math.PI * 2);
+                            ctx.fillStyle = bub.isBuy ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)';
+                            ctx.fill();
+                        }
+
                         ctx.beginPath();
                         ctx.arc(bx, by, r, 0, Math.PI * 2);
                         ctx.fillStyle = bub.isBuy
-                            ? (dark ? 'rgba(16, 185, 129, 0.44)' : 'rgba(5, 150, 105, 0.36)')
-                            : (dark ? 'rgba(244, 63, 94, 0.44)' : 'rgba(225, 29, 72, 0.36)');
+                            ? (dark ? 'rgba(16, 185, 129, 0.52)' : 'rgba(5, 150, 105, 0.45)')
+                            : (dark ? 'rgba(244, 63, 94, 0.52)' : 'rgba(225, 29, 72, 0.45)');
                         ctx.fill();
-                        ctx.lineWidth = 1.1;
+                        ctx.lineWidth = isWhale ? 1.6 : 1.1;
                         ctx.strokeStyle = bub.isBuy ? '#34d399' : '#fb7185';
                         ctx.stroke();
+
+                        // In-Bubble Dollar Size Label for readable bubbles (anti-collision guarded)
+                        if (r >= 9.5) {
+                            const collides = placedLabels.some(
+                                (p) => Math.abs(p.x - bx!) < 28 && Math.abs(p.y - by) < 14
+                            );
+                            if (!collides) {
+                                placedLabels.push({ x: bx, y: by });
+                                const tag = `$${formatCompactOrderflowNumber(bub.notional)}`;
+                                ctx.font = r >= 14 ? '900 9.5px monospace' : 'bold 8px monospace';
+                                ctx.textAlign = 'center';
+                                ctx.textBaseline = 'middle';
+                                ctx.lineWidth = 2.5;
+                                ctx.strokeStyle = dark ? 'rgba(5, 8, 16, 0.85)' : 'rgba(255, 255, 255, 0.9)';
+                                ctx.strokeText(tag, bx, by);
+                                ctx.fillStyle = dark ? '#f8fafc' : '#0f172a';
+                                ctx.fillText(tag, bx, by);
+                            }
+                        }
                     }
                 }
 
@@ -736,7 +822,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     // Trigger Lightweight Charts repaint whenever Heatmap data or UX toggles update
     useEffect(() => {
         primitiveRef.current?.requestUpdate();
-    }, [data, liveLevels, bucketSize, palette, mode, renderEngine, showVolumeDots, interval, isDark, showColorbar, glReady]);
+    }, [data, liveLevels, bucketSize, palette, mode, renderEngine, showVolumeDots, minDotNotionalUsd, interval, isDark, showColorbar, glReady]);
 
     // Primitive draws directly into Lightweight Charts' pane canvas — zero separate DOM overlay needed!
     return null;

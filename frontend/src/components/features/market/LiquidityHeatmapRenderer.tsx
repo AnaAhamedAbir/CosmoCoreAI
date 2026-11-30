@@ -30,6 +30,7 @@ interface LiquidityHeatmapRendererProps {
     mode?: HeatmapMode;
     renderEngine?: HeatmapRenderEngine;
     showVolumeDots?: boolean;
+    minDotNotionalUsd?: number;
     symbol?: string;
     exchange?: string;
     interval?: string;
@@ -53,6 +54,7 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
     mode = 'candle',
     renderEngine = 'webgl2',
     showVolumeDots = true,
+    minDotNotionalUsd = 10000,
     symbol,
     exchange,
     interval = '1m',
@@ -72,6 +74,7 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
             mode={mode}
             renderEngine={glFallback ? 'canvas2d' : renderEngine}
             showVolumeDots={showVolumeDots}
+            minDotNotionalUsd={minDotNotionalUsd}
             symbol={symbol}
             exchange={exchange}
             interval={interval}

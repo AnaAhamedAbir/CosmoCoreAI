@@ -4766,6 +4766,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         mode={orderFlowConfig.heatmapMode}
                         renderEngine={orderFlowConfig.heatmapRenderEngine}
                         showVolumeDots={orderFlowConfig.showVolumeDots}
+                        minDotNotionalUsd={orderFlowConfig.minDotNotionalUsd}
                         symbol={symbol}
                         exchange={exchange}
                         interval={interval}

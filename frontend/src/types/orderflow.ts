@@ -9,6 +9,7 @@ export interface OrderFlowViewConfig {
     heatmapMode: HeatmapMode;
     heatmapRenderEngine: HeatmapRenderEngine;
     showVolumeDots: boolean;
+    minDotNotionalUsd: number; // 0 = all trades, 10000 = $10K+, etc.
     footprintMode: FootprintMode;
     footprintViewMode: FootprintViewMode;
     tickStep: number; // 0 = auto price-adaptive
@@ -26,6 +27,7 @@ export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
     heatmapMode: 'candle',
     heatmapRenderEngine: 'webgl2',
     showVolumeDots: true,
+    minDotNotionalUsd: 10000,
     footprintMode: 'bid-ask',
     footprintViewMode: 'pro',
     tickStep: 0,
@@ -49,6 +51,10 @@ export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
         return {
             ...DEFAULT_ORDERFLOW_CONFIG,
             ...(parsed && typeof parsed === 'object' ? parsed : {}),
+            minDotNotionalUsd:
+                Number.isFinite(Number(parsed?.minDotNotionalUsd)) && Number(parsed.minDotNotionalUsd) >= 0
+                    ? Number(parsed.minDotNotionalUsd)
+                    : 10000,
             tickStep: Number.isFinite(Number(parsed?.tickStep)) && Number(parsed.tickStep) >= 0 ? Number(parsed.tickStep) : 0,
             imbalanceRatio:
                 Number.isFinite(Number(parsed?.imbalanceRatio)) && Number(parsed.imbalanceRatio) >= 1.5

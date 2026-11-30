@@ -35,6 +35,13 @@ const FP_MODES: Array<{ id: FootprintMode; label: string }> = [
 
 const IMB_RATIOS = [2.0, 3.0, 4.0, 5.0];
 const STACKED_COUNTS = [2, 3, 4, 5];
+const DOT_FILTERS = [
+    { val: 0, label: 'All' },
+    { val: 10000, label: '$10K+' },
+    { val: 25000, label: '$25K+' },
+    { val: 50000, label: '$50K+' },
+    { val: 100000, label: '$100K+' },
+];
 
 export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
     showHeatmap,
@@ -47,7 +54,7 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
     leftOffset = 8,
     compact = false,
 }) => {
-    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide'>('none');
+    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide' | 'dots'>('none');
     const [capabilities, setCapabilities] = useState<{
         storage_backend?: string;
         clickhouse_enabled?: boolean;
@@ -132,6 +139,21 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                         >
                             Dots
                         </button>
+                        {config.showVolumeDots && (
+                            <button
+                                type="button"
+                                onClick={() => setOpenPanel((p) => (p === 'dots' ? 'none' : 'dots'))}
+                                className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                                    openPanel === 'dots'
+                                        ? 'bg-emerald-500 text-slate-950'
+                                        : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20'
+                                }`}
+                                title="Filter Minimum Whale Trade Dot Size ($ USD)"
+                            >
+                                {DOT_FILTERS.find((d) => d.val === config.minDotNotionalUsd)?.label ||
+                                    `$${Math.round(config.minDotNotionalUsd / 1000)}K+`}
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() =>
@@ -335,6 +357,46 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                 />
                                 <span>{opt.label}</span>
                             </label>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* Whale Volume Dots Size Filter Popover */}
+            {openPanel === 'dots' && showHeatmap && (
+                <div className="w-[260px] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-2.5 font-mono text-[10.5px] space-y-2">
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1">
+                        <span className="font-black text-emerald-500 uppercase tracking-wider">
+                            Whale Volume Dots Filter
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setOpenPanel('none')}
+                            className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                        >
+                            <X className="w-3.5 h-3.5" />
+                        </button>
+                    </div>
+                    <div className="text-[9.5px] text-slate-400 leading-snug">
+                        Hide small retail noise &amp; show labeled Dollar bubbles only for institutional sweeps:
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                        {DOT_FILTERS.map((df) => (
+                            <button
+                                key={df.val}
+                                type="button"
+                                onClick={() => {
+                                    onUpdateConfig({ minDotNotionalUsd: df.val });
+                                    setOpenPanel('none');
+                                }}
+                                className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                                    config.minDotNotionalUsd === df.val
+                                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
+                                }`}
+                            >
+                                {df.label}
+                            </button>
                         ))}
                     </div>
                 </div>

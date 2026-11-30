@@ -136,7 +136,7 @@ const ProfileTab: React.FC = () => {
                             title="Upload new avatar"
                         >
                             {userProfile.avatar_url ? (
-                                <img src={userProfile.avatar_url} alt="Profile" className="w-full h-full object-cover" />
+                                <img src={userProfile.avatar_url} alt="Profile" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                             ) : (
                                 initials
                             )}

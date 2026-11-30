@@ -30,6 +30,7 @@ export interface UserProfile {
     allowed_ips?: string[];
     is_ip_whitelist_enabled?: boolean;
     avatar_url?: string;
+    auth_provider?: string;
 }
 
 interface SettingsContextType {
@@ -125,7 +126,8 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
                     is_2fa_enabled: twoFaActive,
                     allowed_ips: userData.allowed_ips || [],
                     is_ip_whitelist_enabled: userData.is_ip_whitelist_enabled || false,
-                    avatar_url: userData.avatar_url
+                    avatar_url: userData.avatar_url,
+                    auth_provider: userData.auth_provider || 'local',
                 });
             }
 

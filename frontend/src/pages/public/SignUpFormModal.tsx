@@ -1,8 +1,21 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ArrowRight, CheckCircle2, Lock, Mail, Radar, ShieldCheck, Sparkles, User } from 'lucide-react';
-import { registerUser, verifyEmailCode, resendVerificationCode, loginUser } from '@/services/auth';
+import {
+    registerUser,
+    verifyEmailCode,
+    resendVerificationCode,
+    loginUser,
+    googleSsoLogin,
+    verifyGoogle2fa,
+} from '@/services/auth';
 import apiClient from '@/services/client';
 import { storeAuthTokens } from '@/utils/authSession';
+import {
+    getGoogleSsoConfig,
+    preloadGoogleIdentityScript,
+    requestGooglePopupCode,
+    GoogleSsoError,
+} from '@/utils/googleAuth';
 import { GoogleLogo, GithubLogo } from '@/constants';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import type { LegalDocType } from './LegalPage';
@@ -53,10 +66,30 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
     const [statusNotice, setStatusNotice] = useState<{ type: 'info' | 'success'; text: string } | null>(null);
 
     const [isLoading, setIsLoading] = useState(false);
+    const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+    const [googleClientId, setGoogleClientId] = useState('');
+    const [googleChallengeToken, setGoogleChallengeToken] = useState<string | null>(null);
+    const [googleOtpCode, setGoogleOtpCode] = useState('');
     const [error, setError] = useState<string | null>(null);
     const thermalGuard = isThermalGuardActive();
 
     const strength = useMemo(() => getPasswordStrength(password), [password]);
+
+    useEffect(() => {
+        let active = true;
+        getGoogleSsoConfig()
+            .then((cfg) => {
+                if (!active) return;
+                if (cfg.google_client_id) {
+                    setGoogleClientId(cfg.google_client_id);
+                    preloadGoogleIdentityScript().catch(() => {});
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -83,6 +116,14 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
         setStatusNotice(null);
 
         try {
+            if (googleChallengeToken) {
+                const data = await verifyGoogle2fa(googleChallengeToken, googleOtpCode);
+                storeAuthTokens(data.access_token, data.refresh_token, false);
+                apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
+                onRegister();
+                return;
+            }
+
             if (!pendingVerification) {
                 const regResp = await registerUser({
                     full_name: fullName,
@@ -109,6 +150,51 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
             setError(formatApiError(err, 'Registration failed. Please try again.'));
         } finally {
             setIsLoading(false);
+        }
+    };
+
+    const handleGoogleSignUp = async () => {
+        if (isGoogleLoading || isLoading) return;
+        if (!acceptedTerms) {
+            setError('Please accept the Terms of Service, Privacy Policy, and Trading Risk Disclaimer.');
+            return;
+        }
+        setIsGoogleLoading(true);
+        setError(null);
+        setStatusNotice(null);
+
+        try {
+            const code = await requestGooglePopupCode(googleClientId);
+            const res = await googleSsoLogin({ code });
+
+            if (res.requires_2fa && res.challenge_token) {
+                setGoogleChallengeToken(res.challenge_token);
+                setGoogleOtpCode('');
+                setStatusNotice({
+                    type: 'info',
+                    text: 'Existing account detected with 2FA enabled. Enter your 6-digit authenticator code to continue.',
+                });
+                return;
+            }
+
+            if (res.access_token && res.refresh_token) {
+                storeAuthTokens(res.access_token, res.refresh_token, false);
+                apiClient.defaults.headers.common['Authorization'] = `Bearer ${res.access_token}`;
+                onRegister();
+                return;
+            }
+
+            setError('Google sign-up did not return session tokens. Please try again.');
+        } catch (err: any) {
+            if (err instanceof GoogleSsoError && (err.code === 'POPUP_CLOSED' || err.code === 'NOT_CONFIGURED')) {
+                setStatusNotice({ type: 'info', text: err.message });
+            } else if (err instanceof GoogleSsoError) {
+                setError(err.message);
+            } else {
+                setError(formatApiError(err, 'Google sign-up failed. Please try again.'));
+            }
+        } finally {
+            setIsGoogleLoading(false);
         }
     };
 
@@ -241,7 +327,40 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
                     {!error && statusNotice && <AuthAlert type={statusNotice.type} message={statusNotice.text} />}
 
                     <form onSubmit={handleSubmit} className="space-y-4">
-                        {!pendingVerification ? (
+                        {googleChallengeToken ? (
+                            <div className="p-4 rounded-2xl bg-[#0B1426] border border-cyan-500/30 space-y-3">
+                                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-cyan-300">
+                                    <span className="inline-flex items-center gap-2">
+                                        <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                                        <span>Authenticator Verification (2FA)</span>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setGoogleChallengeToken(null);
+                                            setGoogleOtpCode('');
+                                            setError(null);
+                                            setStatusNotice(null);
+                                        }}
+                                        className="text-[11px] font-medium text-slate-400 hover:text-white transition-colors"
+                                    >
+                                        Back
+                                    </button>
+                                </div>
+                                <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="one-time-code"
+                                    maxLength={6}
+                                    value={googleOtpCode}
+                                    onChange={(e) => setGoogleOtpCode(e.target.value.replace(/\D/g, ''))}
+                                    required
+                                    autoFocus
+                                    placeholder="000000"
+                                    className="w-full rounded-xl bg-[#060B16] border border-white/15 py-3 px-4 text-center font-mono tracking-[0.45em] text-base text-white placeholder-slate-600 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 outline-none"
+                                />
+                            </div>
+                        ) : !pendingVerification ? (
                             <>
                                 <AuthInputField
                                     id="signup-fullname"
@@ -385,18 +504,24 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
                             {isLoading ? (
                                 <>
                                     <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                                    <span>{pendingVerification ? 'Verifying...' : 'Creating workspace...'}</span>
+                                    <span>{googleChallengeToken ? 'Verifying 2FA...' : pendingVerification ? 'Verifying...' : 'Creating workspace...'}</span>
                                 </>
                             ) : (
                                 <>
-                                    <span>{pendingVerification ? 'Verify Email & Launch Terminal' : 'Create Free Workspace'}</span>
+                                    <span>
+                                        {googleChallengeToken
+                                            ? 'Verify 2FA & Launch Terminal'
+                                            : pendingVerification
+                                                ? 'Verify Email & Launch Terminal'
+                                                : 'Create Free Workspace'}
+                                    </span>
                                     <ArrowRight className="w-4 h-4" />
                                 </>
                             )}
                         </button>
                     </form>
 
-                    {!pendingVerification && (
+                    {!pendingVerification && !googleChallengeToken && (
                         <div className="space-y-3">
                             <div className="relative">
                                 <div className="absolute inset-0 flex items-center">
@@ -409,32 +534,37 @@ const SignUpFormModal: React.FC<SignUpFormModalProps> = ({
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2.5">
+                            <div className="space-y-2.5">
                                 <button
                                     type="button"
-                                    onClick={() =>
-                                        setStatusNotice({
-                                            type: 'info',
-                                            text: 'Google SSO is rolling out shortly. Register with your email above for instant access.',
-                                        })
-                                    }
-                                    className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/20 text-xs font-semibold text-slate-300 transition-all"
+                                    disabled={isGoogleLoading || isLoading}
+                                    onClick={handleGoogleSignUp}
+                                    className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] hover:border-cyan-400/40 text-xs sm:text-sm font-semibold text-white transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                    <GoogleLogo className="w-4 h-4 shrink-0" />
-                                    <span>Google</span>
+                                    {isGoogleLoading ? (
+                                        <>
+                                            <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-cyan-400 animate-spin" />
+                                            <span>Connecting to Google...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <GoogleLogo className="w-4 h-4 shrink-0" />
+                                            <span>Sign up with Google</span>
+                                        </>
+                                    )}
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() =>
                                         setStatusNotice({
                                             type: 'info',
-                                            text: 'GitHub SSO is rolling out shortly. Register with your email above for instant access.',
+                                            text: 'GitHub SSO is rolling out shortly. Use Sign up with Google or email above.',
                                         })
                                     }
-                                    className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/20 text-xs font-semibold text-slate-300 transition-all"
+                                    className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] hover:border-white/20 text-xs font-medium text-slate-400 hover:text-slate-200 transition-all"
                                 >
-                                    <GithubLogo className="w-4 h-4 shrink-0 text-slate-300" />
-                                    <span>GitHub</span>
+                                    <GithubLogo className="w-3.5 h-3.5 shrink-0" />
+                                    <span>GitHub (Coming Soon)</span>
                                 </button>
                             </div>
                         </div>

@@ -37,7 +37,9 @@ def verify_token(token: str) -> Optional[dict]:
     except JWTError:
         return None
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
+def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool:
+    if not hashed_password or not plain_password:
+        return False
     return pwd_context.verify(plain_password, hashed_password)
 
 def get_password_hash(password: str) -> str:

@@ -31,6 +31,8 @@ const PUBLIC_AUTH_PATHS = (url?: string): boolean => {
     if (!url) return false;
     return (
         url.includes('/auth/login') ||
+        url.includes('/auth/google') ||
+        url.includes('/auth/sso-config') ||
         url.includes('/auth/register') ||
         url.includes('/auth/verify-email') ||
         url.includes('/auth/resend-verification') ||

@@ -18,6 +18,7 @@ class UserResponse(BaseModel):
     is_superuser: bool = False
     is_email_verified: bool = False
     is_2fa_enabled: bool = False
+    auth_provider: str = "local"
     email_verification_required: bool = False
     created_at: Optional[datetime] = None
     allowed_ips: Optional[List[str]] = []
@@ -72,7 +73,18 @@ class TwoFactorVerifyRequest(BaseModel):
 
 class TwoFactorDisableRequest(BaseModel):
     code: str
-    password: str
+    password: str = ""
+
+
+class GoogleAuthRequest(BaseModel):
+    code: Optional[str] = None
+    credential: Optional[str] = None
+    otp_code: Optional[str] = None
+
+
+class GoogleTwoFactorVerifyRequest(BaseModel):
+    challenge_token: str
+    otp_code: str
 
 # --- API Key Schemas ---
 class ApiKeyCreate(BaseModel):

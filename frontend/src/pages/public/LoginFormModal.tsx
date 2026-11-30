@@ -1,8 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowRight, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
-import { loginUser, verifyEmailCode, resendVerificationCode } from '@/services/auth';
+import {
+    loginUser,
+    verifyEmailCode,
+    resendVerificationCode,
+    googleSsoLogin,
+    verifyGoogle2fa,
+} from '@/services/auth';
 import apiClient from '@/services/client';
 import { storeAuthTokens } from '@/utils/authSession';
+import {
+    getGoogleSsoConfig,
+    preloadGoogleIdentityScript,
+    requestGooglePopupCode,
+    GoogleSsoError,
+} from '@/utils/googleAuth';
 import { GoogleLogo, GithubLogo } from '@/constants';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import {
@@ -39,8 +51,27 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
     const [statusNotice, setStatusNotice] = useState<{ type: 'info' | 'success'; text: string } | null>(null);
 
     const [isLoading, setIsLoading] = useState(false);
+    const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+    const [googleClientId, setGoogleClientId] = useState('');
+    const [googleChallengeToken, setGoogleChallengeToken] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const thermalGuard = isThermalGuardActive();
+
+    useEffect(() => {
+        let active = true;
+        getGoogleSsoConfig()
+            .then((cfg) => {
+                if (!active) return;
+                if (cfg.google_client_id) {
+                    setGoogleClientId(cfg.google_client_id);
+                    preloadGoogleIdentityScript().catch(() => {});
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -63,6 +94,14 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
         setStatusNotice(null);
 
         try {
+            if (googleChallengeToken) {
+                const data = await verifyGoogle2fa(googleChallengeToken, otpCode);
+                storeAuthTokens(data.access_token, data.refresh_token, rememberMe);
+                apiClient.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
+                onLoginSuccess();
+                return;
+            }
+
             if (requiresEmailVerify) {
                 await verifyEmailCode(email, verifyCode);
                 setRequiresEmailVerify(false);
@@ -100,6 +139,48 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
             }
         } finally {
             setIsLoading(false);
+        }
+    };
+
+    const handleGoogleContinue = async () => {
+        if (isGoogleLoading || isLoading) return;
+        setIsGoogleLoading(true);
+        setError(null);
+        setStatusNotice(null);
+
+        try {
+            const code = await requestGooglePopupCode(googleClientId);
+            const res = await googleSsoLogin({ code });
+
+            if (res.requires_2fa && res.challenge_token) {
+                setGoogleChallengeToken(res.challenge_token);
+                setRequires2fa(true);
+                setOtpCode('');
+                setStatusNotice({
+                    type: 'info',
+                    text: 'Google verified! Enter your 6-digit 2FA authenticator code to finish signing in.',
+                });
+                return;
+            }
+
+            if (res.access_token && res.refresh_token) {
+                storeAuthTokens(res.access_token, res.refresh_token, rememberMe);
+                apiClient.defaults.headers.common['Authorization'] = `Bearer ${res.access_token}`;
+                onLoginSuccess();
+                return;
+            }
+
+            setError('Google sign-in did not return session tokens. Please try again.');
+        } catch (err: any) {
+            if (err instanceof GoogleSsoError && (err.code === 'POPUP_CLOSED' || err.code === 'NOT_CONFIGURED')) {
+                setStatusNotice({ type: 'info', text: err.message });
+            } else if (err instanceof GoogleSsoError) {
+                setError(err.message);
+            } else {
+                setError(formatApiError(err, 'Google sign-in failed. Please try again.'));
+            }
+        } finally {
+            setIsGoogleLoading(false);
         }
     };
 
@@ -149,45 +230,66 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
 
                 {/* Form */}
                 <form onSubmit={handleSubmit} className="space-y-4">
-                    <AuthInputField
-                        id="login-email"
-                        label="Email address"
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="you@company.com"
-                        autoComplete="email"
-                        icon={<Mail className="w-4 h-4" />}
-                    />
+                    {!googleChallengeToken && (
+                        <>
+                            <AuthInputField
+                                id="login-email"
+                                label="Email address"
+                                type="email"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="you@company.com"
+                                autoComplete="email"
+                                icon={<Mail className="w-4 h-4" />}
+                            />
 
-                    <AuthInputField
-                        id="login-password"
-                        label="Password"
-                        type={showPassword ? 'text' : 'password'}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Enter your password"
-                        autoComplete="current-password"
-                        icon={<Lock className="w-4 h-4" />}
-                        showPasswordToggle
-                        isPasswordVisible={showPassword}
-                        onTogglePassword={() => setShowPassword((prev) => !prev)}
-                        labelAction={
-                            <button
-                                type="button"
-                                onClick={onSwitchToForgotPassword}
-                                className="text-xs font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
-                            >
-                                Forgot password?
-                            </button>
-                        }
-                    />
+                            <AuthInputField
+                                id="login-password"
+                                label="Password"
+                                type={showPassword ? 'text' : 'password'}
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="Enter your password"
+                                autoComplete="current-password"
+                                icon={<Lock className="w-4 h-4" />}
+                                showPasswordToggle
+                                isPasswordVisible={showPassword}
+                                onTogglePassword={() => setShowPassword((prev) => !prev)}
+                                labelAction={
+                                    <button
+                                        type="button"
+                                        onClick={onSwitchToForgotPassword}
+                                        className="text-xs font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
+                                    >
+                                        Forgot password?
+                                    </button>
+                                }
+                            />
+                        </>
+                    )}
 
                     {requires2fa && (
                         <div className="p-3.5 rounded-2xl bg-[#0B1426] border border-cyan-500/30 space-y-2.5 animate-fade-in-down">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
-                                <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                                <span>Authenticator Verification (2FA)</span>
+                            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-cyan-300">
+                                <span className="inline-flex items-center gap-2">
+                                    <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                                    <span>Authenticator Verification (2FA)</span>
+                                </span>
+                                {googleChallengeToken && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setGoogleChallengeToken(null);
+                                            setRequires2fa(false);
+                                            setOtpCode('');
+                                            setError(null);
+                                            setStatusNotice(null);
+                                        }}
+                                        className="text-[11px] font-medium text-slate-400 hover:text-white transition-colors"
+                                    >
+                                        Back
+                                    </button>
+                                )}
                             </div>
                             <input
                                 type="text"
@@ -257,7 +359,7 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
                         {isLoading ? (
                             <>
                                 <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                                <span>Signing in...</span>
+                                <span>{googleChallengeToken ? 'Verifying 2FA...' : 'Signing in...'}</span>
                             </>
                         ) : (
                             <>
@@ -269,6 +371,7 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
                 </form>
 
                 {/* SSO Divider */}
+                {!googleChallengeToken && (
                 <div className="space-y-3">
                     <div className="relative">
                         <div className="absolute inset-0 flex items-center">
@@ -281,35 +384,41 @@ const LoginFormModal: React.FC<LoginFormModalProps> = ({
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-2.5">
                         <button
                             type="button"
-                            onClick={() =>
-                                setStatusNotice({
-                                    type: 'info',
-                                    text: 'Google SSO is rolling out shortly. Please sign in with your email and password above.',
-                                })
-                            }
-                            className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/20 text-xs font-semibold text-slate-300 transition-all"
+                            disabled={isGoogleLoading || isLoading}
+                            onClick={handleGoogleContinue}
+                            className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] hover:border-cyan-400/40 text-xs sm:text-sm font-semibold text-white transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                            <GoogleLogo className="w-4 h-4 shrink-0" />
-                            <span>Google</span>
+                            {isGoogleLoading ? (
+                                <>
+                                    <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-cyan-400 animate-spin" />
+                                    <span>Connecting to Google...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <GoogleLogo className="w-4 h-4 shrink-0" />
+                                    <span>Continue with Google</span>
+                                </>
+                            )}
                         </button>
                         <button
                             type="button"
                             onClick={() =>
                                 setStatusNotice({
                                     type: 'info',
-                                    text: 'GitHub SSO is rolling out shortly. Please sign in with your email and password above.',
+                                    text: 'GitHub SSO is rolling out shortly. Use Continue with Google or your email above.',
                                 })
                             }
-                            className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/20 text-xs font-semibold text-slate-300 transition-all"
+                            className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] hover:border-white/20 text-xs font-medium text-slate-400 hover:text-slate-200 transition-all"
                         >
-                            <GithubLogo className="w-4 h-4 shrink-0 text-slate-300" />
-                            <span>GitHub</span>
+                            <GithubLogo className="w-3.5 h-3.5 shrink-0" />
+                            <span>GitHub (Coming Soon)</span>
                         </button>
                     </div>
                 </div>
+                )}
 
                 {/* Footer */}
                 <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between gap-2 text-xs">

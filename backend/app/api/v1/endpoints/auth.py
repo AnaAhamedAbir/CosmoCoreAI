@@ -1,8 +1,13 @@
+import asyncio
 from datetime import timedelta
 from typing import Any, Optional
 import logging
+import uuid
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Header, Form, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from sqlalchemy.orm import Session
 
 from app import crud, models, schemas
@@ -133,6 +138,12 @@ def login(
     # Swagger Form 'username' field maps to email
     user = crud.get_user_by_email(db, email=user_credentials.username.strip().lower())
 
+    if user and not user.hashed_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account uses Google Sign-In. Please continue with Google or use Forgot Password to set a password.",
+        )
+
     if not user or not security.verify_password(user_credentials.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -178,6 +189,220 @@ def login(
         "refresh_token": refresh_token,
         "token_type": "bearer",
     }
+
+
+def _issue_session_tokens(user: models.User) -> dict:
+    access_token = security.create_access_token(
+        data={"sub": user.email, "user_id": user.id, "is_superuser": bool(user.is_superuser)}
+    )
+    refresh_token = security.create_refresh_token(data={"sub": user.email})
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+    }
+
+
+@router.get("/sso-config")
+def get_sso_config():
+    """Return public OAuth client configuration for the login & registration modals."""
+    client_id = (settings.GOOGLE_CLIENT_ID or "").strip()
+    secret_configured = bool((settings.GOOGLE_CLIENT_SECRET or "").strip())
+    return {
+        "google_enabled": bool(client_id),
+        "google_client_id": client_id,
+        "google_code_flow_ready": bool(client_id and secret_configured),
+    }
+
+
+@router.post(
+    "/google",
+    dependencies=[Depends(rate_limit_by_ip("auth_google", max_requests=20, window_seconds=60))],
+)
+async def google_sso_login(
+    payload: schemas.GoogleAuthRequest,
+    x_2fa_code: Optional[str] = Header(default=None, alias="X-2FA-Code"),
+    db: Session = Depends(deps.get_db),
+):
+    """
+    Authenticate or register a user via Google Identity Services (GIS) Popup Flow.
+    Exchanges single-use authorization `code` (redirect_uri='postmessage') or verifies an ID token `credential`.
+    """
+    client_id = (settings.GOOGLE_CLIENT_ID or "").strip()
+    client_secret = (settings.GOOGLE_CLIENT_SECRET or "").strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Google SSO is not configured on the server yet. Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.",
+        )
+
+    raw_id_token: Optional[str] = (payload.credential or "").strip() or None
+
+    if payload.code:
+        if not client_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="GOOGLE_CLIENT_SECRET is missing on the server. Add it to .env to complete Google authorization code exchange.",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                token_resp = await client.post(
+                    "https://oauth2.googleapis.com/token",
+                    data={
+                        "code": payload.code.strip(),
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                        "redirect_uri": "postmessage",
+                        "grant_type": "authorization_code",
+                    },
+                )
+        except Exception as exc:
+            logger.warning(f"[Google SSO] Token exchange request failed: {exc}")
+            raise HTTPException(status_code=502, detail="Unable to reach Google authentication servers. Please try again.")
+
+        try:
+            token_json = token_resp.json() if token_resp.content else {}
+        except ValueError:
+            token_json = {}
+        if token_resp.status_code != 200 or not token_json.get("id_token"):
+            err_desc = token_json.get("error_description") or token_json.get("error") or "Google authorization failed"
+            logger.warning(f"[Google SSO] Token exchange error ({token_resp.status_code}): {err_desc}")
+            raise HTTPException(status_code=401, detail=f"Google Sign-In failed: {err_desc}")
+        raw_id_token = token_json["id_token"]
+
+    if not raw_id_token:
+        raise HTTPException(status_code=400, detail="Missing Google authorization code or credential.")
+
+    try:
+        idinfo = await asyncio.to_thread(
+            google_id_token.verify_oauth2_token,
+            raw_id_token,
+            google_requests.Request(),
+            client_id,
+        )
+    except Exception as exc:
+        logger.warning(f"[Google SSO] ID token verification failed: {exc}")
+        raise HTTPException(status_code=401, detail="Invalid or expired Google credential.")
+
+    if idinfo.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Invalid Google token issuer.")
+
+    if not idinfo.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Your Google account email must be verified to sign in.")
+
+    google_sub = str(idinfo.get("sub") or "").strip()
+    email = str(idinfo.get("email") or "").strip().lower()
+    if not google_sub or not email:
+        raise HTTPException(status_code=400, detail="Google profile did not return required account identifiers.")
+
+    full_name = str(idinfo.get("name") or email.split("@")[0]).strip()
+    avatar_url = str(idinfo.get("picture") or "").strip() or None
+
+    user = crud.get_user_by_google_sub(db, google_sub=google_sub)
+    if not user:
+        user = crud.get_user_by_email(db, email=email)
+        if user:
+            # Safely link existing local account to Google (verified email guaranteed above)
+            user.google_sub = google_sub
+            user.is_email_verified = True
+            user.auth_provider = "both" if user.hashed_password else "google"
+            if not user.full_name:
+                user.full_name = full_name
+            if avatar_url and not user.avatar_url:
+                user.avatar_url = avatar_url
+            db.commit()
+            db.refresh(user)
+        else:
+            user = crud.create_google_user(
+                db=db,
+                email=email,
+                full_name=full_name,
+                google_sub=google_sub,
+                avatar_url=avatar_url,
+            )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended or inactive",
+        )
+
+    if getattr(user, "is_2fa_enabled", False) and getattr(user, "totp_secret_encrypted", None):
+        provided_code = (x_2fa_code or payload.otp_code or "").strip()
+        if not provided_code:
+            jti = uuid.uuid4().hex
+            challenge_token = security.create_token(
+                data={"sub": user.email, "user_id": user.id, "type": "google_2fa", "jti": jti},
+                expires_delta=timedelta(minutes=5),
+            )
+            return {
+                "requires_2fa": True,
+                "challenge_token": challenge_token,
+            }
+        try:
+            secret = security.decrypt_key(user.totp_secret_encrypted)
+        except Exception:
+            raise HTTPException(status_code=500, detail="2FA configuration error")
+        if not verify_totp_code(secret, provided_code):
+            raise HTTPException(status_code=403, detail="INVALID_2FA_CODE")
+
+    return _issue_session_tokens(user)
+
+
+@router.post(
+    "/google/verify-2fa",
+    response_model=schemas.Token,
+    dependencies=[Depends(rate_limit_by_ip("auth_google_2fa", max_requests=20, window_seconds=60))],
+)
+def verify_google_2fa(
+    payload: schemas.GoogleTwoFactorVerifyRequest,
+    db: Session = Depends(deps.get_db),
+):
+    """Complete Google SSO login for 2FA-enabled accounts using the short-lived challenge token."""
+    token_data = security.verify_token(payload.challenge_token)
+    if not token_data or token_data.get("type") != "google_2fa":
+        raise HTTPException(status_code=401, detail="Google 2FA session expired. Please sign in with Google again.")
+
+    jti = token_data.get("jti")
+    used_key = f"used_google_2fa:{jti}" if jti else None
+    r = None
+    if used_key:
+        try:
+            r = utils.get_redis_client()
+            if r.get(used_key):
+                raise HTTPException(status_code=401, detail="2FA challenge already used. Please sign in with Google again.")
+        except HTTPException:
+            raise
+        except Exception:
+            r = None
+
+    user = crud.get_user_by_email(db, email=str(token_data.get("sub") or "").strip().lower())
+    if not user or not user.is_active:
+        raise HTTPException(status_code=403, detail="Account unavailable")
+
+    if not getattr(user, "is_2fa_enabled", False) or not getattr(user, "totp_secret_encrypted", None):
+        if r is not None and used_key:
+            try:
+                r.set(used_key, "1", ex=300)
+            except Exception:
+                pass
+        return _issue_session_tokens(user)
+
+    try:
+        secret = security.decrypt_key(user.totp_secret_encrypted)
+    except Exception:
+        raise HTTPException(status_code=500, detail="2FA configuration error")
+
+    if not verify_totp_code(secret, payload.otp_code.strip()):
+        raise HTTPException(status_code=403, detail="INVALID_2FA_CODE")
+
+    if r is not None and used_key:
+        try:
+            r.set(used_key, "1", ex=300)
+        except Exception:
+            pass
+
+    return _issue_session_tokens(user)
 
 
 @router.post("/2fa/setup", response_model=schemas.TwoFactorSetupResponse)
@@ -239,8 +464,8 @@ def disable_2fa(
     db: Session = Depends(deps.get_db),
     current_user: models.User = Depends(deps.get_current_user),
 ):
-    """Disable 2FA after verifying both account password and current TOTP code."""
-    if not security.verify_password(payload.password, current_user.hashed_password):
+    """Disable 2FA after verifying account password (when set) and current TOTP code."""
+    if current_user.hashed_password and not security.verify_password(payload.password, current_user.hashed_password):
         raise HTTPException(status_code=403, detail="Invalid password")
 
     if current_user.is_2fa_enabled and current_user.totp_secret_encrypted:

@@ -68,6 +68,7 @@ const SettingsHeader: React.FC<SettingsHeaderProps> = ({
                             <img
                                 src={userProfile.avatar_url}
                                 alt={userProfile.fullName}
+                                referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
                             />
                         ) : (

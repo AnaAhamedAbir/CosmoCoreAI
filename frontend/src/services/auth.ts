@@ -104,3 +104,42 @@ export const updateMyProfile = async (data: { full_name?: string }) => {
   const response = await apiClient.put('/users/me', data);
   return response.data;
 };
+
+export interface SsoConfigResponse {
+  google_enabled: boolean;
+  google_client_id: string;
+  google_code_flow_ready?: boolean;
+}
+
+export interface GoogleAuthResponse {
+  access_token?: string;
+  refresh_token?: string;
+  token_type?: string;
+  requires_2fa?: boolean;
+  challenge_token?: string;
+}
+
+export const fetchSsoConfig = async (): Promise<SsoConfigResponse> => {
+  const response = await apiClient.get('/auth/sso-config');
+  return response.data;
+};
+
+export const googleSsoLogin = async (payload: {
+  code?: string;
+  credential?: string;
+  otp_code?: string;
+}): Promise<GoogleAuthResponse> => {
+  const response = await apiClient.post('/auth/google', payload);
+  return response.data;
+};
+
+export const verifyGoogle2fa = async (
+  challenge_token: string,
+  otp_code: string,
+): Promise<{ access_token: string; refresh_token: string; token_type: string }> => {
+  const response = await apiClient.post('/auth/google/verify-2fa', {
+    challenge_token,
+    otp_code,
+  });
+  return response.data;
+};

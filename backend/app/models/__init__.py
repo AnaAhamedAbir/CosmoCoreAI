@@ -12,7 +12,9 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, index=True)
     full_name = Column(String)
-    hashed_password = Column(String)
+    hashed_password = Column(String, nullable=True)
+    google_sub = Column(String, unique=True, index=True, nullable=True)
+    auth_provider = Column(String, default="local", nullable=False)  # "local" | "google" | "both"
     is_active = Column(Boolean, default=True)
     
     # New Fields

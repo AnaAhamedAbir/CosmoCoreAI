@@ -8,7 +8,8 @@ import { SETTINGS_INPUT_CLASS } from './SettingsPrimitives';
 
 const TwoFactorPanel: React.FC = () => {
     const { showToast } = useToast();
-    const { is2faEnabled, set2faEnabled, loadUserData } = useSettings();
+    const { userProfile, is2faEnabled, set2faEnabled, loadUserData } = useSettings();
+    const isPasswordlessGoogleUser = userProfile.auth_provider === 'google';
 
     const [setupData, setSetupData] = useState<{ secret: string; otpauth_uri: string } | null>(null);
     const [otpCode, setOtpCode] = useState('');
@@ -52,10 +53,10 @@ const TwoFactorPanel: React.FC = () => {
 
     const handleDisable = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!otpCode.trim() || !disablePassword) return;
+        if (!otpCode.trim() || (!isPasswordlessGoogleUser && !disablePassword)) return;
         setBusy(true);
         try {
-            await disable2fa(otpCode.trim(), disablePassword);
+            await disable2fa(otpCode.trim(), isPasswordlessGoogleUser ? '' : disablePassword);
             set2faEnabled(false);
             setShowDisableForm(false);
             setOtpCode('');
@@ -199,19 +200,21 @@ const TwoFactorPanel: React.FC = () => {
 
             {showDisableForm && is2faEnabled && (
                 <form onSubmit={handleDisable} className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                                Current Password
-                            </label>
-                            <input
-                                type="password"
-                                value={disablePassword}
-                                onChange={(e) => setDisablePassword(e.target.value)}
-                                className={SETTINGS_INPUT_CLASS}
-                                required
-                            />
-                        </div>
+                    <div className={`grid grid-cols-1 ${isPasswordlessGoogleUser ? '' : 'sm:grid-cols-2'} gap-3`}>
+                        {!isPasswordlessGoogleUser && (
+                            <div>
+                                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                                    Current Password
+                                </label>
+                                <input
+                                    type="password"
+                                    value={disablePassword}
+                                    onChange={(e) => setDisablePassword(e.target.value)}
+                                    className={SETTINGS_INPUT_CLASS}
+                                    required
+                                />
+                            </div>
+                        )}
                         <div>
                             <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
                                 6-Digit Authenticator Code
@@ -228,6 +231,11 @@ const TwoFactorPanel: React.FC = () => {
                             />
                         </div>
                     </div>
+                    {isPasswordlessGoogleUser && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Your workspace uses Google Sign-In without a local password, so only your 6-digit authenticator code is required.
+                        </p>
+                    )}
                     <div className="flex justify-end gap-2">
                         <Button type="button" variant="secondary" onClick={() => setShowDisableForm(false)}>
                             Cancel
@@ -235,7 +243,7 @@ const TwoFactorPanel: React.FC = () => {
                         <Button
                             type="submit"
                             variant="danger"
-                            disabled={busy || otpCode.length !== 6 || !disablePassword}
+                            disabled={busy || otpCode.length !== 6 || (!isPasswordlessGoogleUser && !disablePassword)}
                         >
                             {busy ? 'Disabling...' : 'Confirm Disable'}
                         </Button>

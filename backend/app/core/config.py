@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     TELEGRAM_MASTER_BOT_TOKEN: Optional[str] = None
     TELEGRAM_MASTER_BOT_USERNAME: Optional[str] = None
 
+    # Google SSO (OAuth2 / Google Identity Services)
+    GOOGLE_CLIENT_ID: Optional[str] = None
+    GOOGLE_CLIENT_SECRET: Optional[str] = None
+
     # SaaS Billing Providers (Optional until merchant keys are added)
     STRIPE_SECRET_KEY: Optional[str] = None
     STRIPE_WEBHOOK_SECRET: Optional[str] = None

@@ -16,9 +16,12 @@ if [ "${1:-}" = "--prod" ]; then
   USE_PROD=1
 elif [ "${1:-}" = "--dev" ]; then
   USE_PROD=0
-elif [ -f docker-compose.prod.yml ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'cosmoquant_nginx'; then
+elif [ -f docker-compose.prod.yml ] && (
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'cosmoquant_nginx' ||
+  [ -d ./certbot/conf/live ]
+); then
   USE_PROD=1
-  echo "Detected running 'cosmoquant_nginx' -> automatically using --prod mode."
+  echo "Detected production Nginx/SSL setup -> automatically using --prod mode."
 fi
 
 COMPOSE_FILES="-f docker-compose.yml"
@@ -53,6 +56,9 @@ sleep 3
 
 echo "2/5 Pulling latest code from Git..."
 git pull
+
+echo "2.5/5 Ensuring PostgreSQL (db) & Redis are running..."
+docker compose $COMPOSE_FILES up -d db redis
 
 echo "3/5 Building updated Frontend UI (Nginx static bundle)..."
 docker compose $COMPOSE_FILES up -d --build --no-deps frontend

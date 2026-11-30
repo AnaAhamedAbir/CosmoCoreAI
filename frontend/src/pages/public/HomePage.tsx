@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
     BacktesterIcon, BotLabIcon,
     InteractiveBrokersLogo, CoinbaseLogo, BitfinexLogo, AlpacaLogo,
@@ -7,7 +8,6 @@ import {
     IdeaIcon,
     MOCK_CRYPTO_NEWS
 } from '@/constants';
-import { useTheme } from '@/context/ThemeContext';
 import MarketTicker from '@/components/features/market/MarketTicker';
 import { useToast } from '@/context/ToastContext';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
@@ -30,9 +30,22 @@ import {
 } from 'lucide-react';
 
 // Scroll Animation Hook
-const useScrollAnimation = (threshold = 0.1) => {
+const useScrollAnimation = (threshold = 0.02) => {
     const ref = useRef<HTMLDivElement>(null);
     useEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+
+        // Immediately reveal if already visible or if IntersectionObserver is unavailable
+        const rect = el.getBoundingClientRect();
+        if (
+            typeof IntersectionObserver === 'undefined' ||
+            (rect.top < window.innerHeight * 0.98 && rect.bottom > 0)
+        ) {
+            el.classList.add('is-visible');
+            return;
+        }
+
         const observer = new IntersectionObserver(
             ([entry]) => {
                 if (entry.isIntersecting) {
@@ -40,10 +53,10 @@ const useScrollAnimation = (threshold = 0.1) => {
                     observer.unobserve(entry.target);
                 }
             },
-            { threshold }
+            { threshold, rootMargin: '0px 0px -24px 0px' }
         );
-        if (ref.current) observer.observe(ref.current);
-        return () => { if (ref.current) observer.unobserve(ref.current); };
+        observer.observe(el);
+        return () => observer.disconnect();
     }, [threshold]);
     return ref;
 };
@@ -53,7 +66,40 @@ const useScrollAnimation = (threshold = 0.1) => {
 // ============================
 export const CosmicStarBackground: React.FC = () => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const galaxyImgRef = useRef<HTMLImageElement>(null);
+    const [galaxyReady, setGalaxyReady] = useState(false);
     const thermalGuard = isThermalGuardActive();
+
+    // Ensure cached galaxy image reveals immediately and uncached image reveals only after full decode
+    useEffect(() => {
+        const img = galaxyImgRef.current;
+        if (!img) return;
+        let cancelled = false;
+
+        const reveal = () => {
+            if (!cancelled) setGalaxyReady(true);
+        };
+
+        if (img.complete && img.naturalWidth > 0) {
+            if (typeof img.decode === 'function') {
+                img.decode().then(reveal).catch(reveal);
+            } else {
+                reveal();
+            }
+        }
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const handleGalaxyLoad = () => {
+        const img = galaxyImgRef.current;
+        if (img && typeof img.decode === 'function') {
+            img.decode().then(() => setGalaxyReady(true)).catch(() => setGalaxyReady(true));
+        } else {
+            setGalaxyReady(true);
+        }
+    };
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -65,16 +111,19 @@ export const CosmicStarBackground: React.FC = () => {
         let resumeTimerId: number = 0;
         let isDisposed = false;
         const maxZ = 3000;
-        // Desktop: full 24,000 warp stars @ native refresh rate.
-        // Mobile/Tablet thermal guard: capped density (uses physical screen width so desktop-view toggle on phones doesn't inflate star count)
-        // rendered via flat TypedArrays + 30 batched RGBA path fills @ 30 FPS cap.
+        const prefersReducedMotion =
+            typeof window !== 'undefined' &&
+            Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+
+        // Batched TypedArray + 30-bucket RGBA rendering across both Desktop & Mobile
+        // keeps GPU/CPU cool at 60/120fps while delivering dense cosmic depth.
         const effectiveStarWidth = thermalGuard
             ? Math.min(window.innerWidth, window.screen?.width || window.innerWidth)
             : window.innerWidth;
         const starCount = thermalGuard
-            ? Math.min(4800, Math.max(1500, Math.round(effectiveStarWidth * 7)))
-            : Math.min(24000, window.innerWidth * 18);
-        const palette = ['#ffffff', '#e2e8f0', '#a5f3fc', '#67e8f9', '#8b5cf6', '#d946ef'];
+            ? Math.min(4200, Math.max(1500, Math.round(effectiveStarWidth * 6)))
+            : Math.min(6500, Math.max(2600, Math.round(effectiveStarWidth * 3.8)));
+
         const paletteRgb = [
             '255,255,255',
             '226,232,240',
@@ -95,7 +144,6 @@ export const CosmicStarBackground: React.FC = () => {
             }
         };
 
-        // --- Optimized Batched TypedArray Renderer (Mobile/Tablet Thermal Guard) ---
         const ALPHA_LEVELS = [0.2, 0.4, 0.6, 0.8, 1.0];
         const ALPHA_STEPS = ALPHA_LEVELS.length;
         const COLORS = paletteRgb.length;
@@ -107,79 +155,91 @@ export const CosmicStarBackground: React.FC = () => {
             }
         }
 
-        const starX = thermalGuard ? new Float32Array(starCount) : null;
-        const starY = thermalGuard ? new Float32Array(starCount) : null;
-        const starZ = thermalGuard ? new Float32Array(starCount) : null;
-        const starSizeMul = thermalGuard ? new Float32Array(starCount) : null;
-        const starColorIdx = thermalGuard ? new Uint8Array(starCount) : null;
+        const starX = new Float32Array(starCount);
+        const starY = new Float32Array(starCount);
+        const starZ = new Float32Array(starCount);
+        const starSizeMul = new Float32Array(starCount);
+        const starColorIdx = new Uint8Array(starCount);
 
-        const maxPerColor = thermalGuard ? Math.ceil(starCount / COLORS) + 1 : 0;
+        const maxPerColor = Math.ceil(starCount / COLORS) + 1;
         const bucketStride = maxPerColor * 3;
-        const bucketData = thermalGuard ? new Float32Array(TOTAL_BUCKETS * bucketStride) : null;
-        const bucketCounts = thermalGuard ? new Int32Array(TOTAL_BUCKETS) : null;
-
-        // --- Standard Desktop Class Renderer (Untouched on PC) ---
-        class Star {
-            x: number; y: number; z: number; pz: number; color: string; sizeMultiplier: number;
-            constructor(spawnAnywhere: boolean = false) {
-                const angle = Math.random() * Math.PI * 2;
-                const distance = Math.pow(Math.random(), 0.8) * (maxZ / 1.2) + 5;
-                this.x = Math.cos(angle) * distance;
-                this.y = Math.sin(angle) * distance;
-                this.z = spawnAnywhere ? Math.random() * maxZ : 10;
-                this.pz = this.z;
-                this.sizeMultiplier = Math.random() < 0.9 ? (Math.random() * 0.4 + 0.1) : (Math.random() * 1.2 + 0.6);
-                this.color = palette[Math.floor(Math.random() * palette.length)];
-            }
-            update(speed: number) {
-                this.pz = this.z;
-                this.z += speed;
-                if (this.z > maxZ) {
-                    const angle = Math.random() * Math.PI * 2;
-                    const distance = Math.pow(Math.random(), 0.8) * (maxZ / 1.2) + 5;
-                    this.x = Math.cos(angle) * distance;
-                    this.y = Math.sin(angle) * distance;
-                    this.z = 10;
-                    this.pz = 10;
-                }
-            }
-            draw(width: number, height: number, fov: number, cx: number, cy: number) {
-                const sx = (this.x / this.z) * fov + cx;
-                const sy = (this.y / this.z) * fov + cy;
-                if (sx < 0 || sx > width || sy < 0 || sy > height) return;
-                const depthFactor = 1 - (this.z / maxZ);
-                const opacity = Math.min(1, Math.max(0, depthFactor * (this.sizeMultiplier + 0.5)));
-                const size = Math.max(0.1, depthFactor * 2 * this.sizeMultiplier);
-                ctx!.fillStyle = this.color;
-                ctx!.globalAlpha = opacity;
-                ctx!.fillRect(sx, sy, size, size);
-            }
-        }
-
-        let desktopStars: Star[] = [];
+        const bucketData = new Float32Array(TOTAL_BUCKETS * bucketStride);
+        const bucketCounts = new Int32Array(TOTAL_BUCKETS);
 
         const init = () => {
-            if (thermalGuard && starX && starY && starZ && starSizeMul && starColorIdx) {
-                const baseRadius = maxZ / 1.2;
-                for (let i = 0; i < starCount; i++) {
-                    const angle = Math.random() * Math.PI * 2;
-                    const distance = Math.pow(Math.random(), 0.8) * baseRadius + 5;
-                    starX[i] = Math.cos(angle) * distance;
-                    starY[i] = Math.sin(angle) * distance;
-                    starZ[i] = Math.random() * maxZ;
-                    starSizeMul[i] = Math.random() < 0.9 ? (Math.random() * 0.4 + 0.1) : (Math.random() * 1.2 + 0.6);
-                    starColorIdx[i] = i % COLORS;
-                }
-            } else {
-                desktopStars = [];
-                for (let i = 0; i < starCount; i++) {
-                    desktopStars.push(new Star(true));
-                }
+            const baseRadius = maxZ / 1.2;
+            for (let i = 0; i < starCount; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const distance = Math.pow(Math.random(), 0.8) * baseRadius + 5;
+                starX[i] = Math.cos(angle) * distance;
+                starY[i] = Math.sin(angle) * distance;
+                starZ[i] = Math.random() * maxZ;
+                starSizeMul[i] = Math.random() < 0.9 ? (Math.random() * 0.4 + 0.1) : (Math.random() * 1.2 + 0.6);
+                starColorIdx[i] = i % COLORS;
             }
         };
 
         let lastFrameTime = 0;
         const minMobileFrameMs = 31.5; // Caps mobile/tablet starfield to ~30 FPS for cool battery & GPU thermals
+
+        const drawFrame = (speed: number) => {
+            const width = canvas.width;
+            const height = canvas.height;
+            if (!width || !height) return;
+
+            const fov = width * 0.8;
+            const cx = width * 0.5;
+            const cy = height * 0.5;
+            const baseRadius = maxZ / 1.2;
+
+            bucketCounts.fill(0);
+
+            for (let i = 0; i < starCount; i++) {
+                let z = starZ[i] + speed;
+                if (z > maxZ) {
+                    const angle = Math.random() * Math.PI * 2;
+                    const distance = Math.pow(Math.random(), 0.8) * baseRadius + 5;
+                    starX[i] = Math.cos(angle) * distance;
+                    starY[i] = Math.sin(angle) * distance;
+                    z = 10;
+                }
+                starZ[i] = z;
+
+                const sx = (starX[i] / z) * fov + cx;
+                if (sx < 0 || sx > width) continue;
+                const sy = (starY[i] / z) * fov + cy;
+                if (sy < 0 || sy > height) continue;
+
+                const depthFactor = 1 - (z / maxZ);
+                const mul = starSizeMul[i];
+                const opacity = Math.min(1, Math.max(0, depthFactor * (mul + 0.5)));
+                const alphaIdx = Math.min(ALPHA_STEPS - 1, Math.floor(opacity * ALPHA_STEPS));
+                const b = starColorIdx[i] * ALPHA_STEPS + alphaIdx;
+                const count = bucketCounts[b];
+                const writePos = b * bucketStride + count * 3;
+                bucketData[writePos] = sx;
+                bucketData[writePos + 1] = sy;
+                bucketData[writePos + 2] = Math.max(0.35, depthFactor * 2 * mul);
+                bucketCounts[b] = count + 1;
+            }
+
+            ctx.globalAlpha = 1.0;
+            ctx.clearRect(0, 0, width, height);
+
+            for (let b = 0; b < TOTAL_BUCKETS; b++) {
+                const count = bucketCounts[b];
+                if (count === 0) continue;
+                ctx.fillStyle = bucketFillStyles[b];
+                ctx.beginPath();
+                const base = b * bucketStride;
+                for (let k = 0; k < count; k++) {
+                    const p = base + k * 3;
+                    const sz = bucketData[p + 2];
+                    ctx.rect(bucketData[p], bucketData[p + 1], sz, sz);
+                }
+                ctx.fill();
+            }
+        };
 
         const scheduleResumeCheck = () => {
             if (isDisposed || resumeTimerId) return;
@@ -209,99 +269,31 @@ export const CosmicStarBackground: React.FC = () => {
                 return;
             }
 
-            if (thermalGuard && starX && starY && starZ && starSizeMul && starColorIdx && bucketData && bucketCounts) {
-                if (lastFrameTime && (timestamp - lastFrameTime) < minMobileFrameMs) {
-                    animId = requestAnimationFrame(animate);
-                    return;
-                }
-                const dt = lastFrameTime ? Math.min(50, timestamp - lastFrameTime) : 16.67;
-                lastFrameTime = timestamp;
-
-                const width = canvas.width;
-                const height = canvas.height;
-                const fov = width * 0.8;
-                const cx = width * 0.5;
-                const cy = height * 0.5;
-                const speed = Math.max(2, (dt / 16.67) * 4);
-                const baseRadius = maxZ / 1.2;
-
-                bucketCounts.fill(0);
-
-                for (let i = 0; i < starCount; i++) {
-                    let z = starZ[i] + speed;
-                    if (z > maxZ) {
-                        const angle = Math.random() * Math.PI * 2;
-                        const distance = Math.pow(Math.random(), 0.8) * baseRadius + 5;
-                        starX[i] = Math.cos(angle) * distance;
-                        starY[i] = Math.sin(angle) * distance;
-                        z = 10;
-                    }
-                    starZ[i] = z;
-
-                    const sx = (starX[i] / z) * fov + cx;
-                    if (sx < 0 || sx > width) continue;
-                    const sy = (starY[i] / z) * fov + cy;
-                    if (sy < 0 || sy > height) continue;
-
-                    const depthFactor = 1 - (z / maxZ);
-                    const mul = starSizeMul[i];
-                    const opacity = Math.min(1, Math.max(0, depthFactor * (mul + 0.5)));
-                    const alphaIdx = Math.min(ALPHA_STEPS - 1, Math.floor(opacity * ALPHA_STEPS));
-                    const b = starColorIdx[i] * ALPHA_STEPS + alphaIdx;
-                    const count = bucketCounts[b];
-                    const writePos = b * bucketStride + count * 3;
-                    bucketData[writePos] = sx;
-                    bucketData[writePos + 1] = sy;
-                    bucketData[writePos + 2] = Math.max(0.35, depthFactor * 2 * mul);
-                    bucketCounts[b] = count + 1;
-                }
-
-                ctx!.globalAlpha = 1.0;
-                ctx!.clearRect(0, 0, width, height);
-
-                for (let b = 0; b < TOTAL_BUCKETS; b++) {
-                    const count = bucketCounts[b];
-                    if (count === 0) continue;
-                    ctx!.fillStyle = bucketFillStyles[b];
-                    ctx!.beginPath();
-                    const base = b * bucketStride;
-                    for (let k = 0; k < count; k++) {
-                        const p = base + k * 3;
-                        const sz = bucketData[p + 2];
-                        ctx!.rect(bucketData[p], bucketData[p + 1], sz, sz);
-                    }
-                    ctx!.fill();
-                }
-
+            if (thermalGuard && lastFrameTime && (timestamp - lastFrameTime) < minMobileFrameMs) {
                 animId = requestAnimationFrame(animate);
                 return;
             }
 
-            const width = canvas.width;
-            const height = canvas.height;
-            const fov = width * 0.8;
-            const cx = width / 2;
-            const cy = height / 2;
+            const dt = lastFrameTime ? Math.min(50, timestamp - lastFrameTime) : 16.67;
+            lastFrameTime = timestamp;
+            const speed = Math.max(1.5, (dt / 16.67) * 4);
 
-            ctx!.globalAlpha = 1.0;
-            ctx!.clearRect(0, 0, width, height);
+            drawFrame(speed);
 
-            const speed = 4;
-            for (let i = 0; i < desktopStars.length; i++) {
-                const s = desktopStars[i];
-                s.update(speed);
-                s.draw(width, height, fov, cx, cy);
+            if (!prefersReducedMotion) {
+                animId = requestAnimationFrame(animate);
             }
-
-            animId = requestAnimationFrame(animate);
         };
 
         const handleResize = () => {
             resize();
+            if (prefersReducedMotion) {
+                drawFrame(0);
+            }
         };
 
         const handleVisibilityChange = () => {
-            if (isDisposed) return;
+            if (isDisposed || prefersReducedMotion) return;
             if (document.hidden) {
                 if (animId) {
                     cancelAnimationFrame(animId);
@@ -315,7 +307,11 @@ export const CosmicStarBackground: React.FC = () => {
 
         resize();
         init();
-        animId = requestAnimationFrame(animate);
+        if (prefersReducedMotion) {
+            drawFrame(0);
+        } else {
+            animId = requestAnimationFrame(animate);
+        }
         window.addEventListener('resize', handleResize);
         document.addEventListener('visibilitychange', handleVisibilityChange);
         return () => {
@@ -336,16 +332,40 @@ export const CosmicStarBackground: React.FC = () => {
                 className="fixed bottom-0 left-0 right-0 z-0 w-full h-[100lvh] min-h-screen pointer-events-none overflow-hidden"
                 style={{ transform: 'translateZ(0)' }}
             >
-                {/* Distant Galaxy Image Background - Centered, Masked, Static, Balanced Distance */}
-                <div 
-                    className="absolute top-1/2 left-1/2 w-[600px] h-[600px] md:w-[800px] md:h-[800px] bg-[url('/distant_galaxy_bg.png')] bg-cover bg-center bg-no-repeat opacity-45"
-                    style={{ 
+                {/* Instant 0ms CSS Nebula Fallback (eliminates blank wait before image decode) */}
+                <div
+                    aria-hidden="true"
+                    className="absolute top-1/2 left-1/2 w-[600px] h-[600px] md:w-[800px] md:h-[800px] pointer-events-none"
+                    style={{
+                        transform: 'translate3d(-50%, -50%, 0)',
+                        background:
+                            'radial-gradient(circle at center, rgba(56,189,248,0.16) 0%, rgba(139,92,246,0.12) 32%, rgba(2,6,16,0) 68%)',
+                    }}
+                />
+                {/* Distant Galaxy Image Background — Decoded off-thread & revealed smoothly with zero scanline tearing */}
+                <picture
+                    className="absolute top-1/2 left-1/2 w-[600px] h-[600px] md:w-[800px] md:h-[800px] pointer-events-none"
+                    style={{
                         transform: 'translate3d(-50%, -50%, 0)',
                         mixBlendMode: thermalGuard ? 'normal' : 'screen',
                         WebkitMaskImage: 'radial-gradient(circle at center, rgba(0,0,0,1) 30%, rgba(0,0,0,0) 70%)',
-                        maskImage: 'radial-gradient(circle at center, rgba(0,0,0,1) 30%, rgba(0,0,0,0) 70%)'
+                        maskImage: 'radial-gradient(circle at center, rgba(0,0,0,1) 30%, rgba(0,0,0,0) 70%)',
                     }}
-                />
+                >
+                    <source srcSet="/distant_galaxy_bg.webp" type="image/webp" />
+                    <img
+                        ref={galaxyImgRef}
+                        src="/distant_galaxy_bg.png"
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        fetchPriority="high"
+                        onLoad={handleGalaxyLoad}
+                        className={`w-full h-full object-cover select-none transition-opacity duration-700 ease-out ${
+                            galaxyReady ? 'opacity-45' : 'opacity-0'
+                        }`}
+                    />
+                </picture>
                 {/* 3D Starfield Canvas */}
                 <canvas
                     ref={canvasRef}
@@ -420,6 +440,15 @@ const LandingPageNewsTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp })
     const [selectedNews, setSelectedNews] = useState<any>(null);
     const thermalGuard = isThermalGuardActive();
 
+    useEffect(() => {
+        if (!selectedNews) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setSelectedNews(null);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [selectedNews]);
+
     return (
         <>
             <div className={`w-full bg-[#020A1A]/85 border-t border-cyan-500/15 py-2 px-4 overflow-hidden flex items-center relative z-20 ${thermalGuard ? '' : 'backdrop-blur-sm'}`}>
@@ -432,7 +461,7 @@ const LandingPageNewsTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp })
                 </div>
                 <div className="flex-1 overflow-hidden relative h-6">
                     <div
-                        className="animate-marquee-slow landing-ticker-marquee whitespace-nowrap absolute top-0 left-0 flex items-center h-full text-sm text-slate-400"
+                        className="animate-marquee-slow landing-ticker-marquee hover:[animation-play-state:paused] whitespace-nowrap absolute top-0 left-0 flex items-center h-full text-sm text-slate-400"
                         style={{ animationDuration: '65s' }}
                     >
                         {[...MOCK_CRYPTO_NEWS, ...MOCK_CRYPTO_NEWS].map((news, i) => (
@@ -450,8 +479,14 @@ const LandingPageNewsTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp })
                 </div>
             </div>
 
-            {selectedNews && (
-                <div className={`fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`} onClick={() => setSelectedNews(null)}>
+            {selectedNews && typeof document !== 'undefined' && createPortal(
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Market Wire Headline Details"
+                    className={`fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
+                    onClick={() => setSelectedNews(null)}
+                >
                     <div
                         className="bg-[#070F20] w-full max-w-md rounded-2xl shadow-2xl border border-cyan-500/25 overflow-hidden"
                         onClick={e => e.stopPropagation()}
@@ -501,7 +536,8 @@ const LandingPageNewsTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp })
                             </div>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </>
     );
@@ -988,12 +1024,12 @@ const synthesizeStrategyFromPrompt = (rawPrompt: string): StrategyPreset => {
         return STRATEGY_PRESETS[2];
     }
 
-    const pairMatch = rawPrompt.toUpperCase().match(/\b(BTC|ETH|SOL|BNB|XRP|DOGE|AVAX|ARB)\b/);
+    const pairMatch = rawPrompt.toUpperCase().match(/\b(BTC|ETH|SOL|BNB|XRP|DOGE|AVAX|ARB|ADA|SUI)\b/);
     const pair = pairMatch ? `${pairMatch[1]}/USDT` : 'BTC/USDT';
     const tfMatch = rawPrompt.match(/\b(1m|5m|15m|30m|1h|4h|1d)\b/i);
     const timeframe = tfMatch ? tfMatch[1].toLowerCase() : '1h';
-    const rsiThresholdMatch = rawPrompt.match(/(?:below|under|<)\s*(\d{2})/i);
-    const rsiExitMatch = rawPrompt.match(/(?:above|over|>)\s*(\d{2})/i);
+    const rsiThresholdMatch = rawPrompt.match(/(?:below|under|<)\s*(\d{1,2})/i);
+    const rsiExitMatch = rawPrompt.match(/(?:above|over|>)\s*(\d{1,2})/i);
     const rsiLow = rsiThresholdMatch ? rsiThresholdMatch[1] : '30';
     const rsiHigh = rsiExitMatch ? rsiExitMatch[1] : '70';
 
@@ -1020,24 +1056,76 @@ const synthesizeStrategyFromPrompt = (rawPrompt: string): StrategyPreset => {
     };
 };
 
+const PYTHON_KEYWORDS = new Set([
+    'def', 'return', 'import', 'from', 'class', 'if', 'else', 'elif',
+    'for', 'while', 'in', 'and', 'or', 'not', 'is', 'None', 'True', 'False',
+]);
+
+const PYTHON_TOKEN_RE = /(#.*$)|('(?:\\.|[^'])*'|"(?:\\.|[^"])*")|\b([A-Za-z_]\w*)\b|\b(\d+(?:_\d+)*(?:\.\d+)?)\b/gm;
+
+const renderHighlightedPython = (code: string): React.ReactNode[] => {
+    const nodes: React.ReactNode[] = [];
+    let lastIdx = 0;
+    let match: RegExpExecArray | null;
+    PYTHON_TOKEN_RE.lastIndex = 0;
+
+    while ((match = PYTHON_TOKEN_RE.exec(code)) !== null) {
+        if (match.index > lastIdx) {
+            nodes.push(code.slice(lastIdx, match.index));
+        }
+
+        const [full, comment, str, ident, num] = match;
+        const key = `${match.index}-${full.length}`;
+        if (comment) {
+            nodes.push(<span key={key} className="token-comment">{comment}</span>);
+        } else if (str) {
+            nodes.push(<span key={key} className="token-string">{str}</span>);
+        } else if (ident) {
+            const nextChar = code[PYTHON_TOKEN_RE.lastIndex];
+            if (PYTHON_KEYWORDS.has(ident)) {
+                nodes.push(<span key={key} className="token-keyword">{ident}</span>);
+            } else if (nextChar === '(') {
+                nodes.push(<span key={key} className="token-function">{ident}</span>);
+            } else {
+                nodes.push(ident);
+            }
+        } else if (num) {
+            nodes.push(<span key={key} className="token-number">{num}</span>);
+        } else {
+            nodes.push(full);
+        }
+        lastIdx = PYTHON_TOKEN_RE.lastIndex;
+    }
+
+    if (lastIdx < code.length) {
+        nodes.push(code.slice(lastIdx));
+    }
+    return nodes;
+};
+
 const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) => {
     const { showToast } = useToast();
-    const ref = useScrollAnimation(0.15);
+    const ref = useScrollAnimation(0.02);
     const [prompt, setPrompt] = useState(STRATEGY_PRESETS[0].prompt);
     const [activeResult, setActiveResult] = useState<StrategyPreset>(STRATEGY_PRESETS[0]);
     const [isLoading, setIsLoading] = useState(false);
     const [copied, setCopied] = useState(false);
+    const timersRef = useRef<number[]>([]);
     const thermalGuard = isThermalGuardActive();
 
-    const highlightSyntax = (code: string) => {
-        const pythonKeywords = ['def', 'return', 'import', 'from', 'class', 'if', 'else', 'elif', 'for', 'while', 'in', 'and', 'or', 'not', 'is', 'None', 'True', 'False'];
-        return code
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            .replace(/(#.*$)/gm, '<span class="token-comment">$1</span>')
-            .replace(/('.*?'|".*?")/g, '<span class="token-string">$1</span>')
-            .replace(new RegExp(`\\b(${pythonKeywords.join('|')})\\b`, 'g'), '<span class="token-keyword">$1</span>')
-            .replace(/\b(\d+\.?\d*)\b/g, '<span class="token-number">$1</span>')
-            .replace(/([a-zA-Z_]\w*)\s*(?=\()/g, '<span class="token-function">$1</span>');
+    useEffect(() => {
+        return () => {
+            timersRef.current.forEach((id) => window.clearTimeout(id));
+            timersRef.current = [];
+        };
+    }, []);
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+        const id = window.setTimeout(() => {
+            timersRef.current = timersRef.current.filter((t) => t !== id);
+            fn();
+        }, ms);
+        timersRef.current.push(id);
     };
 
     const runSynthesis = (inputPrompt: string) => {
@@ -1046,7 +1134,7 @@ const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) =
             return;
         }
         setIsLoading(true);
-        window.setTimeout(() => {
+        scheduleTimer(() => {
             setActiveResult(synthesizeStrategyFromPrompt(inputPrompt));
             setIsLoading(false);
         }, 280);
@@ -1055,7 +1143,7 @@ const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) =
     const handlePresetClick = (preset: StrategyPreset) => {
         setPrompt(preset.prompt);
         setIsLoading(true);
-        window.setTimeout(() => {
+        scheduleTimer(() => {
             setActiveResult(preset);
             setIsLoading(false);
         }, 200);
@@ -1067,7 +1155,7 @@ const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) =
         }
         setCopied(true);
         showToast('Strategy Python blueprint copied.', 'success');
-        window.setTimeout(() => setCopied(false), 1800);
+        scheduleTimer(() => setCopied(false), 1800);
     };
 
     return (
@@ -1108,7 +1196,7 @@ const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) =
                                     </div>
                                 ) : (
                                     <pre className="whitespace-pre-wrap leading-relaxed">
-                                        <code dangerouslySetInnerHTML={{ __html: highlightSyntax(activeResult.code) }} />
+                                        <code>{renderHighlightedPython(activeResult.code)}</code>
                                     </pre>
                                 )}
                             </div>
@@ -1166,6 +1254,12 @@ const AIStrategyGenerator: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) =
                             <textarea
                                 value={prompt}
                                 onChange={(e) => setPrompt(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isLoading) {
+                                        e.preventDefault();
+                                        runSynthesis(prompt);
+                                    }
+                                }}
                                 rows={3}
                                 className="w-full bg-transparent border-none focus:ring-0 text-white placeholder-slate-500 resize-none p-4 sm:p-5 text-sm leading-relaxed outline-none"
                                 placeholder="E.g., Long BTC on 15m when RSI drops below 30 and reclaim VWAP with Smart Chase SL..."
@@ -1317,8 +1411,8 @@ const HomePage: React.FC<{
     focusedSymbol?: string;
     focusSectionReq?: { id: string; nonce: number } | null;
 }> = ({ onSignUp, onNavigate, onOpenBriefing, focusedSymbol, focusSectionReq }) => {
-    const { theme } = useTheme();
     const [activeSymbol, setActiveSymbol] = useState(focusedSymbol || 'BTCUSDT');
+    const [chartStatus, setChartStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
     const deviceProfile = useDeviceProfile();
     const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
     const thermalGuard = isThermalGuardActive();
@@ -1331,67 +1425,100 @@ const HomePage: React.FC<{
         if (!focusSectionReq?.id) return;
         const timer = window.setTimeout(() => {
             const el = document.getElementById(focusSectionReq.id);
-            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (el) {
+                el.classList.add('is-visible');
+                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
         }, 80);
         return () => window.clearTimeout(timer);
     }, [focusSectionReq]);
 
     useEffect(() => {
-        const createWidget = () => {
-            const container = document.getElementById('homepage_chart');
-            if (!container || !window.TradingView) return;
-            container.innerHTML = '';
-            new window.TradingView.widget({
-                symbol: `BINANCE:${activeSymbol}`,
-                interval: '60',
-                autosize: true,
-                container_id: 'homepage_chart',
-                theme: 'Dark',
-                style: '1',
-                locale: 'en',
-                toolbar_bg: '#0D1117',
-                enable_publishing: false,
-                allow_symbol_change: true,
-                hide_top_toolbar: false,
-                hide_legend: false,
-                hide_side_toolbar: thermalGuard,
-                withdateranges: true,
-                hotlist: !thermalGuard,
-                calendar: !thermalGuard,
-                save_image: false,
-                studies: ['MASimple@tv-basicstudies', 'RSI@tv-basicstudies'],
-            });
+        let cancelled = false;
+        let pollTimer: number | undefined;
+        let startTimer: number | undefined;
+        let observer: IntersectionObserver | undefined;
+        let mountAttempted = false;
+
+        setChartStatus('loading');
+
+        const mountWidgetWhenReady = () => {
+            if (cancelled || mountAttempted) return;
+            mountAttempted = true;
+
+            const startedAt = Date.now();
+            const tryMount = () => {
+                if (cancelled) return;
+                const container = document.getElementById('homepage_chart');
+                if (!container) return;
+
+                if (window.TradingView?.widget) {
+                    container.innerHTML = '';
+                    new window.TradingView.widget({
+                        symbol: `BINANCE:${activeSymbol}`,
+                        interval: '60',
+                        autosize: true,
+                        container_id: 'homepage_chart',
+                        theme: 'Dark',
+                        style: '1',
+                        locale: 'en',
+                        toolbar_bg: '#0D1117',
+                        enable_publishing: false,
+                        allow_symbol_change: true,
+                        hide_top_toolbar: false,
+                        hide_legend: false,
+                        hide_side_toolbar: thermalGuard,
+                        withdateranges: true,
+                        hotlist: !thermalGuard,
+                        calendar: !thermalGuard,
+                        save_image: false,
+                        studies: ['MASimple@tv-basicstudies', 'RSI@tv-basicstudies'],
+                    });
+                    setChartStatus('ready');
+                    return;
+                }
+
+                // Wait up to 8s for async tv.js script to finish loading before showing fallback
+                if (Date.now() - startedAt < 8000) {
+                    pollTimer = window.setTimeout(tryMount, 150);
+                } else {
+                    setChartStatus('unavailable');
+                }
+            };
+
+            tryMount();
         };
 
-        if (!thermalGuard) {
-            const timer = setTimeout(createWidget, 450);
-            return () => clearTimeout(timer);
-        }
-
         const container = document.getElementById('homepage_chart');
-        if (!container || typeof IntersectionObserver === 'undefined') {
-            const timer = setTimeout(createWidget, 450);
-            return () => clearTimeout(timer);
+        if (!thermalGuard || !container || typeof IntersectionObserver === 'undefined') {
+            startTimer = window.setTimeout(mountWidgetWhenReady, 180);
+        } else {
+            observer = new IntersectionObserver(
+                ([entry]) => {
+                    if (entry.isIntersecting) {
+                        mountWidgetWhenReady();
+                        observer?.disconnect();
+                    }
+                },
+                { rootMargin: '250px' }
+            );
+            observer.observe(container);
         }
 
-        let created = false;
-        const observer = new IntersectionObserver(
-            ([entry]) => {
-                if (entry.isIntersecting && !created) {
-                    created = true;
-                    createWidget();
-                    observer.disconnect();
-                }
-            },
-            { rootMargin: '250px' }
-        );
-        observer.observe(container);
-        return () => observer.disconnect();
-    }, [theme, activeSymbol, thermalGuard]);
+        return () => {
+            cancelled = true;
+            if (startTimer) window.clearTimeout(startTimer);
+            if (pollTimer) window.clearTimeout(pollTimer);
+            observer?.disconnect();
+        };
+    }, [activeSymbol, thermalGuard]);
 
     const scrollToElement = (id: string) => {
         const el = document.getElementById(id);
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (el) {
+            el.classList.add('is-visible');
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
     };
 
     const handleTickerClick = (symbol: string) => {
@@ -1400,9 +1527,9 @@ const HomePage: React.FC<{
     };
 
     return (
-        <div className="relative overflow-hidden bg-transparent">
+        <div className="relative overflow-x-clip bg-transparent">
             {/* ========== HERO ========== */}
-            <div className={`relative ${isPhoneMobileUI ? 'flex flex-col' : 'min-h-screen flex flex-col justify-between'} overflow-hidden bg-transparent`}>
+            <div className={`relative ${isPhoneMobileUI ? 'flex flex-col' : 'min-h-screen flex flex-col justify-between'} overflow-x-clip bg-transparent`}>
                 <div className={`container mx-auto px-4 relative z-10 flex flex-col items-center text-center ${isPhoneMobileUI ? 'pt-2 pb-4' : 'pt-20 pb-14'}`}>
                     {/* SaaS Positioning Pill */}
                     <div className={`inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 ${isPhoneMobileUI ? 'text-[10px] mb-3.5' : 'text-xs mb-8'} font-bold uppercase tracking-widest animate-fade-in-down`}>
@@ -1506,7 +1633,35 @@ const HomePage: React.FC<{
                                     </div>
                                 </div>
                             </div>
-                            <div id="homepage_chart" className={`w-full ${isPhoneMobileUI ? 'h-[320px]' : 'h-[480px] md:h-[540px]'}`} />
+                            <div className={`relative w-full ${isPhoneMobileUI ? 'h-[320px]' : 'h-[480px] md:h-[540px]'}`}>
+                                <div id="homepage_chart" className="w-full h-full" />
+                                {chartStatus === 'loading' && (
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0D1117]/95 pointer-events-none">
+                                        <div className="w-9 h-9 rounded-full border-2 border-cyan-500/25 border-t-cyan-400 animate-spin" />
+                                        <span className="text-xs font-mono text-slate-400">
+                                            Connecting {activeSymbol} market feed...
+                                        </span>
+                                    </div>
+                                )}
+                                {chartStatus === 'unavailable' && (
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0D1117] px-6 text-center">
+                                        <Activity className="w-8 h-8 text-cyan-400/80" />
+                                        <p className="text-sm font-semibold text-white">
+                                            External Chart Feed Blocked or Offline
+                                        </p>
+                                        <p className="text-xs text-slate-400 max-w-md">
+                                            Launch a free CosmoQuantAI workspace to access our native OrderFlow Heatmap and WallHunter terminal directly.
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={onSignUp}
+                                            className="mt-1 px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 text-xs font-bold text-white"
+                                        >
+                                            Open Free Terminal
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </div>

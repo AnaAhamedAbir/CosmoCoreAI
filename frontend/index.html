@@ -4,6 +4,8 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="preload" as="image" href="/distant_galaxy_bg.webp" type="image/webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="/logo-nav.webp" type="image/webp" fetchpriority="high" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=overlays-content" />
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#090b10" />
@@ -16,7 +18,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; 
     worker-src 'self' blob:;
     manifest-src 'self'; 
-    script-src 'self' 'unsafe-inline' 'unsafe-eval' https://s3.tradingview.com https://*.tradingview.com https://aistudiocdn.com; 
+    script-src 'self' 'unsafe-inline' 'unsafe-eval' https://s3.tradingview.com https://*.tradingview.com; 
     connect-src 'self' ws: wss: http://localhost:8000 ws://localhost:8000 ws://localhost:3000 http://localhost:3000 https://*.tradingview.com wss://*.tradingview.com wss://widgetdata.tradingview.com https://s.tradingview.com https://api.ipify.org https://api.binance.com https://fapi.binance.com https://dapi.binance.com wss://stream.binance.com:9443 wss://stream.binance.com wss://fstream.binance.com wss://dstream.binance.com wss://stream.bybit.com wss://ws.okx.com:8443;
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; 
     font-src 'self' https://fonts.gstatic.com; 
@@ -47,22 +49,6 @@
     } catch (e) {}
   </script>
   <script type="text/javascript" src="https://s3.tradingview.com/tv.js" async></script>
-  <script type="importmap">
-    {
-      "imports": {
-        "react": "https://aistudiocdn.com/react@^19.2.0",
-        "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
-        "react/": "https://aistudiocdn.com/react@^19.2.0/",
-        "recharts": "https://aistudiocdn.com/recharts@^3.3.0",
-        "@google/genai": "https://aistudiocdn.com/@google/genai@^1.29.0",
-        "path": "https://aistudiocdn.com/path@^0.12.7",
-        "@vitejs/plugin-react": "https://aistudiocdn.com/@vitejs/plugin-react@^5.1.1",
-        "vite": "https://aistudiocdn.com/vite@^7.2.2",
-        "url": "https://aistudiocdn.com/url@^0.11.4",
-        "react-dom": "https://aistudiocdn.com/react-dom@^19.2.0"
-      }
-    }
-  </script>
 </head>
 
 <body class="bg-brand-light dark:bg-brand-darkest text-slate-800 dark:text-slate-200 transition-colors duration-300">

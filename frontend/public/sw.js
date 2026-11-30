@@ -1,10 +1,12 @@
 // CosmoQuantAI PWA Service Worker
-const CACHE_NAME = 'cosmoquant-cache-v4';
+const CACHE_NAME = 'cosmoquant-cache-v5';
 const PRECACHE_ASSETS = [
   '/manifest.json',
   '/pwa-192.png',
   '/pwa-512.png',
-  '/logo.png'
+  '/logo.png',
+  '/logo-nav.webp',
+  '/distant_galaxy_bg.webp'
 ];
 
 self.addEventListener('install', (event) => {

@@ -322,7 +322,7 @@ const MarketTicker: React.FC<MarketTickerProps> = ({ variant = 'default', onCoin
     return (
         <div className="w-full overflow-hidden">
             <div
-                className={`animate-marquee-slow ${isLandingOverlay ? 'landing-ticker-marquee' : ''}`}
+                className={`animate-marquee-slow ${isLandingOverlay ? 'landing-ticker-marquee hover:[animation-play-state:paused]' : ''}`}
                 style={{
                     animationDuration: `${marqueeDurationSec}s`,
                     animationPlayState: isPageHidden ? 'paused' : 'running',

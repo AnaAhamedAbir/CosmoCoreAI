@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { MOCK_BLOG_POSTS, MOCK_STRATEGY_OF_THE_WEEK, StrategyIcon, TutorialIcon, AnalysisIcon, AiMlIcon } from '@/constants';
 import type { BlogPost } from '@/types';
 import type { LegalDocType } from './LegalPage';
@@ -27,8 +28,16 @@ const BlogCard: React.FC<{
     onRead: (post: BlogPost) => void;
 }> = ({ post, featured, thermalGuard, onRead }) => (
     <article
+        role="button"
+        tabIndex={0}
         onClick={() => onRead(post)}
-        className={`group cursor-pointer relative flex flex-col overflow-hidden rounded-3xl bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] hover:shadow-[0_0_30px_rgba(6,182,212,0.18)] hover:border-cyan-500/35 transition-all duration-500 hover:-translate-y-1.5 ${featured ? 'md:flex-row md:col-span-2 md:min-h-[22rem]' : 'h-full'}`}
+        onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onRead(post);
+            }
+        }}
+        className={`group cursor-pointer relative flex flex-col overflow-hidden rounded-3xl bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] hover:shadow-[0_0_30px_rgba(6,182,212,0.18)] hover:border-cyan-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 transition-all duration-500 hover:-translate-y-1.5 ${featured ? 'md:flex-row md:col-span-2 md:min-h-[22rem]' : 'h-full'}`}
     >
         <div className={`relative overflow-hidden ${featured ? 'md:w-1/2 h-56 md:h-auto border-b md:border-b-0 md:border-r border-white/10' : 'h-48 border-b border-white/10'}`}>
             <img
@@ -86,7 +95,7 @@ const NewsletterSection: React.FC<{
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!email.includes('@')) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
             setStatus({ ok: false, msg: 'Please enter a valid email address.' });
             return;
         }
@@ -178,24 +187,28 @@ const BlogPage: React.FC<BlogPageProps> = ({ onSignUp, onOpenLegal }) => {
     const categories: Category[] = ['All', 'Strategies', 'Tutorials', 'Market Analysis', 'AI & ML'];
 
     return (
-        <div className="bg-transparent min-h-screen selection:bg-cyan-500/30 selection:text-cyan-200">
+        <div className="relative bg-transparent min-h-screen overflow-x-clip selection:bg-cyan-500/30 selection:text-cyan-200">
+            {/* Page-level ambient orbs */}
+            <div className="absolute inset-x-0 top-0 h-[720px] z-0 pointer-events-none overflow-x-clip">
+                <div
+                    className="absolute inset-0 opacity-10"
+                    style={{
+                        backgroundImage: 'linear-gradient(rgba(139,92,246,0.15) 1px, transparent 1px), linear-gradient(90deg, rgba(139,92,246,0.15) 1px, transparent 1px)',
+                        backgroundSize: '40px 40px',
+                        WebkitMaskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                        maskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                    }}
+                />
+                {!thermalGuard && (
+                    <>
+                        <div className="absolute top-16 left-1/4 w-[460px] h-[460px] bg-violet-600/10 rounded-full blur-[120px] animate-float-medium" />
+                        <div className="absolute top-36 right-1/4 w-[380px] h-[380px] bg-pink-600/10 rounded-full blur-[100px] animate-float-slow" />
+                    </>
+                )}
+            </div>
+
             {/* Header Section */}
-            <div className="relative pt-24 pb-20 overflow-hidden">
-                <div className="absolute inset-0 z-0 pointer-events-none">
-                    <div
-                        className="absolute inset-0 opacity-10"
-                        style={{
-                            backgroundImage: 'linear-gradient(rgba(139,92,246,0.15) 1px, transparent 1px), linear-gradient(90deg, rgba(139,92,246,0.15) 1px, transparent 1px)',
-                            backgroundSize: '40px 40px',
-                        }}
-                    />
-                    {!thermalGuard && (
-                        <>
-                            <div className="absolute top-16 left-1/4 w-[460px] h-[460px] bg-violet-600/10 rounded-full blur-[120px] animate-float-medium" />
-                            <div className="absolute top-36 right-1/4 w-[380px] h-[380px] bg-pink-600/10 rounded-full blur-[100px] animate-float-slow" />
-                        </>
-                    )}
-                </div>
+            <div className="relative pt-8 sm:pt-12 pb-12 sm:pb-16">
 
                 <div className="container mx-auto px-4 relative z-10 text-center">
                     <span className="inline-flex items-center gap-2 py-1 px-3.5 rounded-full bg-violet-500/10 text-violet-300 text-xs font-bold tracking-widest uppercase mb-6 border border-violet-500/20">
@@ -316,19 +329,35 @@ const BlogPage: React.FC<BlogPageProps> = ({ onSignUp, onOpenLegal }) => {
                 </section>
 
                 {/* Main Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7 mb-16">
-                    {filteredPosts.map((post) => (
-                        <BlogCard key={post.id} post={post} thermalGuard={thermalGuard} onRead={setSelectedPost} />
-                    ))}
-                </div>
+                {filteredPosts.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7 mb-16">
+                        {filteredPosts.map((post) => (
+                            <BlogCard key={post.id} post={post} thermalGuard={thermalGuard} onRead={setSelectedPost} />
+                        ))}
+                    </div>
+                ) : !(activeCategory === 'All' && heroPost) ? (
+                    <div className="mb-16 rounded-3xl border border-white/10 bg-[#070F20]/70 p-10 text-center">
+                        <p className="text-sm text-slate-400">No articles found in &ldquo;{activeCategory}&rdquo; yet.</p>
+                        <button
+                            type="button"
+                            onClick={() => setActiveCategory('All')}
+                            className="mt-4 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-cyan-300 hover:bg-white/10"
+                        >
+                            Show All Articles
+                        </button>
+                    </div>
+                ) : null}
 
                 <NewsletterSection thermalGuard={thermalGuard} onOpenLegal={onOpenLegal} />
             </div>
 
             {/* Article Reader Modal */}
-            {selectedPost && (
+            {selectedPost && typeof document !== 'undefined' && createPortal(
                 <div
-                    className={`fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={selectedPost.title}
+                    className={`fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/80 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
                     onClick={() => setSelectedPost(null)}
                 >
                     <div
@@ -403,13 +432,17 @@ const BlogPage: React.FC<BlogPageProps> = ({ onSignUp, onOpenLegal }) => {
                             </div>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* Strategy Preview Modal */}
-            {strategyPreviewOpen && (
+            {strategyPreviewOpen && typeof document !== 'undefined' && createPortal(
                 <div
-                    className={`fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={MOCK_STRATEGY_OF_THE_WEEK.title}
+                    className={`fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/80 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
                     onClick={() => setStrategyPreviewOpen(false)}
                 >
                     <div
@@ -459,7 +492,8 @@ const BlogPage: React.FC<BlogPageProps> = ({ onSignUp, onOpenLegal }) => {
                             </button>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

@@ -68,7 +68,7 @@ const PublicBriefingModal: React.FC<PublicBriefingModalProps> = ({
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!name.trim() || !email.includes('@')) {
+        if (!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
             setError('Please enter your name and a valid work or personal email.');
             return;
         }
@@ -78,6 +78,9 @@ const PublicBriefingModal: React.FC<PublicBriefingModalProps> = ({
 
     return (
         <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={meta.title}
             className={`fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
             onClick={onClose}
         >
@@ -199,10 +202,10 @@ const PublicBriefingModal: React.FC<PublicBriefingModalProps> = ({
                                     onChange={(e) => setDeskSize(e.target.value)}
                                     className="w-full rounded-xl bg-[#0D1117] border border-white/10 pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500/60"
                                 >
-                                    <option>Individual Pro Trader</option>
-                                    <option>Prop Desk / Trading Team (2-10 seats)</option>
-                                    <option>Quantitative Fund / Institutional</option>
-                                    <option>Broker / Fintech Partner</option>
+                                    <option value="Individual Pro Trader" className="bg-[#0D1117] text-white">Individual Pro Trader</option>
+                                    <option value="Prop Desk / Trading Team (2-10 seats)" className="bg-[#0D1117] text-white">Prop Desk / Trading Team (2-10 seats)</option>
+                                    <option value="Quantitative Fund / Institutional" className="bg-[#0D1117] text-white">Quantitative Fund / Institutional</option>
+                                    <option value="Broker / Fintech Partner" className="bg-[#0D1117] text-white">Broker / Fintech Partner</option>
                                 </select>
                             </div>
                         </div>

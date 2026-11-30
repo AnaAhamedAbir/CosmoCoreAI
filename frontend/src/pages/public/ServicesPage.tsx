@@ -25,7 +25,7 @@ const ServiceCard: React.FC<{
     thermalGuard: boolean;
 }> = ({ icon, badge, title, description, delay, thermalGuard }) => (
     <div
-        className={`group relative p-7 bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] rounded-3xl hover:shadow-[0_0_30px_rgba(6,182,212,0.15)] hover:border-cyan-500/30 transition-all duration-500 hover:-translate-y-1.5 overflow-hidden`}
+        className={`group relative p-7 bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] rounded-3xl hover:shadow-[0_0_30px_rgba(6,182,212,0.15)] hover:border-cyan-500/30 transition-all duration-500 hover:-translate-y-1.5 overflow-hidden animate-fade-in-up`}
         style={{ animationDelay: `${delay}ms` }}
     >
         {!thermalGuard && (
@@ -105,14 +105,16 @@ const ServicesPage: React.FC<ServicesPageProps> = ({ onSignUp, onOpenBriefing })
     ];
 
     return (
-        <div className="relative bg-transparent min-h-screen overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200">
-            {/* Decorative Background Elements */}
-            <div className="absolute inset-0 z-0 pointer-events-none">
+        <div className="relative bg-transparent min-h-screen overflow-x-clip selection:bg-cyan-500/30 selection:text-cyan-200">
+            {/* Decorative Background Elements (faded cleanly without hard bottom cutoff) */}
+            <div className="absolute inset-x-0 top-0 h-[720px] z-0 pointer-events-none overflow-x-clip">
                 <div
                     className="absolute inset-0 opacity-10"
                     style={{
                         backgroundImage: 'linear-gradient(rgba(6,182,212,0.15) 1px, transparent 1px), linear-gradient(90deg, rgba(6,182,212,0.15) 1px, transparent 1px)',
                         backgroundSize: '40px 40px',
+                        WebkitMaskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                        maskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
                     }}
                 />
                 {!thermalGuard && (
@@ -124,7 +126,7 @@ const ServicesPage: React.FC<ServicesPageProps> = ({ onSignUp, onOpenBriefing })
             </div>
 
             {/* Hero Section */}
-            <div className="relative pt-24 pb-16 text-center px-4 z-10">
+            <div className="relative pt-8 sm:pt-12 pb-12 sm:pb-16 text-center px-4 z-10">
                 <span className="inline-flex items-center gap-2 py-1 px-3.5 rounded-full bg-cyan-500/10 text-cyan-400 text-xs font-bold tracking-widest uppercase mb-6 border border-cyan-500/20">
                     <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     CosmoQuantAI Platform Suite

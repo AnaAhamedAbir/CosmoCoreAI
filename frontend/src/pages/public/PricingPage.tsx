@@ -28,7 +28,7 @@ const PRICING_TIERS: PricingTier[] = [
             'WallHunter Liquidity Preview',
             '10 Historical Backtests / mo',
             '1 Active Automated Bot',
-            'Basic Smart Chase SL Brackets',
+            'AI Strategy Foundry (5 / day)',
             'Community Documentation',
         ],
         cta: 'Start Free Workspace',
@@ -43,8 +43,8 @@ const PRICING_TIERS: PricingTier[] = [
         features: [
             'Up to 5 Connected Exchanges',
             'Full WallHunter & OrderFlow Heatmap',
-            'AI Strategy Foundry (Unlimited)',
-            'Smart Chase SL + Multi-Target TP',
+            'AI Strategy Foundry (200 / day) + ML Studio',
+            'Unlimited Parallel Backtests',
             '10 Concurrent Live / Paper Bots',
             'Priority Desk Support',
         ],
@@ -60,8 +60,8 @@ const PRICING_TIERS: PricingTier[] = [
         features: [
             'Unlimited Exchange Accounts',
             'Isolated Dedicated Execution Node',
-            'Custom Signal & Webhook Pipelines',
-            'Co-Engineered Algo Modules',
+            'Unlimited Bots & Backtest Cluster',
+            'Unlimited AI Foundry + Custom Modules',
             'Custom SLA & Onboarding',
             'Dedicated Solutions Engineer',
         ],
@@ -73,9 +73,10 @@ const PRICING_TIERS: PricingTier[] = [
 
 const COMPARISON_FEATURES = [
     { name: 'WallHunter & OrderFlow Heatmap', free: 'Preview', pro: 'Real-Time Full Depth', ent: 'Multi-Venue Dedicated' },
-    { name: 'Smart Chase SL & Split TP', free: 'Basic Brackets', pro: 'Full Automation', ent: 'Custom Risk Policies' },
-    { name: 'AI Strategy Foundry', free: '3 Prompts / mo', pro: 'Unlimited', ent: 'Unlimited + Private Models' },
-    { name: 'Backtesting Engine', free: 'Standard (1h)', pro: 'Parallel (1m)', ent: 'Dedicated Cluster (Tick)' },
+    { name: 'Concurrent Automated Bots', free: '1 Active Bot', pro: '10 Concurrent Bots', ent: 'Unlimited Bots' },
+    { name: 'Backtesting Engine', free: '10 / mo (1h)', pro: 'Unlimited (1m)', ent: 'Unlimited Cluster (Tick)' },
+    { name: 'AI Strategy Foundry', free: '5 Prompts / day', pro: '200 Prompts / day', ent: 'Unlimited + Private Models' },
+    { name: 'ML Training Studio', free: '—', pro: 'Included', ent: 'Dedicated GPU Pool' },
     { name: 'Connected Exchanges', free: '1 Venue', pro: 'Up to 5 Venues', ent: 'Unlimited + Custom API' },
     { name: 'Support', free: 'Docs & Guides', pro: 'Priority (24h)', ent: 'Dedicated Engineer' },
 ];
@@ -100,10 +101,12 @@ const PricingPage: React.FC<{
         billingService.getPublicConfig().then(setPublicCfg).catch(() => {});
     }, []);
 
-    const proMonthlyUsd = publicCfg?.pro_monthly_usd || 49;
-    const proYearlyUsd = publicCfg?.pro_yearly_usd || 468;
+    const proMonthlyUsd = publicCfg?.pro_monthly_usd ?? 49;
+    const proYearlyUsd = publicCfg?.pro_yearly_usd ?? 468;
     const proYearlyMonthlyEq = Math.round(proYearlyUsd / 12);
-    const savePct = Math.max(0, Math.round((1 - proYearlyUsd / (proMonthlyUsd * 12)) * 100));
+    const savePct = proMonthlyUsd > 0
+        ? Math.max(0, Math.round((1 - proYearlyUsd / (proMonthlyUsd * 12)) * 100))
+        : 0;
 
     const dynamicTiers = PRICING_TIERS.map((t) => {
         if (t.name !== 'Pro Trader') return t;
@@ -115,24 +118,28 @@ const PricingPage: React.FC<{
     });
 
     return (
-        <div className="bg-transparent min-h-screen font-sans selection:bg-cyan-500/30 selection:text-cyan-200">
+        <div className="relative bg-transparent min-h-screen overflow-x-clip font-sans selection:bg-cyan-500/30 selection:text-cyan-200">
+            {/* Page-level ambient orbs */}
+            <div className="absolute inset-x-0 top-0 h-[720px] z-0 pointer-events-none overflow-x-clip">
+                <div
+                    className="absolute inset-0 opacity-10"
+                    style={{
+                        backgroundImage: 'radial-gradient(circle at 2px 2px, rgba(6,182,212,0.3) 1px, transparent 0)',
+                        backgroundSize: '32px 32px',
+                        WebkitMaskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                        maskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                    }}
+                />
+                {!thermalGuard && (
+                    <>
+                        <div className="absolute top-0 left-1/4 w-[500px] h-[500px] bg-cyan-500/10 blur-[140px] rounded-full animate-float-medium" />
+                        <div className="absolute top-20 right-1/4 w-[440px] h-[440px] bg-violet-600/10 blur-[140px] rounded-full animate-float-slow" />
+                    </>
+                )}
+            </div>
+
             {/* Hero Section */}
-            <div className="relative pt-24 pb-16 overflow-hidden">
-                <div className="absolute inset-0 z-0 pointer-events-none">
-                    <div
-                        className="absolute inset-0 opacity-10"
-                        style={{
-                            backgroundImage: 'radial-gradient(circle at 2px 2px, rgba(6,182,212,0.3) 1px, transparent 0)',
-                            backgroundSize: '32px 32px',
-                        }}
-                    />
-                    {!thermalGuard && (
-                        <>
-                            <div className="absolute top-0 left-1/4 w-[500px] h-[500px] bg-cyan-500/10 blur-[140px] rounded-full animate-float-medium" />
-                            <div className="absolute top-20 right-1/4 w-[440px] h-[440px] bg-violet-600/10 blur-[140px] rounded-full animate-float-slow" />
-                        </>
-                    )}
-                </div>
+            <div className="relative pt-8 sm:pt-12 pb-12 sm:pb-16">
 
                 <div className="container mx-auto px-4 text-center relative z-10">
                     <span className="inline-flex items-center gap-2 py-1 px-3.5 rounded-full bg-cyan-500/10 text-cyan-400 text-xs font-bold tracking-widest uppercase mb-6 border border-cyan-500/20">
@@ -152,10 +159,11 @@ const PricingPage: React.FC<{
                         <button
                             type="button"
                             aria-label="Toggle billing cycle"
+                            aria-pressed={billingCycle === 'yearly'}
                             onClick={() => setBillingCycle((prev) => (prev === 'monthly' ? 'yearly' : 'monthly'))}
-                            className="relative w-16 h-8 bg-[#0D1117] border border-white/15 rounded-full p-1 transition-all focus:outline-none"
+                            className="relative w-16 h-8 bg-[#0D1117] border border-white/15 rounded-full p-1 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                         >
-                            <div className={`w-6 h-6 bg-gradient-to-r from-cyan-400 to-cyan-500 rounded-full shadow-md transform transition-transform duration-300 ${billingCycle === 'yearly' ? 'translate-x-8 from-violet-400 to-violet-500' : ''}`} />
+                            <div className={`w-6 h-6 bg-gradient-to-r rounded-full shadow-md transform transition-transform duration-300 ${billingCycle === 'yearly' ? 'translate-x-8 from-violet-400 to-violet-500' : 'from-cyan-400 to-cyan-500'}`} />
                         </button>
                         <span className={`text-sm font-bold uppercase tracking-wider ${billingCycle === 'yearly' ? 'text-white' : 'text-slate-500'}`}>
                             Yearly
@@ -286,16 +294,21 @@ const PricingPage: React.FC<{
                         <div key={faq.q} className="border border-white/10 rounded-2xl overflow-hidden bg-[#0D1117]/85 hover:border-cyan-500/25 transition-all">
                             <button
                                 type="button"
+                                aria-expanded={openFaqIndex === index}
                                 onClick={() => setOpenFaqIndex(openFaqIndex === index ? null : index)}
-                                className="w-full flex justify-between items-center p-5 sm:p-6 text-left focus:outline-none group"
+                                className="w-full flex justify-between items-center p-5 sm:p-6 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50 group"
                             >
                                 <span className="font-bold text-white group-hover:text-cyan-400 transition-colors pr-4">{faq.q}</span>
                                 <div className={`w-8 h-8 rounded-full border border-white/10 flex items-center justify-center shrink-0 transition-transform duration-300 ${openFaqIndex === index ? 'rotate-180 bg-cyan-500/15 border-cyan-500/30 text-cyan-400' : 'text-slate-400'}`}>
                                     <ChevronDown className="w-4 h-4" />
                                 </div>
                             </button>
-                            <div className={`px-5 sm:px-6 text-sm text-slate-400 leading-relaxed font-light overflow-hidden transition-all duration-300 ${openFaqIndex === index ? 'max-h-40 pb-6 opacity-100' : 'max-h-0 opacity-0'}`}>
-                                {faq.a}
+                            <div className={`grid transition-all duration-300 ${openFaqIndex === index ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
+                                <div className="overflow-hidden">
+                                    <p className="px-5 sm:px-6 pb-6 text-sm text-slate-400 leading-relaxed font-light">
+                                        {faq.a}
+                                    </p>
+                                </div>
                             </div>
                         </div>
                     ))}

@@ -22,7 +22,7 @@ const LegalPage: React.FC<LegalPageProps> = ({ docType, onSelectDoc, onBack }) =
     const thermalGuard = isThermalGuardActive();
 
     return (
-        <div className="min-h-screen py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto">
+        <div className="min-h-screen pt-6 sm:pt-10 pb-16 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto">
             <button
                 type="button"
                 onClick={onBack}
@@ -88,7 +88,7 @@ const LegalPage: React.FC<LegalPageProps> = ({ docType, onSelectDoc, onBack }) =
                         </p>
                         <h3 className="text-base font-bold text-white pt-2">Cryptographic Vault Security</h3>
                         <p>
-                            Third-party exchange API secrets and 2FA authenticator secrets are encrypted at rest using authenticated symmetric cryptography (`Fernet` / AES-128-CBC + HMAC-SHA256) before database persistence. Per-user ML models, datasets, and strategy files are isolated inside user-scoped storage directories.
+                            Third-party exchange API secrets and 2FA authenticator secrets are encrypted at rest using authenticated symmetric cryptography (<code className="text-cyan-300 font-mono text-xs">Fernet</code> / AES-128-CBC + HMAC-SHA256) before database persistence. Per-user ML models, datasets, and strategy files are isolated inside user-scoped storage directories.
                         </p>
                         <h3 className="text-base font-bold text-white pt-2">Third-Party Processors</h3>
                         <p>
@@ -113,7 +113,7 @@ const LegalPage: React.FC<LegalPageProps> = ({ docType, onSelectDoc, onBack }) =
                     <div className="space-y-4 text-sm text-slate-300 leading-relaxed">
                         <h2 className="text-xl font-bold text-white">4. Cookie & Local Storage Policy</h2>
                         <p>
-                            CosmoQuantAI uses strictly necessary browser storage (`localStorage` and `sessionStorage`) to preserve your authentication session, theme preference (dark/light), notification preferences, and active workspace state.
+                            CosmoQuantAI uses strictly necessary browser storage (<code className="text-cyan-300 font-mono text-xs">localStorage</code> and <code className="text-cyan-300 font-mono text-xs">sessionStorage</code>) to preserve your authentication session, theme preference (dark/light), notification preferences, and active workspace state.
                         </p>
                         <p>
                             We do not sell user behavioral data to third-party advertising networks. Clearing your browser site data will sign out active sessions and reset local UI preferences.

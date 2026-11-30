@@ -1,18 +1,10 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import PublicWebsite from '@/pages/public/PublicWebsite';
-import AppDashboard from '@/pages/app/AppDashboard';
-import LoginTransition from '@/pages/app/LoginTransition';
-import SignUpFormModal from '@/pages/public/SignUpFormModal';
-import LoginFormModal from '@/pages/public/LoginFormModal';
-import ForgotPasswordModal from '@/pages/public/ForgotPasswordModal';
-import ResetPasswordScreen from '@/pages/public/ResetPasswordScreen';
-import { AppView } from '@/types';
 import { Toaster } from 'react-hot-toast';
 import { syncThermalDocumentClass } from '@/utils/deviceProfile';
 import { useViewportProfile } from '@/hooks/useViewportProfile';
-import MaintenanceOverlay from '@/components/common/MaintenanceOverlay';
 import VersionUpdateBanner from '@/components/common/VersionUpdateBanner';
 import {
   clearAuthTokens,
@@ -20,6 +12,14 @@ import {
   startSessionKeepAlive,
   syncTabSessionTokens,
 } from '@/utils/authSession';
+
+const AppDashboard = React.lazy(() => import('@/pages/app/AppDashboard'));
+const LoginTransition = React.lazy(() => import('@/pages/app/LoginTransition'));
+const SignUpFormModal = React.lazy(() => import('@/pages/public/SignUpFormModal'));
+const LoginFormModal = React.lazy(() => import('@/pages/public/LoginFormModal'));
+const ForgotPasswordModal = React.lazy(() => import('@/pages/public/ForgotPasswordModal'));
+const ResetPasswordScreen = React.lazy(() => import('@/pages/public/ResetPasswordScreen'));
+const MaintenanceOverlay = React.lazy(() => import('@/components/common/MaintenanceOverlay'));
 
 // AppState Enum আপডেট
 enum AppState {
@@ -236,9 +236,13 @@ function App() {
 
   // লগইন বা সাইনআপ সফল হওয়ার পর (API কল সাকসেস হলে)
   const handleAuthSuccess = useCallback(() => {
+    const publicPaths = ['/services', '/portfolio', '/pricing', '/blog', '/legal'];
+    if (typeof window !== 'undefined' && publicPaths.includes(window.location.pathname.replace(/\/$/, ''))) {
+      navigate('/dashboard', { replace: true });
+    }
     window.dispatchEvent(new CustomEvent('app:settings-refresh'));
     setAppState(AppState.LOGGING_IN_TRANSITION);
-  }, []);
+  }, [navigate]);
 
   const isDashboardActive = appState === AppState.LOGGED_IN;
   const isTransitioning = appState === AppState.LOGGING_IN_TRANSITION;
@@ -265,63 +269,77 @@ function App() {
       {!isDashboardActive && !isTransitioning && !isResetScreen && (
         <div className="contents">
           <PublicWebsite onLogin={handleLoginInitiate} onSignUp={handleSignUpInitiate} />
-          <AnimatePresence>
-            {appState === AppState.SHOW_LOGIN_MODAL && (
-              <LoginFormModal
-                key="login-modal"
-                onClose={() => setAppState(AppState.PUBLIC)}
-                onLoginSuccess={handleAuthSuccess}
-                onSwitchToSignup={switchToSignUp}
-                onSwitchToForgotPassword={handleForgotPasswordInitiate}
-              />
-            )}
-            {appState === AppState.SHOW_SIGNUP_MODAL && (
-              <SignUpFormModal
-                key="signup-modal"
-                onClose={() => setAppState(AppState.PUBLIC)}
-                onRegister={handleAuthSuccess}
-                onSwitchToLogin={switchToLogin}
-              />
-            )}
-            {appState === AppState.SHOW_FORGOT_PASSWORD_MODAL && (
-              <ForgotPasswordModal
-                key="forgot-password-modal"
-                onClose={() => setAppState(AppState.PUBLIC)}
-                onBackToLogin={handleBackToLogin}
-              />
-            )}
-          </AnimatePresence>
+          <Suspense fallback={null}>
+            <AnimatePresence>
+              {appState === AppState.SHOW_LOGIN_MODAL && (
+                <LoginFormModal
+                  key="login-modal"
+                  onClose={() => setAppState(AppState.PUBLIC)}
+                  onLoginSuccess={handleAuthSuccess}
+                  onSwitchToSignup={switchToSignUp}
+                  onSwitchToForgotPassword={handleForgotPasswordInitiate}
+                />
+              )}
+              {appState === AppState.SHOW_SIGNUP_MODAL && (
+                <SignUpFormModal
+                  key="signup-modal"
+                  onClose={() => setAppState(AppState.PUBLIC)}
+                  onRegister={handleAuthSuccess}
+                  onSwitchToLogin={switchToLogin}
+                  onOpenLegal={(doc) => {
+                    setAppState(AppState.PUBLIC);
+                    navigate(`/legal?doc=${doc}`);
+                  }}
+                />
+              )}
+              {appState === AppState.SHOW_FORGOT_PASSWORD_MODAL && (
+                <ForgotPasswordModal
+                  key="forgot-password-modal"
+                  onClose={() => setAppState(AppState.PUBLIC)}
+                  onBackToLogin={handleBackToLogin}
+                />
+              )}
+            </AnimatePresence>
+          </Suspense>
         </div>
       )}
 
       {/* 2. Login Transition */}
       {isTransitioning && (
-        <LoginTransition onAnimationComplete={() => setAppState(AppState.LOGGED_IN)} />
+        <Suspense fallback={<div className="min-h-screen bg-[#020610]" />}>
+          <LoginTransition onAnimationComplete={() => setAppState(AppState.LOGGED_IN)} />
+        </Suspense>
       )}
 
       {/* 3. Authenticated Dashboard */}
       {isDashboardActive && (
-        <AppDashboard onLogout={handleLogout} />
+        <Suspense fallback={<div className="h-[var(--app-height,100dvh)] w-full bg-[#050505]" />}>
+          <AppDashboard onLogout={handleLogout} />
+        </Suspense>
       )}
 
       {/* 4. Reset Password Screen */}
       {isResetScreen && (
-        <ResetPasswordScreen token={resetToken!} onResetSuccess={handleResetSuccess} />
+        <Suspense fallback={<div className="min-h-screen bg-[#020610]" />}>
+          <ResetPasswordScreen token={resetToken!} onResetSuccess={handleResetSuccess} />
+        </Suspense>
       )}
 
       {/* 5. Scheduled Maintenance Overlay (dismissible by Owner login or Retry) */}
       {maintenanceMessage && (
-        <MaintenanceOverlay
-          message={maintenanceMessage}
-          onRetry={() => {
-            setMaintenanceMessage(null);
-            window.dispatchEvent(new CustomEvent('app:settings-refresh'));
-          }}
-          onOwnerLogin={() => {
-            setMaintenanceMessage(null);
-            setAppState(AppState.SHOW_LOGIN_MODAL);
-          }}
-        />
+        <Suspense fallback={null}>
+          <MaintenanceOverlay
+            message={maintenanceMessage}
+            onRetry={() => {
+              setMaintenanceMessage(null);
+              window.dispatchEvent(new CustomEvent('app:settings-refresh'));
+            }}
+            onOwnerLogin={() => {
+              setMaintenanceMessage(null);
+              setAppState(AppState.SHOW_LOGIN_MODAL);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

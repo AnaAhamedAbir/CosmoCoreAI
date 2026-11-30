@@ -1313,12 +1313,12 @@ export const MOCK_CMC_LEARN_CAMPAIGNS: CmcLearnCampaign[] = [
 ];
 
 export const MOCK_CRYPTO_NEWS = [
-    { id: 1, source: 'Bloomberg', text: "Bitcoin ETF inflows reach record high of $1.2B in single-day trading session.", sentiment: 'positive' },
-    { id: 2, source: 'CoinDesk', text: "Ethereum core developers announce 'Pectra' upgrade timeline set for Q4 2024.", sentiment: 'neutral' },
-    { id: 3, source: 'Reuters', text: "SEC signals openness to approving spot Solana ETF applications amid regulatory shift.", sentiment: 'positive' },
-    { id: 4, source: 'The Block', text: "DeFi TVL surpasses $100B milestone for the first time since 2022.", sentiment: 'positive' },
-    { id: 5, source: 'CNBC', text: "Fed Chair Powell suggests interest rate cuts may be delayed due to sticky inflation.", sentiment: 'negative' },
-    { id: 6, source: 'Decrypt', text: "MicroStrategy acquires additional 12,000 BTC, holdings now exceed 1% of total supply.", sentiment: 'positive' }
+    { id: 1, source: 'Bloomberg', text: "Spot Bitcoin ETF net inflows hit $1.2B in single-day institutional accumulation.", sentiment: 'positive' },
+    { id: 2, source: 'CoinDesk', text: "Ethereum core developers outline next execution-layer scaling milestone for mainnet.", sentiment: 'neutral' },
+    { id: 3, source: 'Reuters', text: "Perpetual futures open interest climbs to multi-quarter highs across Binance and Bybit.", sentiment: 'positive' },
+    { id: 4, source: 'The Block', text: "On-chain DeFi TVL sustains expansion as institutional liquidity desks scale delta-neutral yield.", sentiment: 'positive' },
+    { id: 5, source: 'CNBC', text: "Macro desks watch upcoming FOMC rate guidance amid sticky core inflation prints.", sentiment: 'negative' },
+    { id: 6, source: 'Decrypt', text: "Major derivatives venues report record L2 order-book depth during New York session overlap.", sentiment: 'positive' }
 ];
 
 // Icons
@@ -1505,16 +1505,18 @@ export const AssistantIcon = ({ className = "h-6 w-6" }: { className?: string })
         <path strokeLinecap="round" strokeLinejoin="round" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
     </svg>
 );
-export const Logo = ({ className = '', compact = false }: { className?: string; compact?: boolean }) => {
+export const Logo = ({ className = '', compact = false, forceLightText = false }: { className?: string; compact?: boolean; forceLightText?: boolean }) => {
+    const textTone = forceLightText ? 'text-white' : 'text-slate-900 dark:text-white';
     if (compact) {
         return (
             <div className={`flex flex-row items-center gap-1.5 select-none ${className}`}>
                 <img
-                    src="/logo.png"
+                    src="/logo-nav.webp"
                     alt="CosmoQuantAI"
+                    decoding="async"
                     className="h-7 w-auto object-contain shrink-0 drop-shadow-[0_0_10px_rgba(99,102,241,0.45)]"
                 />
-                <span className="font-extrabold text-sm text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
+                <span className={`font-extrabold text-sm ${textTone} tracking-tight whitespace-nowrap`}>
                     CosmoQuantAI
                 </span>
             </div>
@@ -1526,8 +1528,9 @@ export const Logo = ({ className = '', compact = false }: { className?: string; 
             <div className="relative flex flex-col items-center justify-center">
                 {/* The Logo Image with Realistic Multi-Layered Drop Shadow System */}
                 <img 
-                    src="/logo.png" 
+                    src="/logo-nav.webp" 
                     alt="CosmoQuantAI" 
+                    decoding="async"
                     className="relative z-10 h-32 w-auto object-contain transition-all duration-300 drop-shadow-[0_4px_6px_rgba(15,23,42,0.18)] drop-shadow-[0_12px_22px_rgba(15,23,42,0.14)] drop-shadow-[0_20px_35px_rgba(99,102,241,0.20)] dark:drop-shadow-[0_0_20px_rgba(99,102,241,0.45)]" 
                 />
 
@@ -1536,7 +1539,7 @@ export const Logo = ({ className = '', compact = false }: { className?: string; 
                     className="w-24 h-2.5 rounded-[50%] bg-gradient-to-r from-transparent via-slate-800/25 dark:via-indigo-500/30 to-transparent blur-sm -mt-9 mb-1 pointer-events-none transition-all duration-300"
                 />
             </div>
-            <span className="relative z-10 font-extrabold text-2xl text-slate-900 dark:text-white -mt-1 tracking-tight cosmo-3d-text">
+            <span className={`relative z-10 font-extrabold text-2xl ${textTone} -mt-1 tracking-tight cosmo-3d-text`}>
                 CosmoQuantAI
             </span>
         </div>

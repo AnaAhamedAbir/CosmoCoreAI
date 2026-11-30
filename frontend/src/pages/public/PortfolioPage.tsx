@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { MOCK_PORTFOLIO_PROJECTS, MOCK_CLIENT_TESTIMONIALS } from '@/constants';
 import type { PortfolioProject } from '@/types';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
@@ -24,8 +25,16 @@ const ProjectCard: React.FC<{
     onInspect: (project: PortfolioProject) => void;
 }> = ({ project, index, thermalGuard, onInspect }) => (
     <div
+        role="button"
+        tabIndex={0}
         onClick={() => onInspect(project)}
-        className={`group cursor-pointer relative bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] rounded-3xl overflow-hidden hover:shadow-[0_0_30px_rgba(6,182,212,0.2)] hover:border-cyan-500/35 transition-all duration-500 hover:-translate-y-1.5 flex flex-col h-full`}
+        onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onInspect(project);
+            }
+        }}
+        className={`group cursor-pointer relative bg-[#070F20]/70 ${thermalGuard ? '' : 'backdrop-blur-xl'} border border-white/10 shadow-[0_0_20px_rgba(6,182,212,0.05)] rounded-3xl overflow-hidden hover:shadow-[0_0_30px_rgba(6,182,212,0.2)] hover:border-cyan-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 transition-all duration-500 hover:-translate-y-1.5 flex flex-col h-full animate-fade-in-up`}
         style={{ animationDelay: `${index * 100}ms` }}
     >
         <div className="relative h-52 overflow-hidden border-b border-white/10">
@@ -63,16 +72,9 @@ const ProjectCard: React.FC<{
                         <span key={tag} className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">#{tag}</span>
                     ))}
                 </div>
-                <button
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onInspect(project);
-                    }}
-                    className="text-sm font-bold text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 group-hover:translate-x-1 transition-all"
-                >
+                <span className="text-sm font-bold text-cyan-400 group-hover:text-cyan-300 inline-flex items-center gap-1 group-hover:translate-x-1 transition-all">
                     View Case Study <ArrowRight className="w-4 h-4" />
-                </button>
+                </span>
             </div>
         </div>
     </div>
@@ -112,24 +114,28 @@ const PortfolioPage: React.FC<PortfolioPageProps> = ({ onSignUp, onOpenBriefing 
     }, [selectedProject]);
 
     return (
-        <div className="bg-transparent text-white min-h-screen selection:bg-cyan-500/30 selection:text-cyan-200">
+        <div className="relative bg-transparent text-white min-h-screen overflow-x-clip selection:bg-cyan-500/30 selection:text-cyan-200">
+            {/* Page-level ambient orbs (avoid clipping glow along hero bottom border) */}
+            <div className="absolute inset-x-0 top-0 h-[720px] z-0 pointer-events-none overflow-x-clip">
+                <div
+                    className="absolute inset-0 opacity-10"
+                    style={{
+                        backgroundImage: 'linear-gradient(rgba(6,182,212,0.15) 1px, transparent 1px), linear-gradient(90deg, rgba(6,182,212,0.15) 1px, transparent 1px)',
+                        backgroundSize: '40px 40px',
+                        WebkitMaskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                        maskImage: 'linear-gradient(to bottom, black 55%, transparent 100%)',
+                    }}
+                />
+                {!thermalGuard && (
+                    <>
+                        <div className="absolute top-16 left-1/4 w-[460px] h-[460px] bg-cyan-500/10 rounded-full blur-[130px] animate-float-medium" />
+                        <div className="absolute top-36 right-1/4 w-[380px] h-[380px] bg-violet-600/10 rounded-full blur-[110px] animate-float-slow" />
+                    </>
+                )}
+            </div>
+
             {/* Hero Section */}
-            <div className="relative pt-24 pb-16 overflow-hidden">
-                <div className="absolute inset-0 z-0 pointer-events-none">
-                    <div
-                        className="absolute inset-0 opacity-10"
-                        style={{
-                            backgroundImage: 'linear-gradient(rgba(6,182,212,0.15) 1px, transparent 1px), linear-gradient(90deg, rgba(6,182,212,0.15) 1px, transparent 1px)',
-                            backgroundSize: '40px 40px',
-                        }}
-                    />
-                    {!thermalGuard && (
-                        <>
-                            <div className="absolute top-16 left-1/4 w-[460px] h-[460px] bg-cyan-500/10 rounded-full blur-[130px] animate-float-medium" />
-                            <div className="absolute top-36 right-1/4 w-[380px] h-[380px] bg-violet-600/10 rounded-full blur-[110px] animate-float-slow" />
-                        </>
-                    )}
-                </div>
+            <div className="relative pt-8 sm:pt-12 pb-12 sm:pb-16">
 
                 <div className="container mx-auto px-4 sm:px-6 lg:px-8 text-center relative z-10">
                     <span className="inline-flex items-center gap-2 py-1 px-3.5 rounded-full bg-cyan-500/10 text-cyan-400 text-xs font-bold tracking-widest uppercase mb-6 border border-cyan-500/20">
@@ -235,9 +241,12 @@ const PortfolioPage: React.FC<PortfolioPageProps> = ({ onSignUp, onOpenBriefing 
             </div>
 
             {/* Case Study Detail Modal */}
-            {selectedProject && (
+            {selectedProject && typeof document !== 'undefined' && createPortal(
                 <div
-                    className={`fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={selectedProject.title}
+                    className={`fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
                     onClick={() => setSelectedProject(null)}
                 >
                     <div
@@ -322,7 +331,8 @@ const PortfolioPage: React.FC<PortfolioPageProps> = ({ onSignUp, onOpenBriefing 
                             </div>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

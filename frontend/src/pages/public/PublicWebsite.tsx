@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
     Menu,
     X,
@@ -15,12 +16,44 @@ import {
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { setPhoneViewMode, isThermalGuardActive } from '@/utils/deviceProfile';
 import HomePage, { CosmicStarBackground } from './HomePage';
-import ServicesPage from './ServicesPage';
-import PricingPage from './PricingPage';
-import BlogPage from './BlogPage';
-import PortfolioPage from './PortfolioPage';
-import LegalPage, { type LegalDocType } from './LegalPage';
-import PublicBriefingModal, { type BriefingTopic } from './PublicBriefingModal';
+import type { LegalDocType } from './LegalPage';
+import type { BriefingTopic } from './PublicBriefingModal';
+
+const ServicesPage = React.lazy(() => import('./ServicesPage'));
+const PricingPage = React.lazy(() => import('./PricingPage'));
+const BlogPage = React.lazy(() => import('./BlogPage'));
+const PortfolioPage = React.lazy(() => import('./PortfolioPage'));
+const LegalPage = React.lazy(() => import('./LegalPage'));
+const PublicBriefingModal = React.lazy(() => import('./PublicBriefingModal'));
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const VIEW_TO_PATH: Record<PublicView, string> = {
+    Home: '/',
+    Services: '/services',
+    Portfolio: '/portfolio',
+    Pricing: '/pricing',
+    Blog: '/blog',
+    Legal: '/legal',
+};
+
+const getPublicViewFromPath = (pathname: string): PublicView => {
+    const clean = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    switch (clean) {
+        case '/services':
+            return 'Services';
+        case '/portfolio':
+            return 'Portfolio';
+        case '/pricing':
+            return 'Pricing';
+        case '/blog':
+            return 'Blog';
+        case '/legal':
+            return 'Legal';
+        default:
+            return 'Home';
+    }
+};
 
 export type PublicView = 'Home' | 'Services' | 'Pricing' | 'Portfolio' | 'Blog' | 'Legal';
 
@@ -58,8 +91,10 @@ const PublicBrandLogo: React.FC<{ mobile?: boolean; thermalGuard?: boolean }> = 
 }) => (
     <div className={`flex flex-row items-center select-none ${mobile ? 'gap-2' : 'gap-3'}`}>
         <img
-            src="/logo.png"
+            src="/logo-nav.webp"
             alt="CosmoQuantAI"
+            decoding="async"
+            fetchPriority="high"
             className={`${mobile ? 'h-14' : 'h-[84px]'} w-auto object-contain shrink-0 ${thermalGuard ? '' : 'drop-shadow-[0_0_16px_rgba(99,102,241,0.55)]'}`}
         />
         <span className={`font-extrabold text-white tracking-tight whitespace-nowrap ${mobile ? 'text-base' : 'text-xl md:text-2xl'}`}>
@@ -102,6 +137,7 @@ const PublicHeader: React.FC<{
     const [searchQuery, setSearchQuery] = useState('');
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const searchRef = useRef<HTMLDivElement>(null);
+    const headerRef = useRef<HTMLElement>(null);
 
     const deviceProfile = useDeviceProfile();
     const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
@@ -109,18 +145,25 @@ const PublicHeader: React.FC<{
 
     useEffect(() => {
         const handleScroll = () => setScrolled(window.scrollY > 20);
-        window.addEventListener('scroll', handleScroll);
+        window.addEventListener('scroll', handleScroll, { passive: true });
         return () => window.removeEventListener('scroll', handleScroll);
     }, []);
 
     useEffect(() => {
         const onDocClick = (e: MouseEvent) => {
-            if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
+            const target = e.target as Node;
+            if (searchRef.current && !searchRef.current.contains(target)) {
                 setIsSearchOpen(false);
+            }
+            if (headerRef.current && !headerRef.current.contains(target)) {
+                setIsMobileMenuOpen(false);
             }
         };
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setIsSearchOpen(false);
+            if (e.key === 'Escape') {
+                setIsSearchOpen(false);
+                setIsMobileMenuOpen(false);
+            }
         };
         document.addEventListener('mousedown', onDocClick);
         window.addEventListener('keydown', onKeyDown);
@@ -157,21 +200,20 @@ const PublicHeader: React.FC<{
             : 'bg-[#050A14]/35 backdrop-blur-sm border-white/10 shadow-lg');
 
     return (
-        <header className={`fixed top-0 left-0 right-0 z-50 transition-all duration-500 flex flex-col items-center ${isPhoneMobileUI ? 'pt-2 px-2.5' : 'pt-3 px-4'} pointer-events-none`}>
+        <header ref={headerRef} className={`fixed top-0 left-0 right-0 z-50 transition-all duration-500 flex flex-col items-center ${isPhoneMobileUI ? 'pt-2 px-2.5' : 'pt-3 px-4'} pointer-events-none`}>
             <nav className={`pointer-events-auto w-full ${isPhoneMobileUI ? 'max-w-full py-1.5 px-3 rounded-xl' : `max-w-[95%] ${scrolled ? 'py-1.5 px-6 rounded-2xl' : 'py-2 px-7 rounded-2xl'}`} transition-all duration-500 border flex items-center justify-between gap-2 ${navBgClass}`}>
 
                 {/* Left: Logo + Nav */}
                 <div className="flex items-center gap-3 lg:gap-8 min-w-0">
-                    {isPhoneMobileUI && (
-                        <button
-                            type="button"
-                            onClick={() => setIsMobileMenuOpen((prev) => !prev)}
-                            aria-label="Toggle public navigation"
-                            className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center text-slate-200 shrink-0 active:scale-95"
-                        >
-                            {isMobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-                        </button>
-                    )}
+                    <button
+                        type="button"
+                        onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+                        aria-label="Toggle public navigation"
+                        aria-expanded={isMobileMenuOpen}
+                        className={`${isPhoneMobileUI ? 'flex' : 'flex md:hidden'} w-8 h-8 rounded-lg bg-white/5 border border-white/10 items-center justify-center text-slate-200 shrink-0 active:scale-95`}
+                    >
+                        {isMobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+                    </button>
                     <button
                         type="button"
                         onClick={() => { onNavigate('Home'); setIsMobileMenuOpen(false); }}
@@ -295,9 +337,9 @@ const PublicHeader: React.FC<{
                 </div>
             </nav>
 
-            {/* Mobile Dropdown Menu (Phone Mobile UI only) */}
-            {isPhoneMobileUI && isMobileMenuOpen && (
-                <div className="pointer-events-auto mt-2 w-full rounded-xl bg-[#050A14]/95 border border-cyan-500/25 shadow-2xl p-3 space-y-2.5">
+            {/* Mobile / Narrow-Viewport Dropdown Menu */}
+            {isMobileMenuOpen && (
+                <div className={`${isPhoneMobileUI ? 'block' : 'block md:hidden'} pointer-events-auto mt-2 w-full rounded-xl bg-[#050A14]/95 border border-cyan-500/25 shadow-2xl p-3 space-y-2.5`}>
                     <div className="relative">
                         <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
@@ -351,17 +393,21 @@ const PublicHeader: React.FC<{
                         </div>
                     )}
                     <div className="pt-1.5 border-t border-white/10 flex items-center justify-between gap-2">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setIsMobileMenuOpen(false);
-                                setPhoneViewMode('desktop');
-                            }}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold"
-                        >
-                            <Monitor className="w-3.5 h-3.5" />
-                            <span>Desktop View</span>
-                        </button>
+                        {isPhoneMobileUI ? (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setIsMobileMenuOpen(false);
+                                    setPhoneViewMode('desktop');
+                                }}
+                                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold"
+                            >
+                                <Monitor className="w-3.5 h-3.5" />
+                                <span>Desktop View</span>
+                            </button>
+                        ) : (
+                            <span className="text-[11px] font-mono text-slate-500 px-1">CosmoQuantAI Navigation</span>
+                        )}
                         <button
                             type="button"
                             onClick={() => {
@@ -390,7 +436,7 @@ const PublicFooter: React.FC<{
 
     const handleSubscribe = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newsletterEmail.includes('@')) {
+        if (!EMAIL_RE.test(newsletterEmail.trim())) {
             setNewsletterMsg({ text: 'Please enter a valid email address.', ok: false });
             return;
         }
@@ -548,8 +594,18 @@ let hasWarpedIn = false;
 
 const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
     const { isPhoneMobileUI } = useDeviceProfile();
-    const [currentView, setCurrentView] = useState<PublicView>('Home');
-    const [legalDoc, setLegalDoc] = useState<LegalDocType>('terms');
+    const location = useLocation();
+    const navigate = useNavigate();
+
+    const currentView = getPublicViewFromPath(location.pathname);
+    const legalDoc = useMemo<LegalDocType>(() => {
+        const doc = new URLSearchParams(location.search).get('doc');
+        if (doc === 'privacy' || doc === 'cookies' || doc === 'risk' || doc === 'terms') {
+            return doc;
+        }
+        return 'terms';
+    }, [location.search]);
+
     const [focusedSymbol, setFocusedSymbol] = useState<string>('BTCUSDT');
     const [focusSectionReq, setFocusSectionReq] = useState<{ id: string; nonce: number } | null>(null);
     const [briefingState, setBriefingState] = useState<{ open: boolean; topic: BriefingTopic }>({
@@ -566,14 +622,16 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
     });
 
     const openLegal = (doc: LegalDocType) => {
-        setLegalDoc(doc);
-        setCurrentView('Legal');
+        navigate(`/legal?doc=${doc}`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
     const navigateTo = (view: PublicView, symbol?: string, sectionId?: string) => {
         if (symbol) setFocusedSymbol(symbol);
-        setCurrentView(view);
+        const targetPath = VIEW_TO_PATH[view] || '/';
+        if (location.pathname !== targetPath || location.search) {
+            navigate(targetPath);
+        }
         if (sectionId) {
             setFocusSectionReq({ id: sectionId, nonce: Date.now() });
         } else {
@@ -596,7 +654,7 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
             case 'Portfolio':
                 return <PortfolioPage onSignUp={onSignUp} onOpenBriefing={openBriefing} />;
             case 'Legal':
-                return <LegalPage docType={legalDoc} onSelectDoc={setLegalDoc} onBack={() => navigateTo('Home')} />;
+                return <LegalPage docType={legalDoc} onSelectDoc={openLegal} onBack={() => navigateTo('Home')} />;
             case 'Home':
             default:
                 return (
@@ -615,15 +673,18 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
     return (
         <div className="flex flex-col min-h-screen bg-transparent text-white selection:bg-cyan-500/30">
             <CosmicStarBackground />
+            {/* Keep fixed header outside any CSS-transformed warp container so position: fixed stays viewport-pinned */}
+            <PublicHeader
+                onLogin={onLogin}
+                onSignUp={onSignUp}
+                currentView={currentView}
+                onNavigate={navigateTo}
+            />
             <div className={`flex flex-col flex-grow origin-top ${shouldWarp ? 'animate-warp-in' : ''}`}>
-                <PublicHeader
-                    onLogin={onLogin}
-                    onSignUp={onSignUp}
-                    currentView={currentView}
-                    onNavigate={navigateTo}
-                />
                 <main className={`flex-grow ${isPhoneMobileUI ? 'pt-20' : 'pt-28 md:pt-32'} relative z-10`}>
-                    {renderContent()}
+                    <Suspense fallback={<div className="min-h-[60vh]" />}>
+                        {renderContent()}
+                    </Suspense>
                 </main>
                 <PublicFooter
                     onOpenLegal={openLegal}
@@ -632,12 +693,16 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
                 />
             </div>
 
-            <PublicBriefingModal
-                isOpen={briefingState.open}
-                initialTopic={briefingState.topic}
-                onClose={() => setBriefingState((prev) => ({ ...prev, open: false }))}
-                onSignUp={onSignUp}
-            />
+            {briefingState.open && (
+                <Suspense fallback={null}>
+                    <PublicBriefingModal
+                        isOpen={briefingState.open}
+                        initialTopic={briefingState.topic}
+                        onClose={() => setBriefingState((prev) => ({ ...prev, open: false }))}
+                        onSignUp={onSignUp}
+                    />
+                </Suspense>
+            )}
         </div>
     );
 };

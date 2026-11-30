@@ -214,6 +214,9 @@ class SubminuteFootprintStore:
         interval: str,
         limit: int,
         enrich_fn,
+        tick_step: float = 0.0,
+        imbalance_ratio: float = 3.0,
+        stacked_count: int = 3,
     ) -> Dict[str, Any]:
         key = self._make_key(internal_ex, norm_sym)
         self._last_access[key] = time.time()
@@ -260,8 +263,13 @@ class SubminuteFootprintStore:
             }
 
         sorted_bars = sorted(base_bars, key=lambda x: int(x["time"]))
-        latest_step = float(sorted_bars[-1].get("step") or 0.5)
-        decimals = max(2, min(10, -math.floor(math.log10(latest_step)) + 2)) if latest_step < 1 else 4
+        auto_step = float(sorted_bars[-1].get("step") or 0.5)
+        if tick_step and tick_step > 0 and math.isfinite(tick_step):
+            latest_step = max(auto_step * 0.25, min(auto_step * 25.0, float(tick_step)))
+        else:
+            latest_step = auto_step
+        exp_val = math.floor(math.log10(latest_step)) if latest_step > 0 else 0
+        decimals = max(2, min(10, -exp_val + 2)) if latest_step < 1 else 4
 
         agg: Dict[int, Dict[str, Any]] = {}
         for b in sorted_bars:
@@ -322,6 +330,8 @@ class SubminuteFootprintStore:
                     "ticks": ticks,
                 },
                 tick_step=latest_step,
+                imbalance_ratio=imbalance_ratio,
+                stacked_count=stacked_count,
             )
             enriched_candles.append(enriched)
 

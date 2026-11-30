@@ -1,0 +1,72 @@
+export type FootprintMode = 'bid-ask' | 'delta' | 'imbalance';
+export type FootprintViewMode = 'pro' | 'signal';
+export type HeatmapPalette = 'emerald-amber' | 'bookmap' | 'ice-fire' | 'viridis';
+export type HeatmapMode = 'candle' | 'bookmap';
+export type HeatmapRenderEngine = 'webgl2' | 'canvas2d';
+
+export interface OrderFlowViewConfig {
+    heatmapPalette: HeatmapPalette;
+    heatmapMode: HeatmapMode;
+    heatmapRenderEngine: HeatmapRenderEngine;
+    showVolumeDots: boolean;
+    footprintMode: FootprintMode;
+    footprintViewMode: FootprintViewMode;
+    tickStep: number; // 0 = auto price-adaptive
+    imbalanceRatio: number; // e.g. 3.0 = 300%
+    stackedCount: number; // e.g. 3 consecutive diagonal imbalances
+    showHistogramBars: boolean;
+    dimCandles: boolean;
+    showBottomMatrix: boolean;
+    showSignalCallouts: boolean;
+    showInspectorCard: boolean;
+}
+
+export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
+    heatmapPalette: 'emerald-amber',
+    heatmapMode: 'candle',
+    heatmapRenderEngine: 'webgl2',
+    showVolumeDots: true,
+    footprintMode: 'bid-ask',
+    footprintViewMode: 'pro',
+    tickStep: 0,
+    imbalanceRatio: 3.0,
+    stackedCount: 3,
+    showHistogramBars: true,
+    dimCandles: true,
+    showBottomMatrix: false,
+    showSignalCallouts: true,
+    showInspectorCard: false,
+};
+
+const STORAGE_KEY = 'cosmo_orderflow_view_config_v1';
+
+export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
+    if (typeof window === 'undefined') return { ...DEFAULT_ORDERFLOW_CONFIG };
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return { ...DEFAULT_ORDERFLOW_CONFIG };
+        const parsed = JSON.parse(raw);
+        return {
+            ...DEFAULT_ORDERFLOW_CONFIG,
+            ...(parsed && typeof parsed === 'object' ? parsed : {}),
+            tickStep: Number.isFinite(Number(parsed?.tickStep)) && Number(parsed.tickStep) >= 0 ? Number(parsed.tickStep) : 0,
+            imbalanceRatio:
+                Number.isFinite(Number(parsed?.imbalanceRatio)) && Number(parsed.imbalanceRatio) >= 1.5
+                    ? Math.min(10, Number(parsed.imbalanceRatio))
+                    : 3.0,
+            stackedCount:
+                Number.isFinite(Number(parsed?.stackedCount)) && Number(parsed.stackedCount) >= 2
+                    ? Math.min(8, Math.round(Number(parsed.stackedCount)))
+                    : 3,
+        };
+    } catch {
+        return { ...DEFAULT_ORDERFLOW_CONFIG };
+    }
+}
+
+export function saveOrderFlowViewConfig(cfg: OrderFlowViewConfig): void {
+    if (typeof window === 'undefined') return;
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {}
+}

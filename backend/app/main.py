@@ -1139,7 +1139,13 @@ async def shutdown_event():
     except Exception as sre:
         logger.warning(f"[Shutdown] subminute_candle_recorder.stop() failed (non-fatal): {sre}")
 
-    # Flush & Stop Long-Term OrderFlow Persistence Service
+    # Flush & Stop Long-Term OrderFlow Persistence Service + Optional CME Futures Streams
+    try:
+        from app.services.cme_futures_feed_adapter import cme_futures_feed_adapter
+        await cme_futures_feed_adapter.stop_all()
+    except Exception as cmee:
+        logger.warning(f"[Shutdown] cme_futures_feed_adapter.stop_all() failed (non-fatal): {cmee}")
+
     try:
         from app.services.orderflow_persistence_service import orderflow_persistence_service
         await orderflow_persistence_service.stop()

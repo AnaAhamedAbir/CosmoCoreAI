@@ -9,6 +9,7 @@ import {
     computeAdaptivePriceStep,
     snapPriceToStep,
     enrichFootprintCandleClient,
+    reclusterFootprintCandle,
 } from '../utils/orderflowMath';
 import { alignCandleBucketSec, toUnixSec } from '../utils/candleTime';
 
@@ -26,7 +27,10 @@ export const useOrderFlowData = (
     exchange: string = 'binance',
     interval: string = '1m',
     enabled: boolean = true,
-    includeFootprint: boolean = true
+    includeFootprint: boolean = true,
+    tickStep: number = 0,
+    imbalanceRatio: number = 3.0,
+    stackedCount: number = 3
 ): OrderFlowData => {
     const [vpvrData, setVpvrData] = useState<VPVRData[]>([]);
     const [cvdData, setCvdData] = useState<CVDDataPoint[]>([]);
@@ -36,6 +40,12 @@ export const useOrderFlowData = (
     const [error, setError] = useState<string | null>(null);
     const includeFootprintRef = useRef<boolean>(includeFootprint);
     includeFootprintRef.current = includeFootprint;
+    const tickStepRef = useRef<number>(tickStep);
+    tickStepRef.current = tickStep;
+    const imbalanceRatioRef = useRef<number>(imbalanceRatio);
+    imbalanceRatioRef.current = imbalanceRatio;
+    const stackedCountRef = useRef<number>(stackedCount);
+    stackedCountRef.current = stackedCount;
     // Shared refs so toggling Footprint ON later hydrates server clusters into live state permanently
     const activeFootprintsRef = useRef<FootprintCandleData[]>([]);
     const activeTickStepRef = useRef<number>(0);
@@ -169,9 +179,12 @@ export const useOrderFlowData = (
             }
 
             if (!activeTickStepRef.current || activeTickStepRef.current <= 0) {
-                activeTickStepRef.current = computeAdaptivePriceStep(price, 0.0004);
+                activeTickStepRef.current =
+                    tickStepRef.current > 0
+                        ? tickStepRef.current
+                        : computeAdaptivePriceStep(price, 0.0004);
             }
-            const activeTickStep = activeTickStepRef.current;
+            const activeTickStep = tickStepRef.current > 0 ? tickStepRef.current : activeTickStepRef.current;
 
             const cvdDelta = isBuy ? amount : -amount;
 
@@ -245,7 +258,13 @@ export const useOrderFlowData = (
                 const [cvdRes, fpRes, klinesRes] = await Promise.all([
                     marketDepthService.getOrderflowCVD(upperSym, exchange, interval, 1000).catch(() => null),
                     includeFootprintRef.current
-                        ? marketDepthService.getOrderflowFootprint(upperSym, exchange, interval, 120).catch(() => null)
+                        ? marketDepthService
+                              .getOrderflowFootprint(upperSym, exchange, interval, 120, {
+                                  tickStep: tickStepRef.current,
+                                  imbalanceRatio: imbalanceRatioRef.current,
+                                  stackedCount: stackedCountRef.current,
+                              })
+                              .catch(() => null)
                         : Promise.resolve(null),
                     marketDepthService.getOHLCV(upperSym, exchange, interval, 1000).catch(() => []),
                 ]);
@@ -460,16 +479,22 @@ export const useOrderFlowData = (
                             };
                         });
 
-                        const enriched = enrichFootprintCandleClient({
-                            time: c.time,
-                            open: c.open,
-                            high: c.high,
-                            low: c.low,
-                            close: c.close,
-                            isRealCluster: false,
-                            tickStep: activeTickStep,
-                            ticks,
-                        });
+                        const enriched = enrichFootprintCandleClient(
+                            {
+                                time: c.time,
+                                open: c.open,
+                                high: c.high,
+                                low: c.low,
+                                close: c.close,
+                                isRealCluster: false,
+                                tickStep: activeTickStep,
+                                ticks,
+                            },
+                            {
+                                imbalanceRatio: imbalanceRatioRef.current,
+                                stackedCount: stackedCountRef.current,
+                            }
+                        );
                         mergedFootprints.push(enriched);
                     }
 
@@ -484,7 +509,12 @@ export const useOrderFlowData = (
                                 if (touched) dirtyBars.add(touched);
                             }
                         }
-                        dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
+                        dirtyBars.forEach((bar) =>
+                            enrichFootprintCandleClient(bar, {
+                                imbalanceRatio: imbalanceRatioRef.current,
+                                stackedCount: stackedCountRef.current,
+                            })
+                        );
                         preResolveBuffer.length = 0;
                     }
                     setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
@@ -500,7 +530,12 @@ export const useOrderFlowData = (
                             const touched = applyLiveTickToState(preResolveBuffer[i]);
                             if (touched) dirtyBars.add(touched);
                         }
-                        dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
+                        dirtyBars.forEach((bar) =>
+                            enrichFootprintCandleClient(bar, {
+                                imbalanceRatio: imbalanceRatioRef.current,
+                                stackedCount: stackedCountRef.current,
+                            })
+                        );
                         preResolveBuffer.length = 0;
                     }
                     setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
@@ -549,7 +584,12 @@ export const useOrderFlowData = (
                     });
                     if (touched) dirtyBars.add(touched);
                 }
-                dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
+                dirtyBars.forEach((bar) =>
+                    enrichFootprintCandleClient(bar, {
+                        imbalanceRatio: imbalanceRatioRef.current,
+                        stackedCount: stackedCountRef.current,
+                    })
+                );
                 if (isMounted && (pendingCvdByBar.size > 0 || hasPendingFootprint)) {
                     flushOrderFlow();
                 }
@@ -611,7 +651,12 @@ export const useOrderFlowData = (
                         if (touched) dirtyBars.add(touched);
                     }
                     // Enrich once per dirty candle per batch instead of per individual trade
-                    dirtyBars.forEach((bar) => enrichFootprintCandleClient(bar));
+                    dirtyBars.forEach((bar) =>
+                    enrichFootprintCandleClient(bar, {
+                        imbalanceRatio: imbalanceRatioRef.current,
+                        stackedCount: stackedCountRef.current,
+                    })
+                );
                     if (isMounted && (pendingCvdByBar.size > 0 || hasPendingFootprint)) {
                         scheduleOrderFlowFlush();
                     }
@@ -640,12 +685,35 @@ export const useOrderFlowData = (
         };
     }, [symbol, exchange, interval, enabled]);
 
-    // When Footprint is toggled ON later, hydrate server real clusters cleanly WITHOUT wiping CVD or VPVR
+    // When Footprint is toggled ON OR user adjusts Tick Grouping / Imbalance / Stacked Count,
+    // hydrate server real clusters cleanly WITHOUT wiping CVD or VPVR.
     useEffect(() => {
         if (!enabled || !includeFootprint || !symbol || !exchange || !interval) return;
         let active = true;
+        activeTickStepRef.current = tickStep > 0 ? tickStep : 0;
+
+        // Immediately preview re-enriched/re-clustered bars client-side without overwriting finer stored ticks
+        if (activeFootprintsRef.current.length > 0) {
+            const preview = activeFootprintsRef.current.slice(-200).map((bar) =>
+                reclusterFootprintCandle(bar, tickStep > 0 ? tickStep : (bar.tickStep || 0), {
+                    imbalanceRatio,
+                    stackedCount,
+                })
+            );
+            setFootprintData(
+                preview.map((c) => ({
+                    ...c,
+                    ticks: c.ticks.map((t) => ({ ...t })),
+                }))
+            );
+        }
+
         marketDepthService
-            .getOrderflowFootprint(symbol.toUpperCase(), exchange, interval, 120)
+            .getOrderflowFootprint(symbol.toUpperCase(), exchange, interval, 120, {
+                tickStep,
+                imbalanceRatio,
+                stackedCount,
+            })
             .then((fpRes) => {
                 if (!active || !fpRes || !Array.isArray(fpRes.candles) || fpRes.candles.length === 0) return;
                 const realMap = new Map<number, FootprintCandleData>();
@@ -653,6 +721,7 @@ export const useOrderFlowData = (
                 for (let i = 0; i < fpRes.candles.length; i++) {
                     const rc = fpRes.candles[i];
                     if (!rc || !Number.isFinite(Number(rc.time)) || !Array.isArray(rc.ticks) || rc.ticks.length === 0) continue;
+                    const totD = Number(rc.totalDelta || 0);
                     realMap.set(Number(rc.time), {
                         time: Number(rc.time),
                         open: Number(rc.open),
@@ -660,7 +729,9 @@ export const useOrderFlowData = (
                         low: Number(rc.low),
                         close: Number(rc.close),
                         pocPrice: Number(rc.pocPrice),
-                        totalDelta: Number(rc.totalDelta),
+                        totalDelta: totD,
+                        maxDelta: rc.maxDelta !== undefined ? Number(rc.maxDelta) : totD,
+                        minDelta: rc.minDelta !== undefined ? Number(rc.minDelta) : totD,
                         totalVolume: Number(rc.totalVolume),
                         hasDeltaDivergence: Boolean(rc.hasDeltaDivergence),
                         divergenceType: rc.divergenceType || undefined,
@@ -681,7 +752,7 @@ export const useOrderFlowData = (
                     });
                 }
                 if (realMap.size === 0) return;
-                if (step > 0 && activeTickStepRef.current <= 0) {
+                if (step > 0 && (tickStep > 0 || activeTickStepRef.current <= 0)) {
                     activeTickStepRef.current = step;
                 }
                 // Merge directly into live activeFootprintsRef so subsequent live trade flushes NEVER overwrite hydrated clusters
@@ -692,8 +763,19 @@ export const useOrderFlowData = (
                 } else {
                     const latestTime = curBars[curBars.length - 1].time;
                     mergedBars = curBars.map((bar) => {
-                        if (bar.time === latestTime && bar.isRealCluster) return bar;
-                        return realMap.get(bar.time) || bar;
+                        if (bar.time === latestTime && bar.isRealCluster) {
+                            return reclusterFootprintCandle(bar, tickStep > 0 ? tickStep : (step || bar.tickStep || 0), {
+                                imbalanceRatio,
+                                stackedCount,
+                            });
+                        }
+                        return (
+                            realMap.get(bar.time) ||
+                            reclusterFootprintCandle(bar, tickStep > 0 ? tickStep : (step || bar.tickStep || 0), {
+                                imbalanceRatio,
+                                stackedCount,
+                            })
+                        );
                     });
                 }
                 activeFootprintsRef.current = mergedBars;
@@ -708,7 +790,7 @@ export const useOrderFlowData = (
         return () => {
             active = false;
         };
-    }, [enabled, includeFootprint, symbol, exchange, interval]);
+    }, [enabled, includeFootprint, symbol, exchange, interval, tickStep, imbalanceRatio, stackedCount]);
 
     return { vpvrData, cvdData, cvdMeta, footprintData, loading, error };
 };

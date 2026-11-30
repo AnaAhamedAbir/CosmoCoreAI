@@ -55,10 +55,18 @@ export const marketDepthService = {
         });
         return response.data;
     },
-    getOrderflowFootprint: async (symbol: string, exchange: string, interval: string, limit: number = 120) => {
-        const response = await apiClient.get('/market-depth/orderflow/footprint', {
-            params: { symbol, exchange, interval, limit }
-        });
+    getOrderflowFootprint: async (
+        symbol: string,
+        exchange: string,
+        interval: string,
+        limit: number = 120,
+        options?: { tickStep?: number; imbalanceRatio?: number; stackedCount?: number }
+    ) => {
+        const params: Record<string, any> = { symbol, exchange, interval, limit };
+        if (options?.tickStep && options.tickStep > 0) params.tick_step = options.tickStep;
+        if (options?.imbalanceRatio && options.imbalanceRatio > 0) params.imbalance_ratio = options.imbalanceRatio;
+        if (options?.stackedCount && options.stackedCount >= 2) params.stacked_count = options.stackedCount;
+        const response = await apiClient.get('/market-depth/orderflow/footprint', { params });
         return response.data;
     },
     getOrderflowRecentTrades: async (
@@ -72,6 +80,10 @@ export const marketDepthService = {
             params.since_ms = Math.floor(sinceMs);
         }
         const response = await apiClient.get('/market-depth/orderflow/recent-trades', { params });
+        return response.data;
+    },
+    getOrderflowCapabilities: async () => {
+        const response = await apiClient.get('/market-depth/orderflow/capabilities');
         return response.data;
     }
 };

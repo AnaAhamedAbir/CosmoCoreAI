@@ -270,6 +270,7 @@ class BinanceRawOrderFlowEngine:
 
     # Default high-liquidity pairs pre-warmed 24/7 in background for instant real history on load
     DEFAULT_PREWARM_SYMBOLS: List[str] = [
+        "BTC/USDC:USDC",
         "BTC/USDT:USDT",
         "ETH/USDT:USDT",
         "SOL/USDT:USDT",

@@ -178,5 +178,45 @@ services:
     volumes:
       - postgres_data:/home/postgres/pgdata/data
 
+  # 6. Optional SaaS Scale Services (activate with: docker compose --profile scale up -d)
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: cosmoquant_clickhouse
+    profiles: ["scale"]
+    restart: always
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-cosmo_orderflow}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    expose:
+      - "8123"
+      - "9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+  orderflow_ingestor:
+    build: ./backend
+    container_name: cosmo_orderflow_ingestor
+    profiles: ["scale"]
+    command: python ingestor_worker.py
+    volumes:
+      - ./backend:/app
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - db
+      - redis
+      - clickhouse
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - CLICKHOUSE_URL=${CLICKHOUSE_URL:-http://clickhouse:8123}
+      - MALLOC_ARENA_MAX=2
+    restart: always
+
 volumes:
   postgres_data:
+  clickhouse_data:

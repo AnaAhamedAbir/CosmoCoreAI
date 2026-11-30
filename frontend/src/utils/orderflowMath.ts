@@ -37,6 +37,39 @@ export function snapPriceToStep(price: number, step: number, mode: 'floor' | 'ce
 }
 
 /**
+ * Generates 5 human-friendly manual Tick Grouping presets around an asset's price
+ * (e.g., BTC ~$95k -> [$10, $25, $50, $100, $250]; SOL ~$150 -> [$0.025, $0.05, $0.1, $0.25, $0.5]).
+ */
+export function getAdaptiveTickPresets(referencePrice: number): number[] {
+    if (!Number.isFinite(referencePrice) || referencePrice <= 0) {
+        return [1, 5, 10, 25, 50];
+    }
+    const baseAuto = computeAdaptivePriceStep(referencePrice, 0.0004);
+    const multipliers = [0.25, 0.5, 1, 2, 5];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (let i = 0; i < multipliers.length; i++) {
+        const raw = baseAuto * multipliers[i];
+        const exp = Math.floor(Math.log10(raw));
+        const pow10 = Math.pow(10, exp);
+        const r = raw / pow10;
+        let nice: number;
+        if (r < 1.4) nice = 1 * pow10;
+        else if (r < 2.2) nice = 2 * pow10;
+        else if (r < 3.5) nice = 2.5 * pow10;
+        else if (r < 7.0) nice = 5 * pow10;
+        else nice = 10 * pow10;
+        const decimals = Math.max(0, Math.min(10, -exp + 2));
+        const val = Number(nice.toFixed(decimals));
+        if (val > 0 && !seen.has(val)) {
+            seen.add(val);
+            out.push(val);
+        }
+    }
+    return out.sort((a, b) => a - b);
+}
+
+/**
  * Computes institutional Market Profile Value Area (POC, 70% VAH, 70% VAL) from sorted or unsorted volume rows.
  */
 export function computeVpvrValueArea(
@@ -103,18 +136,29 @@ export function formatCompactOrderflowNumber(val: number, signed: boolean = fals
     return `${sign}${abs.toFixed(3)}`;
 }
 
+export interface EnrichFootprintOptions {
+    imbalanceRatio?: number;
+    stackedCount?: number;
+}
+
 /**
  * Enriches a live footprint candle with institutional Exocharts/ATAS microstructure metrics:
  * - Exact POC (highest total volume row)
- * - 300% Diagonal Bid/Ask Imbalances (ask[i] vs bid[i+1], bid[i] vs ask[i-1])
- * - Stacked Imbalances (3+ consecutive same-side diagonal imbalances)
+ * - Configurable Diagonal Bid/Ask Imbalances (default 300% = 3.0x)
+ * - Configurable Stacked Imbalances (default 3+ consecutive same-side diagonal imbalances)
  * - Unfinished Auction at candle High/Low extremes
  * - Absorption Nodes (> 3x average row volume)
- * - Total Delta, Total Volume, and Bullish/Bearish Divergence
+ * - Total Delta, Max/Min Delta, Total Volume, and Bullish/Bearish Divergence
  */
-export function enrichFootprintCandleClient(candle: FootprintCandleData): FootprintCandleData {
+export function enrichFootprintCandleClient(
+    candle: FootprintCandleData,
+    options?: EnrichFootprintOptions
+): FootprintCandleData {
     const ticks: FootprintDataTick[] = candle.ticks;
     if (!ticks || ticks.length === 0) return candle;
+
+    const ratioReq = Math.max(1.5, Math.min(10, Number(options?.imbalanceRatio || 3.0)));
+    const reqStacked = Math.max(2, Math.min(8, Math.round(Number(options?.stackedCount || 3))));
 
     ticks.sort((a, b) => b.price - a.price);
     const n = ticks.length;
@@ -162,7 +206,7 @@ export function enrichFootprintCandleClient(candle: FootprintCandleData): Footpr
             const lowerBid = ticks[i + 1].bidVolume;
             if (
                 t.askVolume >= minMeaningfulVol &&
-                ((lowerBid > 0 && t.askVolume >= lowerBid * 3.0) ||
+                ((lowerBid > 0 && t.askVolume >= lowerBid * ratioReq) ||
                     (lowerBid === 0 && t.askVolume >= avgRowVol * 1.25))
             ) {
                 t.isAskImbalance = true;
@@ -175,7 +219,7 @@ export function enrichFootprintCandleClient(candle: FootprintCandleData): Footpr
             const higherAsk = ticks[i - 1].askVolume;
             if (
                 t.bidVolume >= minMeaningfulVol &&
-                ((higherAsk > 0 && t.bidVolume >= higherAsk * 3.0) ||
+                ((higherAsk > 0 && t.bidVolume >= higherAsk * ratioReq) ||
                     (higherAsk === 0 && t.bidVolume >= avgRowVol * 1.25))
             ) {
                 t.isBidImbalance = true;
@@ -197,19 +241,22 @@ export function enrichFootprintCandleClient(candle: FootprintCandleData): Footpr
         }
     }
 
-    // Stacked Imbalance (3+ contiguous same-side diagonal imbalances)
-    for (let i = 0; i < n - 2; i++) {
-        const t0 = ticks[i];
-        const t1 = ticks[i + 1];
-        const t2 = ticks[i + 2];
-        if (!isAdjacent(t0.price, t1.price) || !isAdjacent(t1.price, t2.price)) continue;
-        if (
-            (t0.isAskImbalance && t1.isAskImbalance && t2.isAskImbalance) ||
-            (t0.isBidImbalance && t1.isBidImbalance && t2.isBidImbalance)
-        ) {
-            t0.isStackedImbalance = true;
-            t1.isStackedImbalance = true;
-            t2.isStackedImbalance = true;
+    // Stacked Imbalance (reqStacked+ contiguous same-side diagonal imbalances)
+    for (const sideFlag of ['isAskImbalance', 'isBidImbalance'] as const) {
+        let run: number[] = [];
+        for (let i = 0; i < n; i++) {
+            const hasFlag = Boolean(ticks[i][sideFlag]);
+            if (hasFlag && (run.length === 0 || isAdjacent(ticks[run[run.length - 1]].price, ticks[i].price))) {
+                run.push(i);
+            } else {
+                if (run.length >= reqStacked) {
+                    for (let r = 0; r < run.length; r++) ticks[run[r]].isStackedImbalance = true;
+                }
+                run = hasFlag ? [i] : [];
+            }
+        }
+        if (run.length >= reqStacked) {
+            for (let r = 0; r < run.length; r++) ticks[run[r]].isStackedImbalance = true;
         }
     }
 
@@ -222,7 +269,43 @@ export function enrichFootprintCandleClient(candle: FootprintCandleData): Footpr
     candle.pocPrice = pocPrice;
     candle.totalDelta = totalDelta;
     candle.totalVolume = totalVol;
+    candle.maxDelta = Math.max(candle.maxDelta ?? totalDelta, totalDelta);
+    candle.minDelta = Math.min(candle.minDelta ?? totalDelta, totalDelta);
     candle.hasDeltaDivergence = Boolean(divType);
     candle.divergenceType = divType;
     return candle;
+}
+
+/**
+ * Re-clusters an existing footprint candle onto a larger/custom tick step and recomputes imbalances.
+ */
+export function reclusterFootprintCandle(
+    candle: FootprintCandleData,
+    targetTickStep: number,
+    options?: EnrichFootprintOptions
+): FootprintCandleData {
+    const step = targetTickStep > 0 ? targetTickStep : (candle.tickStep || 0);
+    if (!step || step <= 0 || !candle.ticks || candle.ticks.length === 0) {
+        return enrichFootprintCandleClient({ ...candle, ticks: candle.ticks.map((t) => ({ ...t })) }, options);
+    }
+    const grouped = new Map<number, FootprintDataTick>();
+    for (let i = 0; i < candle.ticks.length; i++) {
+        const t = candle.ticks[i];
+        const snapped = snapPriceToStep(t.price, step, 'floor');
+        const prev = grouped.get(snapped);
+        if (prev) {
+            prev.bidVolume += t.bidVolume;
+            prev.askVolume += t.askVolume;
+        } else {
+            grouped.set(snapped, { price: snapped, bidVolume: t.bidVolume, askVolume: t.askVolume });
+        }
+    }
+    return enrichFootprintCandleClient(
+        {
+            ...candle,
+            tickStep: step,
+            ticks: Array.from(grouped.values()),
+        },
+        options
+    );
 }

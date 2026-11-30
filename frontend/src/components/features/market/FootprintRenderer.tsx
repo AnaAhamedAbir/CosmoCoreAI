@@ -2,8 +2,12 @@ import React, { useEffect, useRef, useCallback } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { useTheme } from '@/context/ThemeContext';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
+import { safeDetachPrimitive } from '@/utils/chartLifecycle';
 import { formatFootprintVolume } from '../../../utils/volumeFormatter';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
+import { OrderFlowRenderSyncPrimitive } from './OrderFlowRenderSyncPrimitive';
+
+import type { FootprintViewMode } from '../../../types/orderflow';
 
 export type FootprintMode = 'bid-ask' | 'delta' | 'imbalance';
 
@@ -28,6 +32,8 @@ export interface FootprintCandleData {
     close?: number;
     pocPrice?: number;
     totalDelta?: number;
+    maxDelta?: number;
+    minDelta?: number;
     totalVolume?: number;
     hasDeltaDivergence?: boolean;
     divergenceType?: 'bullish' | 'bearish';
@@ -42,6 +48,9 @@ interface FootprintRendererProps {
     data: FootprintCandleData[];
     visible: boolean;
     mode?: FootprintMode;
+    viewMode?: FootprintViewMode;
+    showHistogramBars?: boolean;
+    showSignalCallouts?: boolean;
     showDevelopingPoc?: boolean;
     showNakedPoc?: boolean;
     leftAxisOffset?: number;
@@ -70,6 +79,9 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
     data,
     visible,
     mode = 'bid-ask',
+    viewMode = 'pro',
+    showHistogramBars = true,
+    showSignalCallouts = true,
     showDevelopingPoc = true,
     showNakedPoc = true,
     leftAxisOffset = 0,
@@ -83,6 +95,12 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
     dataRef.current = data;
     const modeRef = useRef<FootprintMode>(mode);
     modeRef.current = mode;
+    const viewModeRef = useRef<FootprintViewMode>(viewMode);
+    viewModeRef.current = viewMode;
+    const showBarsRef = useRef<boolean>(showHistogramBars);
+    showBarsRef.current = showHistogramBars;
+    const showCalloutsRef = useRef<boolean>(showSignalCallouts);
+    showCalloutsRef.current = showSignalCallouts;
     const isDarkRef = useRef<boolean>(isDark);
     isDarkRef.current = isDark;
     const showDpocRef = useRef<boolean>(showDevelopingPoc);
@@ -128,6 +146,9 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             const leftOff = leftOffsetRef.current;
             const dark = isDarkRef.current;
             const activeMode = modeRef.current;
+            const activeViewMode = viewModeRef.current;
+            const drawHistogramBars = showBarsRef.current;
+            const drawSignalCallouts = showCalloutsRef.current;
 
             // Pre-compute visible candle X coords and robust median spacing (immune to weekend/session gaps)
             const visibleCandles: Array<{ idx: number; candle: FootprintCandleData; x: number }> = [];
@@ -436,6 +457,11 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
 
                     if (!isZoomedIn) continue;
 
+                    // Signal Mode: skip dense micro-numbers so beginner/mobile users see only POC, Stacked Zones, Absorption & Callout Pills
+                    if (activeViewMode === 'signal' && !isFeatureRow) {
+                        continue;
+                    }
+
                     // In 'imbalance' focus mode, dim non-key noise rows so POC/Imbalance/Absorption pop
                     const dimAlpha = activeMode === 'imbalance' && !isFeatureRow ? 0.26 : 1.0;
                     ctx.save();
@@ -462,6 +488,21 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                     // Theme-aware contrast scrim
                     ctx.fillStyle = dark ? 'rgba(4, 7, 15, 0.52)' : 'rgba(255, 255, 255, 0.68)';
                     ctx.fill();
+
+                    // Horizontal Bid (left red) & Ask (right green) Volume Profile Bars inside row
+                    if (drawHistogramBars && activeMode !== 'delta' && activeViewMode === 'pro') {
+                        const maxSideW = Math.max(4, boxWidth / 2 - 2);
+                        const bidBarW = Math.min(maxSideW, (row.bidVolume / mergedMaxRowVol) * maxSideW * 1.45);
+                        const askBarW = Math.min(maxSideW, (row.askVolume / mergedMaxRowVol) * maxSideW * 1.45);
+                        if (bidBarW > 1) {
+                            ctx.fillStyle = dark ? 'rgba(244, 63, 94, 0.34)' : 'rgba(225, 29, 72, 0.24)';
+                            ctx.fillRect(x - bidBarW, boxY + 1, bidBarW, boxHeight - 2);
+                        }
+                        if (askBarW > 1) {
+                            ctx.fillStyle = dark ? 'rgba(16, 185, 129, 0.34)' : 'rgba(5, 150, 105, 0.24)';
+                            ctx.fillRect(x, boxY + 1, askBarW, boxHeight - 2);
+                        }
+                    }
 
                     // Delta-Profile bar overlay when mode === 'delta'
                     if (activeMode === 'delta') {
@@ -496,13 +537,33 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillText('★', boxX - 2, row.y);
                     }
 
-                    // 6. Monospace Cluster Digits (strictly clipped inside boxWidth so digits never spill into neighboring candles)
+                    // 6. Monospace Cluster Digits OR Clean Signal Mode Tags
                     ctx.save();
                     ctx.beginPath();
                     ctx.rect(boxX + 1, boxY, Math.max(4, boxWidth - 2), boxHeight);
                     ctx.clip();
                     ctx.textBaseline = 'middle';
-                    if (activeMode === 'delta') {
+                    if (activeViewMode === 'signal') {
+                        const sigTag = row.isAbsorption
+                            ? 'ABSORB'
+                            : row.isStackedImbalance
+                              ? (row.isAskImbalance ? 'STACK BUY' : 'STACK SELL')
+                              : row.isPoc
+                                ? 'POC'
+                                : row.isAskImbalance
+                                  ? 'BUY IMB'
+                                  : 'SELL IMB';
+                        ctx.font = FONT_MICRO;
+                        ctx.textAlign = 'center';
+                        ctx.fillStyle = row.isAbsorption
+                            ? (dark ? '#d8b4fe' : '#6b21a8')
+                            : row.isPoc
+                              ? (dark ? '#fde047' : '#854d0e')
+                              : row.isAskImbalance
+                                ? (dark ? '#6ee7b7' : '#065f46')
+                                : (dark ? '#fda4af' : '#9f1239');
+                        ctx.fillText(sigTag, x, row.y, Math.max(12, boxWidth - 4));
+                    } else if (activeMode === 'delta') {
                         const dLabel = formatCompactOrderflowNumber(rowDelta, true);
                         ctx.font = row.isImbalance ? FONT_CELL_BOLD : FONT_CELL;
                         ctx.textAlign = 'center';
@@ -589,6 +650,62 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillText(divText, x, cursorY, maxAllowedW);
                     }
                 }
+
+                // 7B. High-Conviction Actionable Callout Pill (Absorption + Divergence / Stacked Confluence)
+                if (drawSignalCallouts && candleSpacing >= 20) {
+                    const hasAbsorb = candle.ticks.some((tk) => tk.isAbsorption);
+                    const hasStackedBuy = candle.ticks.some((tk) => tk.isStackedImbalance && tk.isAskImbalance);
+                    const hasStackedSell = candle.ticks.some((tk) => tk.isStackedImbalance && tk.isBidImbalance);
+                    const highY = series.priceToCoordinate(candle.high);
+                    const lowPxY = series.priceToCoordinate(candle.low);
+
+                    let calloutText: string | null = null;
+                    let isBullCallout = true;
+                    if (hasAbsorb && candle.divergenceType === 'bullish') {
+                        calloutText = '🟢 BUY ABSORB';
+                        isBullCallout = true;
+                    } else if (hasAbsorb && candle.divergenceType === 'bearish') {
+                        calloutText = '🔴 SELL TRAP';
+                        isBullCallout = false;
+                    } else if (hasStackedBuy && (candle.totalDelta ?? 0) > 0 && activeViewMode === 'signal') {
+                        calloutText = '🟢 STACK BUY';
+                        isBullCallout = true;
+                    } else if (hasStackedSell && (candle.totalDelta ?? 0) < 0 && activeViewMode === 'signal') {
+                        calloutText = '🔴 STACK SELL';
+                        isBullCallout = false;
+                    }
+
+                    if (calloutText) {
+                        const cy = isBullCallout
+                            ? (lowPxY !== null ? Math.min(cssH - 14, lowPxY + (isZoomedIn ? 52 : 20)) : null)
+                            : (highY !== null ? Math.max(14, highY - 14) : null);
+                        if (cy !== null) {
+                            ctx.save();
+                            ctx.font = FONT_MICRO;
+                            const cw = ctx.measureText(calloutText).width + 10;
+                            const cx = Math.max(leftOff + 4, Math.min(leftOff + timeWidth - cw - 4, x - cw / 2));
+                            ctx.fillStyle = isBullCallout
+                                ? (dark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(209, 250, 229, 0.96)')
+                                : (dark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 228, 230, 0.96)');
+                            ctx.beginPath();
+                            if (ctx.roundRect) ctx.roundRect(cx, cy - 7, cw, 14, 4);
+                            else ctx.rect(cx, cy - 7, cw, 14);
+                            ctx.fill();
+                            ctx.strokeStyle = isBullCallout
+                                ? (dark ? 'rgba(52, 211, 153, 0.7)' : 'rgba(5, 150, 105, 0.7)')
+                                : (dark ? 'rgba(251, 113, 133, 0.7)' : 'rgba(225, 29, 72, 0.7)');
+                            ctx.lineWidth = 1;
+                            ctx.stroke();
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillStyle = isBullCallout
+                                ? (dark ? '#a7f3d0' : '#065f46')
+                                : (dark ? '#fecdd3' : '#9f1239');
+                            ctx.fillText(calloutText, cx + cw / 2, cy);
+                            ctx.restore();
+                        }
+                    }
+                }
             }
 
             // 8. Prominent 3x POC & dPOC Badges (drawn on top of clusters for crisp legibility)
@@ -624,9 +741,21 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
     useEffect(() => {
         if (!visible) return;
         requestDraw();
-    }, [data, visible, mode, isDark, showDevelopingPoc, showNakedPoc, leftAxisOffset, requestDraw]);
+    }, [
+        data,
+        visible,
+        mode,
+        viewMode,
+        showHistogramBars,
+        showSignalCallouts,
+        isDark,
+        showDevelopingPoc,
+        showNakedPoc,
+        leftAxisOffset,
+        requestDraw,
+    ]);
 
-    // Mount chart/DOM listeners once per chart/series/visible lifecycle
+    // Mount chart/DOM listeners + Lightweight Charts RenderSync primitive once per chart/series/visible lifecycle
     useEffect(() => {
         if (!visible || !chart || !series || !canvasRef.current) return;
 
@@ -635,21 +764,26 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
         const resizeObserver = parent ? new ResizeObserver(requestDraw) : null;
         if (parent && resizeObserver) resizeObserver.observe(parent);
 
+        const syncPrimitive = new OrderFlowRenderSyncPrimitive(() => {
+            drawFootprint();
+        }, 'top');
+        series.attachPrimitive(syncPrimitive);
+
         const timeScale = chart.timeScale();
-        timeScale.subscribeVisibleLogicalRangeChange(requestDraw);
-        timeScale.subscribeVisibleTimeRangeChange(requestDraw);
+        timeScale.subscribeVisibleLogicalRangeChange(drawFootprint);
+        timeScale.subscribeVisibleTimeRangeChange(drawFootprint);
         timeScale.subscribeSizeChange(requestDraw);
 
         const chartRoot = parent?.parentElement;
         const handlePointerDrag = (e: PointerEvent) => {
-            if (e.buttons !== 0) requestDraw();
+            if (e.buttons !== 0) drawFootprint();
         };
-        chartRoot?.addEventListener('wheel', requestDraw, { passive: true });
+        chartRoot?.addEventListener('wheel', drawFootprint, { passive: true });
         chartRoot?.addEventListener('pointermove', handlePointerDrag, { passive: true });
-        chartRoot?.addEventListener('pointerup', requestDraw, { passive: true });
-        chartRoot?.addEventListener('touchmove', requestDraw, { passive: true });
-        chartRoot?.addEventListener('touchend', requestDraw, { passive: true });
-        chartRoot?.addEventListener('dblclick', requestDraw, { passive: true });
+        chartRoot?.addEventListener('pointerup', drawFootprint, { passive: true });
+        chartRoot?.addEventListener('touchmove', drawFootprint, { passive: true });
+        chartRoot?.addEventListener('touchend', drawFootprint, { passive: true });
+        chartRoot?.addEventListener('dblclick', drawFootprint, { passive: true });
 
         requestDraw();
 
@@ -658,20 +792,21 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                 cancelAnimationFrame(rafIdRef.current);
                 rafIdRef.current = null;
             }
+            safeDetachPrimitive(chart, series, syncPrimitive);
             resizeObserver?.disconnect();
-            chartRoot?.removeEventListener('wheel', requestDraw);
+            chartRoot?.removeEventListener('wheel', drawFootprint);
             chartRoot?.removeEventListener('pointermove', handlePointerDrag);
-            chartRoot?.removeEventListener('pointerup', requestDraw);
-            chartRoot?.removeEventListener('touchmove', requestDraw);
-            chartRoot?.removeEventListener('touchend', requestDraw);
-            chartRoot?.removeEventListener('dblclick', requestDraw);
+            chartRoot?.removeEventListener('pointerup', drawFootprint);
+            chartRoot?.removeEventListener('touchmove', drawFootprint);
+            chartRoot?.removeEventListener('touchend', drawFootprint);
+            chartRoot?.removeEventListener('dblclick', drawFootprint);
             try {
-                timeScale.unsubscribeVisibleLogicalRangeChange(requestDraw);
-                timeScale.unsubscribeVisibleTimeRangeChange(requestDraw);
+                timeScale.unsubscribeVisibleLogicalRangeChange(drawFootprint);
+                timeScale.unsubscribeVisibleTimeRangeChange(drawFootprint);
                 timeScale.unsubscribeSizeChange(requestDraw);
             } catch {}
         };
-    }, [chart, series, visible, requestDraw]);
+    }, [chart, series, visible, requestDraw, drawFootprint]);
 
     if (!visible) return null;
 

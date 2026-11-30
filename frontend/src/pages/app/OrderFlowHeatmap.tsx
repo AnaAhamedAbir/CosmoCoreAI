@@ -23,6 +23,10 @@ import { ChartWatermark } from '../../components/features/market/ChartWatermark'
 import { VolumeProfileWidget, VPVRData } from '../../components/features/market/VolumeProfileWidget';
 import { CVDChart, CVDDataPoint } from '../../components/features/market/CVDChart';
 import { FootprintRenderer, FootprintCandleData, FootprintDataTick, FootprintMode } from '../../components/features/market/FootprintRenderer';
+import { OrderFlowControlsBar } from '../../components/features/market/OrderFlowControlsBar';
+import { FootprintInspectorCard } from '../../components/features/market/FootprintInspectorCard';
+import { FootprintSummaryMatrix } from '../../components/features/market/FootprintSummaryMatrix';
+import { OrderFlowViewConfig, loadOrderFlowViewConfig, saveOrderFlowViewConfig } from '../../types/orderflow';
 import { LiquidationRenderer } from '../../components/features/market/LiquidationRenderer';
 import { SmartMoneyHUD } from '../../components/features/market/SmartMoneyHUD';
 import { useGodModeData } from '../../hooks/useGodModeData';
@@ -302,8 +306,30 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const [trendFinderData, setTrendFinderData] = useState<TrendFinderResult | null>(null);
     const indicatorSettingsRef = useRef(indicatorSettings);
     indicatorSettingsRef.current = indicatorSettings;
+    const [orderFlowConfig, setOrderFlowConfig] = useState<OrderFlowViewConfig>(() => loadOrderFlowViewConfig());
+    const orderFlowConfigRef = useRef<OrderFlowViewConfig>(orderFlowConfig);
+    orderFlowConfigRef.current = orderFlowConfig;
+    const showFootprintRef = useRef<boolean>(showFootprint);
+    showFootprintRef.current = showFootprint;
+    const [inspectedCandle, setInspectedCandle] = useState<FootprintCandleData | null>(null);
+    const updateOrderFlowConfig = useCallback((patch: Partial<OrderFlowViewConfig>) => {
+        setOrderFlowConfig((prev) => {
+            const next = { ...prev, ...patch };
+            saveOrderFlowViewConfig(next);
+            return next;
+        });
+    }, []);
     const isOrderFlowOverlayActive = Boolean(showVPVR || showCVD || showFootprint || indicatorSettings.showQuantumAI || (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm));
-    const { vpvrData, cvdData, cvdMeta, footprintData, loading: orderFlowLoading } = useOrderFlowData(symbol, exchange, interval, isOrderFlowOverlayActive, showFootprint);
+    const { vpvrData, cvdData, cvdMeta, footprintData, loading: orderFlowLoading } = useOrderFlowData(
+        symbol,
+        exchange,
+        interval,
+        isOrderFlowOverlayActive,
+        showFootprint,
+        orderFlowConfig.tickStep,
+        orderFlowConfig.imbalanceRatio,
+        orderFlowConfig.stackedCount
+    );
     const chartSplitContainerRef = useRef<HTMLDivElement>(null);
     const [cvdPaneHeightPct, setCvdPaneHeightPct] = useState<number>(() => {
         try {
@@ -441,21 +467,52 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const activeIntervalRef = useRef(interval);
     activeIntervalRef.current = interval;
 
-    // Order Flow Pro View Controls (Heatmap Palette & Footprint Mode) + dynamic axis widths
-    const [heatmapPalette, setHeatmapPalette] = useState<HeatmapPalette>(() => {
-        try {
-            const saved = localStorage.getItem('cosmo_heatmap_palette') as HeatmapPalette | null;
-            if (saved && ['emerald-amber', 'bookmap', 'ice-fire', 'viridis'].includes(saved)) return saved;
-        } catch {}
-        return 'emerald-amber';
-    });
-    const [footprintMode, setFootprintMode] = useState<FootprintMode>(() => {
-        try {
-            const saved = localStorage.getItem('cosmo_footprint_mode') as FootprintMode | null;
-            if (saved && ['bid-ask', 'delta', 'imbalance'].includes(saved)) return saved;
-        } catch {}
-        return 'bid-ask';
-    });
+    // Order Flow Pro View Helpers (Fit Zoom, Hollow/Dim Candles, Inspector Cleanup) + dynamic axis widths
+    const handleFitFootprintZoom = useCallback(() => {
+        const ts = chartRef.current?.timeScale?.();
+        if (!ts) return;
+        const count = allCandlesRef.current.length;
+        if (count > 0) {
+            ts.setVisibleLogicalRange({
+                from: Math.max(0, count - 18),
+                to: count + 2,
+            });
+        } else {
+            ts.applyOptions({ barSpacing: 44 });
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!showFootprint || !orderFlowConfig.showInspectorCard) {
+            setInspectedCandle(null);
+        }
+    }, [showFootprint, orderFlowConfig.showInspectorCard]);
+
+    useEffect(() => {
+        const series = candlestickSeriesRef.current;
+        if (!series) return;
+        const dim = Boolean(showFootprint && orderFlowConfig.dimCandles);
+        series.applyOptions(
+            dim
+                ? {
+                      upColor: 'rgba(34, 197, 94, 0.14)',
+                      downColor: 'rgba(239, 68, 68, 0.14)',
+                      borderVisible: true,
+                      borderUpColor: 'rgba(34, 197, 94, 0.55)',
+                      borderDownColor: 'rgba(239, 68, 68, 0.55)',
+                      wickUpColor: 'rgba(34, 197, 94, 0.6)',
+                      wickDownColor: 'rgba(239, 68, 68, 0.6)',
+                  }
+                : {
+                      upColor: '#22c55e',
+                      downColor: '#ef4444',
+                      borderVisible: false,
+                      wickUpColor: '#22c55e',
+                      wickDownColor: '#ef4444',
+                  }
+        );
+    }, [showFootprint, orderFlowConfig.dimCandles]);
+
     const [axisOffsets, setAxisOffsets] = useState<{ left: number; right: number }>({ left: 0, right: 64 });
     const measureAxisOffsetsRef = useRef<() => void>(() => {});
     const showHeatmapOverlayRef = useRef<boolean>(showHeatmapOverlay);
@@ -580,12 +637,15 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             },
         });
 
+        const initialDim = Boolean(showFootprintRef.current && orderFlowConfigRef.current.dimCandles);
         const candlestickSeries = chart.addSeries(CandlestickSeries, {
-            upColor: '#22c55e',
-            downColor: '#ef4444',
-            borderVisible: false,
-            wickUpColor: '#22c55e',
-            wickDownColor: '#ef4444',
+            upColor: initialDim ? 'rgba(34, 197, 94, 0.14)' : '#22c55e',
+            downColor: initialDim ? 'rgba(239, 68, 68, 0.14)' : '#ef4444',
+            borderVisible: initialDim,
+            borderUpColor: 'rgba(34, 197, 94, 0.55)',
+            borderDownColor: 'rgba(239, 68, 68, 0.55)',
+            wickUpColor: initialDim ? 'rgba(34, 197, 94, 0.6)' : '#22c55e',
+            wickDownColor: initialDim ? 'rgba(239, 68, 68, 0.6)' : '#ef4444',
             priceScaleId: 'right',
             lastValueVisible: false,
             priceLineVisible: false,
@@ -735,6 +795,24 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             } else if (crosshairBtnRef.current) {
                 crosshairBtnRef.current.style.display = 'none';
                 crosshairPriceRef.current = null;
+            }
+        });
+        chart.subscribeClick((param: any) => {
+            if (!showFootprintRef.current || !orderFlowConfigRef.current.showInspectorCard) return;
+            let targetTime: number | null = param?.time !== undefined && param?.time !== null ? Number(param.time) : null;
+            if ((targetTime === null || !Number.isFinite(targetTime)) && param?.point?.x !== undefined) {
+                const logical = chart.timeScale().coordinateToLogical(param.point.x);
+                if (logical !== null) {
+                    const idx = Math.round(logical);
+                    const c = allCandlesRef.current[idx];
+                    if (c && c.time !== undefined) targetTime = Number(c.time);
+                }
+            }
+            if (targetTime !== null && Number.isFinite(targetTime)) {
+                const match = footprintDataRef.current.find((f) => Number(f.time) === targetTime) || null;
+                setInspectedCandle((prev) =>
+                    prev && match && Number(prev.time) === Number(match.time) ? null : match
+                );
             }
         });
         markersPluginRef.current = createSeriesMarkers(candlestickSeries, []);
@@ -4677,19 +4755,21 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 />
                 {/* Bookmap-style L2 Heatmap Layer rendered strictly BEHIND transparent-background Candlesticks */}
                 {showHeatmapOverlay && (
-                    <div
-                        className="absolute inset-0 z-[2] pointer-events-none overflow-hidden"
-                        style={{ right: axisOffsets.right, bottom: 26 }}
-                    >
-                        <LiquidityHeatmapRenderer
-                            chart={chartRef.current}
-                            series={candlestickSeriesRef.current}
-                            data={realHeatmapData}
-                            bucketSize={heatmapBucketSize}
-                            palette={heatmapPalette}
-                            leftAxisOffset={axisOffsets.left}
-                        />
-                    </div>
+                    <LiquidityHeatmapRenderer
+                        chart={chartRef.current}
+                        series={candlestickSeriesRef.current}
+                        data={realHeatmapData}
+                        bucketSize={heatmapBucketSize}
+                        palette={orderFlowConfig.heatmapPalette}
+                        leftAxisOffset={axisOffsets.left}
+                        liveLevels={heatmapLevels}
+                        mode={orderFlowConfig.heatmapMode}
+                        renderEngine={orderFlowConfig.heatmapRenderEngine}
+                        showVolumeDots={orderFlowConfig.showVolumeDots}
+                        symbol={symbol}
+                        exchange={exchange}
+                        interval={interval}
+                    />
                 )}
                 <div
                     ref={chartContainerRef}
@@ -4702,73 +4782,23 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     leftAxisOffset={axisOffsets.left}
                     rightAxisOffset={axisOffsets.right}
                 />
-                {/* Compact Pro Order Flow Controls (only shown when Heatmap or Footprint is active; avoids BB HUD overlap) */}
-                {(showHeatmapOverlay || showFootprint) && (
-                    <div
-                        className={`absolute z-30 flex flex-wrap items-center ${deviceProfile.isPhoneMobileUI ? 'gap-1 max-w-[75%]' : 'gap-1.5'} pointer-events-auto`}
-                        style={{
-                            left: Math.max(8, axisOffsets.left + 8),
-                            top: indicatorSettings.showBB && bbData.length > 0 ? 78 : 8,
-                        }}
-                    >
-                        {showHeatmapOverlay && (
-                            <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-white/90 dark:bg-[#070b14]/88 border border-slate-200 dark:border-white/10 shadow-sm text-[9.5px] font-mono">
-                                <span className="text-slate-400 font-bold uppercase pr-1">L2</span>
-                                {(
-                                    [
-                                        { id: 'emerald-amber', label: 'Std' },
-                                        { id: 'bookmap', label: 'Bookmap' },
-                                        { id: 'ice-fire', label: 'Ice/Fire' },
-                                        { id: 'viridis', label: 'Viridis' },
-                                    ] as Array<{ id: HeatmapPalette; label: string }>
-                                ).map((p) => (
-                                    <button
-                                        key={p.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setHeatmapPalette(p.id);
-                                            try { localStorage.setItem('cosmo_heatmap_palette', p.id); } catch {}
-                                        }}
-                                        className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
-                                            heatmapPalette === p.id
-                                                ? 'bg-cyan-500 text-slate-950'
-                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                                        }`}
-                                    >
-                                        {p.label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                        {showFootprint && (
-                            <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-white/90 dark:bg-[#070b14]/88 border border-slate-200 dark:border-white/10 shadow-sm text-[9.5px] font-mono">
-                                <span className="text-slate-400 font-bold uppercase pr-1">FP</span>
-                                {(
-                                    [
-                                        { id: 'bid-ask', label: 'Bid×Ask' },
-                                        { id: 'delta', label: 'Delta' },
-                                        { id: 'imbalance', label: 'Imb' },
-                                    ] as Array<{ id: FootprintMode; label: string }>
-                                ).map((m) => (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setFootprintMode(m.id);
-                                            try { localStorage.setItem('cosmo_footprint_mode', m.id); } catch {}
-                                        }}
-                                        className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
-                                            footprintMode === m.id
-                                                ? 'bg-amber-500 text-slate-950'
-                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                                        }`}
-                                    >
-                                        {m.label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
+                <OrderFlowControlsBar
+                    showHeatmap={showHeatmapOverlay}
+                    showFootprint={showFootprint}
+                    currentPrice={currentPrice}
+                    config={orderFlowConfig}
+                    onUpdateConfig={updateOrderFlowConfig}
+                    onFitFootprintZoom={handleFitFootprintZoom}
+                    topOffset={indicatorSettings.showBB && bbData.length > 0 ? 78 : 8}
+                    leftOffset={axisOffsets.left + 8}
+                    compact={deviceProfile.isPhoneMobileUI}
+                />
+                {showFootprint && orderFlowConfig.showInspectorCard && inspectedCandle && (
+                    <FootprintInspectorCard
+                        candle={inspectedCandle}
+                        onClose={() => setInspectedCandle(null)}
+                        compact={deviceProfile.isPhoneMobileUI}
+                    />
                 )}
                 {showCrosshairAIPredict && (
                     <button
@@ -4871,7 +4901,10 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             series={candlestickSeriesRef.current}
                             data={footprintData}
                             visible={showFootprint}
-                            mode={footprintMode}
+                            mode={orderFlowConfig.footprintMode}
+                            viewMode={orderFlowConfig.footprintViewMode}
+                            showHistogramBars={orderFlowConfig.showHistogramBars}
+                            showSignalCallouts={orderFlowConfig.showSignalCallouts}
                             leftAxisOffset={axisOffsets.left}
                         />
                     )}
@@ -5306,6 +5339,16 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     <CandleCountdown interval={interval} lastCandleRef={lastCandleRef} compact={deviceProfile.isPhoneMobileUI} />
                 </div>
             </div>
+            {showFootprint && orderFlowConfig.showBottomMatrix && (
+                <FootprintSummaryMatrix
+                    chart={chartRef.current}
+                    series={candlestickSeriesRef.current}
+                    data={footprintData}
+                    visible={showFootprint && orderFlowConfig.showBottomMatrix}
+                    leftAxisOffset={axisOffsets.left}
+                    rightAxisOffset={axisOffsets.right}
+                />
+            )}
             {showCVD && (
                 <>
                     {/* Draggable Institutional Pane Splitter (double-click to reset height) */}

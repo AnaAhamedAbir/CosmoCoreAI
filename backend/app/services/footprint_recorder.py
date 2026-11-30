@@ -37,12 +37,17 @@ def compute_adaptive_footprint_step(price: float) -> float:
     return round(step, max(0, -exp + 2))
 
 
-def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[str, Any]:
+def enrich_footprint_candle(
+    candle: Dict[str, Any],
+    tick_step: float,
+    imbalance_ratio: float = 3.0,
+    stacked_count: int = 3,
+) -> Dict[str, Any]:
     """
     Computes institutional Exocharts/ATAS footprint microstructure metrics on a candle:
     - Exact Point of Control (POC)
-    - 300% Diagonal Bid/Ask Imbalances (ask[p] >= 3 * bid[p - step], bid[p] >= 3 * ask[p + step])
-    - Stacked Imbalances (3+ consecutive same-side diagonal imbalances)
+    - Configurable Diagonal Bid/Ask Imbalances (default 300% = 3.0x)
+    - Configurable Stacked Imbalances (default 3+ consecutive same-side diagonal imbalances)
     - Unfinished Auction at candle High/Low extremes
     - Absorption Nodes (volume > 3x average row volume)
     - Total Delta, Total Volume, and Bullish/Bearish Delta Divergence
@@ -50,6 +55,9 @@ def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[st
     raw_ticks = candle.get("ticks", [])
     if not raw_ticks:
         return candle
+
+    ratio_req = max(1.5, min(10.0, float(imbalance_ratio or 3.0)))
+    req_stacked = max(2, min(8, int(stacked_count or 3)))
 
     # Sort descending (highest price at top, lowest at bottom)
     ticks = sorted(raw_ticks, key=lambda t: float(t["price"]), reverse=True)
@@ -101,7 +109,7 @@ def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[st
         if i + 1 < n and _is_adjacent(cur_p, float(ticks[i + 1]["price"])):
             lower_bid = float(ticks[i + 1]["bidVolume"])
             if av >= min_meaningful_vol and (
-                (lower_bid > 0 and av >= lower_bid * 3.0)
+                (lower_bid > 0 and av >= lower_bid * ratio_req)
                 or (lower_bid == 0 and av >= avg_row_vol * 1.25)
             ):
                 t["isAskImbalance"] = True
@@ -111,7 +119,7 @@ def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[st
         if i - 1 >= 0 and _is_adjacent(float(ticks[i - 1]["price"]), cur_p):
             higher_ask = float(ticks[i - 1]["askVolume"])
             if bv >= min_meaningful_vol and (
-                (higher_ask > 0 and bv >= higher_ask * 3.0)
+                (higher_ask > 0 and bv >= higher_ask * ratio_req)
                 or (higher_ask == 0 and bv >= avg_row_vol * 1.25)
             ):
                 t["isBidImbalance"] = True
@@ -129,17 +137,22 @@ def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[st
         if avg_row_vol > 0 and rv > (avg_row_vol * 3.0):
             t["isAbsorption"] = True
 
-    # 4. Stacked Imbalance (3+ contiguous same-side diagonal imbalances)
-    for i in range(n - 2):
-        t0, t1, t2 = ticks[i], ticks[i + 1], ticks[i + 2]
-        if not (_is_adjacent(float(t0["price"]), float(t1["price"])) and _is_adjacent(float(t1["price"]), float(t2["price"]))):
-            continue
-        if (t0["isAskImbalance"] and t1["isAskImbalance"] and t2["isAskImbalance"]) or (
-            t0["isBidImbalance"] and t1["isBidImbalance"] and t2["isBidImbalance"]
-        ):
-            t0["isStackedImbalance"] = True
-            t1["isStackedImbalance"] = True
-            t2["isStackedImbalance"] = True
+    # 4. Stacked Imbalance (req_stacked+ contiguous same-side diagonal imbalances)
+    for side_flag in ("isAskImbalance", "isBidImbalance"):
+        run_indices: List[int] = []
+        for i in range(n):
+            if ticks[i][side_flag] and (
+                not run_indices or _is_adjacent(float(ticks[run_indices[-1]]["price"]), float(ticks[i]["price"]))
+            ):
+                run_indices.append(i)
+            else:
+                if len(run_indices) >= req_stacked:
+                    for idx_r in run_indices:
+                        ticks[idx_r]["isStackedImbalance"] = True
+                run_indices = [i] if ticks[i][side_flag] else []
+        if len(run_indices) >= req_stacked:
+            for idx_r in run_indices:
+                ticks[idx_r]["isStackedImbalance"] = True
 
     c_open = float(candle.get("open") or ticks[-1]["price"])
     c_close = float(candle.get("close") or ticks[0]["price"])
@@ -152,6 +165,8 @@ def enrich_footprint_candle(candle: Dict[str, Any], tick_step: float) -> Dict[st
     candle["ticks"] = ticks
     candle["pocPrice"] = poc_price
     candle["totalDelta"] = round(total_delta, 6)
+    candle["maxDelta"] = round(max(float(candle.get("maxDelta") if candle.get("maxDelta") is not None else total_delta), total_delta), 6)
+    candle["minDelta"] = round(min(float(candle.get("minDelta") if candle.get("minDelta") is not None else total_delta), total_delta), 6)
     candle["totalVolume"] = round(total_vol, 6)
     candle["hasDeltaDivergence"] = div_type is not None
     candle["divergenceType"] = div_type
@@ -255,6 +270,9 @@ class FootprintRecorder:
                     "low": px,
                     "close": px,
                     "step": step,
+                    "cumDelta": 0.0,
+                    "maxDelta": 0.0,
+                    "minDelta": 0.0,
                     "levels": {},  # str(bucket_price) -> [bidVol, askVol]
                 }
                 series[bar_sec] = bar
@@ -268,6 +286,12 @@ class FootprintRecorder:
                 if px < bar["low"]:
                     bar["low"] = px
                 bar["close"] = px
+
+            signed_delta = amt if is_buy else -amt
+            cum_d = float(bar.get("cumDelta") or 0.0) + signed_delta
+            bar["cumDelta"] = cum_d
+            bar["maxDelta"] = max(float(bar.get("maxDelta") if bar.get("maxDelta") is not None else cum_d), cum_d)
+            bar["minDelta"] = min(float(bar.get("minDelta") if bar.get("minDelta") is not None else cum_d), cum_d)
 
             step = float(bar["step"])
             decimals = max(2, min(10, -math.floor(math.log10(step)) + 2)) if step < 1 else 4
@@ -375,10 +399,13 @@ class FootprintRecorder:
         symbol: str,
         interval: str = "1m",
         limit: int = 120,
+        tick_step: float = 0.0,
+        imbalance_ratio: float = 3.0,
+        stacked_count: int = 3,
     ) -> Dict[str, Any]:
         """
         Returns real trade-clustered footprint candles aggregated to `interval`,
-        with exact POC, 300% diagonal imbalances, stacked imbalances, unfinished auctions,
+        with exact POC, configurable diagonal imbalances, stacked imbalances, unfinished auctions,
         absorption nodes, and true delta divergence.
         """
         from app.services.market_depth_service import market_depth_service
@@ -396,6 +423,9 @@ class FootprintRecorder:
                 interval=interval,
                 limit=limit,
                 enrich_fn=enrich_footprint_candle,
+                tick_step=tick_step,
+                imbalance_ratio=imbalance_ratio,
+                stacked_count=stacked_count,
             )
 
         self._last_access[key] = time.time()
@@ -468,12 +498,23 @@ class FootprintRecorder:
         # Aggregate 1m recorded footprint clusters into target chart interval (sort first so latest_step is newest bar's)
         sorted_base_bars = sorted(base_bars, key=lambda x: int(x["time"]))
         agg: Dict[int, Dict[str, Any]] = {}
-        latest_step = float(sorted_base_bars[-1].get("step") or 0.5)
-        decimals = max(2, min(10, -math.floor(math.log10(latest_step)) + 2)) if latest_step < 1 else 4
+        auto_step = float(sorted_base_bars[-1].get("step") or 0.5)
+        if tick_step and tick_step > 0 and math.isfinite(tick_step):
+            # Clamp user-requested tick step safely around auto_step (0.25x..25x) to prevent OOM on SaaS
+            latest_step = max(auto_step * 0.25, min(auto_step * 25.0, float(tick_step)))
+        else:
+            latest_step = auto_step
+        exp_val = math.floor(math.log10(latest_step)) if latest_step > 0 else 0
+        decimals = max(2, min(10, -exp_val + 2)) if latest_step < 1 else 4
 
         for b in sorted_base_bars:
             t_sec = int(b["time"])
             bucket_t = align_candle_bucket_sec(t_sec, interval)
+            b_levels = b.get("levels") or {}
+            b_delta = sum(float(pv[1]) - float(pv[0]) for pv in b_levels.values() if isinstance(pv, (list, tuple)) and len(pv) >= 2)
+            b_max = float(b["maxDelta"]) if b.get("maxDelta") is not None else max(0.0, b_delta)
+            b_min = float(b["minDelta"]) if b.get("minDelta") is not None else min(0.0, b_delta)
+
             cur = agg.get(bucket_t)
             if cur is None:
                 cur = {
@@ -482,6 +523,9 @@ class FootprintRecorder:
                     "high": float(b["high"]),
                     "low": float(b["low"]),
                     "close": float(b["close"]),
+                    "cumDelta": b_delta,
+                    "maxDelta": b_max,
+                    "minDelta": b_min,
                     "levels": {},
                 }
                 agg[bucket_t] = cur
@@ -491,8 +535,12 @@ class FootprintRecorder:
                 if float(b["low"]) < cur["low"]:
                     cur["low"] = float(b["low"])
                 cur["close"] = float(b["close"])
+                prev_cum = cur["cumDelta"]
+                cur["maxDelta"] = max(cur["maxDelta"], prev_cum + b_max)
+                cur["minDelta"] = min(cur["minDelta"], prev_cum + b_min)
+                cur["cumDelta"] = prev_cum + b_delta
 
-            for px_str, pair_vol in (b.get("levels") or {}).items():
+            for px_str, pair_vol in b_levels.items():
                 try:
                     raw_p = float(px_str)
                     snapped_p = round(math.floor((raw_p / latest_step) + 1e-9) * latest_step, decimals)
@@ -525,10 +573,14 @@ class FootprintRecorder:
                     "high": c["high"],
                     "low": c["low"],
                     "close": c["close"],
+                    "maxDelta": c["maxDelta"],
+                    "minDelta": c["minDelta"],
                     "isRealCluster": True,
                     "ticks": ticks,
                 },
                 tick_step=latest_step,
+                imbalance_ratio=imbalance_ratio,
+                stacked_count=stacked_count,
             )
             enriched_candles.append(enriched)
 

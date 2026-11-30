@@ -8,6 +8,7 @@ from sqlalchemy import and_, delete, select
 
 from app.db.session import SessionLocal, engine
 from app.models.orderflow_history import FootprintBarHistory, L2HeatmapSnapshotHistory
+from app.services.clickhouse_orderflow_store import clickhouse_orderflow_store
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,10 @@ class OrderFlowPersistenceService:
             await self.flush_now()
         except Exception as e:
             logger.debug(f"[OrderFlowPersistence] final shutdown flush skipped: {e}")
+        try:
+            await clickhouse_orderflow_store.close()
+        except Exception:
+            pass
 
     async def _background_loop(self) -> None:
         while self._running:
@@ -184,6 +189,8 @@ class OrderFlowPersistenceService:
             return 0, 0
 
         try:
+            if clickhouse_orderflow_store.enabled:
+                await clickhouse_orderflow_store.write_batch(fp_rows, l2_rows)
             await asyncio.to_thread(self._upsert_batch_sync, fp_rows, l2_rows)
             return len(fp_rows), len(l2_rows)
         except Exception as e:
@@ -305,7 +312,17 @@ class OrderFlowPersistenceService:
         lookback_hours: Optional[int] = None,
         limit: int = 2880,
     ) -> List[Dict[str, Any]]:
-        """Loads persisted 1-minute real footprint bars chronologically from DB off-loop."""
+        """Loads persisted 1-minute real footprint bars (prefers ClickHouse when enabled, else PostgreSQL)."""
+        if clickhouse_orderflow_store.enabled:
+            ch_rows = await clickhouse_orderflow_store.load_footprint_bars(
+                exchange_id=exchange_id,
+                symbol=symbol,
+                lookback_hours=lookback_hours or 168,
+                limit=max(limit, 10080),
+            )
+            if ch_rows:
+                return ch_rows
+
         ex = str(exchange_id or "").strip().lower()
         sym = str(symbol or "").strip().upper()
         hours = lookback_hours or self.footprint_retention_hours
@@ -357,7 +374,17 @@ class OrderFlowPersistenceService:
         lookback_hours: Optional[int] = None,
         limit: int = 5760,
     ) -> List[Dict[str, Any]]:
-        """Loads persisted bucketed L2 heatmap snapshots chronologically from DB off-loop."""
+        """Loads persisted bucketed L2 heatmap snapshots (prefers ClickHouse when enabled, else PostgreSQL)."""
+        if clickhouse_orderflow_store.enabled:
+            ch_rows = await clickhouse_orderflow_store.load_l2_snapshots(
+                exchange_id=exchange_id,
+                symbol=symbol,
+                lookback_hours=lookback_hours or 72,
+                limit=max(limit, 17280),
+            )
+            if ch_rows:
+                return ch_rows
+
         ex = str(exchange_id or "").strip().lower()
         sym = str(symbol or "").strip().upper()
         hours = lookback_hours or self.heatmap_retention_hours

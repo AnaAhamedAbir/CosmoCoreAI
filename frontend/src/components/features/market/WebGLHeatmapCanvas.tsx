@@ -1,0 +1,743 @@
+import React, { useEffect, useRef, useCallback, useState } from 'react';
+import { IChartApi, ISeriesApi } from 'lightweight-charts';
+import { CanvasRenderingTarget2D } from 'fancy-canvas';
+import { useTheme } from '@/context/ThemeContext';
+import { isThermalGuardActive } from '@/utils/deviceProfile';
+import { safeDetachPrimitive } from '@/utils/chartLifecycle';
+import { subscribeLiveTradeBatch } from '@/services/liveMarketHub';
+import { alignCandleBucketSec, intervalToSec } from '../../../utils/candleTime';
+import type { HeatmapMode, HeatmapPalette, HeatmapRenderEngine } from '../../../types/orderflow';
+import type { HeatmapDataPoint, HeatmapLevel } from './LiquidityHeatmapRenderer';
+import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
+import { OrderFlowRenderSyncPrimitive } from './OrderFlowRenderSyncPrimitive';
+
+interface WebGLHeatmapCanvasProps {
+    chart: IChartApi | null;
+    series: ISeriesApi<'Candlestick'> | null;
+    data: HeatmapDataPoint[];
+    liveLevels?: HeatmapLevel[];
+    bucketSize?: number;
+    palette?: HeatmapPalette;
+    mode?: HeatmapMode;
+    renderEngine?: HeatmapRenderEngine;
+    showVolumeDots?: boolean;
+    symbol?: string;
+    exchange?: string;
+    interval?: string;
+    showColorbar?: boolean;
+    onFallback2D?: () => void;
+}
+
+interface BookmapSlice {
+    tsMs: number;
+    levels: HeatmapLevel[];
+}
+
+interface VolumeDotBubble {
+    tsMs: number;
+    price: number;
+    volume: number;
+    isBuy: boolean;
+}
+
+const VERT_SRC = `#version 300 es
+in vec2 a_unitPos;
+in vec4 a_rect;
+in vec4 a_color;
+uniform vec2 u_resolution;
+out vec4 v_color;
+void main() {
+    vec2 px = a_rect.xy + a_unitPos * a_rect.zw;
+    vec2 zeroToOne = px / u_resolution;
+    vec2 clip = zeroToOne * 2.0 - 1.0;
+    gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+    v_color = a_color;
+}`;
+
+const FRAG_SRC = `#version 300 es
+precision mediump float;
+in vec4 v_color;
+out vec4 outColor;
+void main() {
+    // Premultiply RGB by alpha so Canvas2D drawImage composites with zero halo in both Light and Dark themes
+    outColor = vec4(v_color.rgb * v_color.a, v_color.a);
+}`;
+
+function getRgbaTuple(
+    curved: number,
+    side: 'bid' | 'ask',
+    palette: HeatmapPalette,
+    isDark: boolean
+): [number, number, number, number] {
+    const aScale = isDark ? 1.0 : 0.88;
+    if (palette === 'bookmap') {
+        if (curved < 0.32) {
+            return isDark
+                ? [30 / 255, 64 / 255, 175 / 255, 0.12 + curved * 0.65]
+                : [37 / 255, 99 / 255, 235 / 255, 0.1 + curved * 0.5];
+        }
+        if (curved < 0.62) return [6 / 255, 182 / 255, 212 / 255, (0.28 + (curved - 0.32) * 1.1) * aScale];
+        if (curved < 0.85) return [250 / 255, 204 / 255, 21 / 255, (0.55 + (curved - 0.62) * 1.1) * aScale];
+        return [1.0, 245 / 255, 200 / 255, Math.min(0.92, (0.78 + (curved - 0.85) * 0.9) * aScale)];
+    }
+    if (palette === 'ice-fire') {
+        if (side === 'bid') {
+            if (curved < 0.45) return [56 / 255, 189 / 255, 248 / 255, (0.1 + curved * 0.5) * aScale];
+            if (curved < 0.78) return [14 / 255, 165 / 255, 233 / 255, (0.32 + (curved - 0.45) * 0.85) * aScale];
+            return [186 / 255, 230 / 255, 253 / 255, Math.min(0.9, (0.62 + (curved - 0.78) * 1.1) * aScale)];
+        }
+        if (curved < 0.45) return [244 / 255, 63 / 255, 94 / 255, (0.1 + curved * 0.5) * aScale];
+        if (curved < 0.78) return [239 / 255, 68 / 255, 68 / 255, (0.32 + (curved - 0.45) * 0.85) * aScale];
+        return [253 / 255, 186 / 255, 116 / 255, Math.min(0.9, (0.64 + (curved - 0.78) * 1.1) * aScale)];
+    }
+    if (palette === 'viridis') {
+        if (curved < 0.35) return [72 / 255, 40 / 255, 120 / 255, (0.14 + curved * 0.65) * aScale];
+        if (curved < 0.65) return [38 / 255, 130 / 255, 142 / 255, (0.34 + (curved - 0.35) * 0.9) * aScale];
+        if (curved < 0.85) return [109 / 255, 205 / 255, 89 / 255, (0.56 + (curved - 0.65) * 1.0) * aScale];
+        return [253 / 255, 231 / 255, 37 / 255, Math.min(0.92, (0.76 + (curved - 0.85) * 0.9) * aScale)];
+    }
+    if (side === 'bid') {
+        if (curved < 0.45) return [6 / 255, 182 / 255, 212 / 255, (0.08 + curved * 0.45) * aScale];
+        if (curved < 0.78) return [16 / 255, 185 / 255, 129 / 255, (0.28 + (curved - 0.45) * 0.8) * aScale];
+        return [52 / 255, 211 / 255, 153 / 255, Math.min(0.88, (0.58 + (curved - 0.78) * 1.1) * aScale)];
+    }
+    if (curved < 0.45) return [245 / 255, 158 / 255, 11 / 255, (0.08 + curved * 0.45) * aScale];
+    if (curved < 0.78) return [249 / 255, 115 / 255, 22 / 255, (0.28 + (curved - 0.45) * 0.8) * aScale];
+    return [250 / 255, 204 / 255, 21 / 255, Math.min(0.88, (0.6 + (curved - 0.78) * 1.1) * aScale)];
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        gl.deleteShader(shader);
+        return null;
+    }
+    return shader;
+}
+
+/**
+ * Hardware-Accelerated WebGL2 Instanced-Quad Heatmap + Native Lightweight-Charts Primitive Sync.
+ * Renders synchronously INSIDE Lightweight Charts' pane render loop (`zOrder: 'bottom'`) so both GPU (WebGL2)
+ * and 2D Canvas heatmaps stay 100% locked to candlesticks with ZERO drag/pan/autoscale lag!
+ */
+export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
+    chart,
+    series,
+    data,
+    liveLevels,
+    bucketSize = 0,
+    palette = 'emerald-amber',
+    mode = 'candle',
+    renderEngine = 'webgl2',
+    showVolumeDots = true,
+    symbol,
+    exchange,
+    interval = '1m',
+    showColorbar = true,
+    onFallback2D,
+}) => {
+    const { theme } = useTheme();
+    const isDark = theme === 'dark';
+
+    const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const primitiveRef = useRef<OrderFlowRenderSyncPrimitive | null>(null);
+    const [glReady, setGlReady] = useState(false);
+
+    const glStateRef = useRef<{
+        gl: WebGL2RenderingContext;
+        program: WebGLProgram;
+        vao: WebGLVertexArrayObject;
+        rectBuf: WebGLBuffer;
+        colorBuf: WebGLBuffer;
+        resLoc: WebGLUniformLocation | null;
+        rectCapacity: number;
+        rectData: Float32Array;
+        colorData: Float32Array;
+    } | null>(null);
+
+    const dataRef = useRef(data);
+    dataRef.current = data;
+    const liveLevelsRef = useRef(liveLevels);
+    liveLevelsRef.current = liveLevels;
+    const bucketRef = useRef(bucketSize);
+    bucketRef.current = bucketSize;
+    const paletteRef = useRef(palette);
+    paletteRef.current = palette;
+    const modeRef = useRef(mode);
+    modeRef.current = mode;
+    const engineRef = useRef(renderEngine);
+    engineRef.current = renderEngine;
+    const dotsRef = useRef(showVolumeDots);
+    dotsRef.current = showVolumeDots;
+    const intervalRef = useRef(interval);
+    intervalRef.current = interval;
+    const isDarkRef = useRef(isDark);
+    isDarkRef.current = isDark;
+    const colorbarRef = useRef(showColorbar);
+    colorbarRef.current = showColorbar;
+
+    // Continuous Sub-Second Bookmap timeline + Trade Volume Dots ring buffers
+    const bookmapSlicesRef = useRef<BookmapSlice[]>([]);
+    const bubblesRef = useRef<VolumeDotBubble[]>([]);
+
+    // Clear history ONLY when switching trading symbol/exchange
+    useEffect(() => {
+        bookmapSlicesRef.current = [];
+        bubblesRef.current = [];
+    }, [symbol, exchange]);
+
+    // Pre-seed Bookmap immediately + record sub-second L2 slices
+    useEffect(() => {
+        if (mode !== 'bookmap') return;
+        const latestLevels =
+            liveLevels && liveLevels.length > 0
+                ? liveLevels
+                : data.length > 0
+                  ? data[data.length - 1].levels
+                  : null;
+        if (!latestLevels || latestLevels.length === 0) return;
+
+        const nowMs = Date.now();
+        const slices = bookmapSlicesRef.current;
+        if (slices.length === 0) {
+            // Seed two slices 400ms apart so the ribbon is visible instantaneously when clicking Live Map
+            slices.push({ tsMs: nowMs - 400, levels: latestLevels });
+            slices.push({ tsMs: nowMs, levels: latestLevels });
+        } else if (nowMs - slices[slices.length - 1].tsMs < 180) {
+            slices[slices.length - 1] = { tsMs: nowMs, levels: latestLevels };
+        } else {
+            slices.push({ tsMs: nowMs, levels: latestLevels });
+            if (slices.length > 220) slices.splice(0, slices.length - 220);
+        }
+    }, [mode, liveLevels, data]);
+
+    // Subscribe to lossless trade batches for Volume Dots (enabled in BOTH Candle and Bookmap modes)
+    useEffect(() => {
+        if (!symbol || !exchange || !showVolumeDots) return;
+        const unsub = subscribeLiveTradeBatch(symbol, exchange, (ticks) => {
+            const arr = bubblesRef.current;
+            const nowMs = Date.now();
+            for (let i = 0; i < ticks.length; i++) {
+                const t = ticks[i];
+                const px = Number(t.price);
+                const vol = Number(t.quantity ?? t.volume ?? 0);
+                if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(vol) || vol <= 0) continue;
+                const isBuy = t.side ? t.side === 'buy' : !t.isBuyerMaker;
+                arr.push({
+                    tsMs: t.timestamp && t.timestamp > 0 ? t.timestamp : nowMs,
+                    price: px,
+                    volume: vol,
+                    isBuy,
+                });
+            }
+            const cutoff = nowMs - 180000; // Keep last 3 min / max 220 bubbles
+            while (arr.length > 220 || (arr.length > 0 && arr[0].tsMs < cutoff)) {
+                arr.shift();
+            }
+            primitiveRef.current?.requestUpdate();
+        });
+        return unsub;
+    }, [symbol, exchange, showVolumeDots]);
+
+    // Initialize offscreen WebGL2 GPU instanced quad pipeline
+    useEffect(() => {
+        if (renderEngine !== 'webgl2') {
+            glStateRef.current = null;
+            setGlReady(false);
+            return;
+        }
+        const canvas = glCanvasRef.current || document.createElement('canvas');
+        glCanvasRef.current = canvas;
+        const gl = canvas.getContext('webgl2', {
+            alpha: true,
+            antialias: false,
+            premultipliedAlpha: true,
+        });
+        if (!gl) {
+            onFallback2D?.();
+            return;
+        }
+
+        const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+        const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+        if (!vs || !fs) {
+            onFallback2D?.();
+            return;
+        }
+        const program = gl.createProgram();
+        if (!program) {
+            onFallback2D?.();
+            return;
+        }
+        gl.attachShader(program, vs);
+        gl.attachShader(program, fs);
+        gl.linkProgram(program);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            gl.deleteProgram(program);
+            onFallback2D?.();
+            return;
+        }
+
+        const vao = gl.createVertexArray();
+        const unitBuf = gl.createBuffer();
+        const rectBuf = gl.createBuffer();
+        const colorBuf = gl.createBuffer();
+        if (!vao || !unitBuf || !rectBuf || !colorBuf) {
+            onFallback2D?.();
+            return;
+        }
+
+        gl.bindVertexArray(vao);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, unitBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
+        const unitLoc = gl.getAttribLocation(program, 'a_unitPos');
+        gl.enableVertexAttribArray(unitLoc);
+        gl.vertexAttribPointer(unitLoc, 2, gl.FLOAT, false, 0, 0);
+
+        const initialCap = 4096;
+        gl.bindBuffer(gl.ARRAY_BUFFER, rectBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, initialCap * 4 * 4, gl.DYNAMIC_DRAW);
+        const rectLoc = gl.getAttribLocation(program, 'a_rect');
+        gl.enableVertexAttribArray(rectLoc);
+        gl.vertexAttribPointer(rectLoc, 4, gl.FLOAT, false, 0, 0);
+        gl.vertexAttribDivisor(rectLoc, 1);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, initialCap * 4 * 4, gl.DYNAMIC_DRAW);
+        const colorLoc = gl.getAttribLocation(program, 'a_color');
+        gl.enableVertexAttribArray(colorLoc);
+        gl.vertexAttribPointer(colorLoc, 4, gl.FLOAT, false, 0, 0);
+        gl.vertexAttribDivisor(colorLoc, 1);
+
+        gl.bindVertexArray(null);
+
+        glStateRef.current = {
+            gl,
+            program,
+            vao,
+            rectBuf,
+            colorBuf,
+            resLoc: gl.getUniformLocation(program, 'u_resolution'),
+            rectCapacity: initialCap,
+            rectData: new Float32Array(initialCap * 4),
+            colorData: new Float32Array(initialCap * 4),
+        };
+        setGlReady(true);
+
+        const handleLost = (e: Event) => {
+            e.preventDefault();
+            glStateRef.current = null;
+            setGlReady(false);
+            onFallback2D?.();
+        };
+        canvas.addEventListener('webglcontextlost', handleLost);
+
+        return () => {
+            canvas.removeEventListener('webglcontextlost', handleLost);
+            gl.deleteBuffer(unitBuf);
+            gl.deleteBuffer(rectBuf);
+            gl.deleteBuffer(colorBuf);
+            gl.deleteVertexArray(vao);
+            gl.deleteProgram(program);
+            glStateRef.current = null;
+            setGlReady(false);
+        };
+    }, [renderEngine, onFallback2D]);
+
+    /**
+     * Executes synchronously INSIDE Lightweight Charts' own pane draw pass (`useMediaCoordinateSpace`),
+     * guaranteeing 0-frame / 0-pixel lag during mouse panning, wheel zoom, pinch, and Y-axis auto-scale.
+     */
+    const drawInsideTarget = useCallback(
+        (target: CanvasRenderingTarget2D) => {
+            if (!chart || !series) return;
+            target.useMediaCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const cssW = scope.mediaSize.width;
+                const cssH = scope.mediaSize.height;
+                if (cssW <= 0 || cssH <= 0) return;
+
+                const timeScale = chart.timeScale();
+                const logicalRange = timeScale.getVisibleLogicalRange();
+                if (!logicalRange) return;
+
+                const points = dataRef.current;
+                const activeMode = modeRef.current;
+                const activePalette = paletteRef.current;
+                const dark = isDarkRef.current;
+                const timeWidth = cssW;
+                const visibleBars = Math.max(1, logicalRange.to - logicalRange.from);
+                const barSpacing = timeWidth / visibleBars;
+
+                const visiblePoints: { pt: HeatmapDataPoint; x: number }[] = [];
+                const allVols: number[] = [];
+
+                if (points && points.length > 0) {
+                    for (let i = 0; i < points.length; i++) {
+                        const pt = points[i];
+                        const x = timeScale.timeToCoordinate(pt.time as any);
+                        if (x === null || x < -barSpacing * 2 || x > timeWidth + barSpacing * 2) continue;
+                        visiblePoints.push({ pt, x });
+                        for (let j = 0; j < pt.levels.length; j++) {
+                            const v = pt.levels[j].volume;
+                            if (v > 0) allVols.push(v);
+                        }
+                    }
+                }
+
+                const slices = activeMode === 'bookmap' ? bookmapSlicesRef.current : [];
+                for (let s = 0; s < slices.length; s++) {
+                    for (let j = 0; j < slices[s].levels.length; j++) {
+                        const v = slices[s].levels[j].volume;
+                        if (v > 0) allVols.push(v);
+                    }
+                }
+
+                if (allVols.length === 0) return;
+
+                allVols.sort((a, b) => a - b);
+                const p98Idx = Math.min(allVols.length - 1, Math.floor(allVols.length * 0.98));
+                const normCap = Math.max(allVols[p98Idx], allVols[allVols.length - 1] * 0.25, 1e-9);
+
+                const sampleLv =
+                    visiblePoints.length > 0
+                        ? visiblePoints[visiblePoints.length - 1].pt.levels
+                        : slices.length > 0
+                          ? slices[slices.length - 1].levels
+                          : [];
+                const effBucket =
+                    (visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1].pt.bucketSize : 0) ||
+                    bucketRef.current ||
+                    0;
+                let cellHeight = 5;
+                if (effBucket > 0 && sampleLv.length > 0) {
+                    const y1 = series.priceToCoordinate(sampleLv[0].price);
+                    const y2 = series.priceToCoordinate(sampleLv[0].price + effBucket);
+                    if (y1 !== null && y2 !== null) {
+                        cellHeight = Math.max(2.5, Math.min(16, Math.abs(y1 - y2)));
+                    }
+                }
+
+                const barWidth = Math.max(2, barSpacing * 0.96);
+                const minIntensity = barSpacing < 2 ? 0.14 : 0.05;
+
+                const glState = engineRef.current === 'webgl2' ? glStateRef.current : null;
+                const glCanvas = glCanvasRef.current;
+                if (glState && glCanvas) {
+                    const maxDpr = isThermalGuardActive() ? 1.35 : 2;
+                    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+                    const targetW = Math.round(cssW * dpr);
+                    const targetH = Math.round(cssH * dpr);
+                    if (glCanvas.width !== targetW || glCanvas.height !== targetH) {
+                        glCanvas.width = targetW;
+                        glCanvas.height = targetH;
+                    }
+                    const { gl } = glState;
+                    gl.viewport(0, 0, targetW, targetH);
+                    gl.clearColor(0, 0, 0, 0);
+                    gl.clear(gl.COLOR_BUFFER_BIT);
+                }
+
+                let quadCount = 0;
+                const pushQuad = (qx: number, qy: number, qw: number, qh: number, rgba: [number, number, number, number]) => {
+                    if (glState) {
+                        if (quadCount >= glState.rectCapacity) {
+                            const nextCap = glState.rectCapacity * 2;
+                            const nextRects = new Float32Array(nextCap * 4);
+                            const nextColors = new Float32Array(nextCap * 4);
+                            nextRects.set(glState.rectData);
+                            nextColors.set(glState.colorData);
+                            glState.rectData = nextRects;
+                            glState.colorData = nextColors;
+                            glState.rectCapacity = nextCap;
+                            const { gl } = glState;
+                            gl.bindBuffer(gl.ARRAY_BUFFER, glState.rectBuf);
+                            gl.bufferData(gl.ARRAY_BUFFER, nextCap * 4 * 4, gl.DYNAMIC_DRAW);
+                            gl.bindBuffer(gl.ARRAY_BUFFER, glState.colorBuf);
+                            gl.bufferData(gl.ARRAY_BUFFER, nextCap * 4 * 4, gl.DYNAMIC_DRAW);
+                        }
+                        const off = quadCount * 4;
+                        glState.rectData[off] = qx;
+                        glState.rectData[off + 1] = qy;
+                        glState.rectData[off + 2] = qw;
+                        glState.rectData[off + 3] = qh;
+                        glState.colorData[off] = rgba[0];
+                        glState.colorData[off + 1] = rgba[1];
+                        glState.colorData[off + 2] = rgba[2];
+                        glState.colorData[off + 3] = rgba[3];
+                        quadCount++;
+                    } else {
+                        ctx.fillStyle = `rgba(${Math.round(rgba[0] * 255)}, ${Math.round(rgba[1] * 255)}, ${Math.round(
+                            rgba[2] * 255
+                        )}, ${rgba[3].toFixed(3)})`;
+                        ctx.fillRect(qx, qy, qw, qh);
+                    }
+                };
+
+                const pulledBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+                // 1. Candle-aligned historical + live heatmap cells
+                for (let i = 0; i < visiblePoints.length; i++) {
+                    const { pt, x } = visiblePoints[i];
+                    const drawX = Math.floor(x - barWidth / 2);
+                    const drawW = Math.ceil(barWidth);
+                    for (let j = 0; j < pt.levels.length; j++) {
+                        const lv = pt.levels[j];
+                        const intensity = Math.min(1, lv.volume / normCap);
+                        const y = series.priceToCoordinate(lv.price);
+                        if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
+                        const cellY = Math.floor(y - cellHeight / 2);
+                        const cellH = Math.ceil(cellHeight);
+
+                        if (intensity >= minIntensity) {
+                            const curved = Math.pow(intensity, 0.68);
+                            pushQuad(drawX, cellY, drawW, cellH, getRgbaTuple(curved, lv.type, activePalette, dark));
+                        }
+
+                        if (
+                            lv.peakVolume &&
+                            lv.pulledDelta &&
+                            lv.peakVolume >= normCap * 0.55 &&
+                            lv.pulledDelta < -lv.peakVolume * 0.45 &&
+                            barWidth >= 4
+                        ) {
+                            pulledBoxes.push({
+                                x: drawX + 0.5,
+                                y: cellY + 0.5,
+                                w: Math.max(1, drawW - 1),
+                                h: Math.max(1, cellH - 1),
+                            });
+                        }
+                    }
+                }
+
+                // 2. Continuous Sub-Second Bookmap Ribbon
+                const ladderRight = timeWidth - 2;
+                const latestVis = visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1] : null;
+                let stripStart = 0;
+                let stripW = 0;
+                if (activeMode === 'bookmap' && slices.length > 0) {
+                    stripStart = latestVis
+                        ? Math.min(ladderRight - 90, Math.max(timeWidth * 0.52, latestVis.x + barWidth / 2 + 2))
+                        : timeWidth * 0.55;
+                    stripW = Math.max(60, ladderRight - 56 - stripStart);
+                    const sliceW = Math.max(2, stripW / slices.length);
+
+                    for (let s = 0; s < slices.length; s++) {
+                        const sx = stripStart + s * sliceW;
+                        const lvs = slices[s].levels;
+                        for (let j = 0; j < lvs.length; j++) {
+                            const lv = lvs[j];
+                            const intensity = Math.min(1, lv.volume / normCap);
+                            if (intensity < 0.06) continue;
+                            const y = series.priceToCoordinate(lv.price);
+                            if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
+                            const curved = Math.pow(intensity, 0.68);
+                            pushQuad(
+                                sx,
+                                Math.floor(y - cellHeight / 2),
+                                Math.ceil(sliceW + 0.5),
+                                Math.ceil(cellHeight),
+                                getRgbaTuple(curved, lv.type, activePalette, dark)
+                            );
+                        }
+                    }
+                }
+
+                // 3. Live Right-Edge Resting Liquidity Ladder quads
+                const ladderLevels =
+                    slices.length > 0
+                        ? slices[slices.length - 1].levels
+                        : liveLevelsRef.current && liveLevelsRef.current.length > 0
+                          ? liveLevelsRef.current
+                          : latestVis
+                            ? latestVis.pt.levels
+                            : [];
+                const ladderMaxWidth = Math.min(72, Math.max(28, timeWidth * 0.085));
+                const latestBarRight = latestVis ? latestVis.x + barWidth / 2 : 0;
+                const labelCandidates: Array<{ y: number; intensity: number; notional: number; type: 'bid' | 'ask' }> = [];
+
+                if (ladderLevels.length > 0 && ladderRight > latestBarRight + 4) {
+                    for (let j = 0; j < ladderLevels.length; j++) {
+                        const lv = ladderLevels[j];
+                        const intensity = Math.min(1, lv.volume / normCap);
+                        if (intensity < 0.07) continue;
+                        const y = series.priceToCoordinate(lv.price);
+                        if (y === null || y < 8 || y > cssH - 8) continue;
+                        const w = Math.max(3, Math.pow(intensity, 0.78) * ladderMaxWidth);
+                        const rx = ladderRight - w;
+                        const ry = Math.floor(y - Math.max(2, cellHeight * 0.42));
+                        const rh = Math.max(3, Math.ceil(cellHeight * 0.84));
+                        pushQuad(
+                            rx,
+                            ry,
+                            w,
+                            rh,
+                            getRgbaTuple(Math.min(1, Math.pow(intensity, 0.65) + 0.12), lv.type, activePalette, dark)
+                        );
+
+                        if (intensity >= 0.6 && cellHeight >= 4.5) {
+                            labelCandidates.push({
+                                y,
+                                intensity,
+                                notional: lv.notional || lv.price * lv.volume,
+                                type: lv.type,
+                            });
+                        }
+                    }
+                }
+
+                // Execute WebGL2 GPU instanced draw and composite synchronously into Lightweight Charts pane!
+                if (glState && glCanvas && quadCount > 0) {
+                    const { gl, program, vao, rectBuf, colorBuf, resLoc, rectData, colorData } = glState;
+                    gl.useProgram(program);
+                    gl.enable(gl.BLEND);
+                    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                    gl.uniform2f(resLoc, cssW, cssH);
+
+                    gl.bindVertexArray(vao);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, rectBuf);
+                    gl.bufferSubData(gl.ARRAY_BUFFER, 0, rectData.subarray(0, quadCount * 4));
+                    gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
+                    gl.bufferSubData(gl.ARRAY_BUFFER, 0, colorData.subarray(0, quadCount * 4));
+                    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, quadCount);
+                    gl.bindVertexArray(null);
+
+                    ctx.drawImage(glCanvas, 0, 0, cssW, cssH);
+                }
+
+                // Draw dashed Spoof/Pulled wall outlines on top of heatmap cells
+                if (pulledBoxes.length > 0) {
+                    ctx.save();
+                    ctx.strokeStyle = dark ? 'rgba(244, 114, 182, 0.55)' : 'rgba(219, 39, 119, 0.6)';
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([2, 2]);
+                    for (let p = 0; p < pulledBoxes.length; p++) {
+                        const b = pulledBoxes[p];
+                        ctx.strokeRect(b.x, b.y, b.w, b.h);
+                    }
+                    ctx.restore();
+                }
+
+                // Draw Trade Volume Dots (both Bookmap ribbon AND Candle mode)
+                if (dotsRef.current && bubblesRef.current.length > 0) {
+                    const bubbles = bubblesRef.current;
+                    let maxBubbleVol = 0.0001;
+                    for (let b = 0; b < bubbles.length; b++) {
+                        if (bubbles[b].volume > maxBubbleVol) maxBubbleVol = bubbles[b].volume;
+                    }
+                    const ivSec = Math.max(1, intervalToSec(intervalRef.current));
+                    const minTs = slices.length > 0 ? slices[0].tsMs : Date.now() - 60000;
+                    const maxTs = slices.length > 0 ? Math.max(slices[slices.length - 1].tsMs, minTs + 1000) : Date.now();
+
+                    for (let b = 0; b < bubbles.length; b++) {
+                        const bub = bubbles[b];
+                        let bx: number | null = null;
+                        if (activeMode === 'bookmap' && slices.length > 0 && bub.tsMs >= minTs) {
+                            const frac = Math.min(1, Math.max(0, (bub.tsMs - minTs) / (maxTs - minTs)));
+                            bx = stripStart + frac * stripW;
+                        } else {
+                            const barSec = alignCandleBucketSec(Math.floor(bub.tsMs / 1000), intervalRef.current);
+                            const barX = timeScale.timeToCoordinate(barSec as any);
+                            if (barX !== null) {
+                                const subFrac = ((bub.tsMs / 1000 - barSec) / ivSec - 0.5) * 0.6;
+                                bx = barX + subFrac * barWidth;
+                            }
+                        }
+                        if (bx === null || bx < 0 || bx > cssW) continue;
+                        const by = series.priceToCoordinate(bub.price);
+                        if (by === null || by < 4 || by > cssH - 4) continue;
+                        const r = 2.5 + Math.sqrt(bub.volume / maxBubbleVol) * 10;
+                        ctx.beginPath();
+                        ctx.arc(bx, by, r, 0, Math.PI * 2);
+                        ctx.fillStyle = bub.isBuy
+                            ? (dark ? 'rgba(16, 185, 129, 0.44)' : 'rgba(5, 150, 105, 0.36)')
+                            : (dark ? 'rgba(244, 63, 94, 0.44)' : 'rgba(225, 29, 72, 0.36)');
+                        ctx.fill();
+                        ctx.lineWidth = 1.1;
+                        ctx.strokeStyle = bub.isBuy ? '#34d399' : '#fb7185';
+                        ctx.stroke();
+                    }
+                }
+
+                // Draw Right-Edge Notional Tags with anti-collision
+                if (labelCandidates.length > 0) {
+                    labelCandidates.sort((a, b) => b.intensity - a.intensity);
+                    const placedYs: number[] = [];
+                    ctx.font = 'bold 9px monospace';
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    for (let k = 0; k < labelCandidates.length; k++) {
+                        const cand = labelCandidates[k];
+                        if (placedYs.some((py) => Math.abs(py - cand.y) < 13)) continue;
+                        placedYs.push(cand.y);
+                        const label = `$${formatCompactOrderflowNumber(cand.notional)}`;
+                        const tw = ctx.measureText(label).width;
+                        ctx.fillStyle = dark ? 'rgba(5, 8, 16, 0.78)' : 'rgba(255, 255, 255, 0.88)';
+                        ctx.fillRect(ladderRight - tw - 6, cand.y - 6, tw + 5, 12);
+                        ctx.fillStyle =
+                            cand.type === 'bid'
+                                ? (dark ? '#6ee7b7' : '#047857')
+                                : (dark ? '#fde047' : '#b45309');
+                        ctx.fillText(label, ladderRight - 3, cand.y);
+                    }
+                }
+
+                // 4. Intensity Colorbar Legend + Engine Badge
+                if (colorbarRef.current && timeWidth > 260 && cssH > 160) {
+                    const barX = 10;
+                    const barY = cssH - 22;
+                    const barW = 76;
+                    const barH = 6;
+                    ctx.fillStyle = dark ? 'rgba(6, 10, 20, 0.74)' : 'rgba(255, 255, 255, 0.85)';
+                    ctx.fillRect(barX - 4, barY - 12, barW + 84, 22);
+                    const steps = 16;
+                    const stepW = barW / steps;
+                    for (let s = 0; s < steps; s++) {
+                        const frac = (s + 0.5) / steps;
+                        const rgba = getRgbaTuple(frac, frac < 0.5 ? 'bid' : 'ask', activePalette, dark);
+                        ctx.fillStyle = `rgba(${Math.round(rgba[0] * 255)}, ${Math.round(rgba[1] * 255)}, ${Math.round(
+                            rgba[2] * 255
+                        )}, ${rgba[3].toFixed(3)})`;
+                        ctx.fillRect(barX + s * stepW, barY, Math.ceil(stepW), barH);
+                    }
+                    ctx.font = 'bold 8px monospace';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'bottom';
+                    ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.9)' : 'rgba(51, 65, 85, 0.9)';
+                    const engineTag = glState ? 'GPU' : '2D';
+                    const modeTag = activeMode === 'bookmap' ? 'BOOKMAP' : 'L2';
+                    ctx.fillText(`${modeTag}·${engineTag} (P98: ${formatCompactOrderflowNumber(normCap)})`, barX, barY - 2);
+                }
+            });
+        },
+        [chart, series]
+    );
+
+    // Attach OrderFlowRenderSyncPrimitive to CandlestickSeries (`zOrder: 'bottom'`)
+    useEffect(() => {
+        if (!chart || !series) return;
+        const primitive = new OrderFlowRenderSyncPrimitive(drawInsideTarget, 'bottom');
+        primitiveRef.current = primitive;
+        series.attachPrimitive(primitive);
+        primitive.requestUpdate();
+        return () => {
+            safeDetachPrimitive(chart, series, primitive);
+            primitiveRef.current = null;
+        };
+    }, [chart, series, drawInsideTarget]);
+
+    // Trigger Lightweight Charts repaint whenever Heatmap data or UX toggles update
+    useEffect(() => {
+        primitiveRef.current?.requestUpdate();
+    }, [data, liveLevels, bucketSize, palette, mode, renderEngine, showVolumeDots, interval, isDark, showColorbar, glReady]);
+
+    // Primitive draws directly into Lightweight Charts' pane canvas — zero separate DOM overlay needed!
+    return null;
+};

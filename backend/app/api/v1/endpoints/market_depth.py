@@ -145,7 +145,10 @@ async def get_orderflow_heatmap_history(
     """Candle-aligned L2 resting liquidity heatmap history with price-adaptive bucketing."""
     try:
         base_ex, _ = market_depth_service.normalize_exchange_id(exchange, symbol)
-        if base_ex != "oanda":
+        if base_ex == "cme":
+            from app.services.cme_futures_feed_adapter import cme_futures_feed_adapter
+            await cme_futures_feed_adapter.start_symbol(symbol)
+        elif base_ex != "oanda":
             await market_data_streamer.start_streaming(base_ex, symbol)
         return await l2_heatmap_recorder.get_aligned_history(
             exchange_id=base_ex,
@@ -167,20 +170,42 @@ async def get_orderflow_footprint(
     exchange: str = Query("binance", description="Exchange ID"),
     interval: str = Query("1m", description="Chart timeframe"),
     limit: int = Query(120, ge=10, le=300, description="Number of real footprint candles"),
+    tick_step: float = Query(0.0, ge=0.0, description="Manual tick cluster size (0 = auto price-adaptive)"),
+    imbalance_ratio: float = Query(3.0, ge=1.5, le=10.0, description="Diagonal imbalance multiplier (e.g. 3.0 = 300%)"),
+    stacked_count: int = Query(3, ge=2, le=8, description="Consecutive imbalances required for stacked zone"),
 ) -> Any:
-    """Real trade-clustered Bid x Ask Footprint candles with POC, 300% diagonal imbalances & stacked zones."""
+    """Real trade-clustered Bid x Ask Footprint candles with configurable tick grouping, POC, imbalances & stacked zones."""
     try:
         base_ex, _ = market_depth_service.normalize_exchange_id(exchange, symbol)
-        if base_ex != "oanda":
+        if base_ex == "cme":
+            from app.services.cme_futures_feed_adapter import cme_futures_feed_adapter
+            await cme_futures_feed_adapter.start_symbol(symbol)
+        elif base_ex != "oanda":
             await market_data_streamer.start_streaming(base_ex, symbol)
         return await footprint_recorder.get_footprint_candles(
             exchange_id=base_ex,
             symbol=symbol,
             interval=interval,
             limit=limit,
+            tick_step=tick_step,
+            imbalance_ratio=imbalance_ratio,
+            stacked_count=stacked_count,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/orderflow/capabilities", response_model=Any)
+async def get_orderflow_capabilities() -> Any:
+    """Reports SaaS OrderFlow backend storage (ClickHouse/Postgres) and institutional CME feed status."""
+    from app.services.clickhouse_orderflow_store import clickhouse_orderflow_store
+    from app.services.cme_futures_feed_adapter import cme_futures_feed_adapter
+
+    return {
+        "storage_backend": "clickhouse+postgres" if clickhouse_orderflow_store.enabled else "postgres+redis",
+        "clickhouse_enabled": clickhouse_orderflow_store.enabled,
+        "cme_futures": cme_futures_feed_adapter.get_status(),
+    }
 
 
 @router.get(

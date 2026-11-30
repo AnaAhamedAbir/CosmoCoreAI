@@ -35,13 +35,47 @@ const FP_MODES: Array<{ id: FootprintMode; label: string }> = [
 
 const IMB_RATIOS = [2.0, 3.0, 4.0, 5.0];
 const STACKED_COUNTS = [2, 3, 4, 5];
-const DOT_FILTERS = [
-    { val: 0, label: 'All' },
-    { val: 10000, label: '$10K+' },
-    { val: 25000, label: '$25K+' },
-    { val: 50000, label: '$50K+' },
-    { val: 100000, label: '$100K+' },
+const DEFAULT_DOT_NOTIONAL_USD = 10000;
+const DOT_SLIDER_STEPS = [
+    0, 1000, 2500, 5000, 10000, 15000, 20000, 25000, 35000, 50000, 75000, 100000, 150000, 200000,
+    250000, 350000, 500000, 750000, 1000000, 1500000, 2000000,
 ];
+const DOT_QUICK_PRESETS = [
+    { val: 0, label: 'All' },
+    { val: 10000, label: '$10K' },
+    { val: 50000, label: '$50K' },
+    { val: 100000, label: '$100K' },
+    { val: 250000, label: '$250K' },
+    { val: 500000, label: '$500K' },
+    { val: 1000000, label: '$1M' },
+    { val: 2000000, label: '$2M' },
+];
+
+function formatDotThresholdLabel(val: number): string {
+    if (!Number.isFinite(val) || val <= 0) return 'All';
+    if (val >= 1_000_000) {
+        const m = val / 1_000_000;
+        return `$${Number.isInteger(m) ? m : m.toFixed(1)}M+`;
+    }
+    if (val >= 1_000) {
+        const k = val / 1_000;
+        return `$${Number.isInteger(k) ? k : k.toFixed(1)}K+`;
+    }
+    return `$${Math.round(val)}+`;
+}
+
+function findNearestDotStepIndex(val: number): number {
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < DOT_SLIDER_STEPS.length; i++) {
+        const d = Math.abs(DOT_SLIDER_STEPS[i] - val);
+        if (d < bestDiff) {
+            bestDiff = d;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
 
 export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
     showHeatmap,
@@ -129,7 +163,10 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                         </button>
                         <button
                             type="button"
-                            onClick={() => onUpdateConfig({ showVolumeDots: !config.showVolumeDots })}
+                            onClick={() => {
+                                if (config.showVolumeDots && openPanel === 'dots') setOpenPanel('none');
+                                onUpdateConfig({ showVolumeDots: !config.showVolumeDots });
+                            }}
                             className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
                                 config.showVolumeDots
                                     ? 'bg-emerald-500/20 text-emerald-500 border border-emerald-500/40'
@@ -150,8 +187,7 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                 }`}
                                 title="Filter Minimum Whale Trade Dot Size ($ USD)"
                             >
-                                {DOT_FILTERS.find((d) => d.val === config.minDotNotionalUsd)?.label ||
-                                    `$${Math.round(config.minDotNotionalUsd / 1000)}K+`}
+                                {formatDotThresholdLabel(config.minDotNotionalUsd)}
                             </button>
                         )}
                         <button
@@ -362,40 +398,91 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                 </div>
             )}
 
-            {/* Whale Volume Dots Size Filter Popover */}
+            {/* Whale Volume Dots Size Filter Popover with Wide Range Slide Bar ($0 .. $2M+) */}
             {openPanel === 'dots' && showHeatmap && (
-                <div className="w-[260px] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-2.5 font-mono text-[10.5px] space-y-2">
-                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1">
-                        <span className="font-black text-emerald-500 uppercase tracking-wider">
-                            Whale Volume Dots Filter
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => setOpenPanel('none')}
-                            className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                        >
-                            <X className="w-3.5 h-3.5" />
-                        </button>
+                <div
+                    className="w-[290px] sm:w-[320px] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-3 font-mono text-[10.5px] space-y-2.5"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                >
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1.5">
+                        <div className="flex items-center gap-1.5">
+                            <span className="font-black text-emerald-500 uppercase tracking-wider">
+                                Whale Dots Filter
+                            </span>
+                            {config.minDotNotionalUsd === DEFAULT_DOT_NOTIONAL_USD && (
+                                <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 text-[8.5px] font-bold">
+                                    STD
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {config.minDotNotionalUsd !== DEFAULT_DOT_NOTIONAL_USD && (
+                                <button
+                                    type="button"
+                                    onClick={() => onUpdateConfig({ minDotNotionalUsd: DEFAULT_DOT_NOTIONAL_USD })}
+                                    className="text-[9px] font-bold text-cyan-500 hover:underline cursor-pointer"
+                                    title="Reset to Standard Default ($10K+)"
+                                >
+                                    Reset Std
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setOpenPanel('none')}
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        </div>
                     </div>
-                    <div className="text-[9.5px] text-slate-400 leading-snug">
-                        Hide small retail noise &amp; show labeled Dollar bubbles only for institutional sweeps:
+
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-slate-500 dark:text-slate-400">Min Trade Size:</span>
+                            <span className="font-black text-emerald-500 text-[11.5px]">
+                                {config.minDotNotionalUsd === 0
+                                    ? 'All Trades ($0)'
+                                    : formatDotThresholdLabel(config.minDotNotionalUsd)}
+                            </span>
+                        </div>
+                        <input
+                            type="range"
+                            min={0}
+                            max={DOT_SLIDER_STEPS.length - 1}
+                            step={1}
+                            value={findNearestDotStepIndex(config.minDotNotionalUsd)}
+                            onChange={(e) => {
+                                const idx = Number(e.target.value);
+                                const nextVal = DOT_SLIDER_STEPS[idx] ?? DEFAULT_DOT_NOTIONAL_USD;
+                                onUpdateConfig({ minDotNotionalUsd: nextVal });
+                            }}
+                            className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-emerald-500 bg-slate-200 dark:bg-white/15"
+                            aria-label="Whale Volume Dots Minimum Dollar Threshold"
+                        />
+                        <div className="flex items-center justify-between text-[8.5px] text-slate-400 font-bold">
+                            <span>All</span>
+                            <span>$10K</span>
+                            <span>$100K</span>
+                            <span>$500K</span>
+                            <span>$2M+</span>
+                        </div>
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                        {DOT_FILTERS.map((df) => (
+
+                    <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200 dark:border-white/10">
+                        {DOT_QUICK_PRESETS.map((df) => (
                             <button
                                 key={df.val}
                                 type="button"
-                                onClick={() => {
-                                    onUpdateConfig({ minDotNotionalUsd: df.val });
-                                    setOpenPanel('none');
-                                }}
-                                className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                                onClick={() => onUpdateConfig({ minDotNotionalUsd: df.val })}
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold cursor-pointer ${
                                     config.minDotNotionalUsd === df.val
                                         ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
+                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300 hover:border-emerald-500/40'
                                 }`}
                             >
                                 {df.label}
+                                {df.val === DEFAULT_DOT_NOTIONAL_USD ? '*' : ''}
                             </button>
                         ))}
                     </div>

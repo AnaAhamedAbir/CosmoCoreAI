@@ -24,6 +24,7 @@ import { VolumeProfileWidget, VPVRData } from '../../components/features/market/
 import { CVDChart, CVDDataPoint } from '../../components/features/market/CVDChart';
 import { FootprintRenderer, FootprintCandleData, FootprintDataTick, FootprintMode } from '../../components/features/market/FootprintRenderer';
 import { OrderFlowControlsBar } from '../../components/features/market/OrderFlowControlsBar';
+import { CandleFlowDominanceRenderer } from '../../components/features/market/CandleFlowDominanceRenderer';
 import { FootprintInspectorCard } from '../../components/features/market/FootprintInspectorCard';
 import { FootprintSummaryMatrix } from '../../components/features/market/FootprintSummaryMatrix';
 import { OrderFlowViewConfig, loadOrderFlowViewConfig, saveOrderFlowViewConfig } from '../../types/orderflow';
@@ -319,7 +320,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             return next;
         });
     }, []);
-    const isOrderFlowOverlayActive = Boolean(showVPVR || showCVD || showFootprint || indicatorSettings.showQuantumAI || (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm));
+    const isOrderFlowOverlayActive = Boolean(
+        showVPVR ||
+            showCVD ||
+            showFootprint ||
+            ((showHeatmap || indicatorSettings.showHeatmap) && orderFlowConfig.showCandleBias) ||
+            indicatorSettings.showQuantumAI ||
+            (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm)
+    );
     const { vpvrData, cvdData, cvdMeta, footprintData, loading: orderFlowLoading } = useOrderFlowData(
         symbol,
         exchange,
@@ -4770,6 +4778,19 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         symbol={symbol}
                         exchange={exchange}
                         interval={interval}
+                    />
+                )}
+                {showHeatmapOverlay && orderFlowConfig.showCandleBias && (
+                    <CandleFlowDominanceRenderer
+                        chart={chartRef.current}
+                        series={candlestickSeriesRef.current}
+                        visible={showHeatmapOverlay && orderFlowConfig.showCandleBias}
+                        candlesRef={allCandlesRef}
+                        cvdData={cvdData}
+                        footprintData={footprintData}
+                        liveLevels={heatmapLevels}
+                        lookbackCount={orderFlowConfig.candleBiasLookback}
+                        hasFootprintOverlay={showFootprint}
                     />
                 )}
                 <div

@@ -50,6 +50,8 @@ const DOT_QUICK_PRESETS = [
     { val: 1000000, label: '$1M' },
     { val: 2000000, label: '$2M' },
 ];
+const DEFAULT_BIAS_LOOKBACK = 10;
+const BIAS_LOOKBACK_PRESETS = [5, 10, 15, 25, 50, 100];
 
 function formatDotThresholdLabel(val: number): string {
     if (!Number.isFinite(val) || val <= 0) return 'All';
@@ -88,7 +90,7 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
     leftOffset = 8,
     compact = false,
 }) => {
-    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide' | 'dots'>('none');
+    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide' | 'dots' | 'bias'>('none');
     const [capabilities, setCapabilities] = useState<{
         storage_backend?: string;
         clickhouse_enabled?: boolean;
@@ -188,6 +190,35 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                 title="Filter Minimum Whale Trade Dot Size ($ USD)"
                             >
                                 {formatDotThresholdLabel(config.minDotNotionalUsd)}
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (config.showCandleBias && openPanel === 'bias') setOpenPanel('none');
+                                onUpdateConfig({ showCandleBias: !config.showCandleBias });
+                            }}
+                            className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                                config.showCandleBias
+                                    ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300 border border-sky-500/40'
+                                    : 'text-slate-400'
+                            }`}
+                            title="Toggle Per-Candle Top-Wick Buyer/Seller Dominance & Next-Candle Flow Bias"
+                        >
+                            Bias
+                        </button>
+                        {config.showCandleBias && (
+                            <button
+                                type="button"
+                                onClick={() => setOpenPanel((p) => (p === 'bias' ? 'none' : 'bias'))}
+                                className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                                    openPanel === 'bias'
+                                        ? 'bg-sky-500 text-slate-950'
+                                        : 'bg-sky-500/10 text-sky-600 dark:text-sky-300 hover:bg-sky-500/20'
+                                }`}
+                                title="Configure Last N Candles Lookback for Dominance & Next Bias"
+                            >
+                                N:{config.candleBiasLookback}
                             </button>
                         )}
                         <button
@@ -485,6 +516,97 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                 {df.val === DEFAULT_DOT_NOTIONAL_USD ? '*' : ''}
                             </button>
                         ))}
+                    </div>
+                </div>
+            )}
+
+            {/* Candle Flow Dominance & Next-Candle Bias Lookback Popover */}
+            {openPanel === 'bias' && showHeatmap && (
+                <div
+                    className="w-[295px] sm:w-[330px] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-3 font-mono text-[10.5px] space-y-2.5"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                >
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1.5">
+                        <div className="flex items-center gap-1.5">
+                            <span className="font-black text-sky-500 uppercase tracking-wider">
+                                Candle Dominance &amp; Bias
+                            </span>
+                            {config.candleBiasLookback === DEFAULT_BIAS_LOOKBACK && (
+                                <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-500 text-[8.5px] font-bold">
+                                    STD
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {config.candleBiasLookback !== DEFAULT_BIAS_LOOKBACK && (
+                                <button
+                                    type="button"
+                                    onClick={() => onUpdateConfig({ candleBiasLookback: DEFAULT_BIAS_LOOKBACK })}
+                                    className="text-[9px] font-bold text-cyan-500 hover:underline cursor-pointer"
+                                    title="Reset to Standard Default (10 Candles)"
+                                >
+                                    Reset Std
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setOpenPanel('none')}
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-slate-500 dark:text-slate-400">Lookback Window:</span>
+                            <span className="font-black text-sky-500 text-[11.5px]">
+                                Last {config.candleBiasLookback} Candles
+                            </span>
+                        </div>
+                        <input
+                            type="range"
+                            min={3}
+                            max={100}
+                            step={1}
+                            value={config.candleBiasLookback}
+                            onChange={(e) =>
+                                onUpdateConfig({ candleBiasLookback: Math.max(3, Math.min(100, Number(e.target.value))) })
+                            }
+                            className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-sky-500 bg-slate-200 dark:bg-white/15"
+                            aria-label="Last N Candles Lookback Slider"
+                        />
+                        <div className="flex items-center justify-between text-[8.5px] text-slate-400 font-bold">
+                            <span>3</span>
+                            <span>10*</span>
+                            <span>25</span>
+                            <span>50</span>
+                            <span>100</span>
+                        </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200 dark:border-white/10">
+                        {BIAS_LOOKBACK_PRESETS.map((nVal) => (
+                            <button
+                                key={nVal}
+                                type="button"
+                                onClick={() => onUpdateConfig({ candleBiasLookback: nVal })}
+                                className={`px-2 py-0.5 rounded border text-[9.5px] font-bold cursor-pointer ${
+                                    config.candleBiasLookback === nVal
+                                        ? 'bg-sky-500 text-slate-950 border-sky-400'
+                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300 hover:border-sky-500/40'
+                                }`}
+                            >
+                                {nVal}
+                                {nVal === DEFAULT_BIAS_LOOKBACK ? '*' : ''}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="text-[9.5px] text-slate-500 dark:text-slate-400 leading-snug pt-0.5">
+                        Shows <span className="text-emerald-400 font-bold">Buy%</span> vs <span className="text-rose-400 font-bold">Sell%</span> above each candle&apos;s top wick &amp; checks whether cumulative flow matches price or shows an <span className="text-amber-400 font-bold">Absorption Trap</span>.
                     </div>
                 </div>
             )}

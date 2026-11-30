@@ -10,6 +10,8 @@ export interface OrderFlowViewConfig {
     heatmapRenderEngine: HeatmapRenderEngine;
     showVolumeDots: boolean;
     minDotNotionalUsd: number; // 0 = all trades, 10000 = $10K+, etc.
+    showCandleBias: boolean; // Per-candle Buy/Sell dominance pill above top wick + Next candle flow bias
+    candleBiasLookback: number; // Number of recent candles to annotate & sum for Next candle bias (3..100)
     footprintMode: FootprintMode;
     footprintViewMode: FootprintViewMode;
     tickStep: number; // 0 = auto price-adaptive
@@ -28,6 +30,8 @@ export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
     heatmapRenderEngine: 'webgl2',
     showVolumeDots: true,
     minDotNotionalUsd: 10000,
+    showCandleBias: true,
+    candleBiasLookback: 10,
     footprintMode: 'bid-ask',
     footprintViewMode: 'pro',
     tickStep: 0,
@@ -55,6 +59,11 @@ export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
                 Number.isFinite(Number(parsed?.minDotNotionalUsd)) && Number(parsed.minDotNotionalUsd) >= 0
                     ? Number(parsed.minDotNotionalUsd)
                     : 10000,
+            showCandleBias: parsed?.showCandleBias !== undefined ? Boolean(parsed.showCandleBias) : true,
+            candleBiasLookback:
+                Number.isFinite(Number(parsed?.candleBiasLookback)) && Number(parsed.candleBiasLookback) >= 3
+                    ? Math.min(100, Math.max(3, Math.round(Number(parsed.candleBiasLookback))))
+                    : 10,
             tickStep: Number.isFinite(Number(parsed?.tickStep)) && Number(parsed.tickStep) >= 0 ? Number(parsed.tickStep) : 0,
             imbalanceRatio:
                 Number.isFinite(Number(parsed?.imbalanceRatio)) && Number(parsed.imbalanceRatio) >= 1.5

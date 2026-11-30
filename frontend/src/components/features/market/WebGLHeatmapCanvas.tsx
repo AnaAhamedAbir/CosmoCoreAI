@@ -39,6 +39,7 @@ interface VolumeDotBubble {
     price: number;
     volume: number;
     notional: number;
+    tradeCount: number;
     isBuy: boolean;
 }
 
@@ -276,6 +277,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(vol) || vol <= 0) continue;
                 const tsMs = t.timestamp && t.timestamp > 0 ? t.timestamp : nowMs;
                 const notional = px * vol;
+                const cnt = Math.max(1, Math.round(Number((t as any).tradeCount || (t as any).count || 1)));
                 const isBuy = t.side ? t.side === 'buy' : !t.isBuyerMaker;
                 const prev = arr.length > 0 ? arr[arr.length - 1] : null;
                 // Coalesce burst market sweeps of same direction within 450ms into one clean VWAP Whale Bubble
@@ -285,6 +287,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     prev.price = totalNotional / Math.max(totalVol, 1e-12);
                     prev.volume = totalVol;
                     prev.notional = totalNotional;
+                    prev.tradeCount += cnt;
                     prev.tsMs = tsMs;
                 } else {
                     arr.push({
@@ -292,6 +295,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         price: px,
                         volume: vol,
                         notional,
+                        tradeCount: cnt,
                         isBuy,
                     });
                 }
@@ -852,22 +856,41 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.strokeStyle = bub.isBuy ? '#6ee7b7' : '#fda4af';
                     ctx.stroke();
 
-                    // In-Bubble Dollar Size Label for readable bubbles (anti-collision guarded)
+                    // In-Bubble Dollar Size + Trade Count Label for readable bubbles (anti-collision guarded)
                     if (r >= 9.5) {
                         const collides = placedLabels.some(
-                            (p) => Math.abs(p.x - bx!) < 28 && Math.abs(p.y - by) < 14
+                            (p) => Math.abs(p.x - bx!) < 34 && Math.abs(p.y - by) < 16
                         );
                         if (!collides) {
                             placedLabels.push({ x: bx, y: by });
-                            const tag = `$${formatCompactOrderflowNumber(bub.notional)}`;
-                            ctx.font = r >= 14 ? '900 9.5px monospace' : 'bold 8px monospace';
+                            const usdTag = `$${formatCompactOrderflowNumber(bub.notional)}`;
+                            const countTag = `${bub.tradeCount}t`;
                             ctx.textAlign = 'center';
                             ctx.textBaseline = 'middle';
-                            ctx.lineWidth = 2.6;
                             ctx.strokeStyle = dark ? 'rgba(5, 8, 16, 0.92)' : 'rgba(255, 255, 255, 0.94)';
-                            ctx.strokeText(tag, bx, by);
-                            ctx.fillStyle = dark ? '#ffffff' : '#0f172a';
-                            ctx.fillText(tag, bx, by);
+
+                            if (r >= 13) {
+                                ctx.font = r >= 15 ? '900 9.5px monospace' : '900 8.5px monospace';
+                                ctx.lineWidth = 2.6;
+                                ctx.strokeText(usdTag, bx, by - 4.2);
+                                ctx.fillStyle = dark ? '#ffffff' : '#0f172a';
+                                ctx.fillText(usdTag, bx, by - 4.2);
+
+                                ctx.font = 'bold 7.5px monospace';
+                                ctx.lineWidth = 2.2;
+                                ctx.strokeText(countTag, bx, by + 5.2);
+                                ctx.fillStyle = bub.isBuy
+                                    ? (dark ? '#a7f3d0' : '#064e3b')
+                                    : (dark ? '#fecdd3' : '#881337');
+                                ctx.fillText(countTag, bx, by + 5.2);
+                            } else {
+                                const compactTag = `${usdTag}·${countTag}`;
+                                ctx.font = 'bold 7.5px monospace';
+                                ctx.lineWidth = 2.4;
+                                ctx.strokeText(compactTag, bx, by);
+                                ctx.fillStyle = dark ? '#ffffff' : '#0f172a';
+                                ctx.fillText(compactTag, bx, by);
+                            }
                         }
                     }
                 }

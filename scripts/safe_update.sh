@@ -4,8 +4,9 @@
 # Zero CPU/RAM Spike + Auto Frontend "Version update in progress" Banner)
 # ==============================================================================
 # Usage on VPS:
-#   bash scripts/safe_update.sh          (default: keeps :2026 open, safe for IP access)
-#   bash scripts/safe_update.sh --prod   (domain + Nginx port 80/443 mode, closes :2026)
+#   bash scripts/safe_update.sh          (auto-detects running cosmoquant_nginx -> --prod; else keeps :2026 open)
+#   bash scripts/safe_update.sh --prod   (force domain + Nginx port 80/443 mode, closes :2026)
+#   bash scripts/safe_update.sh --dev    (force dev IP :2026 mode even if cosmoquant_nginx is running)
 # ==============================================================================
 
 set -e
@@ -13,6 +14,11 @@ set -e
 USE_PROD=0
 if [ "${1:-}" = "--prod" ]; then
   USE_PROD=1
+elif [ "${1:-}" = "--dev" ]; then
+  USE_PROD=0
+elif [ -f docker-compose.prod.yml ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'cosmoquant_nginx'; then
+  USE_PROD=1
+  echo "Detected running 'cosmoquant_nginx' -> automatically using --prod mode."
 fi
 
 COMPOSE_FILES="-f docker-compose.yml"
@@ -71,7 +77,7 @@ done
 
 echo "5/5 Starting/reloading edge Nginx (if prod compose active) & clearing update banner..."
 if [ "$USE_PROD" -eq 1 ] && [ -f docker-compose.prod.yml ]; then
-  docker compose $COMPOSE_FILES up -d --no-deps --force-recreate nginx >/dev/null 2>&1 || true
+  docker compose $COMPOSE_FILES up -d --no-deps --force-recreate nginx || true
 fi
 NEW_VER=$(git rev-parse --short HEAD 2>/dev/null || date +%s)
 set_update_flag "false" "Update complete" "$NEW_VER"

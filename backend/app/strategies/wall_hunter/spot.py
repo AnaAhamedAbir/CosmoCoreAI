@@ -2343,10 +2343,33 @@ class WallHunterBot(BaseWallHunterBot):
         if (exit_order_type == 'limit' or self.active_pos.get('micro_scalp')) and self.active_pos.get('limit_order_id') and not self.is_paper_trading and not self.active_pos.get('is_native_otoco'):
             try:
                 order_status = await self.engine.exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
-                if order_status and order_status.get('status') == 'closed':
-                    # The limit order was filled!
+                if order_status and str(order_status.get('status') or '').lower() in ('closed', 'filled'):
+                    # The limit order was filled! Verify whether any residual position remains before clearing state.
                     filled_price = order_status.get('average') or order_status.get('price') or self.active_pos['tp']
-                    sell_amount = order_status.get('filled') or self.active_pos.get('amount')
+                    sell_amount = float(order_status.get('filled') or self.active_pos.get('amount') or 0.0)
+                    tracked_amt = float(self.active_pos.get('amount') or 0.0)
+                    expected_rem = max(0.0, tracked_amt - sell_amount)
+                    if expected_rem > 1e-9 and getattr(self, 'strategy_mode', 'long') != "short":
+                        try:
+                            rem_prec = float(self.engine.exchange.amount_to_precision(self.symbol, expected_rem))
+                            if rem_prec > 0 and hasattr(self.engine.exchange, 'fetch_balance'):
+                                bal = await self.engine.exchange.fetch_balance()
+                                base_asset = self.symbol.split('/')[0]
+                                bal_entry = bal.get(base_asset) or {}
+                                avail_total = float(bal_entry.get('total') if bal_entry.get('total') is not None else (float(bal_entry.get('free') or 0.0) + float(bal_entry.get('used') or 0.0)))
+                                live_rem = min(rem_prec, avail_total)
+                                live_rem = float(self.engine.exchange.amount_to_precision(self.symbol, live_rem))
+                                if live_rem > 0:
+                                    self.logger.warning(
+                                        f"⚠️ [Post-TP Verify] Limit TP {self.active_pos['limit_order_id']} filled {sell_amount}, "
+                                        f"but {live_rem} residual remains in Spot balance! Keeping SL active and re-arming TP."
+                                    )
+                                    self.active_pos['amount'] = live_rem
+                                    self.active_pos['limit_order_id'] = None
+                                    self._save_state()
+                                    return
+                        except Exception as ver_err:
+                            self.logger.warning(f"Post-TP Spot balance verification notice (non-fatal): {ver_err}")
                     
                     if getattr(self, 'strategy_mode', 'long') == "short":
                         gross = (self.active_pos['entry'] - filled_price) * sell_amount

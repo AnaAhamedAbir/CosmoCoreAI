@@ -146,6 +146,10 @@ def _is_post_only_rejected(res: Any, err: Optional[Exception] = None) -> bool:
     """Detects Post-Only / GTX rejection across REST, WS API, and Binance Futures HTTP-200 'expired'."""
     if err is not None:
         err_l = str(err).lower()
+        # Binance Spot reuses code -2010 for both "insufficient balance" and "Order would immediately match";
+        # never misclassify balance/margin errors as Post-Only book crosses.
+        if any(kw in err_l for kw in ("insufficient", "not enough", "-2019")):
+            return False
         return any(
             kw in err_l
             for kw in (

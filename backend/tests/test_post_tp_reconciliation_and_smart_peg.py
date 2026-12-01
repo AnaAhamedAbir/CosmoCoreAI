@@ -430,6 +430,256 @@ class TestPostTpReconciliationAndSmartPeg(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.get("status"), "closed")
         self.assertEqual(float(res.get("filled")), 0.004)
 
+    async def test_spot_post_tp_reconciliation_and_hodl_isolation(self):
+        """
+        Spot pairs:
+        - Partial TP (0.002 filled out of 0.005 tracked) keeps SL active and re-arms TP for 0.003.
+        - Full TP (0.005 filled out of 0.005 tracked) closes cleanly even when user holds unrelated HODL BTC!
+        """
+        class MockSpotExchange(MockFuturesExchange):
+            def __init__(self, symbol="BTC/USDT", free_btc=0.003, used_btc=0.0):
+                super().__init__(symbol=symbol, live_position_amt=0.0)
+                self.markets[symbol]["linear"] = False
+                self.free_btc = free_btc
+                self.used_btc = used_btc
+
+            async def fetch_balance(self):
+                total = self.free_btc + self.used_btc
+                return {"BTC": {"free": self.free_btc, "used": self.used_btc, "total": total}}
+
+        # Case A: Partial Spot TP filled (0.002 out of 0.005) while 0.003 remains in wallet (+ 0.5 HODL)
+        spot_ex = MockSpotExchange(symbol="BTC/USDT", free_btc=0.503, used_btc=0.0)
+        spot_ex.orders["spot_tp_1"] = {
+            "id": "spot_tp_1",
+            "symbol": "BTC/USDT",
+            "status": "closed",
+            "filled": 0.002,
+            "amount": 0.002,
+            "average": 60500.0,
+            "price": 60500.0,
+        }
+        sl_spot = {
+            "id": "sl_spot_1",
+            "entry_order_id": "spot_entry_1",
+            "api_key_id": 2,
+            "symbol": "BTC/USDT",
+            "side": "sell",
+            "amount": 0.005,
+            "status": "monitoring",
+            "cancelled": False,
+            "tp_order_id": "spot_tp_1",
+            "tp_price": 60500.0,
+            "tp_config": {"enabled": True, "order_type": "Limit", "strict_maker": True},
+        }
+        BracketOrderService.ACTIVE_SOFTWARE_SL["sl_spot_1"] = sl_spot
+
+        closed_partial = await BracketOrderService._check_linked_tp_filled(
+            exchange=spot_ex,
+            symbol="BTC/USDT",
+            is_futures=False,
+            sl_meta=sl_spot,
+            user_id=10,
+            entry_price=60000.0,
+            opposite_side="sell",
+            default_amount=0.005,
+            context_label="Smart Chase monitor",
+        )
+        self.assertFalse(closed_partial, "Spot SL must stay active when 0.003 residual remains!")
+        self.assertEqual(sl_spot["amount"], 0.003)
+        self.assertEqual(len(spot_ex.limit_orders_placed), 1)
+        self.assertEqual(spot_ex.limit_orders_placed[0]["amount"], 0.003)
+
+        # Case B: Remaining 0.003 TP fills — must close cleanly WITHOUT touching the 0.5 HODL BTC!
+        rearmed_id = sl_spot["tp_order_id"]
+        spot_ex.orders[rearmed_id]["status"] = "closed"
+        spot_ex.orders[rearmed_id]["filled"] = 0.003
+        closed_full = await BracketOrderService._check_linked_tp_filled(
+            exchange=spot_ex,
+            symbol="BTC/USDT",
+            is_futures=False,
+            sl_meta=sl_spot,
+            user_id=10,
+            entry_price=60000.0,
+            opposite_side="sell",
+            default_amount=0.003,
+            context_label="Smart Chase monitor",
+        )
+        self.assertTrue(closed_full, "Full Spot TP fill must close cleanly without sweeping HODL balance!")
+        self.assertEqual(len(spot_ex.limit_orders_placed), 1)
+
+    async def test_spot_tp_insufficient_balance_fee_clamp(self):
+        """
+        Verifies -2010 'insufficient balance' is not misclassified as Post-Only rejection,
+        and _place_tp_order_core clamps Spot TP to free wallet balance (compensating for Spot fee).
+        """
+        from app.services.maker_tp_guard import _is_post_only_rejected
+
+        bal_err = Exception('binance {"code":-2010,"msg":"Account has insufficient balance for requested action."}')
+        cross_err = Exception('binance {"code":-2010,"msg":"Order would immediately match and take."}')
+        self.assertFalse(_is_post_only_rejected(None, bal_err))
+        self.assertTrue(_is_post_only_rejected(None, cross_err))
+
+        class FeeDeductedSpotExchange(MockFuturesExchange):
+            def __init__(self):
+                super().__init__(symbol="BTC/USDT", live_position_amt=0.0)
+                self.markets["BTC/USDT"]["linear"] = False
+
+            async def fetch_balance(self):
+                # User bought 0.004 BTC without BNB fee discount -> ~0.003996 free -> steps to 0.003
+                return {"BTC": {"free": 0.003996, "used": 0.0, "total": 0.003996}}
+
+            async def create_limit_order(self, symbol, side, amount, price, params=None):
+                if float(amount) > 0.003996:
+                    raise Exception('binance {"code":-2010,"msg":"Account has insufficient balance for requested action."}')
+                return await super().create_limit_order(symbol, side, amount, price, params=params)
+
+        spot_ex = FeeDeductedSpotExchange()
+        tp_res, tp_px, tp_meta = await BracketOrderService._place_tp_order_core(
+            order_ex=spot_ex,
+            symbol="BTC/USDT",
+            opposite_side="sell",
+            amount=0.004,
+            target_tp_price=60600.0,
+            entry_price=60000.0,
+            is_futures=False,
+            tp_order_type="limit",
+            strict_maker=True,
+        )
+        self.assertIsNotNone(tp_res)
+        self.assertEqual(tp_res["amount"], 0.003)
+        self.assertEqual(tp_meta.get("clamped_amount"), 0.003)
+
+    async def test_spot_external_sellout_and_tp_cancel_checks(self):
+        from app.services.smart_peg_entry_executor import ACTIVE_SMART_PEGS
+
+        class SpotBalEx(MockFuturesExchange):
+            def __init__(self):
+                super().__init__(symbol="BTC/USDT", live_position_amt=0.0)
+                self.markets["BTC/USDT"]["linear"] = False
+                self.free_btc = 0.0
+                self.used_btc = 0.0
+
+            async def fetch_balance(self):
+                return {"BTC": {"free": self.free_btc, "used": self.used_btc, "total": self.free_btc + self.used_btc}}
+
+        ex = SpotBalEx()
+        try:
+            # 1) While SmartPeg entry is still pegging, Spot position stays considered open
+            ACTIVE_SMART_PEGS["peg_spot_1"] = {"status": "pegging", "current_order_id": "ord_spot_1", "filled_amount": 0.0}
+            self.assertTrue(
+                await BracketOrderService._check_position_still_open(
+                    ex, "BTC/USDT", is_futures=False, opposite_side="sell", api_key_id=1, entry_order_id="ord_spot_1"
+                )
+            )
+            ACTIVE_SMART_PEGS.clear()
+
+            # 2) While coins are locked in an open Sell TP order (used=0.004), still open
+            ex.used_btc = 0.004
+            self.assertTrue(
+                await BracketOrderService._check_position_still_open(
+                    ex, "BTC/USDT", is_futures=False, opposite_side="sell", api_key_id=1, entry_order_id="ord_spot_1"
+                )
+            )
+
+            # 3) External TP cancel while Spot coins remain keeps SL alive
+            ex.orders["spot_tp_c"] = {"id": "spot_tp_c", "status": "canceled", "filled": 0.0}
+            sl_meta = {
+                "id": "sl_spot_c",
+                "entry_order_id": "ord_spot_1",
+                "api_key_id": 1,
+                "symbol": "BTC/USDT",
+                "side": "sell",
+                "amount": 0.004,
+                "tp_order_id": "spot_tp_c",
+            }
+            closed = await BracketOrderService._check_linked_tp_filled(
+                ex, "BTC/USDT", is_futures=False, sl_meta=sl_meta, opposite_side="sell", default_amount=0.004
+            )
+            self.assertFalse(closed)
+            self.assertIsNone(sl_meta["tp_order_id"])
+
+            # 4) Once confirmed 0 free & 0 used with no entry pending, returns False (sold externally)
+            ex.used_btc = 0.0
+            self.assertFalse(
+                await BracketOrderService._check_position_still_open(
+                    ex, "BTC/USDT", is_futures=False, opposite_side="sell", api_key_id=1, entry_order_id="ord_spot_1"
+                )
+            )
+        finally:
+            ACTIVE_SMART_PEGS.clear()
+
+    async def test_consolidation_partial_tp_fill_tracks_tp_closed_amount(self):
+        """
+        Ensures when chunk #1 TP partially fills (0.001) BEFORE chunk #2 consolidates (total entry 0.004),
+        consolidation places replacement TP for net remaining (0.003), syncs SL amount to 0.003,
+        and subsequent full fill (0.003) closes cleanly without false HODL residual!
+        """
+        class SpotConsEx(MockFuturesExchange):
+            def __init__(self):
+                super().__init__(symbol="BTC/USDT", live_position_amt=0.0)
+                self.markets["BTC/USDT"]["linear"] = False
+
+            async def fetch_balance(self):
+                return {"BTC": {"free": 0.503, "used": 0.0, "total": 0.503}}
+
+        ex = SpotConsEx()
+        ex.orders["tp_chunk1"] = {"id": "tp_chunk1", "status": "open", "filled": 0.001, "amount": 0.002}
+        BracketOrderService.KNOWN_TP_ORDER_IDS.add("tp_chunk1")
+        BracketOrderService.ACTIVE_ENTRY_BRACKETS["spot_e1"] = {
+            "entry_order_id": "spot_e1",
+            "api_key_id": 1,
+            "symbol": "BTC/USDT",
+            "side": "sell",
+            "amount": 0.002,
+            "entry_price": 60000.0,
+            "tp_order_id": "tp_chunk1",
+            "tp_price": 60600.0,
+            "cancelled": False,
+        }
+        sl_meta = {
+            "id": "sl_cons1",
+            "entry_order_id": "spot_e1",
+            "api_key_id": 1,
+            "symbol": "BTC/USDT",
+            "side": "sell",
+            "amount": 0.002,
+            "entry_price": 60000.0,
+            "trigger_price": 59400.0,
+            "status": "monitoring",
+            "cancelled": False,
+            "tp_order_id": "tp_chunk1",
+            "tp_price": 60600.0,
+        }
+        BracketOrderService.ACTIVE_SOFTWARE_SL["sl_cons1"] = sl_meta
+
+        res = await BracketOrderService._spawn_bracket_for_amount(
+            exchange=ex,
+            symbol="BTC/USDT",
+            side="buy",
+            filled_amount=0.002,
+            average_price=60000.0,
+            is_futures=False,
+            tp_config={"enabled": True, "mode": "percentage", "value": 1.0, "order_type": "Limit", "strict_maker": True},
+            sl_config={"enabled": True, "type": "smart_chase", "mode": "percentage", "value": 1.0},
+            user_id=10,
+            api_key_record=SimpleNamespace(id=1, exchange="binance"),
+            entry_order_id="spot_e1",
+            is_consolidation_chunk=True,
+            cumulative_filled=0.004,
+        )
+        self.assertEqual(res["amount"], 0.003)
+        self.assertEqual(sl_meta["amount"], 0.003)
+        self.assertEqual(sl_meta["tp_closed_amount"], 0.001)
+        new_tp_id = res["tp_order_id"]
+        ex.orders[new_tp_id]["status"] = "closed"
+        ex.orders[new_tp_id]["filled"] = 0.003
+
+        closed = await BracketOrderService._check_linked_tp_filled(
+            ex, "BTC/USDT", is_futures=False, sl_meta=sl_meta, user_id=10,
+            entry_price=60000.0, opposite_side="sell", default_amount=0.003,
+        )
+        self.assertTrue(closed)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

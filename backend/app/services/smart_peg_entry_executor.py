@@ -1376,9 +1376,26 @@ async def execute_smart_peg_entry(
                                                 chk_closed = False
                                                 try:
                                                     chk_fill = await exchange.fetch_order(order_id, symbol)
-                                                    if chk_fill.get('status', '').lower() in ['closed', 'filled']:
-                                                        latest_order_chk = chk_fill
-                                                        chk_closed = True
+                                                    if chk_fill:
+                                                        chk_st = str(chk_fill.get('status') or '').lower()
+                                                        if chk_st in ['closed', 'filled']:
+                                                            latest_order_chk = chk_fill
+                                                            chk_closed = True
+                                                        else:
+                                                            cf_raw = float(chk_fill.get('filled') or 0.0)
+                                                            cf_chunk = max(0.0, cf_raw - order_processed_filled)
+                                                            if cf_chunk > 0:
+                                                                order_processed_filled = cf_raw
+                                                                total_filled += cf_chunk
+                                                                cf_px = float(chk_fill.get('average') or chk_fill.get('price') or target_maker_price)
+                                                                accumulated_cost += (cf_chunk * cf_px)
+                                                                remaining_amount = max(0.0, remaining_amount - cf_chunk)
+                                                                _schedule_bracket_chunk(cf_chunk, cf_px, total_filled)
+                                                                rem_cf_val = _calc_order_notional_usd(exchange, symbol, remaining_amount, new_maker)
+                                                                if remaining_amount <= 0 or rem_cf_val < min_notional:
+                                                                    latest_order_chk = dict(chk_fill)
+                                                                    latest_order_chk['status'] = 'closed'
+                                                                    chk_closed = True
                                                 except Exception:
                                                     pass
                                                 if chk_closed:
@@ -1501,7 +1518,11 @@ async def execute_smart_peg_entry(
                                                 if hasattr(exchange, 'price_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
                                                     safe_px = float(exchange.price_to_precision(symbol, safe_px))
                                                 p_err_s = str(p_res).lower() if isinstance(p_res, Exception) else ''
-                                                if any(kw in p_err_s for kw in ('-2019', 'margin is insufficient', 'insufficient margin', 'insufficient balance', '-2010')):
+                                                if (
+                                                    isinstance(p_res, Exception)
+                                                    and not _is_postonly_cross_error(p_res)
+                                                    and any(kw in p_err_s for kw in ('-2019', 'margin is insufficient', 'insufficient margin', 'insufficient balance', '-2010'))
+                                                ):
                                                     adj_rec = float(remaining_amount) * 0.98
                                                     if hasattr(exchange, 'amount_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
                                                         adj_rec = float(exchange.amount_to_precision(symbol, adj_rec))

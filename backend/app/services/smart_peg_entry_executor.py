@@ -623,6 +623,38 @@ async def execute_smart_peg_entry(
     accumulated_cost = 0.0
     final_res = None
     margin_clamp_retries = 0
+    _bracket_tail_task: Optional[asyncio.Task] = None
+
+    def _schedule_bracket_chunk(chunk_amt: float, exec_px: float, cum_filled: float) -> None:
+        """Serialize partial-fill bracket spawns in exact FIFO order with authoritative cumulative_filled."""
+        nonlocal _bracket_tail_task
+        if chunk_amt <= 0 or reduce_only or not (tp_config or sl_config):
+            return
+        prev_task = _bracket_tail_task
+
+        async def _run_ordered():
+            if prev_task is not None:
+                try:
+                    await prev_task
+                except Exception:
+                    pass
+            from app.services.bracket_order_service import BracketOrderService
+            await BracketOrderService._spawn_bracket_for_amount(
+                exchange=exchange,
+                symbol=symbol,
+                side=side.lower(),
+                filled_amount=chunk_amt,
+                average_price=exec_px,
+                is_futures=is_futures,
+                tp_config=tp_config,
+                sl_config=sl_config,
+                user_id=user_id,
+                api_key_record=api_key_record,
+                entry_order_id=cid,
+                cumulative_filled=cum_filled,
+            )
+
+        _bracket_tail_task = asyncio.create_task(_run_ordered())
 
     while remaining_amount > 0 and not cancel_event.is_set():
         if max_attempts > 0 and attempts >= max_attempts:
@@ -1091,23 +1123,7 @@ async def execute_smart_peg_entry(
                                         f"⚡ [Smart Peg Entry] Resting Partial Fill detected on #{order_id}: "
                                         f"+{chunk_filled} @ {exec_p} (Total Filled: {total_filled}/{amount})"
                                     )
-                                    if (tp_config or sl_config) and not reduce_only:
-                                        from app.services.bracket_order_service import BracketOrderService
-                                        asyncio.create_task(
-                                            BracketOrderService._spawn_bracket_for_amount(
-                                                exchange=exchange,
-                                                symbol=symbol,
-                                                side=side.lower(),
-                                                filled_amount=chunk_filled,
-                                                average_price=exec_p,
-                                                is_futures=is_futures,
-                                                tp_config=tp_config,
-                                                sl_config=sl_config,
-                                                user_id=user_id,
-                                                api_key_record=api_key_record,
-                                                entry_order_id=cid
-                                            )
-                                        )
+                                    _schedule_bracket_chunk(chunk_filled, exec_p, total_filled)
 
                     # PRIORITY A: Fetch live BBO / L2 depth from Redis FIRST (~1ms) without ever blocking on REST fetch_order!
                     latest_ob = None
@@ -1310,15 +1326,13 @@ async def execute_smart_peg_entry(
                                     if order_filled_during_edit:
                                         break
 
-                                    # ── FAST 1-RTT PARALLEL CANCEL + CREATE (FUTURES GTX & SPOT FALLBACK) ──
+                                    # ── SAFE RE-PEG: SERIAL CANCEL->PLACE FOR ENTRIES (PREVENT 2x DOUBLE FILL), PARALLEL-1RTT ONLY FOR REDUCE-ONLY ──
                                     if not edit_res:
                                         t_par_start = time.perf_counter()
                                         async def _place_next_leg():
-                                            # Stagger replacements slightly so cancel hits matching engine first (-2022/-2019/-2010 guard)
-                                            if ex_params.get('reduceOnly') or (not is_futures and side.lower() == 'sell'):
+                                            # Stagger replacements slightly when running parallel reduceOnly so cancel lands first
+                                            if ex_params.get('reduceOnly') and is_futures:
                                                 await asyncio.sleep(0.030)
-                                            elif is_futures:
-                                                await asyncio.sleep(0.015)
                                             return await _place_maker_order(
                                                 exchange, symbol, side, remaining_amount, new_maker, ex_params, is_futures
                                             )
@@ -1342,35 +1356,113 @@ async def execute_smart_peg_entry(
                                                         raise
                                             return await exchange.cancel_order(order_id, symbol)
 
-                                        c_res, p_res = await asyncio.gather(
-                                            _cancel_prev_leg(),
-                                            _place_next_leg(),
-                                            return_exceptions=True,
-                                        )
+                                        if reduce_only:
+                                            c_res, p_res = await asyncio.gather(
+                                                _cancel_prev_leg(),
+                                                _place_next_leg(),
+                                                return_exceptions=True,
+                                            )
+                                        else:
+                                            # Non-reduceOnly ENTRY: MUST confirm cancel BEFORE placing replacement order,
+                                            # otherwise both orders sit live on Binance and both fill (2x position size!).
+                                            try:
+                                                c_res = await _cancel_prev_leg()
+                                            except Exception as c_exc:
+                                                c_res = c_exc
+
+                                            p_res = None
+                                            should_place_next = True
+                                            if isinstance(c_res, Exception) and _is_order_already_closed_error(c_res):
+                                                chk_closed = False
+                                                try:
+                                                    chk_fill = await exchange.fetch_order(order_id, symbol)
+                                                    if chk_fill.get('status', '').lower() in ['closed', 'filled']:
+                                                        latest_order_chk = chk_fill
+                                                        chk_closed = True
+                                                except Exception:
+                                                    pass
+                                                if chk_closed:
+                                                    should_place_next = False
+                                            elif isinstance(c_res, dict):
+                                                order_already_cancelled = True
+                                                c_raw_f = float(c_res.get('filled') or c_res.get('info', {}).get('executedQty') or 0.0)
+                                                c_chunk = max(0.0, c_raw_f - order_processed_filled)
+                                                if c_chunk > 0:
+                                                    order_processed_filled = c_raw_f
+                                                    total_filled += c_chunk
+                                                    exec_p = float(c_res.get('average') or c_res.get('price') or target_maker_price)
+                                                    accumulated_cost += (c_chunk * exec_p)
+                                                    remaining_amount = max(0.0, remaining_amount - c_chunk)
+                                                    _schedule_bracket_chunk(c_chunk, exec_p, total_filled)
+                                                rem_val_check = _calc_order_notional_usd(exchange, symbol, remaining_amount, new_maker)
+                                                if remaining_amount <= 0 or rem_val_check < min_notional:
+                                                    latest_order_chk = c_res
+                                                    latest_order_chk['status'] = 'closed'
+                                                    should_place_next = False
+                                                # Refresh BBO right before placing replacement after cancel RTT
+                                                if should_place_next:
+                                                    try:
+                                                        fresh_ob = await _fetch_bbo_fast(exchange, symbol, max_age_seconds=0.35, rest_fallback=False)
+                                                        if fresh_ob and fresh_ob.get('bids') and fresh_ob.get('asks'):
+                                                            fb_b = float(fresh_ob['bids'][0][0])
+                                                            fb_a = float(fresh_ob['asks'][0][0])
+                                                            if eff_peg_strategy == 'bbo':
+                                                                cand_px = fb_b if side.lower() == 'buy' else fb_a
+                                                                if side.lower() == 'buy' and cand_px >= fb_a:
+                                                                    cand_px = fb_a - l_tick
+                                                                elif side.lower() == 'sell' and cand_px <= fb_b:
+                                                                    cand_px = fb_b + l_tick
+                                                                if anchor_price and float(anchor_price) > 0:
+                                                                    cand_px = min(cand_px, float(anchor_price)) if side.lower() == 'buy' else max(cand_px, float(anchor_price))
+                                                                if hasattr(exchange, 'price_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
+                                                                    cand_px = float(exchange.price_to_precision(symbol, cand_px))
+                                                                new_maker = cand_px
+                                                    except Exception:
+                                                        pass
+                                            elif isinstance(c_res, Exception):
+                                                should_place_next = False
+
+                                            if should_place_next:
+                                                try:
+                                                    p_res = await _place_next_leg()
+                                                except Exception as p_exc:
+                                                    p_res = p_exc
+
                                         repeg_ms = int((time.perf_counter() - t_par_start) * 1000)
                                         if isinstance(c_res, Exception) and _is_order_already_closed_error(c_res):
-                                            chk_closed = False
-                                            try:
-                                                chk_fill = await exchange.fetch_order(order_id, symbol)
-                                                if chk_fill.get('status', '').lower() in ['closed', 'filled']:
-                                                    latest_order_chk = chk_fill
-                                                    chk_closed = True
-                                            except Exception:
-                                                pass
+                                            chk_closed = bool(latest_order_chk and str(latest_order_chk.get('status', '')).lower() in ['closed', 'filled'])
+                                            if not chk_closed:
+                                                try:
+                                                    chk_fill = await exchange.fetch_order(order_id, symbol)
+                                                    if chk_fill.get('status', '').lower() in ['closed', 'filled']:
+                                                        latest_order_chk = chk_fill
+                                                        chk_closed = True
+                                                except Exception:
+                                                    pass
                                             if chk_closed:
                                                 if isinstance(p_res, dict) and p_res.get('id'):
                                                     try:
                                                         await exchange.cancel_order(p_res['id'], symbol)
                                                     except Exception:
-                                                        pass
+                                                        try:
+                                                            p_chk = await exchange.fetch_order(p_res['id'], symbol)
+                                                            if str((p_chk or {}).get('status', '')).lower() in ['closed', 'filled'] or float((p_chk or {}).get('filled') or 0.0) > 0:
+                                                                extra_f = float(p_chk.get('filled') or p_chk.get('amount') or 0.0)
+                                                                if extra_f > 0:
+                                                                    extra_px = float(p_chk.get('average') or p_chk.get('price') or new_maker)
+                                                                    total_filled += extra_f
+                                                                    accumulated_cost += (extra_f * extra_px)
+                                                                    _schedule_bracket_chunk(extra_f, extra_px, total_filled)
+                                                        except Exception:
+                                                            pass
                                                 break
                                             # Old order was already expired/canceled (NOT filled) -> adopt new order p_res!
                                             order_already_cancelled = True
                                             if isinstance(p_res, dict) and p_res.get('id'):
                                                 edit_res = p_res
-                                                edit_channel = 'PARALLEL-1RTT'
+                                                edit_channel = 'PARALLEL-1RTT' if reduce_only else 'SERIAL-SAFE'
                                         elif isinstance(p_res, dict) and p_res.get('id'):
-                                            if isinstance(c_res, dict):
+                                            if isinstance(c_res, dict) and reduce_only:
                                                 c_raw_f = float(c_res.get('filled') or c_res.get('info', {}).get('executedQty') or 0.0)
                                                 if c_raw_f > order_processed_filled:
                                                     p_res.setdefault('info', {})['cancelResponse'] = {
@@ -1378,36 +1470,21 @@ async def execute_smart_peg_entry(
                                                         'price': str(c_res.get('average') or c_res.get('price') or target_maker_price),
                                                     }
                                             edit_res = p_res
-                                            edit_channel = 'PARALLEL-1RTT'
+                                            edit_channel = 'PARALLEL-1RTT' if reduce_only else 'SERIAL-SAFE'
                                         elif isinstance(c_res, dict):
-                                            # Cancel succeeded cleanly, but concurrent GTX / margin-locked placement failed!
+                                            # Cancel succeeded cleanly, but replacement GTX / margin-locked placement failed!
                                             # Never call cancel_order a second time; recover immediately with 1 safe maker placement.
                                             order_already_cancelled = True
-                                            c_raw_f = float(c_res.get('filled') or c_res.get('info', {}).get('executedQty') or 0.0)
-                                            c_chunk = max(0.0, c_raw_f - order_processed_filled)
-                                            if c_chunk > 0:
-                                                order_processed_filled = c_raw_f
-                                                total_filled += c_chunk
-                                                exec_p = float(c_res.get('average') or c_res.get('price') or target_maker_price)
-                                                accumulated_cost += (c_chunk * exec_p)
-                                                remaining_amount = max(0.0, remaining_amount - c_chunk)
-                                                if (tp_config or sl_config) and not reduce_only:
-                                                    from app.services.bracket_order_service import BracketOrderService
-                                                    asyncio.create_task(
-                                                        BracketOrderService._spawn_bracket_for_amount(
-                                                            exchange=exchange,
-                                                            symbol=symbol,
-                                                            side=side.lower(),
-                                                            filled_amount=c_chunk,
-                                                            average_price=exec_p,
-                                                            is_futures=is_futures,
-                                                            tp_config=tp_config,
-                                                            sl_config=sl_config,
-                                                            user_id=user_id,
-                                                            api_key_record=api_key_record,
-                                                            entry_order_id=cid
-                                                        )
-                                                    )
+                                            if reduce_only:
+                                                c_raw_f = float(c_res.get('filled') or c_res.get('info', {}).get('executedQty') or 0.0)
+                                                c_chunk = max(0.0, c_raw_f - order_processed_filled)
+                                                if c_chunk > 0:
+                                                    order_processed_filled = c_raw_f
+                                                    total_filled += c_chunk
+                                                    exec_p = float(c_res.get('average') or c_res.get('price') or target_maker_price)
+                                                    accumulated_cost += (c_chunk * exec_p)
+                                                    remaining_amount = max(0.0, remaining_amount - c_chunk)
+                                                    _schedule_bracket_chunk(c_chunk, exec_p, total_filled)
                                             rem_val_check = _calc_order_notional_usd(exchange, symbol, remaining_amount, new_maker)
                                             if remaining_amount <= 0 or rem_val_check < min_notional:
                                                 latest_order_chk = c_res
@@ -1465,23 +1542,7 @@ async def execute_smart_peg_entry(
                                                 accumulated_cost += (chunk * exec_p)
                                                 remaining_amount = max(0.0, remaining_amount - chunk)
                                                 logger.info(f"🔄 [Smart Peg Entry] Captured partial fill during atomic cancelReplace: {chunk} at {exec_p}")
-                                                if (tp_config or sl_config) and not reduce_only:
-                                                    from app.services.bracket_order_service import BracketOrderService
-                                                    asyncio.create_task(
-                                                        BracketOrderService._spawn_bracket_for_amount(
-                                                            exchange=exchange,
-                                                            symbol=symbol,
-                                                            side=side.lower(),
-                                                            filled_amount=chunk,
-                                                            average_price=exec_p,
-                                                            is_futures=is_futures,
-                                                            tp_config=tp_config,
-                                                            sl_config=sl_config,
-                                                            user_id=user_id,
-                                                            api_key_record=api_key_record,
-                                                            entry_order_id=cid
-                                                        )
-                                                    )
+                                                _schedule_bracket_chunk(chunk, exec_p, total_filled)
 
                                         if old_oid != order_id:
                                             order_processed_filled = 0.0
@@ -1563,23 +1624,7 @@ async def execute_smart_peg_entry(
                     logger.info(f"🔄 [Smart Peg Entry] Captured partial fill upon cancel: {p_filled} at {exec_p}")
 
                     # Spawn bracket for this filled chunk if configured (and not a reduceOnly exit)
-                    if (tp_config or sl_config) and not reduce_only:
-                        from app.services.bracket_order_service import BracketOrderService
-                        asyncio.create_task(
-                            BracketOrderService._spawn_bracket_for_amount(
-                                exchange=exchange,
-                                symbol=symbol,
-                                side=side.lower(),
-                                filled_amount=p_filled,
-                                average_price=exec_p,
-                                is_futures=is_futures,
-                                tp_config=tp_config,
-                                sl_config=sl_config,
-                                user_id=user_id,
-                                api_key_record=api_key_record,
-                                entry_order_id=cid
-                            )
-                        )
+                    _schedule_bracket_chunk(p_filled, exec_p, total_filled)
             except Exception as p_err:
                 logger.debug(f"User cancel partial fill check: {p_err}")
 
@@ -1625,23 +1670,8 @@ async def execute_smart_peg_entry(
 
                 # Link Attached TP & Attached SL (or Smart Chase SL) for the newly filled delta
                 if filled_amt > 0 and (tp_config or sl_config) and not reduce_only:
-                    from app.services.bracket_order_service import BracketOrderService
                     logger.info(f"🚀 [Smart Peg Entry] Spawning Attached TP/SL Brackets for filled entry position...")
-                    asyncio.create_task(
-                        BracketOrderService._spawn_bracket_for_amount(
-                            exchange=exchange,
-                            symbol=symbol,
-                            side=side.lower(),
-                            filled_amount=filled_amt,
-                            average_price=exec_price,
-                            is_futures=is_futures,
-                            tp_config=tp_config,
-                            sl_config=sl_config,
-                            user_id=user_id,
-                            api_key_record=api_key_record,
-                            entry_order_id=cid
-                        )
-                    )
+                    _schedule_bracket_chunk(filled_amt, exec_price, total_filled)
 
                 fill_duration_ms = max(1, int((time.perf_counter() - t_peg_start) * 1000))
                 msg = (
@@ -1689,23 +1719,7 @@ async def execute_smart_peg_entry(
                                 accumulated_cost += (filled_amt * exec_price)
                                 remaining_amount = max(0.0, remaining_amount - filled_amt)
                             final_res = chk
-                            if filled_amt > 0 and (tp_config or sl_config) and not reduce_only:
-                                from app.services.bracket_order_service import BracketOrderService
-                                asyncio.create_task(
-                                    BracketOrderService._spawn_bracket_for_amount(
-                                        exchange=exchange,
-                                        symbol=symbol,
-                                        side=side.lower(),
-                                        filled_amount=filled_amt,
-                                        average_price=exec_price,
-                                        is_futures=is_futures,
-                                        tp_config=tp_config,
-                                        sl_config=sl_config,
-                                        user_id=user_id,
-                                        api_key_record=api_key_record,
-                                        entry_order_id=cid
-                                    )
-                                )
+                            _schedule_bracket_chunk(filled_amt, exec_price, total_filled)
                             fill_duration_ms = max(1, int((time.perf_counter() - t_peg_start) * 1000))
                             msg = (
                                 f"🎯 *Smart Peg Entry Filled!*\n"
@@ -1738,23 +1752,7 @@ async def execute_smart_peg_entry(
                         remaining_amount = max(0.0, remaining_amount - p_filled)
 
                         # Spawn bracket for this partial chunk if configured
-                        if (tp_config or sl_config) and not reduce_only:
-                            from app.services.bracket_order_service import BracketOrderService
-                            asyncio.create_task(
-                                BracketOrderService._spawn_bracket_for_amount(
-                                    exchange=exchange,
-                                    symbol=symbol,
-                                    side=side.lower(),
-                                    filled_amount=p_filled,
-                                    average_price=exec_p,
-                                    is_futures=is_futures,
-                                    tp_config=tp_config,
-                                    sl_config=sl_config,
-                                    user_id=user_id,
-                                    api_key_record=api_key_record,
-                                    entry_order_id=cid
-                                )
-                            )
+                        _schedule_bracket_chunk(p_filled, exec_p, total_filled)
 
                         if cid in ACTIVE_SMART_PEGS:
                             ACTIVE_SMART_PEGS[cid]['filled_amount'] = total_filled

@@ -1990,10 +1990,35 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         if exit_order_type == 'limit' and self.active_pos.get('limit_order_id') and not self.is_paper_trading:
             try:
                 order_status = await self.private_exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
-                if order_status and order_status.get('status') == 'closed':
+                if order_status and str(order_status.get('status', '')).lower() in ('closed', 'filled'):
                     filled_price = order_status.get('average') or order_status.get('price') or self.active_pos['tp']
                     executed_amount = order_status.get('filled') or self.active_pos.get('amount')
-                    
+
+                    # Verify live exchange position is actually flat before abandoning SL/state
+                    remaining_pos_amt = 0.0
+                    try:
+                        positions = await self.private_exchange.fetch_positions([self.symbol])
+                        target_clean = self.symbol.split(':')[0].replace('/', '').upper()
+                        for p in (positions or []):
+                            p_clean = str(p.get('symbol') or '').split(':')[0].replace('/', '').upper()
+                            if p_clean == target_clean:
+                                p_amt = abs(float(p.get('contracts') or p.get('info', {}).get('positionAmt') or 0.0))
+                                if p_amt > 0:
+                                    remaining_pos_amt = p_amt
+                                    break
+                    except Exception as pos_chk_err:
+                        logger.debug(f"WallHunter post-TP position check skipped: {pos_chk_err}")
+
+                    if remaining_pos_amt > 0:
+                        self.logger.warning(
+                            f"⚠️ [Post-TP Reconciliation] Limit TP {self.active_pos['limit_order_id']} filled ({executed_amount}), "
+                            f"but {remaining_pos_amt} contracts still open on {self.symbol}! Keeping SL & state active."
+                        )
+                        self.active_pos['amount'] = remaining_pos_amt
+                        self.active_pos['limit_order_id'] = None
+                        self._save_state()
+                        return
+
                     if side == "long":
                         pnl_val = (filled_price - self.active_pos['entry']) * executed_amount
                     else:

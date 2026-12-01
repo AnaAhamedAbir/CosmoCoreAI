@@ -799,10 +799,16 @@ class ManualTradeService:
                 or ManualTradeService._MARGIN_MODE_CACHE[key_sym][1] <= now_ts
             )
 
-            # Warm shared TCP/TLS pool (deduplicated globally across all users to 1 ping / 20s)
+            # Warm shared TCP/TLS pool, WS-API, and live @bookTicker BBO stream before first order click
             await prewarm_exchange_connections(exchange, is_futures=True)
-            if is_inverse:
-                schedule_ws_api_prewarm(exchange, is_futures=True, is_inverse=True)
+            schedule_ws_api_prewarm(exchange, is_futures=True, is_inverse=bool(is_inverse))
+            try:
+                ex_id_str = str(getattr(exchange, 'id', '') or '').lower()
+                if ex_id_str and isinstance(getattr(exchange, 'urls', None), dict):
+                    from app.services.market_data_streamer import market_data_streamer
+                    asyncio.create_task(market_data_streamer.start_streaming(ex_id_str, symbol))
+            except Exception:
+                pass
 
             # Fetch PositionRisk first (Weight=1 on COIN-M, Weight=5 on USDT-M) because it returns
             # leverage, marginType, AND positionSide (Hedge Mode) in a single lightweight call,

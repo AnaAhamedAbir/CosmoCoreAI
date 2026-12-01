@@ -1350,6 +1350,7 @@ class TestEndpointsAndServicesFixes(unittest.IsolatedAsyncioTestCase):
                 amount=3.0,
                 is_futures=True,
                 user_id=0,
+                reduce_only=True,
                 is_inverse=True,
                 send_initial_notify=False,
                 skip_exchange_upgrade=True,

@@ -132,6 +132,38 @@ def _is_internal_disaster_sl_id(
     return False
 
 
+def _has_live_sl_or_entry_for_tp(api_key_id: int, oid: str) -> bool:
+    """
+    True if `oid` is a TP order that still has an active Software SL monitor or an
+    in-flight entry monitor/SmartPeg. In that case, the SL monitor owns position
+    reconciliation and will emit SL chart removal once the exchange position is 0.
+    """
+    if not oid:
+        return False
+    oid_s = str(oid)
+    try:
+        from app.services.bracket_order_service import BracketOrderService
+
+        for sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.values()):
+            if not isinstance(sdata, dict) or sdata.get("cancelled") or sdata.get("status") != "monitoring":
+                continue
+            km = sdata.get("api_key_id") is None or int(sdata.get("api_key_id")) == int(api_key_id)
+            if km and str(sdata.get("tp_order_id") or "") == oid_s:
+                return True
+
+        for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+            if not isinstance(eb_data, dict) or eb_data.get("cancelled"):
+                continue
+            km = eb_data.get("api_key_id") is None or int(eb_data.get("api_key_id")) == int(api_key_id)
+            if km and str(eb_data.get("tp_order_id") or "") == oid_s:
+                eb_entry = str(eb_data.get("entry_order_id") or "")
+                if eb_entry and BracketOrderService._has_active_entry_fill_pending(api_key_id, eb_data.get("symbol", ""), eb_entry):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 def _collect_related_bracket_ids(api_key_id: int, oid: str) -> List[str]:
     """Return any software SL / entry bracket / smart chase IDs linked to `oid`."""
     related = [oid] if oid else []
@@ -321,15 +353,18 @@ async def _stream_worker(
                                 api_key_id, oid, symbol=sym, side=o.get("side"), raw_type=o.get("type")
                             ):
                                 continue
-                            related_ids = _collect_related_bracket_ids(api_key_id, oid)
-                            try:
-                                from app.services.bracket_order_service import BracketOrderService
-                                BracketOrderService._mark_entry_bracket_closed(
-                                    entry_order_id=(oid if status in ("canceled", "cancelled", "expired", "rejected") else None),
-                                    tp_order_id=oid,
-                                )
-                            except Exception:
-                                pass
+                            if _has_live_sl_or_entry_for_tp(api_key_id, oid):
+                                related_ids = [oid]
+                            else:
+                                related_ids = _collect_related_bracket_ids(api_key_id, oid)
+                                try:
+                                    from app.services.bracket_order_service import BracketOrderService
+                                    BracketOrderService._mark_entry_bracket_closed(
+                                        entry_order_id=(oid if status in ("canceled", "cancelled", "expired", "rejected") else None),
+                                        tp_order_id=oid,
+                                    )
+                                except Exception:
+                                    pass
                             await publish_order_sync_event(
                                 user_id=user_id,
                                 event="order_removed",

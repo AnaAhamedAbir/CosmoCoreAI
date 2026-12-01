@@ -487,11 +487,10 @@ class BracketOrderService:
         return params
 
     @staticmethod
-    async def _check_futures_position_is_open(exchange, symbol: str, opposite_side: str = None) -> bool:
+    async def _get_futures_position_amount(exchange, symbol: str, opposite_side: str = None) -> Optional[float]:
         """
-        Checks if the live futures position for the symbol is still open (> 0 contracts).
-        Handles both Linear (USDT-M) and Inverse (COIN-M) markets as well as Hedge Mode.
-        Returns False if position contracts == 0, True if > 0 or if check fails (failsafe).
+        Returns live open futures position size (>= 0.0) for (symbol, opposite_side).
+        Returns 0.0 if confirmed flat, or None if the exchange lookup is unavailable/fails (failsafe).
         """
         try:
             is_inverse = False
@@ -530,18 +529,23 @@ class BracketOrderService:
                                 if expected_hedge_side and pos_side in ['LONG', 'SHORT'] and pos_side != expected_hedge_side:
                                     continue
                                 matched_record = True
-                                pos_amt = float(rp.get('positionAmt') or 0.0)
-                                if abs(pos_amt) > 0:
-                                    return True
+                                pos_amt = abs(float(rp.get('positionAmt') or 0.0))
+                                if pos_amt > 0:
+                                    return pos_amt
                         if matched_record:
-                            return False
+                            return 0.0
                 except Exception as direct_pos_err:
                     logger.debug(f"Direct positionRisk check fallback for {symbol}: {direct_pos_err}")
 
+            if not (hasattr(exchange, 'fetch_positions') and callable(getattr(exchange, 'fetch_positions'))):
+                return None
+
             pos_params = {'subType': 'inverse'} if is_inverse else {}
             positions = await exchange.fetch_positions([symbol], pos_params)
+            if positions is None:
+                return None
             if not positions:
-                return False
+                return 0.0
 
             matching_pos_found = False
             for p in positions:
@@ -554,16 +558,198 @@ class BracketOrderService:
                             continue
 
                     matching_pos_found = True
-                    raw_contracts = float(p.get('contracts', 0) or p.get('info', {}).get('positionAmt', 0))
-                    if abs(raw_contracts) > 0:
-                        return True
+                    raw_contracts = abs(float(p.get('contracts', 0) or p.get('info', {}).get('positionAmt', 0)))
+                    if raw_contracts > 0:
+                        return raw_contracts
 
             if matching_pos_found:
-                return False
-            return False
+                return 0.0
+            return 0.0
         except Exception as pos_e:
             logger.debug(f"Position check non-fatal error: {pos_e}")
+            return None
+
+    @staticmethod
+    async def _check_futures_position_is_open(exchange, symbol: str, opposite_side: str = None) -> bool:
+        """
+        Checks if the live futures position for the symbol is still open (> 0 contracts).
+        Returns False if confirmed 0, True if > 0 or if check fails (failsafe).
+        """
+        pos_amt = await BracketOrderService._get_futures_position_amount(exchange, symbol, opposite_side)
+        if pos_amt is None:
             return True
+        return pos_amt > 0
+
+    @staticmethod
+    def _get_other_covered_futures_amount(
+        api_key_id: Optional[int],
+        symbol: str,
+        opposite_side: str,
+        exclude_sl_meta: Optional[dict] = None,
+    ) -> float:
+        """Sum active bracket sizes for OTHER concurrent trades on the same (api_key_id, symbol, side)."""
+        total_other = 0.0
+        sym_u = str(symbol or '').strip().upper()
+        side_l = str(opposite_side or '').strip().lower()
+        excl_id = str(exclude_sl_meta.get('id') or '') if isinstance(exclude_sl_meta, dict) else ''
+        excl_entry = str(exclude_sl_meta.get('entry_order_id') or '') if isinstance(exclude_sl_meta, dict) else ''
+        seen_entries = set()
+
+        for sid, sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
+            if not isinstance(sdata, dict) or sdata.get('cancelled') or sdata.get('status') != 'monitoring':
+                continue
+            if exclude_sl_meta is not None and (sdata is exclude_sl_meta or (excl_id and str(sid) == excl_id)):
+                continue
+            if api_key_id is not None and sdata.get('api_key_id') is not None and int(sdata.get('api_key_id')) != int(api_key_id):
+                continue
+            if str(sdata.get('symbol', '')).strip().upper() != sym_u or str(sdata.get('side', '')).strip().lower() != side_l:
+                continue
+            eb_ref = str(sdata.get('entry_order_id') or sid)
+            if excl_entry and eb_ref == excl_entry:
+                continue
+            seen_entries.add(eb_ref)
+            total_other += max(0.0, float(sdata.get('amount') or 0.0))
+
+        for eb_key, eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.items()):
+            if not isinstance(eb_data, dict) or eb_data.get('cancelled'):
+                continue
+            eb_ref = str(eb_data.get('entry_order_id') or eb_key)
+            if (excl_entry and eb_ref == excl_entry) or eb_ref in seen_entries:
+                continue
+            if api_key_id is not None and eb_data.get('api_key_id') is not None and int(eb_data.get('api_key_id')) != int(api_key_id):
+                continue
+            if str(eb_data.get('symbol', '')).strip().upper() != sym_u or str(eb_data.get('side', '')).strip().lower() != side_l:
+                continue
+            seen_entries.add(eb_ref)
+            total_other += max(0.0, float(eb_data.get('amount') or 0.0))
+
+        return total_other
+
+    @staticmethod
+    def _has_active_entry_fill_pending(
+        api_key_id: Optional[int],
+        symbol: str,
+        entry_order_id: Optional[str] = None,
+    ) -> bool:
+        """True if an entry order monitor or Smart Peg is still filling chunks for this bracket."""
+        if entry_order_id:
+            e_str = str(entry_order_id)
+            mon = BracketOrderService.ACTIVE_ENTRY_MONITORS.get(e_str)
+            if isinstance(mon, dict) and not mon.get('cancelled'):
+                return True
+            try:
+                from app.services.smart_peg_entry_executor import ACTIVE_SMART_PEGS
+                peg = ACTIVE_SMART_PEGS.get(e_str)
+                if isinstance(peg, dict) and peg.get('status') == 'pegging':
+                    return True
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    async def _emit_sl_chart_removal(
+        user_id: Optional[int],
+        api_key_id: Optional[int],
+        symbol: str,
+        sl_id: Optional[str],
+        extra_ids: Optional[list] = None,
+        status: str = "closed",
+    ) -> None:
+        """Push optimistic removal of a finished SL monitor line to the frontend chart."""
+        if not user_id or api_key_id is None or not sl_id:
+            return
+        ids = [str(sl_id)]
+        for x in (extra_ids or []):
+            if x and str(x) not in ids:
+                ids.append(str(x))
+        try:
+            from app.services.user_order_stream import publish_order_sync_event
+            asyncio.create_task(
+                publish_order_sync_event(
+                    user_id=user_id,
+                    event="order_removed",
+                    api_key_id=int(api_key_id),
+                    symbol=symbol,
+                    order_id=str(sl_id),
+                    order_ids=ids,
+                    status=status,
+                )
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    async def _place_tp_order_core(
+        order_ex,
+        symbol: str,
+        opposite_side: str,
+        amount: float,
+        target_tp_price: float,
+        entry_price: float,
+        is_futures: bool,
+        tp_order_type: str = 'limit',
+        strict_maker: bool = True,
+        is_inverse: bool = False,
+    ) -> tuple:
+        """
+        Shared TP placement helper (WS API -> REST fallback, Strict Maker GTX guard, or TAKE_PROFIT_MARKET).
+        Returns (tp_res, placed_price, tp_exec_meta).
+        """
+        final_tp_price = BracketOrderService._safe_price_to_precision(order_ex, symbol, target_tp_price)
+        ex_params = await BracketOrderService._apply_futures_exit_params(order_ex, symbol, opposite_side) if is_futures else {}
+        ws_ready_tp = is_ws_api_ready(order_ex, is_futures=is_futures, is_inverse=bool(is_inverse))
+
+        async def _place_tp_limit(px: float, amt: float, p_dict: dict):
+            has_ws_create = bool(getattr(order_ex, 'has', {}).get('createOrderWs'))
+            if has_ws_create and ws_ready_tp:
+                try:
+                    from app.services.manual_trade_service import ManualTradeService
+                    ws_type, ws_params = ManualTradeService._sanitize_ws_order_args(
+                        order_ex, 'limit', p_dict, is_futures, is_edit=False
+                    )
+                    return await order_ex.create_order_ws(symbol, ws_type, opposite_side, amt, px, ws_params)
+                except Exception as ws_tp_err:
+                    err_l = str(ws_tp_err).lower()
+                    if any(kw in err_l for kw in ('-5022', '-2010', 'immediately match', 'post only', 'post-only', 'post_only', 'maker', 'gtx')):
+                        raise
+                    logger.warning(f"⚠️ Bracket TP create_order_ws fallback to REST for {symbol}: {ws_tp_err}")
+            elif has_ws_create and not ws_ready_tp:
+                schedule_ws_api_prewarm(order_ex, is_futures=is_futures, is_inverse=bool(is_inverse))
+            return await order_ex.create_limit_order(symbol, opposite_side, amt, px, p_dict)
+
+        tp_type_l = str(tp_order_type or 'limit').lower()
+        if tp_type_l == 'limit':
+            from app.services.maker_tp_guard import place_strict_maker_tp_order
+
+            return await place_strict_maker_tp_order(
+                order_ex=order_ex,
+                symbol=symbol,
+                opposite_side=opposite_side,
+                amount=amount,
+                target_tp_price=float(final_tp_price),
+                entry_price=float(entry_price or 0.0),
+                base_params=ex_params,
+                is_futures=is_futures,
+                place_limit_fn=_place_tp_limit,
+                format_price_fn=lambda px: BracketOrderService._safe_price_to_precision(order_ex, symbol, px),
+                strict_maker=bool(strict_maker),
+                max_maker_attempts=3,
+            )
+
+        if is_futures:
+            tp_cond_params = dict(ex_params)
+            tp_cond_params['stopPrice'] = final_tp_price
+            tp_res = await BracketOrderService._place_futures_conditional_order(
+                order_ex, symbol, 'TAKE_PROFIT_MARKET', opposite_side, amount,
+                stop_price=final_tp_price, extra_params=tp_cond_params
+            )
+            return tp_res, final_tp_price, {"label": "Conditional Market", "is_maker": False}
+
+        ex_params_gtc = dict(ex_params)
+        ex_params_gtc.pop('postOnly', None)
+        ex_params_gtc['timeInForce'] = 'GTC'
+        tp_res = await _place_tp_limit(final_tp_price, amount, ex_params_gtc)
+        return tp_res, final_tp_price, {"label": "Limit", "is_maker": False}
 
     @staticmethod
     async def _send_entry_filled_notification(
@@ -1794,21 +1980,178 @@ class BracketOrderService:
                 )
                 if is_futures else await exchange.fetch_order(curr_tp_id, symbol)
             )
-            if tp_chk and str(tp_chk.get('status', '')).lower() in ['closed', 'filled']:
+            tp_status = str(tp_chk.get('status', '')).lower() if tp_chk else ''
+            api_key_id = sl_meta.get('api_key_id')
+
+            if tp_chk and tp_status in ['closed', 'filled']:
+                exit_price = float(tp_chk.get('average') or tp_chk.get('price') or sl_meta.get('tp_price') or 0.0)
+                fill_amt = float(tp_chk.get('filled') or tp_chk.get('amount') or default_amount)
+
+                # Mandatory Post-TP Position Reconciliation on Futures:
+                # Never mark trade fully closed or cancel SL if the exchange still holds uncovered contracts!
+                if is_futures:
+                    live_pos_amt = await BracketOrderService._get_futures_position_amount(exchange, symbol, opposite_side)
+                    if live_pos_amt is not None:
+                        other_covered = BracketOrderService._get_other_covered_futures_amount(
+                            api_key_id=api_key_id,
+                            symbol=symbol,
+                            opposite_side=opposite_side,
+                            exclude_sl_meta=sl_meta,
+                        )
+                        raw_uncovered = max(0.0, float(Decimal(str(live_pos_amt)) - Decimal(str(other_covered))))
+                        uncovered_rem = BracketOrderService._safe_amount_to_precision(exchange, symbol, raw_uncovered)
+                        if raw_uncovered > 1e-9 and uncovered_rem > 0:
+                            logger.warning(
+                                f"⚠️ [Post-TP Reconciliation] TP order {curr_tp_id} filled ({fill_amt}), "
+                                f"but exchange still holds {live_pos_amt} ({uncovered_rem} uncovered) on {symbol}! "
+                                f"Keeping SL alive and re-arming TP for remaining size."
+                            )
+                            BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(curr_tp_id))
+                            sl_meta['amount'] = uncovered_rem
+                            sl_meta['tp_order_id'] = None
+
+                            eb_entry_id = sl_meta.get('entry_order_id')
+                            for eb_key, eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.items()):
+                                if not isinstance(eb_data, dict):
+                                    continue
+                                if (eb_entry_id and str(eb_data.get('entry_order_id') or '') == str(eb_entry_id)) or str(eb_data.get('tp_order_id') or '') == str(curr_tp_id):
+                                    eb_data['amount'] = uncovered_rem
+                                    eb_data['tp_order_id'] = None
+
+                            # Re-arm replacement TP for the remaining uncovered position
+                            rearmed_tp_id = None
+                            rearmed_tp_px = float(sl_meta.get('tp_price') or exit_price or 0.0)
+                            tp_cfg = sl_meta.get('tp_config') if isinstance(sl_meta.get('tp_config'), dict) else None
+                            if rearmed_tp_px <= 0 and tp_cfg and entry_price > 0:
+                                rearmed_tp_px = BracketOrderService._compute_tp_price(tp_cfg, entry_price, opposite_side)
+                            if rearmed_tp_px > 0:
+                                try:
+                                    order_ex = exchange
+                                    api_key_rec = sl_meta.get('api_key_record')
+                                    if api_key_rec and hasattr(api_key_rec, 'api_key') and hasattr(api_key_rec, 'secret_key'):
+                                        try:
+                                            from app.services.manual_trade_service import ManualTradeService
+                                            cand_ex = await ManualTradeService._get_exchange(api_key_rec, is_futures, purpose="order")
+                                            if cand_ex is not None:
+                                                order_ex = cand_ex
+                                        except Exception:
+                                            pass
+                                    tp_type_str = str((tp_cfg or {}).get('order_type') or 'Limit').lower()
+                                    strict_mk = bool((tp_cfg or {}).get('strict_maker', True))
+                                    new_tp_res, new_tp_px, _ = await BracketOrderService._place_tp_order_core(
+                                        order_ex=order_ex,
+                                        symbol=symbol,
+                                        opposite_side=opposite_side,
+                                        amount=uncovered_rem,
+                                        target_tp_price=rearmed_tp_px,
+                                        entry_price=entry_price,
+                                        is_futures=is_futures,
+                                        tp_order_type=tp_type_str,
+                                        strict_maker=strict_mk,
+                                    )
+                                    if new_tp_res and new_tp_res.get('id'):
+                                        rearmed_tp_id = str(new_tp_res.get('id'))
+                                        rearmed_tp_px = float(new_tp_px or rearmed_tp_px)
+                                        sl_meta['tp_order_id'] = rearmed_tp_id
+                                        sl_meta['tp_price'] = rearmed_tp_px
+                                        BracketOrderService.KNOWN_TP_ORDER_IDS.add(rearmed_tp_id)
+                                        for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+                                            if isinstance(eb_data, dict) and eb_entry_id and str(eb_data.get('entry_order_id') or '') == str(eb_entry_id):
+                                                eb_data['tp_order_id'] = rearmed_tp_id
+                                                eb_data['tp_price'] = rearmed_tp_px
+                                        if user_id and api_key_id is not None:
+                                            try:
+                                                from app.services.user_order_stream import publish_order_sync_event
+                                                tp_line = {
+                                                    'id': rearmed_tp_id,
+                                                    'side': opposite_side,
+                                                    'price': rearmed_tp_px,
+                                                    'amount': float(uncovered_rem),
+                                                    'filled': 0.0,
+                                                    'remaining': float(uncovered_rem),
+                                                    'isSoftwareSL': False,
+                                                    'mode': 'TP',
+                                                    'entryPrice': float(entry_price) if entry_price > 0 else None,
+                                                    'isPostOnly': bool(tp_type_str == 'limit'),
+                                                }
+                                                asyncio.create_task(
+                                                    publish_order_sync_event(
+                                                        user_id=user_id,
+                                                        event="order_added",
+                                                        api_key_id=int(api_key_id),
+                                                        symbol=symbol,
+                                                        order_id=rearmed_tp_id,
+                                                        replace_id=str(curr_tp_id),
+                                                        order=tp_line,
+                                                    )
+                                                )
+                                            except Exception:
+                                                pass
+                                except Exception as rearm_err:
+                                    logger.error(f"❌ [Post-TP Reconciliation] Failed to re-arm TP for residual {uncovered_rem} on {symbol}: {rearm_err}")
+                                    if user_id:
+                                        asyncio.create_task(
+                                            BracketOrderService._send_bracket_failure_alert(
+                                                user_id, symbol, "Residual Take-Profit Re-Arm", str(rearm_err)
+                                            )
+                                        )
+
+                            try:
+                                if api_key_id is not None:
+                                    from app.services.manual_trade_service import ManualTradeService
+                                    ManualTradeService.invalidate_open_orders_cache(int(api_key_id), symbol)
+                                    ManualTradeService.invalidate_position_cache(int(api_key_id), symbol)
+                                if sl_meta.get('id'):
+                                    from app.services.manual_trade_persistence import schedule_update_monitor
+                                    schedule_update_monitor(
+                                        str(sl_meta['id']),
+                                        fields={
+                                            'amount': float(uncovered_rem),
+                                            'tp_order_id': rearmed_tp_id,
+                                            'tp_price': rearmed_tp_px if rearmed_tp_px > 0 else None,
+                                        },
+                                    )
+                            except Exception:
+                                pass
+
+                            if user_id:
+                                async def _notify_partial_tp_residual():
+                                    try:
+                                        from app.db.session import SessionLocal
+                                        db = SessionLocal()
+                                        try:
+                                            tp_status_line = (
+                                                f"• Re-armed TP: `{uncovered_rem}` @ `${rearmed_tp_px}` (ID: `{rearmed_tp_id}`)"
+                                                if rearmed_tp_id else "• ⚠️ Re-arm TP failed — SL remains active!"
+                                            )
+                                            msg = (
+                                                f"⚠️ *PARTIAL TP FILLED — RESIDUAL PROTECTED*\n"
+                                                f"━━━━━━━━━━━━━━━━━━━━\n"
+                                                f"• Pair: `{symbol}`\n"
+                                                f"• TP Closed: `{fill_amt}` @ `${exit_price}`\n"
+                                                f"• Remaining Open on Exchange: `{uncovered_rem}`\n"
+                                                f"{tp_status_line}\n"
+                                                f"🛡️ Stop-Loss kept ACTIVE for remaining position!"
+                                            )
+                                            await NotificationService.send_message(db, user_id, msg, parse_mode="Markdown", alert_type="alert_manual_trade")
+                                        finally:
+                                            db.close()
+                                    except Exception:
+                                        pass
+                                asyncio.create_task(_notify_partial_tp_residual())
+                            return False
+
                 logger.info(f"🎯 TP order {curr_tp_id} filled! Closing {context_label} for {symbol}.")
                 BracketOrderService._mark_entry_bracket_closed(
                     entry_order_id=sl_meta.get('entry_order_id'),
                     tp_order_id=curr_tp_id,
                 )
                 try:
-                    api_key_id = sl_meta.get('api_key_id')
                     if api_key_id is not None:
                         from app.services.manual_trade_service import ManualTradeService
                         ManualTradeService.invalidate_open_orders_cache(int(api_key_id), symbol)
                 except Exception:
                     pass
-                exit_price = float(tp_chk.get('average') or tp_chk.get('price') or 0.0)
-                fill_amt = float(tp_chk.get('filled') or tp_chk.get('amount') or default_amount)
                 if user_id:
                     try:
                         asyncio.create_task(
@@ -1824,6 +2167,28 @@ class BracketOrderService:
                     except Exception as notify_err:
                         logger.debug(f"TP completed notification notice: {notify_err}")
                 return True
+
+            if tp_chk and tp_status in ('canceled', 'cancelled', 'expired', 'rejected') and is_futures:
+                live_pos_amt = await BracketOrderService._get_futures_position_amount(exchange, symbol, opposite_side)
+                if live_pos_amt is not None and live_pos_amt > 0:
+                    other_covered = BracketOrderService._get_other_covered_futures_amount(
+                        api_key_id=api_key_id,
+                        symbol=symbol,
+                        opposite_side=opposite_side,
+                        exclude_sl_meta=sl_meta,
+                    )
+                    raw_uncovered = max(0.0, float(Decimal(str(live_pos_amt)) - Decimal(str(other_covered))))
+                    uncovered_rem = BracketOrderService._safe_amount_to_precision(exchange, symbol, raw_uncovered)
+                    if raw_uncovered > 1e-9 and uncovered_rem > 0:
+                        logger.warning(
+                            f"⚠️ Linked TP {curr_tp_id} became '{tp_status}' while {uncovered_rem} remains open on {symbol}. "
+                            f"Clearing stale TP link and keeping SL active."
+                        )
+                        BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(curr_tp_id))
+                        sl_meta['tp_order_id'] = None
+                        sl_meta['amount'] = uncovered_rem
+                        return False
+
             if tp_chk and not sl_meta.get('tp_price'):
                 tp_px = float(tp_chk.get('price') or tp_chk.get('stopPrice') or 0.0)
                 if tp_px > 0:
@@ -1937,6 +2302,16 @@ class BracketOrderService:
                             existing_sl = eb_cand
                         break
 
+            # Guard against out-of-order async chunk spawn: if no bracket exists yet and cumulative_filled > final_amount, adopt cumulative_filled
+            if existing_sl is None and cumulative_filled is not None and float(cumulative_filled) > float(final_amount):
+                cum_init = (
+                    max(1.0, round(float(cumulative_filled)))
+                    if is_inverse
+                    else BracketOrderService._safe_amount_to_precision(exchange, symbol, float(cumulative_filled))
+                )
+                if cum_init > final_amount:
+                    final_amount = cum_init
+
             if existing_sl is not None:
                 if is_consolidation_chunk:
                     prev_amt = float(existing_sl.get('amount') or 0.0)
@@ -1965,8 +2340,10 @@ class BracketOrderService:
 
                 # Consolidate or replace TP order if configured
                 if tp_config:
+                    existing_sl['tp_config'] = dict(tp_config)
                     old_tp_id = existing_sl.get('tp_order_id')
                     tp_target_amt = new_total_amt
+                    skip_new_tp = False
                     if old_tp_id:
                         old_tp_filled = 0.0
                         old_tp_already_closed = False
@@ -1982,6 +2359,11 @@ class BracketOrderService:
                         except Exception:
                             pass
                         if not old_tp_already_closed:
+                            try:
+                                from app.services.user_order_stream import mark_order_replaced
+                                mark_order_replaced(str(old_tp_id), ttl_seconds=6.0)
+                            except Exception:
+                                pass
                             if is_futures:
                                 await BracketOrderService._cancel_futures_order_universal(exchange, old_tp_id, symbol)
                             else:
@@ -1989,83 +2371,132 @@ class BracketOrderService:
                                 await asyncio.sleep(0.04)
                         if old_tp_filled > 0 and is_consolidation_chunk:
                             rem_after_old_tp = float(Decimal(str(raw_total)) - Decimal(str(old_tp_filled)))
-                            tp_target_amt = BracketOrderService._safe_amount_to_precision(
-                                exchange, symbol, max(final_amount, rem_after_old_tp)
-                            )
+                            if old_tp_already_closed and rem_after_old_tp <= 1e-9:
+                                skip_new_tp = True
+                            else:
+                                tp_target_amt = BracketOrderService._safe_amount_to_precision(
+                                    exchange, symbol, max(final_amount, rem_after_old_tp) if not old_tp_already_closed else rem_after_old_tp
+                                )
 
                     tp_order_type = tp_config.get('order_type', 'Limit').lower()
                     tp_price = BracketOrderService._compute_tp_price(tp_config, weighted_entry, opposite_side)
-
                     final_tp_price = BracketOrderService._safe_price_to_precision(order_ex, symbol, tp_price)
                     t_cons_tp_start = time.perf_counter()
-                    ex_params = await BracketOrderService._apply_futures_exit_params(order_ex, symbol, opposite_side) if is_futures else {}
-                    cons_ws_ready = is_ws_api_ready(order_ex, is_futures=is_futures, is_inverse=bool(is_inverse))
 
-                    async def _place_consolidated_limit(l_params: dict, override_px: float = None):
-                        px_to_use = float(override_px) if override_px is not None else float(final_tp_price)
-                        if getattr(order_ex, 'has', {}).get('createOrderWs') and hasattr(order_ex, 'create_order_ws') and cons_ws_ready:
-                            try:
-                                from app.services.manual_trade_service import ManualTradeService
-                                ws_t, ws_p = ManualTradeService._sanitize_ws_order_args(
-                                    order_ex, 'limit', l_params, is_futures, is_edit=False
-                                )
-                                return await order_ex.create_order_ws(symbol, ws_t, opposite_side, tp_target_amt, px_to_use, ws_p)
-                            except Exception as ws_c_err:
-                                err_l = str(ws_c_err).lower()
-                                if '-5022' in err_l or 'post' in err_l or 'maker' in err_l:
-                                    raise
-                                logger.debug(f"Consolidated TP create_order_ws fallback to REST: {ws_c_err}")
-                        return await order_ex.create_limit_order(symbol, opposite_side, tp_target_amt, px_to_use, l_params)
-
-                    try:
-                        tp_res = None
-                        tp_exec_meta = {"label": "Limit", "is_maker": True}
-                        if tp_order_type == 'limit':
-                            from app.services.maker_tp_guard import place_strict_maker_tp_order
-
+                    if not skip_new_tp and tp_target_amt > 0:
+                        try:
                             strict_maker_tp = bool(tp_config.get('strict_maker', True))
-                            tp_res, placed_cons_px, tp_exec_meta = await place_strict_maker_tp_order(
-                                order_ex=order_ex,
-                                symbol=symbol,
-                                opposite_side=opposite_side,
-                                amount=tp_target_amt,
-                                target_tp_price=float(final_tp_price),
-                                entry_price=float(weighted_entry or average_price or 0.0),
-                                base_params=ex_params,
-                                is_futures=is_futures,
-                                place_limit_fn=lambda px, amt, pd: _place_consolidated_limit(pd, override_px=px),
-                                format_price_fn=lambda px: BracketOrderService._safe_price_to_precision(order_ex, symbol, px),
-                                strict_maker=strict_maker_tp,
-                                max_maker_attempts=3,
-                            )
-                            final_tp_price = placed_cons_px
-                        else:
-                            if is_futures:
-                                tp_cond_params = dict(ex_params)
-                                tp_cond_params['stopPrice'] = final_tp_price
-                                tp_res = await BracketOrderService._place_futures_conditional_order(
-                                    order_ex, symbol, 'TAKE_PROFIT_MARKET', opposite_side, tp_target_amt,
-                                    stop_price=final_tp_price, extra_params=tp_cond_params
-                                )
-                            else:
-                                ex_params_gtc = dict(ex_params)
-                                ex_params_gtc.pop('postOnly', None)
-                                ex_params_gtc['timeInForce'] = 'GTC'
-                                tp_res = await _place_consolidated_limit(ex_params_gtc)
-                        cons_tp_ms = max(1, int((time.perf_counter() - t_cons_tp_start) * 1000))
-                        if tp_res and tp_res.get('id'):
-                            new_tp_id = str(tp_res.get('id'))
-                            if old_tp_id and str(old_tp_id) != new_tp_id:
+                            tp_res = None
+                            tp_exec_meta = {"label": "Limit", "is_maker": True}
+                            for cons_try in range(2):
+                                try:
+                                    tp_res, final_tp_price, tp_exec_meta = await BracketOrderService._place_tp_order_core(
+                                        order_ex=order_ex,
+                                        symbol=symbol,
+                                        opposite_side=opposite_side,
+                                        amount=tp_target_amt,
+                                        target_tp_price=float(final_tp_price),
+                                        entry_price=float(weighted_entry or average_price or 0.0),
+                                        is_futures=is_futures,
+                                        tp_order_type=tp_order_type,
+                                        strict_maker=strict_maker_tp,
+                                        is_inverse=bool(is_inverse),
+                                    )
+                                    break
+                                except Exception as cons_attempt_err:
+                                    if cons_try == 0:
+                                        logger.warning(f"⚠️ Consolidated TP attempt 1 failed on {symbol} ({cons_attempt_err}). Retrying...")
+                                        await asyncio.sleep(0.15)
+                                    else:
+                                        raise
+                            cons_tp_ms = max(1, int((time.perf_counter() - t_cons_tp_start) * 1000))
+                            if tp_res and tp_res.get('id'):
+                                new_tp_id = str(tp_res.get('id'))
+                                if old_tp_id and str(old_tp_id) != new_tp_id:
+                                    BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(old_tp_id))
+                                tp_order_id = new_tp_id
+                                resolved_tp_price = float(final_tp_price)
+                                existing_sl['tp_order_id'] = new_tp_id
+                                existing_sl['tp_price'] = resolved_tp_price
+                                if matched_eb_key and matched_eb_key in BracketOrderService.ACTIVE_ENTRY_BRACKETS:
+                                    BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_order_id'] = new_tp_id
+                                    BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_price'] = resolved_tp_price
+                                    BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_config'] = dict(tp_config)
+                                BracketOrderService.KNOWN_TP_ORDER_IDS.add(new_tp_id)
+                                for sid, sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
+                                    if (
+                                        not sdata.get('cancelled')
+                                        and sdata.get('status') == 'monitoring'
+                                        and (api_key_id is None or sdata.get('api_key_id') is None or int(sdata.get('api_key_id')) == int(api_key_id))
+                                        and str(sdata.get('symbol', '')).strip().upper() == str(symbol).strip().upper()
+                                        and str(sdata.get('side', '')).lower() == opposite_side
+                                    ):
+                                        if (
+                                            (target_id_str and BracketOrderService._matches_bracket_ref(sid, sdata, target_id_str))
+                                            or (old_tp_id and str(sdata.get('tp_order_id') or '') == str(old_tp_id))
+                                        ):
+                                            sdata['tp_order_id'] = new_tp_id
+                                            sdata['tp_price'] = resolved_tp_price
+                                            sdata['tp_config'] = dict(tp_config)
+                                if user_id and api_key_id is not None:
+                                    try:
+                                        from app.services.user_order_stream import publish_order_sync_event
+                                        cons_tp_line = {
+                                            'id': new_tp_id,
+                                            'side': opposite_side,
+                                            'price': resolved_tp_price,
+                                            'amount': float(tp_target_amt),
+                                            'filled': 0.0,
+                                            'remaining': float(tp_target_amt),
+                                            'isSoftwareSL': False,
+                                            'mode': 'TP',
+                                            'entryPrice': float(weighted_entry) if weighted_entry > 0 else None,
+                                            'isPostOnly': bool(tp_order_type == 'limit'),
+                                        }
+                                        asyncio.create_task(
+                                            publish_order_sync_event(
+                                                user_id=user_id,
+                                                event="order_added",
+                                                api_key_id=int(api_key_id),
+                                                symbol=symbol,
+                                                order_id=new_tp_id,
+                                                replace_id=str(old_tp_id) if old_tp_id else None,
+                                                order=cons_tp_line,
+                                            )
+                                        )
+                                    except Exception:
+                                        pass
+                                logger.info(f"🔄 Consolidated Bracket TP to {tp_target_amt} at {final_tp_price} in {cons_tp_ms}ms (ID: {new_tp_id})")
+                                if user_id:
+                                    try:
+                                        from app.db.session import SessionLocal
+                                        db = SessionLocal()
+                                        try:
+                                            exchange_display = api_key_record.exchange.capitalize() if api_key_record else "Exchange"
+                                            cons_tp_label = str(tp_exec_meta.get("label") or ("Post-Only Maker (GTX)" if tp_order_type == 'limit' else "Limit"))
+                                            msg = (
+                                                f"🔄 *CONSOLIDATED TP UPDATED*\n"
+                                                f"━━━━━━━━━━━━━━━━━━━━\n"
+                                                f"• Exchange: `{exchange_display}`\n"
+                                                f"• Pair: `{symbol}`\n"
+                                                f"• TP Side: *{opposite_side.upper()}*\n"
+                                                f"• Consolidated Amount: `{tp_target_amt}`\n"
+                                                f"• TP Target Price: `${final_tp_price}`\n"
+                                                f"• Order Type: `{cons_tp_label}`\n"
+                                                f"⏱ Placement Speed: `{cons_tp_ms} ms` ⚡"
+                                            )
+                                            await NotificationService.send_message(db, user_id, msg, parse_mode="Markdown", alert_type="alert_manual_trade")
+                                        finally:
+                                            db.close()
+                                    except Exception as notify_cons_err:
+                                        logger.debug(f"Consolidated TP notification notice: {notify_cons_err}")
+                        except Exception as tp_cons_err:
+                            logger.error(f"❌ Failed to replace consolidated TP order on {symbol}: {tp_cons_err}")
+                            if old_tp_id:
                                 BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(old_tp_id))
-                            tp_order_id = new_tp_id
-                            resolved_tp_price = float(final_tp_price)
-                            existing_sl['tp_order_id'] = new_tp_id
-                            existing_sl['tp_price'] = resolved_tp_price
+                            existing_sl['tp_order_id'] = None
                             if matched_eb_key and matched_eb_key in BracketOrderService.ACTIVE_ENTRY_BRACKETS:
-                                BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_order_id'] = new_tp_id
-                                BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_price'] = resolved_tp_price
-                            BracketOrderService.KNOWN_TP_ORDER_IDS.add(new_tp_id)
-                            # Link to any active software SL
+                                BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_order_id'] = None
                             for sid, sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
                                 if (
                                     not sdata.get('cancelled')
@@ -2078,34 +2509,13 @@ class BracketOrderService:
                                         (target_id_str and BracketOrderService._matches_bracket_ref(sid, sdata, target_id_str))
                                         or (old_tp_id and str(sdata.get('tp_order_id') or '') == str(old_tp_id))
                                     ):
-                                        sdata['tp_order_id'] = new_tp_id
-                                        sdata['tp_price'] = resolved_tp_price
-                            logger.info(f"🔄 Consolidated Bracket TP to {tp_target_amt} at {final_tp_price} in {cons_tp_ms}ms (ID: {new_tp_id})")
+                                        sdata['tp_order_id'] = None
                             if user_id:
-                                try:
-                                    from app.db.session import SessionLocal
-                                    db = SessionLocal()
-                                    try:
-                                        exchange_display = api_key_record.exchange.capitalize() if api_key_record else "Exchange"
-                                        cons_tp_label = str(tp_exec_meta.get("label") or ("Post-Only Maker (GTX)" if tp_order_type == 'limit' else "Limit"))
-                                        msg = (
-                                            f"🔄 *CONSOLIDATED TP UPDATED*\n"
-                                            f"━━━━━━━━━━━━━━━━━━━━\n"
-                                            f"• Exchange: `{exchange_display}`\n"
-                                            f"• Pair: `{symbol}`\n"
-                                            f"• TP Side: *{opposite_side.upper()}*\n"
-                                            f"• Consolidated Amount: `{tp_target_amt}`\n"
-                                            f"• TP Target Price: `${final_tp_price}`\n"
-                                            f"• Order Type: `{cons_tp_label}`\n"
-                                            f"⏱ Placement Speed: `{cons_tp_ms} ms` ⚡"
-                                        )
-                                        await NotificationService.send_message(db, user_id, msg, parse_mode="Markdown", alert_type="alert_manual_trade")
-                                    finally:
-                                        db.close()
-                                except Exception as notify_cons_err:
-                                    logger.debug(f"Consolidated TP notification notice: {notify_cons_err}")
-                    except Exception as tp_cons_err:
-                        logger.warning(f"Failed to replace consolidated TP order: {tp_cons_err}")
+                                asyncio.create_task(
+                                    BracketOrderService._send_bracket_failure_alert(
+                                        user_id, symbol, "Consolidated Take-Profit (TP) Replacement", str(tp_cons_err)
+                                    )
+                                )
 
                 # Check if an active software SL monitor is running for this bracket
                 has_active_sl_loop = False
@@ -2341,68 +2751,20 @@ class BracketOrderService:
                 final_tp_price = BracketOrderService._safe_price_to_precision(order_ex, symbol, tp_price)
 
                 t_tp_start = time.perf_counter()
-                ex_params = await BracketOrderService._apply_futures_exit_params(order_ex, symbol, opposite_side) if is_futures else {}
                 try:
-                    tp_res = None
-                    async def _place_tp_limit(px: float, amt: float, p_dict: dict):
-                        has_ws_create = bool(getattr(order_ex, 'has', {}).get('createOrderWs'))
-                        ws_ready_tp = bool(
-                            is_ws_api_ready(order_ex, is_futures=is_futures, is_inverse=is_inverse)
-                        )
-                        if has_ws_create and ws_ready_tp:
-                            try:
-                                from app.services.manual_trade_service import ManualTradeService
-                                ws_type, ws_params = ManualTradeService._sanitize_ws_order_args(
-                                    order_ex, 'limit', p_dict, is_futures, is_edit=False
-                                )
-                                return await order_ex.create_order_ws(symbol, ws_type, opposite_side, amt, px, ws_params)
-                            except Exception as ws_tp_err:
-                                err_l = str(ws_tp_err).lower()
-                                if any(kw in err_l for kw in ('-5022', '-2010', 'immediately match', 'post only', 'post-only', 'post_only', 'maker', 'gtx')):
-                                    raise
-                                logger.warning(f"⚠️ Bracket TP create_order_ws fallback to REST for {symbol}: {ws_tp_err}")
-                        elif has_ws_create and not ws_ready_tp:
-                            schedule_ws_api_prewarm(order_ex, is_futures=is_futures, is_inverse=is_inverse)
-                        return await order_ex.create_limit_order(symbol, opposite_side, amt, px, p_dict)
-
-                    tp_exec_meta = {"label": "Post-Only Maker (GTX)", "is_maker": True}
-                    if tp_order_type == 'limit':
-                        from app.services.maker_tp_guard import place_strict_maker_tp_order
-
-                        strict_maker_tp = bool(tp_config.get('strict_maker', True))
-                        tp_res, placed_tp_px, tp_exec_meta = await place_strict_maker_tp_order(
-                            order_ex=order_ex,
-                            symbol=symbol,
-                            opposite_side=opposite_side,
-                            amount=final_amount,
-                            target_tp_price=float(final_tp_price),
-                            entry_price=float(average_price or 0.0),
-                            base_params=ex_params,
-                            is_futures=is_futures,
-                            place_limit_fn=_place_tp_limit,
-                            format_price_fn=lambda px: BracketOrderService._safe_price_to_precision(order_ex, symbol, px),
-                            strict_maker=strict_maker_tp,
-                            max_maker_attempts=3,
-                        )
-                        final_tp_price = placed_tp_px
-                    else:
-                        # Market TP: Place a conditional TAKE_PROFIT_MARKET order at final_tp_price on Futures
-                        # (Never fire an immediate market order right after entry!)
-                        if is_futures:
-                            tp_cond_params = dict(ex_params)
-                            tp_cond_params['stopPrice'] = final_tp_price
-                            tp_res = await BracketOrderService._place_futures_conditional_order(
-                                order_ex, symbol, 'TAKE_PROFIT_MARKET', opposite_side, final_amount,
-                                stop_price=final_tp_price, extra_params=tp_cond_params
-                            )
-                            logger.info(f"✅ Bracket Monitor: Conditional TAKE_PROFIT_MARKET placed at {final_tp_price}! ID: {tp_res.get('id')}")
-                        else:
-                            ex_params_gtc = dict(ex_params)
-                            ex_params_gtc.pop('postOnly', None)
-                            ex_params_gtc['timeInForce'] = 'GTC'
-                            tp_res = await _place_tp_limit(final_tp_price, final_amount, ex_params_gtc)
-                            logger.info(f"✅ Bracket Monitor: Spot Limit TP placed at {final_tp_price}! ID: {tp_res.get('id')}")
-
+                    strict_maker_tp = bool(tp_config.get('strict_maker', True))
+                    tp_res, final_tp_price, tp_exec_meta = await BracketOrderService._place_tp_order_core(
+                        order_ex=order_ex,
+                        symbol=symbol,
+                        opposite_side=opposite_side,
+                        amount=final_amount,
+                        target_tp_price=float(final_tp_price),
+                        entry_price=float(average_price or 0.0),
+                        is_futures=is_futures,
+                        tp_order_type=tp_order_type,
+                        strict_maker=strict_maker_tp,
+                        is_inverse=bool(is_inverse),
+                    )
                     tp_placement_ms = max(1, int((time.perf_counter() - t_tp_start) * 1000))
                     if tp_res:
                         tp_order_id = tp_res.get('id')
@@ -2816,6 +3178,7 @@ class BracketOrderService:
                     'entry_price': average_price,
                     'tp_order_id': resolved_tp_id,
                     'tp_price': resolved_tp_price,
+                    'tp_config': dict(tp_config) if tp_config else (prev_eb.get('tp_config') if prev_eb else None),
                     'cancelled': False,
                 }
             if eb_key or sl_config:
@@ -2849,6 +3212,8 @@ class BracketOrderService:
                 for sid, sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
                     if sid not in pre_sl_ids and isinstance(sdata, dict) and not sdata.get('cancelled'):
                         tp_linked = False
+                        if tp_config and not sdata.get('tp_config'):
+                            sdata['tp_config'] = dict(tp_config)
                         if resolved_tp_id and not sdata.get('tp_order_id'):
                             sdata['tp_order_id'] = str(resolved_tp_id)
                             tp_linked = True
@@ -3391,6 +3756,13 @@ class BracketOrderService:
             BracketOrderService._mark_entry_bracket_closed(entry_order_id=curr_entry_id, tp_order_id=curr_tp_id)
             if sl_id in BracketOrderService.ACTIVE_SOFTWARE_SL:
                 del BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id]
+            await BracketOrderService._emit_sl_chart_removal(
+                user_id=user_id,
+                api_key_id=getattr(api_key_record, 'id', None),
+                symbol=symbol,
+                sl_id=sl_id,
+                extra_ids=[curr_tp_id] if curr_tp_id else None,
+            )
             return
 
         cancelled_during_exec = False
@@ -3615,44 +3987,31 @@ class BracketOrderService:
                         disaster_sl_order_id = sl_meta['disaster_sl_order_id']
 
                     should_poll_rest = (not aw_active_pre) or (loop_tick % 4 == 1)
-                    # 1. Check if TP order filled on exchange
+                    # 1. Check if TP order filled on exchange (with Post-TP residual position reconciliation)
                     curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
                     if curr_tp_id and should_poll_rest:
-                        try:
-                            tp_chk = (
-                                await BracketOrderService._fetch_futures_order_universal(exchange, curr_tp_id, symbol, is_conditional=False)
-                                if is_futures else await exchange.fetch_order(curr_tp_id, symbol)
-                            )
-                            if tp_chk and str(tp_chk.get('status', '')).lower() in ['closed', 'filled']:
-                                logger.info(f"🎯 TP order {curr_tp_id} filled! Cancelling SL and closing Fixed SL monitor for {symbol}.")
-                                should_mark_terminal = True
-                                terminal_status = 'completed'
-                                terminal_reason = 'fixed_sl_tp_filled'
-                                BracketOrderService._mark_entry_bracket_closed(
-                                    entry_order_id=sl_meta.get('entry_order_id'),
-                                    tp_order_id=curr_tp_id,
-                                )
-                                exit_price = float(tp_chk.get('average') or tp_chk.get('price') or 0.0)
-                                if user_id:
-                                    try:
-                                        asyncio.create_task(
-                                            BracketOrderService._send_tp_completed_notification(
-                                                user_id=user_id,
-                                                symbol=symbol,
-                                                opposite_side=opposite_side,
-                                                amount=amount,
-                                                entry_price=entry_price,
-                                                exit_price=exit_price
-                                            )
-                                        )
-                                    except Exception:
-                                        pass
-                                curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
-                                if curr_disaster:
-                                    await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
-                                return
-                        except Exception:
-                            pass
+                        if await BracketOrderService._check_linked_tp_filled(
+                            exchange=exchange,
+                            symbol=symbol,
+                            is_futures=is_futures,
+                            sl_meta=sl_meta,
+                            fallback_tp_order_id=tp_order_id,
+                            user_id=user_id,
+                            entry_price=entry_price,
+                            opposite_side=opposite_side,
+                            default_amount=amount,
+                            context_label="Fixed SL monitor",
+                        ):
+                            should_mark_terminal = True
+                            terminal_status = 'completed'
+                            terminal_reason = 'fixed_sl_tp_filled'
+                            curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                            if curr_disaster:
+                                await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
+                            return
+                        curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
+                        if sl_meta.get('amount') is not None:
+                            amount = float(sl_meta['amount'])
 
                     # 2. Check if native SL order filled on futures (conditional/algo order aware)
                     curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
@@ -3864,6 +4223,14 @@ class BracketOrderService:
                 )
             if sl_id in BracketOrderService.ACTIVE_SOFTWARE_SL:
                 del BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id]
+            if should_mark_terminal:
+                await BracketOrderService._emit_sl_chart_removal(
+                    user_id=user_id,
+                    api_key_id=getattr(api_key_record, 'id', None),
+                    symbol=symbol,
+                    sl_id=sl_id,
+                    status='canceled' if terminal_status == 'cancelled' else 'closed',
+                )
 
     @staticmethod
     async def _smart_chase_monitor_loop(
@@ -4301,6 +4668,13 @@ class BracketOrderService:
                 schedule_mark_terminal(sl_id, status='completed', reason='smart_chase_tp_or_closed')
             except Exception:
                 pass
+            await BracketOrderService._emit_sl_chart_removal(
+                user_id=user_id,
+                api_key_id=getattr(api_key_record, 'id', None),
+                symbol=symbol,
+                sl_id=sl_id,
+                extra_ids=[curr_tp_id] if curr_tp_id else None,
+            )
             return
 
         try:

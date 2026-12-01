@@ -171,19 +171,21 @@ async def _read_ram_bbo_fast(
     symbol: str,
     max_age_seconds: float = 2.0,
     timeout_seconds: float = 0.025,
+    rest_fallback: bool = False,
 ) -> Tuple[float, float]:
-    """Sub-millisecond local RAM/Redis @bookTicker BBO read (never blocks on REST)."""
+    """Sub-millisecond local RAM/Redis @bookTicker BBO read (with optional REST fallback on retry)."""
     try:
         from app.services.smart_peg_entry_executor import _fetch_bbo_fast
 
+        eff_timeout = 1.5 if rest_fallback else timeout_seconds
         bbo_ob = await asyncio.wait_for(
             _fetch_bbo_fast(
                 exchange,
                 symbol,
                 max_age_seconds=max_age_seconds,
-                rest_fallback=False,
+                rest_fallback=rest_fallback,
             ),
-            timeout=timeout_seconds,
+            timeout=eff_timeout,
         )
         if bbo_ob and bbo_ob.get("bids") and bbo_ob.get("asks"):
             return float(bbo_ob["bids"][0][0]), float(bbo_ob["asks"][0][0])
@@ -232,12 +234,13 @@ async def place_strict_maker_tp_order(
 
     attempts = max(1, int(max_maker_attempts))
     for attempt in range(attempts):
-        # <1ms local RAM BBO check (no network call)
+        # <1ms local RAM BBO check on attempt 0; allow fast REST BBO fallback on retry if cache is cold
         b_bid, b_ask = await _read_ram_bbo_fast(
             order_ex,
             symbol,
             max_age_seconds=2.0 if attempt == 0 else 0.5,
             timeout_seconds=0.025,
+            rest_fallback=(attempt > 0),
         )
         if b_bid > 0 and b_ask > 0:
             last_b_bid, last_b_ask = b_bid, b_ask

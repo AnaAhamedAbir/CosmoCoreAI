@@ -6,19 +6,24 @@ import {
     ISeriesPrimitive,
     IPrimitivePaneView,
     IPrimitivePaneRenderer,
-    SeriesAttachedParameter
+    SeriesAttachedParameter,
 } from 'lightweight-charts';
 import { CanvasRenderingTarget2D } from 'fancy-canvas';
-import { safeDetachPrimitive } from '@/utils/chartLifecycle';
-import { TrendFinderResult } from '../../../utils/indicators';
+import { useTheme } from '@/context/ThemeContext';
+import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
+import { isTrendConfidenceMet, TrendFinderCandle, TrendFinderResult } from '../../../utils/adaptiveTrendPro';
 
 interface TrendFinderRendererProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     data: TrendFinderResult | null;
+    candles?: TrendFinderCandle[];
     visible?: boolean;
     threshold?: string;
     hideLowConfidenceTrend?: boolean;
+    showSignals?: boolean;
+    showHud?: boolean;
+    topOffset?: number;
 }
 
 class TrendFinderPrimitiveRenderer implements IPrimitivePaneRenderer {
@@ -35,13 +40,18 @@ class TrendFinderPrimitiveRenderer implements IPrimitivePaneRenderer {
         });
     }
 
-    private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    private _drawContent(ctx: CanvasRenderingContext2D, width: number, _height: number): void {
         const chart = this._primitive.chart;
         const series = this._primitive.series;
         const data = this._primitive.data;
+        const candles = this._primitive.candles;
         const visible = this._primitive.visible;
         const threshold = this._primitive.threshold;
         const hideLowConfidenceTrend = this._primitive.hideLowConfidenceTrend;
+        const showSignals = this._primitive.showSignals;
+        const showHud = this._primitive.showHud;
+        const topOffset = this._primitive.topOffset;
+        const isDark = this._primitive.isDark;
 
         if (!chart || !series || !visible || !data || data.points.length === 0) return;
 
@@ -50,26 +60,8 @@ class TrendFinderPrimitiveRenderer implements IPrimitivePaneRenderer {
         if (!timeScale || !priceScale) return;
 
         const isBearish = data.trendDirection === 'bearish';
-
-        const confidence_levels: { [key: string]: number } = {
-            'Extremely Weak': 0.1,
-            'Very Weak': 0.2,
-            'Weak': 0.3,
-            'Mostly Weak': 0.4,
-            'Somewhat Weak': 0.5,
-            'Moderately Weak': 0.6,
-            'Moderate': 0.7,
-            'Moderately Strong': 0.8,
-            'Mostly Strong': 0.9,
-            'Strong': 0.92,
-            'Very Strong': 0.94,
-            'Exceptionally Strong': 0.96,
-            'Ultra Strong': 0.98
-        };
-
-        const currentConf = confidence_levels[data.confidence] || 0.1;
-        const targetConf = confidence_levels[threshold] || 0.92;
-        const isMet = currentConf >= targetConf;
+        const isBullish = data.trendDirection === 'bullish';
+        const isMet = isTrendConfidenceMet(data.confidence, threshold);
 
         if (hideLowConfidenceTrend && !isMet) {
             return;
@@ -77,8 +69,13 @@ class TrendFinderPrimitiveRenderer implements IPrimitivePaneRenderer {
 
         ctx.save();
 
-        // Rounded rect helper
-        const roundedRect = (x: number, y: number, w: number, h: number, r: number) => {
+        const accentColor = isBearish
+            ? (isDark ? '#ef4444' : '#dc2626')
+            : isBullish
+                ? (isDark ? '#22c55e' : '#16a34a')
+                : (isDark ? '#3b82f6' : '#2563eb');
+
+        const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
             ctx.beginPath();
             ctx.moveTo(x + r, y);
             ctx.lineTo(x + w - r, y);
@@ -94,91 +91,161 @@ class TrendFinderPrimitiveRenderer implements IPrimitivePaneRenderer {
             ctx.stroke();
         };
 
-        // --- DRAW TOP TREND BADGE ---
-        const badgeX = 20;
-        const badgeY = 20;
-        const badgeWidth = 240;
-        const badgeHeight = 35;
+        // 1. Minimal fallback corner pill ONLY when floating Quant HUD is disabled
+        if (!showHud) {
+            const pillBg = isDark ? 'rgba(10, 14, 23, 0.80)' : 'rgba(255, 255, 255, 0.92)';
+            const labelColor = isDark ? '#94a3b8' : '#475569';
+            const badgeX = 12;
+            const badgeY = Math.max(8, topOffset);
+            const badgeHeight = 24;
+            const padX = 8;
+            const maxBadgeW = Math.max(140, width - badgeX * 2);
+            const rStr = Number.isFinite(data.pearsonR) ? Math.abs(data.pearsonR).toFixed(2) : '0.00';
+            const text = `TREND · ${data.trendDirection.toUpperCase()} · ${data.confidence.toUpperCase()} (R=${rStr}, ${data.period}p)`;
 
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.strokeStyle = isMet ? (isBearish ? '#ef4444' : '#22c55e') : 'rgba(255, 255, 255, 0.1)';
-        ctx.lineWidth = 1;
-        roundedRect(badgeX, badgeY, badgeWidth, badgeHeight, 8);
+            ctx.font = '700 10px Inter, sans-serif';
+            const tw = ctx.measureText(text).width;
+            const bw = Math.min(maxBadgeW, Math.ceil(tw + padX * 2));
+            ctx.fillStyle = pillBg;
+            ctx.strokeStyle = isMet ? accentColor : (isDark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(15, 23, 42, 0.14)');
+            ctx.lineWidth = 1;
+            drawRoundedRect(badgeX, badgeY, bw, badgeHeight, 6);
+            ctx.fillStyle = isMet ? accentColor : labelColor;
+            ctx.fillText(text, badgeX + padX, badgeY + 15.5, maxBadgeW - padX * 2);
+        }
 
-        ctx.font = 'bold 10px Inter, sans-serif';
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillText('TREND', badgeX + 10, badgeY + 22);
-
-        ctx.font = '900 12px Inter, sans-serif';
-        const statusColor = isMet ? (isBearish ? '#ef4444' : '#22c55e') : '#64748b';
-        ctx.fillStyle = statusColor;
-        const displayStatus = `${data.trendDirection.toUpperCase()} | ${data.confidence.toUpperCase()}`;
-        ctx.fillText(displayStatus, badgeX + 50, badgeY + 22);
-
-        // --- DRAW BOTTOM VOLUME BADGE ---
-        const volBadgeX = 20;
-        const volBadgeY = height - 55;
-        const volBadgeWidth = 180;
-        const volBadgeHeight = 30;
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.strokeStyle = data.volumeConfirmed ? '#22c55e' : '#ef4444';
-        ctx.lineWidth = 1;
-        roundedRect(volBadgeX, volBadgeY, volBadgeWidth, volBadgeHeight, 6);
-
-        const formatVol = (v: number) => {
-            if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
-            if (v >= 1000) return (v / 1000).toFixed(1) + 'K';
-            return v.toFixed(0);
-        };
-
-        ctx.font = 'bold 9px Inter, sans-serif';
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillText('VOL CONFIRMATION', volBadgeX + 10, volBadgeY + 18);
-
-        const volText = `${formatVol(data.currentVolume)} / ${formatVol(data.requiredVolume)}`;
-        const volColor = data.volumeConfirmed ? '#22c55e' : '#ef4444';
-        ctx.font = 'bold 10px Inter, sans-serif';
-        ctx.fillStyle = volColor;
-        ctx.fillText(volText, volBadgeX + 105, volBadgeY + 18);
-
-        // --- DRAW CLOUD ---
-        const opacity = isMet ? 0.25 : 0.08;
-        ctx.fillStyle = isBearish
-            ? `rgba(239, 68, 68, ${opacity})`
-            : `rgba(34, 197, 94, ${opacity})`;
-
-        ctx.beginPath();
-        let started = false;
-
-        // 1. Draw top band going FORWARDS
+        // 2. Draw Channel Cloud (strictly paired coordinates)
+        const cloudCoords: { x: number; yTop: number; yBot: number; yInTop: number | null; yInBot: number | null }[] = [];
         for (let i = 0; i < data.points.length; i++) {
             const pt = data.points[i];
             const x = timeScale.timeToCoordinate(pt.time as any);
             const yTop = series.priceToCoordinate(pt.upper);
-            if (x !== null && yTop !== null) {
-                if (!started) {
-                    ctx.moveTo(x, yTop);
-                    started = true;
-                } else {
-                    ctx.lineTo(x, yTop);
-                }
-            }
-        }
-
-        // 2. Draw bottom band going BACKWARDS
-        for (let i = data.points.length - 1; i >= 0; i--) {
-            const pt = data.points[i];
-            const x = timeScale.timeToCoordinate(pt.time as any);
             const yBot = series.priceToCoordinate(pt.lower);
-            if (x !== null && yBot !== null) {
-                ctx.lineTo(x, yBot);
+            if (x !== null && yTop !== null && yBot !== null) {
+                cloudCoords.push({
+                    x,
+                    yTop,
+                    yBot,
+                    yInTop: series.priceToCoordinate(pt.innerUpper),
+                    yInBot: series.priceToCoordinate(pt.innerLower),
+                });
             }
         }
 
-        if (started) {
+        if (cloudCoords.length >= 2) {
+            const opacity = isMet ? (isDark ? 0.20 : 0.14) : (isDark ? 0.08 : 0.06);
+            ctx.fillStyle = isBearish
+                ? `rgba(239, 68, 68, ${opacity})`
+                : isBullish
+                    ? `rgba(34, 197, 94, ${opacity})`
+                    : `rgba(59, 130, 246, ${opacity})`;
+
+            ctx.beginPath();
+            ctx.moveTo(cloudCoords[0].x, cloudCoords[0].yTop);
+            for (let i = 1; i < cloudCoords.length; i++) {
+                ctx.lineTo(cloudCoords[i].x, cloudCoords[i].yTop);
+            }
+            for (let i = cloudCoords.length - 1; i >= 0; i--) {
+                ctx.lineTo(cloudCoords[i].x, cloudCoords[i].yBot);
+            }
             ctx.closePath();
             ctx.fill();
+
+            // Subtle +/-1 sigma inner reference bands
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(71, 85, 105, 0.25)';
+
+            ctx.beginPath();
+            let startedInTop = false;
+            for (const c of cloudCoords) {
+                if (c.yInTop === null) continue;
+                if (!startedInTop) {
+                    ctx.moveTo(c.x, c.yInTop);
+                    startedInTop = true;
+                } else {
+                    ctx.lineTo(c.x, c.yInTop);
+                }
+            }
+            if (startedInTop) ctx.stroke();
+
+            ctx.beginPath();
+            let startedInBot = false;
+            for (const c of cloudCoords) {
+                if (c.yInBot === null) continue;
+                if (!startedInBot) {
+                    ctx.moveTo(c.x, c.yInBot);
+                    startedInBot = true;
+                } else {
+                    ctx.lineTo(c.x, c.yInBot);
+                }
+            }
+            if (startedInBot) ctx.stroke();
+            ctx.restore();
+        }
+
+        // 3. Draw On-Chart Signal Markers (REV / PB / BRK)
+        if (showSignals && data.signals.length > 0 && candles && candles.length > 0) {
+            const candleByTime = new Map<string | number, TrendFinderCandle>();
+            for (const c of candles) {
+                if (c && c.time !== undefined && c.time !== null) {
+                    const key = typeof c.time === 'number' ? c.time : String(c.time);
+                    candleByTime.set(key, c);
+                }
+            }
+
+            for (const sig of data.signals) {
+                const key = typeof sig.time === 'number' ? sig.time : String(sig.time);
+                const bar = candleByTime.get(key);
+                const x = timeScale.timeToCoordinate(sig.time as any);
+                if (x === null || x < -30 || x > width + 30) continue;
+
+                const anchorPrice = sig.side === 'buy'
+                    ? (bar && Number.isFinite(bar.low) ? Number(bar.low) : sig.entry)
+                    : (bar && Number.isFinite(bar.high) ? Number(bar.high) : sig.entry);
+                const y = series.priceToCoordinate(anchorPrice);
+                if (y === null) continue;
+
+                const isBuy = sig.side === 'buy';
+                const markerColor = isBuy ? (isDark ? '#22c55e' : '#16a34a') : (isDark ? '#ef4444' : '#dc2626');
+                const yOffset = isBuy ? y + 14 : y - 14;
+                const shortLabel = sig.kind.split('_')[0]; // REV | PB | BRK
+                const badgeTxt = sig.grade === 'A+' ? `${shortLabel}★` : shortLabel;
+
+                // Triangle pointer
+                ctx.fillStyle = markerColor;
+                ctx.beginPath();
+                if (isBuy) {
+                    ctx.moveTo(x, y + 4);
+                    ctx.lineTo(x - 4.5, y + 11);
+                    ctx.lineTo(x + 4.5, y + 11);
+                } else {
+                    ctx.moveTo(x, y - 4);
+                    ctx.lineTo(x - 4.5, y - 11);
+                    ctx.lineTo(x + 4.5, y - 11);
+                }
+                ctx.closePath();
+                ctx.fill();
+
+                // Label pill
+                ctx.font = 'bold 8.5px Inter, sans-serif';
+                const txtW = ctx.measureText(badgeTxt).width;
+                const pillW = txtW + 8;
+                const pillH = 14;
+                const pillX = x - pillW / 2;
+                const pillY = isBuy ? yOffset : yOffset - pillH;
+
+                ctx.fillStyle = isDark ? 'rgba(9, 11, 16, 0.88)' : 'rgba(255, 255, 255, 0.94)';
+                ctx.strokeStyle = markerColor;
+                ctx.lineWidth = 1;
+                drawRoundedRect(pillX, pillY, pillW, pillH, 3);
+
+                ctx.fillStyle = markerColor;
+                ctx.textAlign = 'center';
+                ctx.fillText(badgeTxt, x, pillY + 10);
+                ctx.textAlign = 'left';
+            }
         }
 
         ctx.restore();
@@ -205,23 +272,38 @@ class TrendFinderPrimitive implements ISeriesPrimitive<any> {
     public chart: IChartApi | null = null;
     public series: ISeriesApi<'Candlestick'> | null = null;
     public data: TrendFinderResult | null = null;
+    public candles: TrendFinderCandle[] = [];
     public visible: boolean = true;
     public threshold: string = 'Strong';
     public hideLowConfidenceTrend: boolean = false;
+    public showSignals: boolean = true;
+    public showHud: boolean = true;
+    public topOffset: number = 10;
+    public isDark: boolean = true;
 
     private _requestUpdate?: () => void;
     private _paneViews: TrendFinderPaneView[];
 
     constructor(
         data: TrendFinderResult | null,
+        candles: TrendFinderCandle[],
         visible: boolean,
         threshold: string,
-        hideLowConfidenceTrend: boolean
+        hideLowConfidenceTrend: boolean,
+        showSignals: boolean,
+        showHud: boolean,
+        topOffset: number,
+        isDark: boolean
     ) {
         this.data = data;
+        this.candles = candles;
         this.visible = visible;
         this.threshold = threshold;
         this.hideLowConfidenceTrend = hideLowConfidenceTrend;
+        this.showSignals = showSignals;
+        this.showHud = showHud;
+        this.topOffset = topOffset;
+        this.isDark = isDark;
         this._paneViews = [new TrendFinderPaneView(this)];
     }
 
@@ -240,14 +322,24 @@ class TrendFinderPrimitive implements ISeriesPrimitive<any> {
 
     updateParams(
         data: TrendFinderResult | null,
+        candles: TrendFinderCandle[],
         visible: boolean,
         threshold: string,
-        hideLowConfidenceTrend: boolean
+        hideLowConfidenceTrend: boolean,
+        showSignals: boolean,
+        showHud: boolean,
+        topOffset: number,
+        isDark: boolean
     ): void {
         this.data = data;
+        this.candles = candles;
         this.visible = visible;
         this.threshold = threshold;
         this.hideLowConfidenceTrend = hideLowConfidenceTrend;
+        this.showSignals = showSignals;
+        this.showHud = showHud;
+        this.topOffset = topOffset;
+        this.isDark = isDark;
         this.requestUpdate();
     }
 
@@ -266,10 +358,16 @@ export const TrendFinderRenderer: React.FC<TrendFinderRendererProps> = ({
     chart,
     series,
     data,
+    candles = [],
     visible = true,
     threshold = 'Strong',
     hideLowConfidenceTrend = false,
+    showSignals = true,
+    showHud = true,
+    topOffset = 10,
 }) => {
+    const { theme } = useTheme();
+    const isDark = theme === 'dark';
     const midlineRef = useRef<ISeriesApi<'Line'> | null>(null);
     const upperLineRef = useRef<ISeriesApi<'Line'> | null>(null);
     const lowerLineRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -278,7 +376,7 @@ export const TrendFinderRenderer: React.FC<TrendFinderRendererProps> = ({
 
     // Setup native LineSeries for Mid/Upper/Lower
     useEffect(() => {
-        if (!chart || !series) return;
+        if (!chart || !series || isChartDisposed(chart)) return;
 
         if (!initedRef.current) {
             midlineRef.current = chart.addSeries(LineSeries, {
@@ -308,26 +406,36 @@ export const TrendFinderRenderer: React.FC<TrendFinderRendererProps> = ({
             initedRef.current = true;
         }
 
-        const primitive = new TrendFinderPrimitive(data, visible, threshold, hideLowConfidenceTrend);
+        const primitive = new TrendFinderPrimitive(
+            data,
+            candles,
+            visible,
+            threshold,
+            hideLowConfidenceTrend,
+            showSignals,
+            showHud,
+            topOffset,
+            isDark
+        );
         primitiveRef.current = primitive;
         series.attachPrimitive(primitive);
 
         return () => {
-            if (chart) {
+            if (chart && !isChartDisposed(chart)) {
                 if (midlineRef.current) {
-                    try { chart.removeSeries(midlineRef.current); } catch(e) {}
-                    midlineRef.current = null;
+                    try { chart.removeSeries(midlineRef.current); } catch {}
                 }
                 if (upperLineRef.current) {
-                    try { chart.removeSeries(upperLineRef.current); } catch(e) {}
-                    upperLineRef.current = null;
+                    try { chart.removeSeries(upperLineRef.current); } catch {}
                 }
                 if (lowerLineRef.current) {
-                    try { chart.removeSeries(lowerLineRef.current); } catch(e) {}
-                    lowerLineRef.current = null;
+                    try { chart.removeSeries(lowerLineRef.current); } catch {}
                 }
-                initedRef.current = false;
             }
+            midlineRef.current = null;
+            upperLineRef.current = null;
+            lowerLineRef.current = null;
+            initedRef.current = false;
             safeDetachPrimitive(chart, series, primitive);
             primitiveRef.current = null;
         };
@@ -335,54 +443,74 @@ export const TrendFinderRenderer: React.FC<TrendFinderRendererProps> = ({
 
     useEffect(() => {
         if (primitiveRef.current) {
-            primitiveRef.current.updateParams(data, visible, threshold, hideLowConfidenceTrend);
+            primitiveRef.current.updateParams(
+                data,
+                candles,
+                visible,
+                threshold,
+                hideLowConfidenceTrend,
+                showSignals,
+                showHud,
+                topOffset,
+                isDark
+            );
         }
 
-        if (!visible || !data || !initedRef.current) {
+        const clearLines = () => {
+            if (chart && isChartDisposed(chart)) return;
             midlineRef.current?.setData([]);
             upperLineRef.current?.setData([]);
             lowerLineRef.current?.setData([]);
+        };
+
+        if (!chart || isChartDisposed(chart) || !visible || !data || !initedRef.current) {
+            clearLines();
+            return;
+        }
+
+        const isMet = isTrendConfidenceMet(data.confidence, threshold);
+        if (hideLowConfidenceTrend && !isMet) {
+            clearLines();
             return;
         }
 
         try {
-            const validPoints = data.points.filter((p: any) =>
-                p && p.time &&
-                !isNaN(p.value) && isFinite(p.value) &&
-                !isNaN(p.upper) && isFinite(p.upper) &&
-                !isNaN(p.lower) && isFinite(p.lower)
+            const validPoints = data.points.filter((p) =>
+                p && p.time !== undefined && p.time !== null &&
+                Number.isFinite(p.value) &&
+                Number.isFinite(p.upper) &&
+                Number.isFinite(p.lower)
             );
 
-            const deduplicated: any[] = [];
-            const seenTimes = new Set<number>();
+            const deduplicated: typeof validPoints = [];
+            const seenTimes = new Set<string | number>();
 
             for (const p of validPoints) {
-                const t = Number(p.time);
-                if (!seenTimes.has(t)) {
-                    seenTimes.add(t);
+                const key = typeof p.time === 'number' ? p.time : String(p.time);
+                if (!seenTimes.has(key)) {
+                    seenTimes.add(key);
                     deduplicated.push(p);
                 }
             }
 
-            deduplicated.sort((a, b) => Number(a.time) - Number(b.time));
+            deduplicated.sort((a, b) => {
+                if (typeof a.time === 'number' && typeof b.time === 'number') {
+                    return a.time - b.time;
+                }
+                return String(a.time).localeCompare(String(b.time));
+            });
 
             if (deduplicated.length > 0) {
-                const midData = deduplicated.map(p => ({ time: p.time as any, value: p.value }));
-                const upperData = deduplicated.map(p => ({ time: p.time as any, value: p.upper }));
-                const lowerData = deduplicated.map(p => ({ time: p.time as any, value: p.lower }));
-
-                midlineRef.current?.setData(midData);
-                upperLineRef.current?.setData(upperData);
-                lowerLineRef.current?.setData(lowerData);
+                midlineRef.current?.setData(deduplicated.map(p => ({ time: p.time as any, value: p.value })));
+                upperLineRef.current?.setData(deduplicated.map(p => ({ time: p.time as any, value: p.upper })));
+                lowerLineRef.current?.setData(deduplicated.map(p => ({ time: p.time as any, value: p.lower })));
             } else {
-                midlineRef.current?.setData([]);
-                upperLineRef.current?.setData([]);
-                lowerLineRef.current?.setData([]);
+                clearLines();
             }
         } catch (err) {
             console.error('[TrendFinderRenderer] Error setting data:', err);
         }
-    }, [data, visible, threshold, hideLowConfidenceTrend]);
+    }, [chart, series, data, candles, visible, threshold, hideLowConfidenceTrend, showSignals, showHud, topOffset, isDark]);
 
     return null;
 };

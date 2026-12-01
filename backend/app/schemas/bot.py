@@ -130,6 +130,7 @@ class StrategyConfig(BaseModel):
 
     # --- Adaptive Trend Filter ---
     enable_trend_filter: Optional[bool] = False
+    trend_filter_mode: Optional[str] = "fixed"
     trend_filter_lookback: Optional[int] = 200
     trend_filter_threshold: Optional[str] = "Strong"
     trend_filter_dev: Optional[float] = 2.0

@@ -332,42 +332,54 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                 threshold=self.trend_filter_threshold,
                 dev_threshold=getattr(self, 'trend_filter_dev', 2.0),
                 enable_volume_filter=getattr(self, 'enable_trend_volume', False),
-                volume_multiplier=getattr(self, 'trend_volume_multiplier', 1.5)
+                volume_multiplier=getattr(self, 'trend_volume_multiplier', 1.5),
+                mode=getattr(self, 'trend_filter_mode', 'fixed')
             )
         elif not self.enable_trend_filter:
             self.trend_finder = None
-            
-    if "trend_filter_lookback" in new_config and new_config["trend_filter_lookback"] != self.trend_filter_lookback:
+
+    if "trend_filter_mode" in new_config and new_config["trend_filter_mode"] is not None and new_config["trend_filter_mode"] != getattr(self, "trend_filter_mode", "fixed"):
+        safe_mode = "auto" if str(new_config["trend_filter_mode"]).lower() == "auto" else "fixed"
         if new_config.get("enable_trend_filter", getattr(self, "enable_trend_filter", False)):
-            updates.append(f"Trend Lookback: {self.trend_filter_lookback} -> {new_config['trend_filter_lookback']}")
-        self.trend_filter_lookback = new_config.get("trend_filter_lookback")
+            updates.append(f"Trend Mode: {getattr(self, 'trend_filter_mode', 'fixed')} -> {safe_mode}")
+        self.trend_filter_mode = safe_mode
+        if self.trend_finder:
+            self.trend_finder.update_params(mode=self.trend_filter_mode)
+            
+    if "trend_filter_lookback" in new_config and new_config["trend_filter_lookback"] is not None and new_config["trend_filter_lookback"] != self.trend_filter_lookback:
+        safe_lb = max(2, min(2000, int(new_config["trend_filter_lookback"])))
+        if new_config.get("enable_trend_filter", getattr(self, "enable_trend_filter", False)):
+            updates.append(f"Trend Lookback: {self.trend_filter_lookback} -> {safe_lb}")
+        self.trend_filter_lookback = safe_lb
         if self.trend_finder:
             self.trend_finder.update_params(lookback=self.trend_filter_lookback)
-            
-    if "trend_filter_threshold" in new_config and new_config["trend_filter_threshold"] != self.trend_filter_threshold:
+
+    if "trend_filter_threshold" in new_config and new_config["trend_filter_threshold"] is not None and new_config["trend_filter_threshold"] != self.trend_filter_threshold:
         if new_config.get("enable_trend_filter", getattr(self, "enable_trend_filter", False)):
             updates.append(f"Trend Threshold: {self.trend_filter_threshold} -> {new_config['trend_filter_threshold']}")
         self.trend_filter_threshold = new_config.get("trend_filter_threshold")
         if self.trend_finder:
             self.trend_finder.update_params(threshold=self.trend_filter_threshold)
-            
-    if "trend_filter_dev" in new_config and new_config.get("trend_filter_dev") != getattr(self, "trend_filter_dev", 2.0):
+
+    if "trend_filter_dev" in new_config and new_config.get("trend_filter_dev") is not None and new_config.get("trend_filter_dev") != getattr(self, "trend_filter_dev", 2.0):
+        safe_dev = float(new_config["trend_filter_dev"])
         if new_config.get("enable_trend_filter", getattr(self, "enable_trend_filter", False)):
-            updates.append(f"Trend Deviation: {getattr(self, 'trend_filter_dev', 2.0)} -> {new_config['trend_filter_dev']}")
-        self.trend_filter_dev = new_config["trend_filter_dev"]
+            updates.append(f"Trend Deviation: {getattr(self, 'trend_filter_dev', 2.0)} -> {safe_dev}")
+        self.trend_filter_dev = safe_dev
         if self.trend_finder:
             self.trend_finder.update_params(dev_threshold=self.trend_filter_dev)
-            
-    if "enable_trend_volume" in new_config and new_config.get("enable_trend_volume") != getattr(self, "enable_trend_volume", False):
+
+    if "enable_trend_volume" in new_config and new_config.get("enable_trend_volume") is not None and new_config.get("enable_trend_volume") != getattr(self, "enable_trend_volume", False):
         updates.append(f"Trend Volume Filter: {'ON' if new_config['enable_trend_volume'] else 'OFF'}")
-        self.enable_trend_volume = new_config["enable_trend_volume"]
+        self.enable_trend_volume = bool(new_config["enable_trend_volume"])
         if self.trend_finder:
             self.trend_finder.update_params(enable_volume_filter=self.enable_trend_volume)
-            
-    if "trend_volume_multiplier" in new_config and new_config.get("trend_volume_multiplier") != getattr(self, "trend_volume_multiplier", 1.5):
+
+    if "trend_volume_multiplier" in new_config and new_config.get("trend_volume_multiplier") is not None and new_config.get("trend_volume_multiplier") != getattr(self, "trend_volume_multiplier", 1.5):
+        safe_mult = float(new_config["trend_volume_multiplier"])
         if new_config.get("enable_trend_volume", getattr(self, "enable_trend_volume", False)):
-            updates.append(f"Trend Volume Multiplier: {getattr(self, 'trend_volume_multiplier', 1.5)} -> {new_config['trend_volume_multiplier']}")
-        self.trend_volume_multiplier = new_config["trend_volume_multiplier"]
+            updates.append(f"Trend Volume Multiplier: {getattr(self, 'trend_volume_multiplier', 1.5)} -> {safe_mult}")
+        self.trend_volume_multiplier = safe_mult
         if self.trend_finder:
             self.trend_finder.update_params(volume_multiplier=self.trend_volume_multiplier)
         

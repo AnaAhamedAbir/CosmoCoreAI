@@ -361,7 +361,8 @@ class BotManager:
                 # Adaptive Trend Filter (Stand-alone info, not UT Bot)
                 # If they enabled it locally (independent of UT bot)
                 if config.get('enable_trend_filter') and not config.get('enable_ut_bot'):
-                    dynamic_logs.append(f"🌊 Adaptive Trend: {config.get('trend_filter_threshold', 'Strong')} ({config.get('trend_filter_lookback', 200)}p)")
+                    tf_mode = str(config.get('trend_filter_mode', 'fixed')).upper()
+                    dynamic_logs.append(f"🌊 Adaptive Trend [{tf_mode}]: {config.get('trend_filter_threshold', 'Strong')} ({config.get('trend_filter_lookback', 200)}p)")
 
                 # Dual Engine Command Center Info
                 if config.get('enable_dual_engine'):

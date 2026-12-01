@@ -13,6 +13,18 @@ export interface UTBotSyncPayload {
     timestamp: number;
 }
 
+export interface TrendFinderSyncPayload {
+    symbol: string;
+    timeframe: string;
+    mode: 'auto' | 'fixed';
+    lookback: number;
+    dev: number;
+    threshold: string;
+    enableVolumeFilter: boolean;
+    volumeMultiplier: number;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -21,6 +33,8 @@ interface BotState {
     removeBotForChart: (chartId: string) => void;
     pendingUtBotSync: UTBotSyncPayload | null;
     setPendingUtBotSync: (payload: UTBotSyncPayload | null) => void;
+    pendingTrendFinderSync: TrendFinderSyncPayload | null;
+    setPendingTrendFinderSync: (payload: TrendFinderSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -45,6 +59,39 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         macdFast: Math.max(1, Math.floor(Number(settings.macdFast) || 12)),
         macdSlow: Math.max(1, Math.floor(Number(settings.macdSlow) || 26)),
         macdSignal: Math.max(1, Math.floor(Number(settings.macdSignal) || 9)),
+        tenkanPeriod: Math.max(1, Math.floor(Number(settings.tenkanPeriod) || 9)),
+        kijunPeriod: Math.max(1, Math.floor(Number(settings.kijunPeriod) || 26)),
+        senkouBPeriod: Math.max(1, Math.floor(Number(settings.senkouBPeriod) || 52)),
+        displacement: Math.max(1, Math.floor(Number(settings.displacement) || 26)),
+        showTrendFinder: Boolean(settings.showTrendFinder),
+        trendFinderMode: (settings.trendFinderMode === 'fixed' ? 'fixed' : 'auto') as 'auto' | 'fixed',
+        trendFinderLookback: Math.min(2000, Math.max(20, Math.floor(Number(settings.trendFinderLookback) || 200))),
+        trendFinderDev: Number.isFinite(Number(settings.trendFinderDev)) && Number(settings.trendFinderDev) > 0
+            ? Math.min(5.0, Math.max(0.1, Number(settings.trendFinderDev)))
+            : 2.0,
+        trendFinderThreshold: [
+            'Moderate',
+            'Moderately Strong',
+            'Mostly Strong',
+            'Strong',
+            'Very Strong',
+            'Exceptionally Strong',
+            'Ultra Strong',
+        ].includes(String(settings.trendFinderThreshold))
+            ? String(settings.trendFinderThreshold)
+            : 'Strong',
+        enableTrendFinderVolumeFilter: Boolean(settings.enableTrendFinderVolumeFilter),
+        trendFinderVolumeMultiplier: Number.isFinite(Number(settings.trendFinderVolumeMultiplier)) && Number(settings.trendFinderVolumeMultiplier) > 0
+            ? Math.min(10.0, Math.max(0.1, Number(settings.trendFinderVolumeMultiplier)))
+            : 1.5,
+        hideLowConfidenceTrend: Boolean(settings.hideLowConfidenceTrend),
+        trendFinderShowSignals: settings.trendFinderShowSignals !== false,
+        trendFinderShowMtf: settings.trendFinderShowMtf !== false,
+        trendFinderMtfTimeframe: typeof settings.trendFinderMtfTimeframe === 'string' && settings.trendFinderMtfTimeframe
+            ? settings.trendFinderMtfTimeframe
+            : 'auto',
+        trendFinderShowHud: settings.trendFinderShowHud !== false,
+        trendFinderEnableAlerts: Boolean(settings.trendFinderEnableAlerts),
         utBotSensitivity: Number.isFinite(Number(settings.utBotSensitivity)) && Number(settings.utBotSensitivity) > 0
             ? Math.min(100, Math.max(0.1, Number(settings.utBotSensitivity)))
             : 1.5,
@@ -185,12 +232,18 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         kijunPeriod: 26,
         senkouBPeriod: 52,
         displacement: 26,
-        trendFinderLookback: 30,
+        trendFinderMode: 'auto',
+        trendFinderLookback: 200,
         trendFinderDev: 2.0,
         trendFinderThreshold: 'Strong',
         enableTrendFinderVolumeFilter: false,
         trendFinderVolumeMultiplier: 1.5,
         hideLowConfidenceTrend: false,
+        trendFinderShowSignals: true,
+        trendFinderShowMtf: true,
+        trendFinderMtfTimeframe: 'auto',
+        trendFinderShowHud: true,
+        trendFinderEnableAlerts: false,
         ...PRO_UT_BOT_DEFAULTS,
         sessionA: { show: true, name: 'New York', session: '1300-2200', color: '#ff5d00', showRange: true, showTrendline: false, showMean: false, showVWAP: false, showMaxMin: false },
         sessionB: { show: true, name: 'London', session: '0700-1600', color: '#2157f3', showRange: true, showTrendline: false, showMean: false, showVWAP: false, showMaxMin: false },
@@ -437,6 +490,8 @@ export const useBotStore = create<BotState>()(
             }),
             pendingUtBotSync: null,
             setPendingUtBotSync: (payload) => set({ pendingUtBotSync: payload }),
+            pendingTrendFinderSync: null,
+            setPendingTrendFinderSync: (payload) => set({ pendingTrendFinderSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -496,6 +551,7 @@ export const useBotStore = create<BotState>()(
             onRehydrateStorage: () => (state) => {
                 if (!state) return;
                 state.pendingUtBotSync = null;
+                state.pendingTrendFinderSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
                     if (!cfg.utBotPresetVersion || cfg.utBotPresetVersion < 2) {
                         return { ...cfg, ...PRO_UT_BOT_DEFAULTS };

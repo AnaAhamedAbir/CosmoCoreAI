@@ -333,7 +333,8 @@ class WallHunterListenersMixin:
             # Adaptive Trend Filter Check
             if getattr(self, 'enable_trend_filter', False) and getattr(self, 'trend_finder', None):
                 try:
-                    klines = await market_depth_service.fetch_ohlcv(self.symbol, self.exchange_id, '1m', 1200)
+                    fetch_limit = max(1200, min(2000, int(getattr(self, 'trend_filter_lookback', 200) or 200) + 50))
+                    klines = await market_depth_service.fetch_ohlcv(self.symbol, self.exchange_id, '1m', fetch_limit)
                     if klines:
                         close_prices = [float(k['close']) for k in klines]
                         volumes = [float(k.get('volume', 0)) for k in klines]
@@ -341,16 +342,12 @@ class WallHunterListenersMixin:
                         is_acceptable, tf_reason = self.trend_finder.is_trend_acceptable(trend_analysis, side)
 
                         if is_acceptable and getattr(self, 'enable_trend_volume', False):
-                            lookback = getattr(self, 'trend_filter_lookback', 20)
-                            recent_vols = volumes[-lookback:] if len(volumes) >= lookback else volumes
-                            if recent_vols:
-                                avg_vol = sum(recent_vols) / len(recent_vols)
-                                current_vol = volumes[-1]
-                                if current_vol < avg_vol * getattr(self, 'trend_volume_multiplier', 1.5):
-                                    is_acceptable = False
-                                    tf_reason = f"Rejected: Volume too low ({current_vol:.2f} < {avg_vol * self.trend_volume_multiplier:.2f})"
-                                else:
-                                    tf_reason += f" | Vol OK ({current_vol:.2f})"
+                            vol_ok, vol_msg = self.trend_finder.check_volume_confirmation(volumes)
+                            if not vol_ok:
+                                is_acceptable = False
+                                tf_reason = vol_msg
+                            elif vol_msg:
+                                tf_reason += f" | {vol_msg}"
 
                         if not is_acceptable:
                             self.logger.info(f"🚫 [LIQ][Trend Filter] Liq entry rejected! {tf_reason}")

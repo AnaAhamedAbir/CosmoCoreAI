@@ -226,6 +226,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
 
         // --- NEW: Adaptive Trend Filter ---
         enableTrendFilter: false,
+        trendFilterMode: 'auto' as 'auto' | 'fixed',
         trendFilterLookback: 200,
         trendFilterThreshold: 'Strong',
         trendFilterDev: 2.0,
@@ -533,6 +534,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             btcMinMovePct: c.btc_min_move_pct || 0.1,
 
                             enableTrendFilter: c.enable_trend_filter !== undefined ? c.enable_trend_filter : false,
+                            trendFilterMode: (c.trend_filter_mode === 'auto' ? 'auto' : 'fixed') as 'auto' | 'fixed',
                             trendFilterLookback: c.trend_filter_lookback || 200,
                             trendFilterThreshold: c.trend_filter_threshold || 'Strong',
                             trendFilterDev: c.trend_filter_dev || 2.0,
@@ -649,6 +651,20 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             utBotRetestSnipe: pendingSync.retestSnipe,
                         }));
                         useBotStore.getState().setPendingUtBotSync(null);
+                    }
+                    const pendingTrendSync = useBotStore.getState().pendingTrendFinderSync;
+                    if (pendingTrendSync && pendingTrendSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingTrendSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            enableTrendFilter: true,
+                            trendFilterMode: pendingTrendSync.mode,
+                            trendFilterLookback: pendingTrendSync.lookback,
+                            trendFilterThreshold: pendingTrendSync.threshold,
+                            trendFilterDev: pendingTrendSync.dev,
+                            enableTrendVolume: pendingTrendSync.enableVolumeFilter,
+                            trendVolumeMultiplier: pendingTrendSync.volumeMultiplier,
+                        }));
+                        useBotStore.getState().setPendingTrendFinderSync(null);
                     }
                 });
             } catch (e) { }
@@ -1185,6 +1201,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
 
                     // Adaptive Trend Filter
                     enable_trend_filter: form.enableTrendFilter,
+                    trend_filter_mode: form.trendFilterMode,
                     trend_filter_lookback: form.trendFilterLookback,
                     trend_filter_threshold: form.trendFilterThreshold,
                     trend_filter_dev: form.trendFilterDev,
@@ -4015,8 +4032,26 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                 </div>
                                 {form.enableTrendFilter && (
                                     <div className="mt-2 pl-0.5 grid grid-cols-2 gap-2 animate-fadeIn" onClick={e => e.stopPropagation()}>
+                                        <div className="col-span-2 grid grid-cols-2 gap-1.5 bg-black/40 p-1 rounded-lg border border-white/10">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleFormChange('trendFilterMode', 'auto')}
+                                                className={`py-1 px-2 rounded-md text-[11px] font-bold transition-all cursor-pointer ${form.trendFilterMode === 'auto' ? 'bg-indigo-500 text-white shadow' : 'text-gray-400 hover:text-white'}`}
+                                            >
+                                                ⚡ Auto Adaptive
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleFormChange('trendFilterMode', 'fixed')}
+                                                className={`py-1 px-2 rounded-md text-[11px] font-bold transition-all cursor-pointer ${form.trendFilterMode === 'fixed' ? 'bg-indigo-500 text-white shadow' : 'text-gray-400 hover:text-white'}`}
+                                            >
+                                                📏 Fixed Period
+                                            </button>
+                                        </div>
                                         <div>
-                                            <label className="text-[10px] font-bold text-gray-400 uppercase mb-0.5 block">Lookback Period</label>
+                                            <label className="text-[10px] font-bold text-gray-400 uppercase mb-0.5 block">
+                                                {form.trendFilterMode === 'auto' ? 'Max Lookback' : 'Lookback Period'}
+                                            </label>
                                             <input
                                                 type="number"
                                                 className="w-full bg-black/40 border border-white/10 rounded-lg p-1.5 text-white outline-none focus:border-indigo-500 text-[13px] font-bold text-center font-mono"

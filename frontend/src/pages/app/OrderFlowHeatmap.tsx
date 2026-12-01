@@ -40,6 +40,8 @@ import { IndicatorSelector, IndicatorSettings } from '../../components/features/
 import { MACDRenderer } from '../../components/features/market/MACDRenderer';
 import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calculateMACD, calculateRSI, updateEMA, updateBollingerBands, updateRSI, calculateIchimoku, IchimokuDataPoint, calculateAdaptiveTrendFinder, TrendFinderResult, calculateUTBotAlerts, UTBotDataPoint, calculateSessions, SessionData, calculateSupertrend, SupertrendDataPoint, calculateMsbOb, MsbObResult, calculateWickRejectionSR, WickSRResult, calculateVWAPSD, VWAPSDDataPoint, calculateMTFEMA, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '../../utils/indicators';
 import { TrendFinderRenderer } from '../../components/features/market/TrendFinderRenderer';
+import { TrendFinderHUD } from '../../components/features/market/TrendFinderHUD';
+import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, TrendMtfConfluence } from '../../utils/adaptiveTrendPro';
 import { SessionsRenderer } from '../../components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '../../components/features/market/SupertrendRenderer';
 import { UTBotPrimitive } from '../../components/features/market/UTBotPrimitive';
@@ -210,7 +212,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -305,6 +307,9 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const [fiboData, setFiboData] = useState<FibonacciData | null>(null);
     const [ichimokuData, setIchimokuData] = useState<IchimokuDataPoint[]>([]);
     const [trendFinderData, setTrendFinderData] = useState<TrendFinderResult | null>(null);
+    const [trendFinderMtfData, setTrendFinderMtfData] = useState<TrendMtfConfluence | null>(null);
+    const lastAlertedTrendSigRef = useRef<string>('');
+    const trendFinderInitedRef = useRef<boolean>(false);
     const indicatorSettingsRef = useRef(indicatorSettings);
     indicatorSettingsRef.current = indicatorSettings;
     const [orderFlowConfig, setOrderFlowConfig] = useState<OrderFlowViewConfig>(() => loadOrderFlowViewConfig());
@@ -3127,6 +3132,10 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         lastDirectTickTimestampRef.current = 0;
         lastProcessedCandleKeyRef.current = '';
         lastSessionsKeyRef.current = '';
+        setTrendFinderData(null);
+        setTrendFinderMtfData(null);
+        lastAlertedTrendSigRef.current = '';
+        trendFinderInitedRef.current = false;
         sweepTrackerRef.current.reset();
         if (sweepDecayTimerRef.current) {
             clearTimeout(sweepDecayTimerRef.current);
@@ -3437,30 +3446,157 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         candlesReadyTick
     ]);
 
-    // Adaptive Trend Finder Calculation
+    // Adaptive Trend Finder Pro Calculation (Multi-Period Adaptive + Signals + MTF Confluence + Alerts)
     useEffect(() => {
-        if (!indicatorSettings.showTrendFinder || allCandlesRef.current.length === 0) {
+        if (!indicatorSettings.showTrendFinder) {
             setTrendFinderData(null);
+            setTrendFinderMtfData(null);
+            trendFinderInitedRef.current = false;
             return;
         }
 
-        const result = calculateAdaptiveTrendFinder(
-            allCandlesRef.current,
-            indicatorSettings.trendFinderLookback,
-            indicatorSettings.trendFinderDev,
-            indicatorSettings.trendFinderThreshold,
-            indicatorSettings.enableTrendFinderVolumeFilter,
-            indicatorSettings.trendFinderVolumeMultiplier
+        let isCancelled = false;
+        let lastVersion = -1;
+
+        const syncMtfConfluence = (ltfResult: TrendFinderResult) => {
+            if (indicatorSettings.trendFinderShowMtf === false) {
+                setTrendFinderMtfData(null);
+                return;
+            }
+            const configuredTf = indicatorSettings.trendFinderMtfTimeframe || 'auto';
+            const htf = configuredTf === 'auto' ? getDefaultMtfTimeframe(interval) : configuredTf;
+            if (!htf || htf === interval) {
+                setTrendFinderMtfData(null);
+                return;
+            }
+            const mode = indicatorSettings.trendFinderMode || 'auto';
+            const cacheKey = `${exchange}:${symbol.toUpperCase()}:${htf}`;
+            const cached = htfCandlesCacheRef.current[cacheKey];
+            const now = Date.now();
+            if (cached && now - cached.lastFetch < 60000 && cached.candles.length >= 20) {
+                const conf = evaluateMtfTrendConfluence(
+                    ltfResult.trendDirection,
+                    cached.candles,
+                    htf,
+                    indicatorSettings.trendFinderLookback,
+                    indicatorSettings.trendFinderDev,
+                    indicatorSettings.trendFinderThreshold,
+                    mode
+                );
+                if (!isCancelled) setTrendFinderMtfData(conf);
+                return;
+            }
+
+            const reqSym = symbol.toUpperCase();
+            const reqEx = exchange;
+            const reqInt = interval;
+            marketDepthService.getOHLCV(reqSym, reqEx, htf, 300)
+                .then((fetched) => {
+                    if (
+                        isCancelled ||
+                        activeSymbolRef.current.toUpperCase() !== reqSym ||
+                        activeExchangeRef.current !== reqEx ||
+                        activeIntervalRef.current !== reqInt
+                    ) return;
+                    const formatted = sanitizeAndSortCandles(Array.isArray(fetched) ? fetched : []);
+                    htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
+                    const conf = evaluateMtfTrendConfluence(
+                        ltfResult.trendDirection,
+                        formatted,
+                        htf,
+                        indicatorSettings.trendFinderLookback,
+                        indicatorSettings.trendFinderDev,
+                        indicatorSettings.trendFinderThreshold,
+                        mode
+                    );
+                    if (!isCancelled) setTrendFinderMtfData(conf);
+                })
+                .catch(() => {});
+        };
+
+        const runTrendFinderCalc = (force: boolean = false) => {
+            if (isCancelled || (!force && document.hidden)) return;
+            const candles = allCandlesRef.current;
+            if (!candles || candles.length === 0) {
+                setTrendFinderData(null);
+                setTrendFinderMtfData(null);
+                return;
+            }
+            if (!force && lastVersion === candlesVersionRef.current) return;
+            lastVersion = candlesVersionRef.current;
+
+            const result = calculateAdaptiveTrendFinder(
+                candles,
+                indicatorSettings.trendFinderLookback,
+                indicatorSettings.trendFinderDev,
+                indicatorSettings.trendFinderThreshold,
+                indicatorSettings.enableTrendFinderVolumeFilter,
+                indicatorSettings.trendFinderVolumeMultiplier,
+                indicatorSettings.trendFinderMode || 'auto'
+            );
+            setTrendFinderData(result);
+
+            if (result) {
+                syncMtfConfluence(result);
+
+                // Sound + toast alert once per newly triggered live signal
+                if (indicatorSettings.trendFinderEnableAlerts && result.signals.length > 0) {
+                    const latestSig = result.signals[result.signals.length - 1];
+                    const isFresh = result.points.length - 1 - latestSig.barIndex <= 1;
+                    if (isFresh) {
+                        const alertKey = `${latestSig.time}:${latestSig.kind}`;
+                        if (!trendFinderInitedRef.current) {
+                            lastAlertedTrendSigRef.current = alertKey;
+                        } else if (lastAlertedTrendSigRef.current !== alertKey) {
+                            lastAlertedTrendSigRef.current = alertKey;
+                            playTrendSignalSound(latestSig.side, latestSig.grade);
+                            const label = latestSig.kind.replace('_', ' ');
+                            const msg = `${symbol.toUpperCase()} (${interval}) · Adaptive Trend ${label} [${latestSig.grade}] @ ${formatDisplayPrice(latestSig.entry)}`;
+                            if (latestSig.side === 'buy') {
+                                toast.success(msg, { duration: 4000 });
+                            } else {
+                                toast.error(msg, { duration: 4000 });
+                            }
+                        }
+                    }
+                }
+                trendFinderInitedRef.current = true;
+            } else {
+                setTrendFinderMtfData(null);
+            }
+        };
+
+        // Run immediately when toggled on, settings changed, or history loaded
+        runTrendFinderCalc(true);
+
+        const cleanup = startStaggeredInterval(
+            () => runTrendFinderCalc(false),
+            Math.round((isThermalGuard ? 2000 : 1000) * thermalIntervalScale),
+            staggerDelayMs
         );
-        setTrendFinderData(result);
+        return () => {
+            isCancelled = true;
+            cleanup();
+        };
     }, [
         indicatorSettings.showTrendFinder,
+        indicatorSettings.trendFinderMode,
         indicatorSettings.trendFinderLookback,
         indicatorSettings.trendFinderDev,
         indicatorSettings.trendFinderThreshold,
         indicatorSettings.enableTrendFinderVolumeFilter,
         indicatorSettings.trendFinderVolumeMultiplier,
-        candlesReadyTick
+        indicatorSettings.trendFinderShowMtf,
+        indicatorSettings.trendFinderMtfTimeframe,
+        indicatorSettings.trendFinderEnableAlerts,
+        candlesReadyTick,
+        symbol,
+        exchange,
+        interval,
+        isThermalGuard,
+        thermalIntervalScale,
+        staggerDelayMs,
+        formatDisplayPrice
     ]);
 
     // Update horizontal price lines for walls intelligently without blindly clearing
@@ -4912,9 +5048,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             chart={chartRef.current}
                             series={candlestickSeriesRef.current}
                             data={trendFinderData}
+                            candles={allCandlesRef.current}
                             visible={indicatorSettings.showTrendFinder}
                             threshold={indicatorSettings.trendFinderThreshold}
                             hideLowConfidenceTrend={indicatorSettings.hideLowConfidenceTrend}
+                            showSignals={indicatorSettings.trendFinderShowSignals !== false}
+                            showHud={indicatorSettings.trendFinderShowHud !== false}
+                            topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + (showHeatmapOverlay || showFootprint ? 38 : 0)}
                         />
                     )}
                     {showFootprint && (
@@ -5179,6 +5319,26 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             formatPrice={formatDisplayPrice}
                             onToggleAlerts={() => onToggleUTBotAlerts?.()}
                             onSyncToBot={() => onSyncUTBotToBot?.()}
+                        />
+                    )}
+                    {indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData && (
+                        <TrendFinderHUD
+                            visible={true}
+                            data={trendFinderData}
+                            mtfConfluence={trendFinderMtfData}
+                            threshold={indicatorSettings.trendFinderThreshold}
+                            devMultiplier={indicatorSettings.trendFinderDev}
+                            hideLowConfidenceTrend={indicatorSettings.hideLowConfidenceTrend}
+                            showSignals={indicatorSettings.trendFinderShowSignals !== false}
+                            showMtf={indicatorSettings.trendFinderShowMtf !== false}
+                            alertsEnabled={Boolean(indicatorSettings.trendFinderEnableAlerts)}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            topOffset={indicatorSettings.showEMA && Object.keys(mtfEmaValues).length > 0 && !deviceProfile.isPhoneMobileUI ? 38 : 8}
+                            rightOffset={indicatorSettings.showSessions ? 228 : 8}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleTrendFinderAlerts?.()}
+                            onSyncToBot={() => onSyncTrendFinderToBot?.(trendFinderData.period)}
                         />
                     )}
                 </div>
@@ -6247,6 +6407,7 @@ const OrderFlowChartPanel = React.memo<{
     const removeBotForChart = useBotStore(state => state.removeBotForChart);
     const activeBotsByChartId = useBotStore(state => state.activeBotsByChartId);
     const setPendingUtBotSync = useBotStore(state => state.setPendingUtBotSync);
+    const setPendingTrendFinderSync = useBotStore(state => state.setPendingTrendFinderSync);
 
     const panelDeviceProfile = useDeviceProfile();
     const chartBotId = activeBotsByChartId[config.id] || null;
@@ -6489,6 +6650,26 @@ const OrderFlowChartPanel = React.memo<{
                             });
                             setIsWallHunterOpen(true);
                             toast.success(`Synced UT Bot (${indicatorSettings.utBotSensitivity}, ATR ${indicatorSettings.utBotAtrPeriod}) to WallHunter`);
+                        }}
+                        onToggleTrendFinderAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, trendFinderEnableAlerts: !indicatorSettings.trendFinderEnableAlerts })}
+                        onSyncTrendFinderToBot={(detectedPeriod) => {
+                            const mode = indicatorSettings.trendFinderMode || 'auto';
+                            const syncLookback = mode === 'fixed'
+                                ? indicatorSettings.trendFinderLookback
+                                : (detectedPeriod || indicatorSettings.trendFinderLookback);
+                            setPendingTrendFinderSync({
+                                symbol: config.symbol,
+                                timeframe: config.interval,
+                                mode,
+                                lookback: syncLookback,
+                                dev: indicatorSettings.trendFinderDev,
+                                threshold: indicatorSettings.trendFinderThreshold,
+                                enableVolumeFilter: indicatorSettings.enableTrendFinderVolumeFilter,
+                                volumeMultiplier: indicatorSettings.trendFinderVolumeMultiplier,
+                                timestamp: Date.now(),
+                            });
+                            setIsWallHunterOpen(true);
+                            toast.success(`Synced Adaptive Trend (${mode.toUpperCase()} ${syncLookback}p, ${indicatorSettings.trendFinderThreshold}) to WallHunter`);
                         }}
                     />
                 )}

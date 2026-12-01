@@ -7,6 +7,9 @@ export interface UseFloatingModalDragOptions {
   defaultHeight: number;
   maxCapHeight?: number;
   compactMaxCapHeight?: number;
+  initialPlacement?: 'center' | 'top-right';
+  initialOffset?: { top?: number; right?: number };
+  minClampHeight?: number;
 }
 
 interface DragState {
@@ -93,10 +96,32 @@ export function useFloatingModalDrag({
   defaultHeight,
   maxCapHeight = 480,
   compactMaxCapHeight,
+  initialPlacement = 'center',
+  initialOffset,
+  minClampHeight = 220,
 }: UseFloatingModalDragOptions) {
   const modalContainerRef = useRef<HTMLDivElement>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const hasUserDraggedRef = useRef(false);
+
+  const computeDefaultPos = useCallback(
+    (winW: number, winH: number, modalW: number, modalH: number) => {
+      const isCompact = winH < 920 || winW < 1200;
+      if (initialPlacement === 'top-right') {
+        const rightPad = initialOffset?.right ?? (isCompact ? 12 : 84);
+        const topPad = initialOffset?.top ?? (isCompact ? 64 : 112);
+        return {
+          x: Math.max(6, Math.round(winW - modalW - rightPad)),
+          y: Math.max(6, Math.min(Math.max(6, winH - modalH - 8), Math.round(topPad))),
+        };
+      }
+      return {
+        x: Math.max(6, Math.round((winW - modalW) / 2)),
+        y: Math.max(isCompact ? 10 : 40, Math.round((winH - modalH) / 2)),
+      };
+    },
+    [initialPlacement, initialOffset?.right, initialOffset?.top]
+  );
 
   const [modalPos, setModalPos] = useState<{ x: number; y: number }>(() => {
     const { width: winW, height: winH } = getViewportSize();
@@ -113,7 +138,7 @@ export function useFloatingModalDrag({
             hasUserDraggedRef.current = true;
             return {
               x: Math.max(6, Math.min(Math.max(6, winW - targetW - 6), parsed.x)),
-              y: Math.max(isCompact ? 6 : 10, Math.min(Math.max(8, winH - targetH - 12), parsed.y)),
+              y: Math.max(isCompact ? 6 : 10, Math.min(Math.max(8, winH - Math.min(targetH, minClampHeight) - 12), parsed.y)),
             };
           }
         }
@@ -122,10 +147,7 @@ export function useFloatingModalDrag({
       }
     }
 
-    return {
-      x: Math.max(6, Math.round((winW - targetW) / 2)),
-      y: Math.max(isCompact ? 10 : 40, Math.round((winH - targetH) / 2)),
-    };
+    return computeDefaultPos(winW, winH, targetW, targetH);
   });
 
   const dragRef = useRef<DragState>({
@@ -150,14 +172,14 @@ export function useFloatingModalDrag({
       const modalH = modalContainerRef.current?.offsetHeight || Math.min(defaultHeight, winH - 24);
       const topMargin = isCompact ? 6 : 10;
       const bottomMargin = isCompact ? 8 : 14;
-      const effectiveH = Math.min(modalH, Math.max(220, winH - topMargin - bottomMargin));
+      const effectiveH = Math.min(modalH, Math.max(minClampHeight, winH - topMargin - bottomMargin));
 
       return {
         x: Math.max(6, Math.min(Math.max(6, winW - modalW - 6), Math.round(pos.x))),
         y: Math.max(topMargin, Math.min(Math.max(topMargin, winH - effectiveH - bottomMargin), Math.round(pos.y))),
       };
     },
-    [defaultWidth, defaultHeight]
+    [defaultWidth, defaultHeight, minClampHeight]
   );
 
   // Re-clamp cleanly when opened, resized, or content height changes
@@ -172,14 +194,11 @@ export function useFloatingModalDrag({
         const { width: winW, height: winH } = getViewportSize();
         const modalW = modalEl.offsetWidth || Math.min(defaultWidth, winW - 12);
         const modalH = modalEl.offsetHeight || Math.min(defaultHeight, winH - 24);
-        const centered = clampPos({
-          x: Math.round((winW - modalW) / 2),
-          y: Math.round((winH - modalH) / 2),
-        });
-        dragRef.current.currentX = centered.x;
-        dragRef.current.currentY = centered.y;
-        modalEl.style.transform = `translate3d(${centered.x}px, ${centered.y}px, 0)`;
-        setModalPos((prev) => (prev.x !== centered.x || prev.y !== centered.y ? centered : prev));
+        const defaultPos = clampPos(computeDefaultPos(winW, winH, modalW, modalH));
+        dragRef.current.currentX = defaultPos.x;
+        dragRef.current.currentY = defaultPos.y;
+        modalEl.style.transform = `translate3d(${defaultPos.x}px, ${defaultPos.y}px, 0)`;
+        setModalPos((prev) => (prev.x !== defaultPos.x || prev.y !== defaultPos.y ? defaultPos : prev));
         return;
       }
       setModalPos((prev) => {
@@ -212,7 +231,7 @@ export function useFloatingModalDrag({
       window.removeEventListener('resize', applyClamp);
       window.visualViewport?.removeEventListener('resize', applyClamp);
     };
-  }, [isOpen, clampPos, defaultWidth, defaultHeight]);
+  }, [isOpen, clampPos, computeDefaultPos, defaultWidth, defaultHeight]);
 
   // Safety cleanup on close or unmount
   useEffect(() => {
@@ -262,7 +281,7 @@ export function useFloatingModalDrag({
       const modalH = modalEl?.offsetHeight || Math.min(defaultHeight, winH - 24);
       const topMargin = isCompact ? 6 : 10;
       const bottomMargin = isCompact ? 8 : 14;
-      const effectiveH = Math.min(modalH, Math.max(220, winH - topMargin - bottomMargin));
+      const effectiveH = Math.min(modalH, Math.max(minClampHeight, winH - topMargin - bottomMargin));
 
       const drag = dragRef.current;
       drag.isDragging = true;
@@ -341,19 +360,40 @@ export function useFloatingModalDrag({
       window.addEventListener('touchcancel', onUp);
       window.addEventListener('blur', onUp);
     },
-    [modalPos, defaultWidth, defaultHeight, storageKey]
+    [modalPos, defaultWidth, defaultHeight, minClampHeight, storageKey]
   );
+
+  const resetPosition = useCallback(() => {
+    hasUserDraggedRef.current = false;
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // Ignore storage errors
+    }
+    const { width: winW, height: winH } = getViewportSize();
+    const modalEl = modalContainerRef.current;
+    const modalW = modalEl?.offsetWidth || Math.min(defaultWidth, winW - 12);
+    const modalH = modalEl?.offsetHeight || Math.min(defaultHeight, winH - 24);
+    const next = clampPos(computeDefaultPos(winW, winH, modalW, modalH));
+    dragRef.current.currentX = next.x;
+    dragRef.current.currentY = next.y;
+    if (modalEl) {
+      modalEl.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+    }
+    setModalPos(next);
+  }, [storageKey, defaultWidth, defaultHeight, clampPos, computeDefaultPos]);
 
   const { width: vw, height: vh } = getViewportSize();
   const isSmall = vh < 920 || vw < 1200;
   const topMargin = isSmall ? 6 : 10;
   const bottomMargin = isSmall ? 8 : 14;
   const cap = isSmall ? (compactMaxCapHeight ?? Math.min(maxCapHeight, 440)) : maxCapHeight;
-  const maxHeightPx = Math.max(220, Math.min(cap, Math.round(vh - topMargin - bottomMargin)));
+  const maxHeightPx = Math.max(minClampHeight, Math.min(cap, Math.round(vh - topMargin - bottomMargin)));
 
   return {
     modalContainerRef,
     handleStartDrag,
+    resetPosition,
     containerStyle: {
       left: 0,
       top: 0,

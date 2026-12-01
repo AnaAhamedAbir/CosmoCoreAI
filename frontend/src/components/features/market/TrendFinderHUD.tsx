@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { GripVertical, RotateCcw } from 'lucide-react';
+import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { TrendFinderResult, TrendMtfConfluence } from '../../../utils/adaptiveTrendPro';
 import { isTrendConfidenceMet } from '../../../utils/indicators';
 
 interface TrendFinderHUDProps {
+    chartId?: string;
     visible: boolean;
     data: TrendFinderResult | null;
     mtfConfluence: TrendMtfConfluence | null;
@@ -30,6 +34,7 @@ const formatCompactVol = (v: number): string => {
 };
 
 export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
+    chartId = 'main',
     visible,
     data,
     mtfConfluence,
@@ -49,10 +54,26 @@ export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
 }) => {
     const [collapsed, setCollapsed] = useState(false);
 
-    if (!visible || !data) return null;
+    const isMet = data ? isTrendConfidenceMet(data.confidence, threshold) : false;
+    const isActive = Boolean(visible && data && (!hideLowConfidenceTrend || isMet));
+    const hudWidth = isCompactPhone ? 235 : 280;
 
-    const isMet = isTrendConfidenceMet(data.confidence, threshold);
-    if (hideLowConfidenceTrend && !isMet) return null;
+    const { modalContainerRef, handleStartDrag, resetPosition, containerStyle } = useFloatingModalDrag({
+        isOpen: isActive,
+        storageKey: `cosmo_adaptive_trend_hud_pos_${chartId}_v1`,
+        defaultWidth: hudWidth,
+        defaultHeight: collapsed ? 36 : 270,
+        maxCapHeight: 440,
+        compactMaxCapHeight: 380,
+        initialPlacement: 'top-right',
+        initialOffset: {
+            top: Math.max(64, topOffset + 84),
+            right: Math.max(12, rightOffset + 68),
+        },
+        minClampHeight: 36,
+    });
+
+    if (!isActive || !data || typeof document === 'undefined') return null;
 
     const isBull = data.trendDirection === 'bullish';
     const isBear = data.trendDirection === 'bearish';
@@ -90,16 +111,27 @@ export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
                 ? 'bg-blue-500 text-white'
                 : 'bg-slate-500 text-white';
 
-    return (
+    return createPortal(
         <div
-            style={{ top: topOffset, right: rightOffset }}
-            className={`absolute ${isCompactPhone ? 'max-w-[235px]' : 'w-[280px]'} z-[12] pointer-events-auto select-none rounded-xl border border-slate-200 dark:border-white/10 ${
-                isThermalGuard ? 'bg-white/95 dark:bg-[#090b10]/95' : 'bg-white/90 dark:bg-[#090b10]/85 backdrop-blur-md'
-            } shadow-lg text-slate-800 dark:text-gray-100`}
+            ref={modalContainerRef}
+            onMouseDown={handleStartDrag}
+            onTouchStart={handleStartDrag}
+            style={{
+                ...containerStyle,
+                touchAction: 'none',
+            }}
+            className={`fixed ${isCompactPhone ? 'w-[235px]' : 'w-[280px]'} max-w-[calc(100vw-12px)] z-[9990] pointer-events-auto select-none cursor-grab active:cursor-grabbing rounded-xl border border-slate-200 dark:border-white/10 overflow-y-auto custom-scrollbar ${
+                isThermalGuard ? 'bg-white/95 dark:bg-[#090b10]/95' : 'bg-white/92 dark:bg-[#090b10]/88 backdrop-blur-md'
+            } shadow-xl text-slate-800 dark:text-gray-100`}
         >
-            {/* Header Bar */}
-            <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-200/70 dark:border-white/10">
-                <div className="flex items-center gap-1.5 min-w-0">
+            {/* Header Bar (Drag anywhere on HUD or header; double-click to reset position) */}
+            <div
+                onDoubleClick={resetPosition}
+                title="Drag anywhere across screen · Double-click to reset position"
+                className="flex items-center justify-between gap-1.5 px-2.5 py-2 sm:py-1.5 border-b border-slate-200/70 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03]"
+            >
+                <div className="flex items-center gap-1 min-w-0 pointer-events-none">
+                    <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-gray-500 shrink-0" />
                     <span className="text-[10px] font-extrabold tracking-wider uppercase text-slate-700 dark:text-gray-200 truncate">
                         Adaptive Trend
                     </span>
@@ -110,7 +142,21 @@ export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
                 <div className="flex items-center gap-1 shrink-0">
                     <button
                         type="button"
-                        onClick={onToggleAlerts}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            resetPosition();
+                        }}
+                        title="Reset HUD position"
+                        className="p-1 rounded text-[9px] font-bold bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-gray-400 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleAlerts();
+                        }}
                         title={alertsEnabled ? 'Mute Trend Signal Alerts' : 'Enable Sound & Toast Signal Alerts'}
                         className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors cursor-pointer ${
                             alertsEnabled
@@ -122,7 +168,10 @@ export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
                     </button>
                     <button
                         type="button"
-                        onClick={() => setCollapsed((c) => !c)}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setCollapsed((c) => !c);
+                        }}
                         title={collapsed ? 'Expand Adaptive Trend HUD' : 'Minimize Adaptive Trend HUD'}
                         className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
@@ -277,13 +326,17 @@ export const TrendFinderHUD: React.FC<TrendFinderHUDProps> = ({
                     {/* One-Click Sync to WallHunter Bot */}
                     <button
                         type="button"
-                        onClick={onSyncToBot}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onSyncToBot();
+                        }}
                         className="mt-0.5 w-full py-1 px-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[9.5px] font-bold tracking-wide flex items-center justify-center gap-1 shadow-sm cursor-pointer transition-all"
                     >
                         <span>⚡ Sync Adaptive Trend to WallHunter</span>
                     </button>
                 </div>
             )}
-        </div>
+        </div>,
+        document.body
     );
 };

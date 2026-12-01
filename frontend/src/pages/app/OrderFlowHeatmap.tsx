@@ -5323,6 +5323,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     )}
                     {indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData && (
                         <TrendFinderHUD
+                            chartId={chartId}
                             visible={true}
                             data={trendFinderData}
                             mtfConfluence={trendFinderMtfData}

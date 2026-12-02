@@ -3912,10 +3912,33 @@ class ManualTradeService:
                 if is_futures and pos_info is None:
                     cancel_tasks.append(('pos', ManualTradeService.get_active_position(db, user_id, api_key_id, symbol)))
 
-                if is_futures:
-                    prewarmed_bal = ManualTradeService._get_cached_wallet_balance(
-                        api_key_id, is_futures, max_age_seconds=15.0, is_inverse=is_inverse
-                    )
+                cand_bal = ManualTradeService._get_cached_wallet_balance(
+                    api_key_id,
+                    is_futures,
+                    max_age_seconds=(120.0 if (not is_futures and resolved_specific_amt > 0) else 15.0),
+                    is_inverse=is_inverse,
+                )
+                if cand_bal is not None:
+                    if is_futures:
+                        prewarmed_bal = cand_bal
+                    else:
+                        req_asset = quote_part if side_lower == 'buy' else base_part
+                        _, _, req_tot = ManualTradeService._extract_asset_balance(cand_bal, req_asset)
+                        spot_bal_sufficient = req_tot > 0
+                        if spot_bal_sufficient and resolved_specific_amt > 0:
+                            if side_lower == 'sell':
+                                spot_bal_sufficient = (req_tot >= resolved_specific_amt * 0.98)
+                            else:
+                                try:
+                                    from app.services.market_data_streamer import market_data_streamer
+                                    ex_id_b = str(getattr(exchange, 'id', 'binance') or 'binance').lower()
+                                    mbbo = market_data_streamer.get_mem_bbo(ex_id_b, symbol, max_age_seconds=5.0)
+                                    if mbbo and mbbo[1] > 0:
+                                        spot_bal_sufficient = (req_tot >= (resolved_specific_amt * float(mbbo[1]) * 0.98))
+                                except Exception:
+                                    pass
+                        if spot_bal_sufficient:
+                            prewarmed_bal = cand_bal
                 if prewarmed_bal is None and not (is_futures and (is_exit_order or bool(reduce_only))):
                     cancel_tasks.append(('bal', ManualTradeService._fetch_wallet_balance(exchange, symbol, meta, api_key_id=api_key_id)))
 
@@ -4055,9 +4078,20 @@ class ManualTradeService:
                     parallel_tasks.append(('pos', ManualTradeService.get_active_position(db, user_id, api_key_id, symbol, max_age_seconds=pos_max_age)))
 
                 # Fetch wallet balance in parallel with cancel_all instead of waiting a separate serial RTT afterward
-                prewarmed_bal = ManualTradeService._get_cached_wallet_balance(
-                    api_key_id, is_futures, max_age_seconds=10.0, is_inverse=is_inverse
+                cand_all_bal = ManualTradeService._get_cached_wallet_balance(
+                    api_key_id,
+                    is_futures,
+                    max_age_seconds=(30.0 if not is_futures else 15.0),
+                    is_inverse=is_inverse,
                 )
+                if cand_all_bal is not None:
+                    if is_futures:
+                        prewarmed_bal = cand_all_bal
+                    else:
+                        req_asset_all = quote_part if side_lower == 'buy' else base_part
+                        _, _, req_tot_all = ManualTradeService._extract_asset_balance(cand_all_bal, req_asset_all)
+                        if req_tot_all > 0:
+                            prewarmed_bal = cand_all_bal
                 if prewarmed_bal is None and not (is_futures and bool(reduce_only)):
                     parallel_tasks.append(('bal', ManualTradeService._fetch_wallet_balance(exchange, symbol, meta, api_key_id=api_key_id)))
 

@@ -1489,6 +1489,96 @@ class TestLatencyWarningAndExecutionGuard(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(ManualTradeService._get_cached_wallet_balance(57, False, max_age_seconds=300.0, is_inverse=False))
         self.assertIsNone(spawned_pegs[0]["preloaded_balance"])
 
+    async def test_spot_force_specific_oid_reuses_warm_ram_balance_skips_heavy_account_fetch(self):
+        """Spot targeted Emergency Force with warm RAM balance (total >= needed) skips heavy fetch_balance() completely."""
+        from app.services.manual_trade_service import ManualTradeService
+        from app.services.bracket_order_service import bracket_order_service
+        import app.services.manual_smart_chase_executor as chase_mod
+        import app.services.smart_peg_entry_executor as peg_mod
+        import app.services.user_order_stream as stream_mod
+
+        cancelled_oids = []
+        bal_calls = []
+        spawned_pegs = []
+
+        class _SpotWarmEx:
+            id = "binance"
+            has = {"cancelOrderWs": True, "fetchBalanceWs": True}
+            markets = {"DOGE/FDUSD": {"base": "DOGE", "quote": "FDUSD", "spot": True, "contractSize": 1.0, "inverse": False}}
+
+            async def fetch_balance_ws(self, params=None):
+                bal_calls.append("ws")
+                await asyncio.sleep(0.3)
+                return {"FDUSD": {"free": 0.0, "used": 30.0, "total": 30.0}}
+
+            async def fetch_balance(self, params=None):
+                bal_calls.append("rest")
+                await asyncio.sleep(0.3)
+                return {"FDUSD": {"free": 0.0, "used": 30.0, "total": 30.0}}
+
+        fake_ex = _SpotWarmEx()
+        fake_key = SimpleNamespace(id=59, user_id=5, exchange="binance", is_enabled=True, api_key="enc", secret_key="enc")
+
+        class _FakeQuery:
+            def filter(self, *args, **kwargs):
+                return self
+            def first(self):
+                return fake_key
+
+        fake_db = MagicMock()
+        fake_db.query.return_value = _FakeQuery()
+
+        async def _fake_cancel(ex, oid, sym, is_conditional=None):
+            cancelled_oids.append(str(oid))
+            await asyncio.sleep(0.05)
+            return {"id": oid, "status": "canceled"}
+
+        async def _fake_peg_exec(**kwargs):
+            spawned_pegs.append(kwargs)
+            return {"status": "pegging"}
+
+        # Seed warm Spot RAM balance (FDUSD locked in TP order, total=30.0 >= 419 * 0.0596 = ~24.97)
+        ManualTradeService._update_wallet_balance_cache(
+            59, False, {"FDUSD": {"free": 0.0, "used": 30.0, "total": 30.0}, "DOGE": {"free": 0.0, "used": 0.0, "total": 0.0}}, is_inverse=False
+        )
+        sw_sl = {"sc_spot_1": {"api_key_id": 59, "symbol": "DOGE/FDUSD", "tp_order_id": "4055388910", "amount": 419.0, "cancelled": False}}
+
+        with patch.object(ManualTradeService, "_get_exchange", new=AsyncMock(return_value=fake_ex)), \
+             patch("app.services.manual_trade_service.is_ws_api_ready", return_value=True), \
+             patch.object(bracket_order_service, "ACTIVE_SOFTWARE_SL", sw_sl), \
+             patch.object(bracket_order_service, "ACTIVE_ENTRY_BRACKETS", {}), \
+             patch.object(bracket_order_service, "ACTIVE_ENTRY_MONITORS", {}), \
+             patch.object(bracket_order_service, "_cancel_futures_order_universal", side_effect=_fake_cancel), \
+             patch.object(bracket_order_service, "_safe_amount_to_precision", side_effect=lambda ex, sym, amt: round(float(amt), 1)), \
+             patch.object(chase_mod, "ACTIVE_SMART_CHASES", {}), \
+             patch.object(peg_mod, "ACTIVE_SMART_PEGS", {}), \
+             patch.object(peg_mod, "execute_smart_peg_entry", side_effect=_fake_peg_exec), \
+             patch.object(peg_mod, "_fetch_bbo_fast", new=AsyncMock(return_value={"bids": [[0.0595, 100.0]], "asks": [[0.0596, 100.0]]})), \
+             patch.object(stream_mod, "ensure_user_order_stream", return_value=None), \
+             patch("app.services.manual_trade_persistence.schedule_mark_terminal", MagicMock()):
+            t0 = time.perf_counter()
+            res = await ManualTradeService.execute_emergency_force_order(
+                db=fake_db,
+                user_id=5,
+                api_key_id=59,
+                symbol="DOGE/FDUSD",
+                side="buy",
+                execution_mode="limit_maker",
+                target_order_id="4055388910",
+                target_order_amount=419.0,
+                target_order_mode="TP",
+            )
+            await asyncio.sleep(0.01)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        self.assertEqual(res["status"], "pegging")
+        self.assertEqual(cancelled_oids, ["4055388910"])
+        # Zero heavy fetch_balance calls! CancelWave finishes in ~50ms (strictly 1 cancel RTT!)
+        self.assertEqual(bal_calls, [])
+        self.assertLess(elapsed_ms, 120.0)
+        # 419.0 * 0.998 maker safety buffer = 418.2
+        self.assertAlmostEqual(spawned_pegs[0]["amount"], 418.2, places=1)
+
     async def test_notification_service_caches_user_settings_and_invalidates(self):
         import importlib.util
         import os

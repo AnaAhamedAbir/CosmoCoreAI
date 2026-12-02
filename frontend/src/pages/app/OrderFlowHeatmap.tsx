@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, HistogramData, createSeriesMarkers, LineStyle } from 'lightweight-charts';
+import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, HistogramData, createSeriesMarkers, LineStyle, LineType } from 'lightweight-charts';
 import { WickSRRenderer } from '../../components/features/market/WickSRRenderer';
 import { LiquiditySweepAbsorptionRenderer } from '../../components/features/market/LiquiditySweepAbsorptionRenderer';
 import { useLiquiditySweepAbsorption } from '../../hooks/useLiquiditySweepAbsorption';
@@ -34,13 +34,33 @@ import { useGodModeData } from '../../hooks/useGodModeData';
 import { FibonacciCloudRenderer, FibonacciData } from '../../components/features/market/FibonacciCloudRenderer';
 import { AutoFiboHUD } from '../../components/features/market/AutoFiboHUD';
 import { calculateAutoFibo, detectFiboLevelCross, playAutoFiboAlertSound } from '../../utils/autoFibo';
+import { EmaCloudRenderer } from '../../components/features/market/EmaCloudRenderer';
+import { EmaProHUD } from '../../components/features/market/EmaProHUD';
+import {
+    applySlopeColors,
+    buildAtrBands,
+    buildRibbonCloud,
+    calculateFlexibleMA,
+    calculateMTFFlexibleMA,
+    calculateWilderATR,
+    computeSlopeState,
+    detectEmaPriceCrossAlert,
+    detectRibbonCrossovers,
+    EmaCloudData,
+    EmaCrossSignal,
+    EmaHudTelemetry,
+    EmaTelemetryLine,
+    findEmaWallConfluence,
+    playEmaProAlertSound,
+    RIBBON_DEFAULT_COLORS,
+} from '../../utils/emaPro';
 import { IchimokuRenderer } from '../../components/features/market/IchimokuRenderer';
 import { calculateQuantumAi, QuantumAiResult } from '../../utils/quantumAi';
 import { calculateGodModeSignal } from '../../utils/godModeSignal';
 import { safeRemoveChart } from '@/utils/chartLifecycle';
 import { IndicatorSelector, IndicatorSettings } from '../../components/features/market/IndicatorSelector';
 import { MACDRenderer } from '../../components/features/market/MACDRenderer';
-import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calculateMACD, calculateRSI, updateEMA, updateBollingerBands, updateRSI, calculateIchimoku, IchimokuDataPoint, calculateAdaptiveTrendFinder, TrendFinderResult, calculateUTBotAlerts, UTBotDataPoint, calculateSessions, SessionData, calculateSupertrend, SupertrendDataPoint, calculateMsbOb, MsbObResult, calculateWickRejectionSR, WickSRResult, calculateVWAPSD, VWAPSDDataPoint, calculateMTFEMA, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '../../utils/indicators';
+import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calculateMACD, calculateRSI, updateEMA, updateBollingerBands, updateRSI, calculateIchimoku, IchimokuDataPoint, calculateAdaptiveTrendFinder, TrendFinderResult, calculateUTBotAlerts, UTBotDataPoint, calculateSessions, SessionData, calculateSupertrend, SupertrendDataPoint, calculateMsbOb, MsbObResult, calculateWickRejectionSR, WickSRResult, calculateVWAPSD, VWAPSDDataPoint, calculateMTFEMA, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '../../utils/indicators';
 import { TrendFinderRenderer } from '../../components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '../../components/features/market/TrendFinderHUD';
 import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, TrendMtfConfluence } from '../../utils/adaptiveTrendPro';
@@ -214,7 +234,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -225,7 +245,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const emaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
     const emaSeriesMapRef = useRef<Map<string, ISeriesApi<'Line'>>>(new Map());
     const htfCandlesCacheRef = useRef<Record<string, { candles: any[]; lastFetch: number }>>({});
+    const htfEmaInFlightRef = useRef<Set<string>>(new Set());
     const [mtfEmaValues, setMtfEmaValues] = useState<Record<string, number>>({});
+    const [emaCloudData, setEmaCloudData] = useState<EmaCloudData | null>(null);
+    const lastEmaHudSigRef = useRef<string>('');
+    const emaMarkersRef = useRef<any[]>([]);
+    const emaAlertCooldownRef = useRef<Map<string, number>>(new Map());
+    const prevEmaAlertPriceRef = useRef<number>(0);
+    const lastAlertedEmaCrossRef = useRef<string>('');
     const bbUpperSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
     const bbMiddleSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
     const bbLowerSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -1575,6 +1602,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             allCandlesRef.current = [];
             emaSeriesRef.current = null;
             htfCandlesCacheRef.current = {};
+            emaMarkersRef.current = [];
+            setEmaCloudData(null);
             bbUpperSeriesRef.current = null;
             bbMiddleSeriesRef.current = null;
             bbLowerSeriesRef.current = null;
@@ -1635,57 +1664,147 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         }
     }, [showCrosshairAIPredict]);
 
-    // ── Multi-Timeframe EMA Synchronizer ──
-    const syncMtfEma = useCallback(async (customCandles?: any[]) => {
+    // Shared MTF EMA Cache Refresher (used by both syncMtfEma and live runFastIndicators)
+    const refreshMtfEmaCache = useCallback((tf: string, currentSymbol: string, currentExchange: string, currentInterval: string) => {
+        const cacheKey = `${currentExchange}:${currentSymbol}:${tf}`;
+        if (htfEmaInFlightRef.current.has(cacheKey)) return;
+        htfEmaInFlightRef.current.add(cacheKey);
+        const fetchLimit = intervalToSeconds(tf) < intervalToSeconds(currentInterval) ? 1000 : 500;
+        marketDepthService.getOHLCV(currentSymbol, currentExchange, tf, fetchLimit)
+            .then((fetched) => {
+                if (
+                    activeSymbolRef.current.toUpperCase() !== currentSymbol ||
+                    activeExchangeRef.current !== currentExchange ||
+                    activeIntervalRef.current !== currentInterval
+                ) return;
+                if (Array.isArray(fetched) && fetched.length > 0) {
+                    const formatted = sanitizeAndSortCandles(fetched);
+                    htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
+                    const liveSettings = indicatorSettingsRef.current;
+                    if (liveSettings.showEMA && allCandlesRef.current.length > 0) {
+                        syncEmaProRef.current(allCandlesRef.current, liveSettings, true);
+                    }
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                htfEmaInFlightRef.current.delete(cacheKey);
+            });
+    }, []);
+    const refreshMtfEmaCacheRef = useRef(refreshMtfEmaCache);
+    refreshMtfEmaCacheRef.current = refreshMtfEmaCache;
+
+    // Unified EMA Pro Engine (MTF Stack + 4x Ribbon + Cloud + Slope + ATR Stretch + Cross Signals + L2 Confluence)
+    const syncEmaPro = useCallback((candles: any[], settings: IndicatorSettings, isLiveTick: boolean = false) => {
         if (!chartRef.current) return;
         const chart = chartRef.current;
-        const candles = customCandles || allCandlesRef.current;
-        if (!candles || candles.length === 0) return;
 
-        const showEMA = indicatorSettings.showEMA;
-        const activeTfs = indicatorSettings.emaTimeframes && indicatorSettings.emaTimeframes.length > 0
-            ? indicatorSettings.emaTimeframes
-            : ['1m'];
-        const period = Math.max(1, Math.floor(Number(indicatorSettings.emaPeriod) || 7));
-        const mode = indicatorSettings.emaRenderMode || 'smooth';
-
-        if (!showEMA) {
+        if (!settings.showEMA) {
             emaSeriesMapRef.current.forEach((series) => {
                 try { series.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
             });
             if (emaSeriesRef.current) {
                 try { emaSeriesRef.current.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
             }
+            if (emaMarkersRef.current.length > 0) {
+                emaMarkersRef.current = [];
+                safeSetMarkersRef.current();
+            }
+            lastEmaHudSigRef.current = '';
+            setEmaCloudData(null);
             setMtfEmaValues({});
             return;
         }
+
+        if (!candles || candles.length === 0) return;
 
         if (emaSeriesRef.current) {
             try { emaSeriesRef.current.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
         }
 
-        // Clean up series for removed timeframes
-        emaSeriesMapRef.current.forEach((series, tf) => {
-            if (!activeTfs.includes(tf)) {
+        const emaMode = settings.emaMode || 'mtf';
+        const maType = settings.emaType || 'EMA';
+        const maSource = settings.emaSource || 'close';
+        const renderMode = settings.emaRenderMode || 'smooth';
+        const lineWidth = ([1, 2, 3].includes(Number(settings.emaLineWidth)) ? Number(settings.emaLineWidth) : 1) as 1 | 2 | 3;
+        const emaLineType = (emaMode === 'mtf' && renderMode === 'stepped') ? LineType.WithSteps : LineType.Curved;
+        const showPriceLabels = settings.emaShowPriceLabels !== false;
+        const slopeColoring = Boolean(settings.emaSlopeColoring);
+        const showCloud = settings.emaShowCloud !== false;
+        const showAtrBand = Boolean(settings.emaShowAtrBand);
+        const atrMult = settings.emaAtrMult ?? 2.0;
+        const showSignals = settings.emaShowSignals !== false;
+        const showConfluence = settings.emaShowConfluence !== false;
+
+        const atrSeries = calculateWilderATR(candles, 14);
+        const latestAtr = atrSeries[atrSeries.length - 1] || 0;
+        const { walls: liveWalls, godModeData: liveGodMode, currentPrice: livePx } = autoFiboLiveRef.current;
+        const curPx = livePx > 0 ? livePx : Number(candles[candles.length - 1]?.close || 0);
+        const nowMs = Date.now();
+        const curSym = symbol.toUpperCase();
+        const curEx = exchange;
+        const curInt = interval;
+
+        const activeSpecs: { key: string; label: string; period: number; color: string; pts: { time: any; value: number }[] }[] = [];
+
+        if (emaMode === 'ribbon') {
+            const periods = Array.isArray(settings.emaRibbonPeriods) && settings.emaRibbonPeriods.length === 4
+                ? settings.emaRibbonPeriods
+                : [9, 21, 50, 200];
+            periods.forEach((p, idx) => {
+                const key = `ribbon_${idx}`;
+                const color = (settings.emaCustomColors && settings.emaCustomColors[key]) || RIBBON_DEFAULT_COLORS[idx];
+                const pts = calculateFlexibleMA(candles, p, maType, maSource);
+                activeSpecs.push({ key, label: `${p}`, period: p, color, pts });
+            });
+        } else {
+            const activeTfs = settings.emaTimeframes && settings.emaTimeframes.length > 0 ? settings.emaTimeframes : ['1m'];
+            const period = Math.max(1, Math.floor(Number(settings.emaPeriod) || 7));
+            activeTfs.forEach((tf) => {
+                const tfStyle = DEFAULT_EMA_TIMEFRAMES[tf] || { timeframe: tf, label: tf, color: '#f59e0b', lineWidth: 1 };
+                const color = (settings.emaCustomColors && settings.emaCustomColors[tf]) || tfStyle.color;
+                let pts: { time: any; value: number }[] = [];
+                if (tf === curInt) {
+                    pts = calculateFlexibleMA(candles, period, maType, maSource);
+                } else {
+                    const cacheKey = `${curEx}:${curSym}:${tf}`;
+                    const cached = htfCandlesCacheRef.current[cacheKey];
+                    const hasFreshCache = Boolean(cached && nowMs - cached.lastFetch < 30000 && cached.candles.length >= period);
+                    if (!hasFreshCache) {
+                        refreshMtfEmaCacheRef.current(tf, curSym, curEx, curInt);
+                    }
+                    const cachedCandles = (cached && cached.candles.length >= period) ? cached.candles : null;
+                    const reconciled = cachedCandles ? reconcileHtfCandlesWithLive(cachedCandles, candles, tf) : null;
+                    pts = calculateMTFFlexibleMA(candles, curInt, tf, period, renderMode, reconciled, maType, maSource);
+                }
+                activeSpecs.push({ key: tf, label: tfStyle.label, period, color, pts });
+            });
+        }
+
+        const activeKeySet = new Set(activeSpecs.map(s => s.key));
+        emaSeriesMapRef.current.forEach((series, key) => {
+            if (!activeKeySet.has(key)) {
                 try { chart.removeSeries(series); } catch {}
-                emaSeriesMapRef.current.delete(tf);
+                emaSeriesMapRef.current.delete(key);
             }
         });
 
-        const showPriceLabels = indicatorSettings.emaShowPriceLabels !== false;
         const newLatestValues: Record<string, number> = {};
+        const telemetryLines: EmaTelemetryLine[] = [];
 
-        for (const tf of activeTfs) {
-            const tfStyle = DEFAULT_EMA_TIMEFRAMES[tf] || { timeframe: tf, label: tf, color: '#f59e0b', lineWidth: 1 };
-            const color = (indicatorSettings.emaCustomColors && indicatorSettings.emaCustomColors[tf]) || tfStyle.color;
+        activeSpecs.forEach((spec) => {
+            let series = emaSeriesMapRef.current.get(spec.key);
+            const title = showPriceLabels
+                ? (emaMode === 'ribbon' ? `${maType} ${spec.period}` : `${maType} ${spec.period} (${spec.key})`)
+                : '';
 
-            let series = emaSeriesMapRef.current.get(tf);
             if (!series) {
                 series = chart.addSeries(LineSeries, {
-                    color,
-                    lineWidth: 1,
+                    color: spec.color,
+                    lineWidth,
+                    lineType: emaLineType,
                     priceScaleId: 'right',
-                    title: showPriceLabels ? `EMA ${period} (${tf})` : '',
+                    title,
                     lastValueVisible: showPriceLabels,
                     priceLineVisible: false,
                     crosshairMarkerVisible: true,
@@ -1696,91 +1815,189 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         formatter: formatDisplayPrice,
                     },
                 });
-                emaSeriesMapRef.current.set(tf, series);
+                emaSeriesMapRef.current.set(spec.key, series);
             } else {
                 series.applyOptions({
-                    color,
-                    lineWidth: 1,
-                    title: showPriceLabels ? `EMA ${period} (${tf})` : '',
+                    color: spec.color,
+                    lineWidth,
+                    lineType: emaLineType,
+                    title,
                     visible: true,
                     lastValueVisible: showPriceLabels,
                     priceLineVisible: false,
                 });
             }
 
-            // If tf matches current chart interval, calculate directly
-            if (tf === interval) {
-                const pts = calculateEMA(candles, period);
-                if (pts.length > 0) {
-                    series.setData(pts as any);
-                    newLatestValues[tf] = pts[pts.length - 1].value;
-                }
-                continue;
-            }
+            if (spec.pts.length > 0) {
+                const coloredPts = applySlopeColors(spec.pts, latestAtr, slopeColoring, spec.color);
+                series.setData(coloredPts as any);
+                const lastVal = spec.pts[spec.pts.length - 1].value;
+                newLatestValues[spec.key] = lastVal;
 
-            // If tf is different from chart interval, check cached authentic candles
-            const cacheKey = `${exchange}:${symbol.toUpperCase()}:${tf}`;
-            const cached = htfCandlesCacheRef.current[cacheKey];
-            const now = Date.now();
-            let tfCandles = (cached && now - cached.lastFetch < 30000 && cached.candles.length >= period)
-                ? cached.candles
-                : null;
+                const pctDist = curPx > 0 ? ((curPx - lastVal) / lastVal) * 100 : 0;
+                const atrDist = latestAtr > 0 ? (curPx - lastVal) / latestAtr : 0;
+                const tolerance = Math.min(lastVal * 0.0025, latestAtr > 0 ? latestAtr * 0.5 : lastVal * 0.0025);
+                const confluence = showConfluence
+                    ? findEmaWallConfluence(lastVal, tolerance, liveWalls, liveGodMode?.magnet_zones || [])
+                    : undefined;
 
-            // Fetch authentic candles for tf whenever needed (guarded via live refs to prevent stale symbol bleed)
-            const currentSymbol = symbol.toUpperCase();
-            const currentExchange = exchange;
-            const currentInterval = interval;
-            if (!tfCandles) {
-                marketDepthService.getOHLCV(currentSymbol, currentExchange, tf, 300)
-                    .then((fetched) => {
-                        if (
-                            activeSymbolRef.current.toUpperCase() !== currentSymbol ||
-                            activeExchangeRef.current !== currentExchange ||
-                            activeIntervalRef.current !== currentInterval
-                        ) return;
-                        if (Array.isArray(fetched) && fetched.length > 0) {
-                            const formatted = sanitizeAndSortCandles(fetched);
-                            htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
-                            const refinedPts = calculateMTFEMA(allCandlesRef.current, currentInterval, tf, period, mode, formatted);
-                            const s = emaSeriesMapRef.current.get(tf);
-                            if (s && refinedPts.length > 0) {
-                                s.setData(refinedPts as any);
-                                const lastVal = refinedPts[refinedPts.length - 1].value;
-                                setMtfEmaValues(prev => ({ ...prev, [tf]: lastVal }));
-                            }
-                        }
-                    })
-                    .catch(() => {});
+                telemetryLines.push({
+                    key: spec.key,
+                    label: spec.label,
+                    period: spec.period,
+                    value: lastVal,
+                    color: spec.color,
+                    pctDist,
+                    atrDist,
+                    position: curPx >= lastVal ? 'ABOVE' : 'BELOW',
+                    slope: computeSlopeState(spec.pts, latestAtr),
+                    confluence,
+                });
+            } else {
+                try {
+                    series.setData([]);
+                    series.applyOptions({ visible: false, lastValueVisible: false, title: '' });
+                } catch {}
             }
+        });
 
-            const pts = calculateMTFEMA(candles, interval, tf, period, mode, tfCandles);
-            if (pts.length > 0) {
-                series.setData(pts as any);
-                newLatestValues[tf] = pts[pts.length - 1].value;
-            }
+        // Order specs fastest-to-slowest regardless of pill click order or custom ribbon values
+        const orderedSpecs = [...activeSpecs].sort((a, b) =>
+            emaMode === 'ribbon'
+                ? a.period - b.period
+                : intervalToSeconds(a.key) - intervalToSeconds(b.key)
+        );
+        const fastSpec = orderedSpecs[0];
+        const midSpec = orderedSpecs[1];
+        const slowSpec = emaMode === 'ribbon' ? orderedSpecs[2] : orderedSpecs[orderedSpecs.length - 1];
+
+        const fastPts = fastSpec?.pts || [];
+        const midPts = midSpec?.pts || [];
+        const slowPts = slowSpec?.pts || [];
+
+        const cloudPoints = showCloud && orderedSpecs.length >= 2 && fastPts.length > 0 && slowPts.length > 0
+            ? buildRibbonCloud(fastPts, slowPts)
+            : [];
+        const atrBands = showAtrBand && fastPts.length > 0
+            ? buildAtrBands(candles, fastPts, atrSeries, atrMult)
+            : [];
+        const crossSignals: EmaCrossSignal[] = orderedSpecs.length >= 2 && fastPts.length > 0 && midPts.length > 0
+            ? detectRibbonCrossovers(
+                fastPts,
+                midPts,
+                emaMode === 'ribbon' ? fastSpec.period : fastSpec.label,
+                emaMode === 'ribbon' ? midSpec.period : midSpec.label
+              )
+            : [];
+
+        if (showSignals && crossSignals.length > 0) {
+            const nextMarkers = crossSignals.map(sig => ({
+                time: sig.time,
+                position: sig.type === 'golden' ? 'belowBar' : 'aboveBar',
+                color: sig.type === 'golden' ? '#10b981' : '#f43f5e',
+                shape: sig.type === 'golden' ? 'arrowUp' : 'arrowDown',
+                text: sig.label,
+            }));
+            emaMarkersRef.current = nextMarkers;
+            safeSetMarkersRef.current();
+        } else if (emaMarkersRef.current.length > 0) {
+            emaMarkersRef.current = [];
+            safeSetMarkersRef.current();
         }
 
-        setMtfEmaValues(prev => {
-            const next: Record<string, number> = {};
-            activeTfs.forEach(t => {
-                if (newLatestValues[t] !== undefined) {
-                    next[t] = newLatestValues[t];
-                } else if (prev[t] !== undefined) {
-                    next[t] = prev[t];
-                }
+        // Stack Alignment & Stretch Gauge
+        const orderedTelemetry = [...telemetryLines].sort((a, b) =>
+            emaMode === 'ribbon'
+                ? a.period - b.period
+                : intervalToSeconds(a.key) - intervalToSeconds(b.key)
+        );
+        const aboveCount = orderedTelemetry.filter(l => l.position === 'ABOVE').length;
+        const belowCount = orderedTelemetry.length - aboveCount;
+        const stackTotal = orderedTelemetry.length;
+        const stackScore = Math.max(aboveCount, belowCount);
+        const stackBias: EmaHudTelemetry['stackBias'] =
+            stackTotal > 0 && aboveCount === stackTotal
+                ? 'BULL STACK'
+                : stackTotal > 0 && belowCount === stackTotal
+                    ? 'BEAR STACK'
+                    : 'CONFLICT';
+
+        const primaryLine = orderedTelemetry[0];
+        const stretchAtr = primaryLine ? primaryLine.atrDist : 0;
+        const stretchPct = primaryLine ? primaryLine.pctDist : 0;
+        const stretchState: EmaHudTelemetry['stretchState'] =
+            stretchAtr >= 2.2
+                ? 'EXTENDED BULL'
+                : stretchAtr <= -2.2
+                    ? 'EXTENDED BEAR'
+                    : Math.abs(stretchAtr) <= 0.6
+                        ? 'EQUILIBRIUM'
+                        : 'PULLBACK';
+
+        const lastCross = crossSignals.length > 0 ? crossSignals[crossSignals.length - 1] : null;
+        const telemetry: EmaHudTelemetry | null = orderedTelemetry.length > 0
+            ? {
+                mode: emaMode,
+                maType,
+                source: maSource,
+                stackScore,
+                stackTotal,
+                stackBias,
+                stretchAtr,
+                stretchPct,
+                stretchState,
+                currentPrice: curPx,
+                atr: latestAtr,
+                lines: orderedTelemetry,
+                lastCross,
+            }
+            : null;
+
+        const hudSig = [
+            emaMode, maType, maSource, showCloud ? 1 : 0, showAtrBand ? atrMult : 0, isDark ? 1 : 0,
+            Math.round(curPx * 10000),
+            orderedTelemetry.map(l => `${l.key}:${l.value.toFixed(5)}:${l.slope}:${l.confluence?.badgeText || ''}`).join(','),
+            lastCross ? `${lastCross.time}:${lastCross.type}` : '',
+        ].join('|');
+
+        if (!isLiveTick || hudSig !== lastEmaHudSigRef.current) {
+            lastEmaHudSigRef.current = hudSig;
+            setEmaCloudData({
+                cloudPoints,
+                atrBands,
+                telemetry,
+                showCloud,
+                showAtrBand,
+                isDark,
             });
-            return next;
-        });
-    }, [
-        interval, symbol, exchange,
-        indicatorSettings.showEMA,
-        indicatorSettings.emaPeriod,
-        indicatorSettings.emaTimeframes,
-        indicatorSettings.emaRenderMode,
-        indicatorSettings.emaShowPriceLabels,
-        indicatorSettings.emaCustomColors,
-        candlesReadyTick
-    ]);
+        }
+
+        if (Object.keys(newLatestValues).length > 0) {
+            setMtfEmaValues(prev => {
+                const next: Record<string, number> = {};
+                let changed = false;
+                activeSpecs.forEach(s => {
+                    if (newLatestValues[s.key] !== undefined) {
+                        next[s.key] = newLatestValues[s.key];
+                    } else if (prev[s.key] !== undefined) {
+                        next[s.key] = prev[s.key];
+                    }
+                    if (next[s.key] !== prev[s.key]) changed = true;
+                });
+                if (!changed && Object.keys(next).length === Object.keys(prev).length) return prev;
+                return next;
+            });
+        }
+    }, [interval, symbol, exchange, isDark]);
+
+    const syncEmaProRef = useRef(syncEmaPro);
+    syncEmaProRef.current = syncEmaPro;
+
+    // ── Multi-Timeframe & Ribbon EMA Synchronizer ──
+    const syncMtfEma = useCallback(async (customCandles?: any[]) => {
+        const candles = customCandles || allCandlesRef.current;
+        syncEmaPro(candles, indicatorSettings, false);
+    }, [syncEmaPro, indicatorSettings]);
 
     // Update Indicators
     useEffect(() => {
@@ -1866,6 +2083,18 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.emaRenderMode,
         indicatorSettings.emaShowPriceLabels,
         indicatorSettings.emaCustomColors,
+        indicatorSettings.emaMode,
+        indicatorSettings.emaType,
+        indicatorSettings.emaSource,
+        indicatorSettings.emaRibbonPeriods,
+        indicatorSettings.emaShowCloud,
+        indicatorSettings.emaSlopeColoring,
+        indicatorSettings.emaShowAtrBand,
+        indicatorSettings.emaAtrMult,
+        indicatorSettings.emaLineWidth,
+        indicatorSettings.emaShowHud,
+        indicatorSettings.emaShowConfluence,
+        indicatorSettings.emaShowSignals,
         candlesReadyTick
     ]);
 
@@ -2411,6 +2640,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             ...aetherMarkersRef.current,
             ...mlPredictionMarkersRef.current,
             ...godModeMarkersRef.current,
+            ...emaMarkersRef.current,
         ];
 
         const grouped = allMarkers.reduce((acc, curr) => {
@@ -2678,6 +2908,9 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 : { ...lastColored };
         }
     };
+
+        const safeSetMarkersRef = useRef(safeSetMarkers);
+    safeSetMarkersRef.current = safeSetMarkers;
 
     // ── Quantum AI Marker Rendering Effect ──
     useEffect(() => {
@@ -3141,6 +3374,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         fiboAlertCooldownRef.current.clear();
         prevFiboAlertPriceRef.current = 0;
         setFiboData(null);
+        setMtfEmaValues({});
+        setEmaCloudData(null);
+        lastEmaHudSigRef.current = '';
+        emaAlertCooldownRef.current.clear();
+        prevEmaAlertPriceRef.current = 0;
+        lastAlertedEmaCrossRef.current = '';
+        htfEmaInFlightRef.current.clear();
         setTrendFinderData(null);
         setTrendFinderMtfData(null);
         lastAlertedTrendSigRef.current = '';
@@ -3220,8 +3460,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 const currentSettings = indicatorSettingsRef.current;
                 if (curData && curData.length > 0) {
                     const emaTfsKey = (currentSettings.emaTimeframes || ['1m']).join(',');
+                    const emaRibbonKey = (currentSettings.emaRibbonPeriods || [9, 21, 50, 200]).join(',');
+                    const { walls: liveWallsForSig, godModeData: liveGodModeForSig } = autoFiboLiveRef.current;
+                    const emaConfluenceSig = currentSettings.emaShowConfluence !== false
+                        ? `${liveWallsForSig.length}:${liveWallsForSig[0]?.price || 0}:${liveGodModeForSig?.magnet_zones?.length || 0}`
+                        : '0';
+                    const emaProSig = `${currentSettings.showEMA ? 1 : 0}:${currentSettings.emaMode || 'mtf'}:${currentSettings.emaType || 'EMA'}:${currentSettings.emaSource || 'close'}:${currentSettings.emaPeriod}:${currentSettings.emaRenderMode}:${emaTfsKey}:${emaRibbonKey}:${currentSettings.emaSlopeColoring ? 1 : 0}:${currentSettings.emaShowCloud !== false ? 1 : 0}:${currentSettings.emaShowAtrBand ? currentSettings.emaAtrMult : 0}:${currentSettings.emaLineWidth || 1}:${currentSettings.emaShowSignals !== false ? 1 : 0}:${currentSettings.emaShowPriceLabels !== false ? 1 : 0}:${emaConfluenceSig}`;
                     const utSig = `${currentSettings.showUTBot ? 1 : 0}:${currentSettings.utBotSensitivity}:${currentSettings.utBotAtrPeriod}:${currentSettings.utBotUseHeikinAshi ? 1 : 0}:${currentSettings.utBotTrendFilter ? 1 : 0}:${currentSettings.utBotEmaPeriod}:${currentSettings.utBotChopFilter ? 1 : 0}:${currentSettings.utBotAdxThreshold}:${currentSettings.utBotCandleClose ? 1 : 0}:${currentSettings.utBotCooldownBars}:${currentSettings.utBotOrderFlowConfirm ? 1 : 0}:${currentSettings.utBotHideWeakSignals ? 1 : 0}:${currentSettings.utBotShowSLTP ? 1 : 0}:${currentSettings.utBotTp1RR}:${currentSettings.utBotTp2RR}:${currentSettings.utBotRetestSniper ? 1 : 0}:${currentSettings.utBotDualMode ? 1 : 0}:${currentSettings.utBotSlowSensitivity}:${currentSettings.utBotSlowAtrPeriod}:${currentSettings.utBotClimaxGuard !== false ? 1 : 0}:${currentSettings.utBotMaxExtensionAtr}:${currentSettings.utBotPullbackEntry !== false ? 1 : 0}:${currentSettings.utBotFakeoutReversal !== false ? 1 : 0}:${currentSettings.utBotShowHud ? 1 : 0}:${currentSettings.utBotEnableAlerts ? 1 : 0}`;
-                    const toggleSig = `${currentSettings.showEMA ? 1 : 0}:${currentSettings.emaPeriod}:${currentSettings.emaRenderMode}:${emaTfsKey}|${currentSettings.showBB ? 1 : 0}:${currentSettings.bbPeriod}:${currentSettings.bbStdDev}|${currentSettings.showRSI ? 1 : 0}:${currentSettings.rsiPeriod}|${utSig}|${currentSettings.showSessions ? 1 : 0}:${currentSettings.timezoneOffset || 0}:${currentSettings.sessionA?.session}:${currentSettings.sessionB?.session}:${currentSettings.sessionC?.session}:${currentSettings.sessionD?.session}`;
+                    const toggleSig = `${emaProSig}|${currentSettings.showBB ? 1 : 0}:${currentSettings.bbPeriod}:${currentSettings.bbStdDev}|${currentSettings.showRSI ? 1 : 0}:${currentSettings.rsiPeriod}|${utSig}|${currentSettings.showSessions ? 1 : 0}:${currentSettings.timezoneOffset || 0}:${currentSettings.sessionA?.session}:${currentSettings.sessionB?.session}:${currentSettings.sessionC?.session}:${currentSettings.sessionD?.session}`;
                     const candleKey = `${curData.length}:${lastCandle?.time}:${lastCandle?.high}:${lastCandle?.low}:${lastCandle?.close}:${lastCandle?.volume}|${toggleSig}`;
                     if (candleKey === lastProcessedCandleKeyRef.current) return;
                     lastProcessedCandleKeyRef.current = candleKey;
@@ -3230,63 +3476,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     const bbDev = Number.isFinite(Number(currentSettings.bbStdDev)) && Number(currentSettings.bbStdDev) > 0 ? Number(currentSettings.bbStdDev) : 2;
                     const rsiP = Math.max(1, Math.floor(Number(currentSettings.rsiPeriod) || 14));
 
-                    if (currentSettings.showEMA && emaSeriesMapRef.current.size > 0) {
-                        const activeTfs = currentSettings.emaTimeframes && currentSettings.emaTimeframes.length > 0
-                            ? currentSettings.emaTimeframes
-                            : ['1m'];
-                        const period = Math.max(1, Math.floor(Number(currentSettings.emaPeriod) || 7));
-                        const mode = currentSettings.emaRenderMode || 'smooth';
-                        const newLatestValues: Record<string, number> = {};
-                        const emaInput = isThermalGuard && curData.length > Math.max(200, period * 6)
-                            ? curData.slice(-Math.max(200, period * 6))
-                            : curData;
-
-                        activeTfs.forEach((tf) => {
-                            const series = emaSeriesMapRef.current.get(tf);
-                            if (!series) return;
-                            if (tf === interval) {
-                                const pts = calculateEMA(emaInput, period);
-                                if (pts.length > 0) {
-                                    const lastPt = pts[pts.length - 1];
-                                    series.update(lastPt as any);
-                                    newLatestValues[tf] = lastPt.value;
-                                }
-                            } else {
-                                const cacheKey = `${exchange}:${symbol.toUpperCase()}:${tf}`;
-                                const cachedEntry = htfCandlesCacheRef.current[cacheKey];
-                                const cached = cachedEntry?.candles;
-                                if (cached && cached.length > 0 && lastCandle?.close) {
-                                    const lastCached = cached[cached.length - 1];
-                                    lastCached.close = lastCandle.close;
-                                    if (lastCandle.close > lastCached.high) lastCached.high = lastCandle.close;
-                                    if (lastCandle.close < lastCached.low) lastCached.low = lastCandle.close;
-                                }
-                                const pts = calculateMTFEMA(emaInput, interval, tf, period, mode, cached);
-                                if (pts.length > 0) {
-                                    const lastPt = pts[pts.length - 1];
-                                    series.update(lastPt as any);
-                                    newLatestValues[tf] = lastPt.value;
-                                }
-                            }
-                        });
-                        if (Object.keys(newLatestValues).length > 0) {
-                            setMtfEmaValues(prev => {
-                                const next: Record<string, number> = {};
-                                let changed = false;
-                                activeTfs.forEach(t => {
-                                    if (newLatestValues[t] !== undefined) {
-                                        next[t] = newLatestValues[t];
-                                    } else if (prev[t] !== undefined) {
-                                        next[t] = prev[t];
-                                    }
-                                    if (next[t] !== prev[t]) changed = true;
-                                });
-                                if (!changed && Object.keys(next).length === Object.keys(prev).length) {
-                                    return prev;
-                                }
-                                return next;
-                            });
-                        }
+                    if (currentSettings.showEMA) {
+                        syncEmaProRef.current(curData, currentSettings, true);
                     }
                     if (currentSettings.showBB && bbUpperSeriesRef.current && bbMiddleSeriesRef.current && bbLowerSeriesRef.current && curData.length >= bbP) {
                         const recentSlice = curData.slice(-bbP);
@@ -3565,6 +3756,38 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         thermalIntervalScale,
         staggerDelayMs
     ]);
+
+    // Real-Time EMA Pro Cross & Price Reclaim/Rejection Alerts
+    useEffect(() => {
+        if (!indicatorSettings.showEMA || !indicatorSettings.emaEnableAlerts || !emaCloudData?.telemetry || currentPrice <= 0) {
+            prevEmaAlertPriceRef.current = currentPrice > 0 ? currentPrice : 0;
+            return;
+        }
+        const telemetry = emaCloudData.telemetry;
+        if (telemetry.lastCross) {
+            const crossSig = `${telemetry.lastCross.time}:${telemetry.lastCross.type}:${telemetry.lastCross.label}`;
+            if (lastAlertedEmaCrossRef.current && lastAlertedEmaCrossRef.current !== crossSig) {
+                playEmaProAlertSound(telemetry.lastCross.type === 'golden' ? 'up' : 'down', true);
+                toast(`${telemetry.lastCross.type === 'golden' ? '✨' : '💀'} ${symbol.toUpperCase()} (${interval}) ${telemetry.maType} ${telemetry.lastCross.label} @ ${formatDisplayPrice(telemetry.lastCross.price)}`, {
+                    duration: 5000,
+                });
+            }
+            lastAlertedEmaCrossRef.current = crossSig;
+        }
+
+        const prev = prevEmaAlertPriceRef.current;
+        prevEmaAlertPriceRef.current = currentPrice;
+        if (!prev || prev <= 0) return;
+
+        const evt = detectEmaPriceCrossAlert(prev, currentPrice, telemetry.lines, emaAlertCooldownRef.current, Date.now(), 60000);
+        if (evt) {
+            playEmaProAlertSound(evt.direction, false);
+            toast(`${evt.direction === 'up' ? '▲' : '▼'} ${symbol.toUpperCase()} ${evt.kind === 'reclaim' ? 'reclaimed' : 'rejected'} ${telemetry.maType} ${evt.label} @ ${formatDisplayPrice(evt.price)}`, {
+                icon: evt.direction === 'up' ? '📈' : '📉',
+                duration: 4500,
+            });
+        }
+    }, [currentPrice, emaCloudData, indicatorSettings.showEMA, indicatorSettings.emaEnableAlerts, symbol, interval]);
 
     // Real-Time Auto Fibo Touch / Breakout Alerts
     useEffect(() => {
@@ -5209,6 +5432,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     {advancedMetrics.showDeltaDivergence && <DeltaDivergenceRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showDeltaDivergence} data={advancedMetricsData?.divergenceData} />}
                     {indicatorSettings.showAetherFlow && <AetherFlowRenderer chart={chartRef.current} series={candlestickSeriesRef.current!} data={aetherFlowData} settings={indicatorSettings} />}
 
+                    {indicatorSettings.showEMA && (
+                        <EmaCloudRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            data={emaCloudData}
+                        />
+                    )}
                     {indicatorSettings.showAutoFibo && (
                         <FibonacciCloudRenderer
                             chart={chartRef.current}
@@ -5414,29 +5644,45 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                 </div>
                         );
                     })()}
-                    {/* ── Multi-Timeframe EMA HUD Overlay ── */}
+                    {/* ── Multi-Timeframe / Ribbon EMA HUD Overlay ── */}
                     {indicatorSettings.showEMA && Object.keys(mtfEmaValues).length > 0 && (
                         <div className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-8 left-2 max-w-[60%] flex-wrap gap-1 px-1.5 py-0.5' : 'top-2 right-14 gap-2 px-2.5 py-1'} z-[10] flex items-center ${isThermalGuard ? 'bg-white/95 dark:bg-black/85' : 'bg-white/90 dark:bg-black/75 backdrop-blur-md'} rounded-lg border border-slate-200 dark:border-white/10 select-none shadow-md dark:shadow-lg`}>
                             <span className={`${deviceProfile.isPhoneMobileUI ? 'text-[8.5px]' : 'text-[10px]'} font-bold text-slate-700 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1`}>
                                 <span className={`w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 ${isThermalGuard ? '' : 'animate-pulse'}`} />
-                                EMA {indicatorSettings.emaPeriod}:
+                                {(indicatorSettings.emaMode || 'mtf') === 'ribbon'
+                                    ? `${indicatorSettings.emaType || 'EMA'} RIBBON:`
+                                    : `${indicatorSettings.emaType || 'EMA'} ${indicatorSettings.emaPeriod}:`}
                             </span>
                             <div className={`flex items-center flex-wrap ${deviceProfile.isPhoneMobileUI ? 'gap-1.5 text-[8.5px]' : 'gap-2 text-[10px]'} font-mono font-bold`}>
-                                {(indicatorSettings.emaTimeframes && indicatorSettings.emaTimeframes.length > 0 ? indicatorSettings.emaTimeframes : ['1m']).map((tf) => {
-                                    const val = mtfEmaValues[tf];
-                                    if (val === undefined) return null;
-                                    const tfStyle = DEFAULT_EMA_TIMEFRAMES[tf] || { color: '#f59e0b', label: tf, timeframe: tf, lineWidth: 1 };
-                                    const color = (indicatorSettings.emaCustomColors && indicatorSettings.emaCustomColors[tf]) || tfStyle.color;
-                                    return (
-                                        <div key={tf} className="flex items-center gap-1">
-                                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                                            <span className="text-slate-500 dark:text-gray-400 font-normal">{tfStyle.label}:</span>
-                                            <span style={{ color }}>{formatDisplayPrice(val)}</span>
+                                {(indicatorSettings.emaMode || 'mtf') === 'ribbon'
+                                    ? (indicatorSettings.emaRibbonPeriods || [9, 21, 50, 200]).map((p, idx) => {
+                                        const key = `ribbon_${idx}`;
+                                        const val = mtfEmaValues[key];
+                                        if (val === undefined) return null;
+                                        const color = (indicatorSettings.emaCustomColors && indicatorSettings.emaCustomColors[key]) || RIBBON_DEFAULT_COLORS[idx];
+                                        return (
+                                            <div key={key} className="flex items-center gap-1">
+                                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                                                <span className="text-slate-500 dark:text-gray-400 font-normal">{p}:</span>
+                                                <span style={{ color }}>{formatDisplayPrice(val)}</span>
                                             </div>
-                                    );
-                                })}
-                                </div>
+                                        );
+                                    })
+                                    : (indicatorSettings.emaTimeframes && indicatorSettings.emaTimeframes.length > 0 ? indicatorSettings.emaTimeframes : ['1m']).map((tf) => {
+                                        const val = mtfEmaValues[tf];
+                                        if (val === undefined) return null;
+                                        const tfStyle = DEFAULT_EMA_TIMEFRAMES[tf] || { color: '#f59e0b', label: tf, timeframe: tf, lineWidth: 1 };
+                                        const color = (indicatorSettings.emaCustomColors && indicatorSettings.emaCustomColors[tf]) || tfStyle.color;
+                                        return (
+                                            <div key={tf} className="flex items-center gap-1">
+                                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                                                <span className="text-slate-500 dark:text-gray-400 font-normal">{tfStyle.label}:</span>
+                                                <span style={{ color }}>{formatDisplayPrice(val)}</span>
+                                            </div>
+                                        );
+                                    })}
                             </div>
+                        </div>
                     )}
                     {indicatorSettings.showSupertrend && (
                         <SupertrendRenderer
@@ -5527,6 +5773,23 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             formatPrice={formatDisplayPrice}
                             onToggleAlerts={() => onToggleTrendFinderAlerts?.()}
                             onSyncToBot={() => onSyncTrendFinderToBot?.(trendFinderData.period)}
+                        />
+                    )}
+                    {indicatorSettings.showEMA && isActiveChart && indicatorSettings.emaShowHud !== false && emaCloudData?.telemetry && (
+                        <EmaProHUD
+                            chartId={chartId}
+                            visible={true}
+                            telemetry={emaCloudData.telemetry}
+                            alertsEnabled={Boolean(indicatorSettings.emaEnableAlerts)}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleEmaAlerts?.()}
+                            onSnapPrice={(px, label) => {
+                                onChartBackgroundClick?.(px);
+                                toast.success(`📈 Snapped ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
+                            }}
+                            onSyncToBot={() => onSyncEmaToBot?.()}
                         />
                     )}
                     {indicatorSettings.showAutoFibo && indicatorSettings.autoFiboShowHud !== false && fiboData && (
@@ -6614,6 +6877,7 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingUtBotSync = useBotStore(state => state.setPendingUtBotSync);
     const setPendingTrendFinderSync = useBotStore(state => state.setPendingTrendFinderSync);
     const setPendingAutoFiboSync = useBotStore(state => state.setPendingAutoFiboSync);
+    const setPendingEmaSync = useBotStore(state => state.setPendingEmaSync);
 
     const panelDeviceProfile = useDeviceProfile();
     const chartBotId = activeBotsByChartId[config.id] || null;
@@ -6891,6 +7155,21 @@ const OrderFlowChartPanel = React.memo<{
                             });
                             setIsWallHunterOpen(true);
                             toast.success(`📐 Synced Auto-Fibo (${fibTf}, LB ${indicatorSettings.autoFiboLookback}, ${targetLevel}x TP) to WallHunter`);
+                        }}
+                        onToggleEmaAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, emaEnableAlerts: !indicatorSettings.emaEnableAlerts })}
+                        onSyncEmaToBot={() => {
+                            const mode = indicatorSettings.emaMode || 'mtf';
+                            const ribbonPeriods = indicatorSettings.emaRibbonPeriods || [9, 21, 50, 200];
+                            setPendingEmaSync({
+                                symbol: config.symbol,
+                                timeframe: config.interval,
+                                mode,
+                                period: indicatorSettings.emaPeriod,
+                                ribbonPeriods,
+                                timestamp: Date.now(),
+                            });
+                            setIsWallHunterOpen(true);
+                            toast.success(`📈 Synced ${indicatorSettings.emaType || 'EMA'} (${mode === 'ribbon' ? ribbonPeriods.slice(0, 3).join('/') : `${indicatorSettings.emaPeriod}p`}) to WallHunter`);
                         }}
                     />
                 )}

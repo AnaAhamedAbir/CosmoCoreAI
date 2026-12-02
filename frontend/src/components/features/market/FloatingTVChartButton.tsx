@@ -250,7 +250,7 @@ const MiniOrderFlowChart: React.FC<MiniChartProps> = React.memo(({ symbol, excha
         );
 
         // EMA
-        if (emaRef.current && candles.length > ind.emaPeriod) {
+        if (emaRef.current && candles.length >= ind.emaPeriod) {
           emaRef.current.setData(calculateEMA(candles, ind.emaPeriod) as any);
         }
 

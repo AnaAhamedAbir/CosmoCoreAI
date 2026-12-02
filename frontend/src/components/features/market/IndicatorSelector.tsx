@@ -40,6 +40,19 @@ export interface IndicatorSettings {
     emaRenderMode?: 'smooth' | 'stepped';
     emaCustomColors?: Record<string, string>;
     emaShowPriceLabels?: boolean;
+    emaMode?: 'mtf' | 'ribbon';
+    emaType?: 'EMA' | 'SMA' | 'DEMA' | 'HMA';
+    emaSource?: 'close' | 'hl2' | 'hlc3' | 'ohlc4';
+    emaRibbonPeriods?: [number, number, number, number];
+    emaShowCloud?: boolean;
+    emaSlopeColoring?: boolean;
+    emaShowAtrBand?: boolean;
+    emaAtrMult?: number;
+    emaLineWidth?: 1 | 2 | 3;
+    emaShowHud?: boolean;
+    emaShowConfluence?: boolean;
+    emaEnableAlerts?: boolean;
+    emaShowSignals?: boolean;
     bbPeriod: number;
     bbStdDev: number;
     rsiPeriod: number;
@@ -699,7 +712,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                 style={usePortal && portalPos ? { maxHeight: portalPos.maxHeight } : undefined}
                 className={`p-2 flex flex-col gap-1 ${usePortal ? '' : 'max-h-[75vh]'} overflow-y-auto custom-scrollbar touch-pan-y overscroll-contain`}
             >
-                        {/* ── Multi-Timeframe EMA Section ── */}
+                        {/* ── EMA Pro (MTF & Ribbon) Section ── */}
                         <div className="flex flex-col bg-gray-50/80 dark:bg-white/[0.02] border border-gray-200 dark:border-white/5 rounded-xl p-2.5 transition-all">
                             <div className="flex items-center justify-between">
                                 <label className="flex items-center cursor-pointer flex-1">
@@ -710,141 +723,334 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                         className="w-4 h-4 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
                                     />
                                     <div className="ml-3 flex items-center gap-1.5">
-                                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">EMA</span>
-                                        <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">MTF</span>
+                                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">{settings.emaType || 'EMA'}</span>
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                                            {(settings.emaMode || 'mtf') === 'ribbon' ? 'RIBBON' : 'MTF PRO'}
+                                        </span>
                                     </div>
                                 </label>
-                                <div className="flex items-center gap-1 bg-white dark:bg-white/10 px-2 py-0.5 rounded-lg border border-gray-200 dark:border-white/10 shadow-sm">
-                                    <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">P:</span>
-                                    <input
-                                        type="number"
-                                        value={settings.emaPeriod}
-                                        onChange={(e) => updateSetting('emaPeriod', Number(e.target.value))}
-                                        className="w-9 text-xs bg-transparent text-gray-800 dark:text-gray-200 text-center font-bold focus:outline-none focus:text-brand-primary"
-                                        min={1} max={500}
-                                        title="Global EMA Period (e.g. 7, 20, 50, 200)"
-                                    />
-                                </div>
+                                {(settings.emaMode || 'mtf') === 'mtf' && (
+                                    <div className="flex items-center gap-1 bg-white dark:bg-white/10 px-2 py-0.5 rounded-lg border border-gray-200 dark:border-white/10 shadow-sm">
+                                        <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">P:</span>
+                                        <BufferedNumberInput
+                                            value={settings.emaPeriod}
+                                            min={1}
+                                            max={500}
+                                            integer
+                                            step={1}
+                                            onChange={(val) => updateSetting('emaPeriod', val)}
+                                            className="w-10 text-xs bg-transparent text-gray-800 dark:text-gray-200 text-center font-bold font-mono focus:outline-none focus:text-brand-primary"
+                                            title="Global EMA Period (1 - 500 · Type or use ↑/↓ arrows)"
+                                        />
+                                    </div>
+                                )}
                             </div>
 
-                            {/* MTF Timeframe Selector Pills & Options */}
                             {settings.showEMA && (
                                 <div className="mt-2.5 pt-2 border-t border-gray-200/80 dark:border-white/10 space-y-2">
-                                    <div className="flex items-center justify-between">
-                                        <span className="text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400">
-                                            Active Timeframes ({(settings.emaTimeframes && settings.emaTimeframes.length > 0 ? settings.emaTimeframes : ['1m']).length})
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => onSettingsChange({
-                                                ...settings,
-                                                emaRenderMode: settings.emaRenderMode === 'stepped' ? 'smooth' : 'stepped'
+                                    {/* Top Control Row: MTF/Ribbon Mode + Render Mode */}
+                                    <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                                        <div className="flex items-center gap-0.5 bg-white dark:bg-black/40 p-0.5 rounded border border-slate-200 dark:border-white/10">
+                                            {(['mtf', 'ribbon'] as const).map((m) => {
+                                                const active = (settings.emaMode || 'mtf') === m;
+                                                return (
+                                                    <button
+                                                        key={m}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, emaMode: m })}
+                                                        className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-colors ${active ? 'bg-amber-500 text-slate-950' : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'}`}
+                                                    >
+                                                        {m === 'mtf' ? 'MTF Stack' : 'Ribbon 4x'}
+                                                    </button>
+                                                );
                                             })}
-                                            className="text-[9px] px-1.5 py-0.5 rounded font-mono font-medium bg-slate-100 hover:bg-slate-200 dark:bg-black/40 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-gray-300 dark:hover:text-white transition-colors"
-                                            title="Toggle between Smooth curve and Stepped horizontal levels"
-                                        >
-                                            Mode: <span className="text-amber-500 dark:text-amber-400 font-bold uppercase">{settings.emaRenderMode || 'smooth'}</span>
-                                        </button>
+                                        </div>
+                                        {(settings.emaMode || 'mtf') === 'mtf' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onSettingsChange({
+                                                    ...settings,
+                                                    emaRenderMode: settings.emaRenderMode === 'stepped' ? 'smooth' : 'stepped'
+                                                })}
+                                                className="text-[9px] px-1.5 py-0.5 rounded font-mono font-medium bg-slate-100 hover:bg-slate-200 dark:bg-black/40 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-gray-300 dark:hover:text-white transition-colors"
+                                                title="Toggle between Smooth curve and Stepped horizontal levels"
+                                            >
+                                                Line: <span className="text-amber-500 dark:text-amber-400 font-bold uppercase">{settings.emaRenderMode || 'smooth'}</span>
+                                            </button>
+                                        )}
                                     </div>
 
-                                    {/* Timeframe Pills Grid */}
-                                    <div className="grid grid-cols-4 gap-1.5">
-                                        {Object.entries(DEFAULT_EMA_TIMEFRAMES).map(([tf, tfStyle]) => {
-                                            const activeList = settings.emaTimeframes && settings.emaTimeframes.length > 0 ? settings.emaTimeframes : ['1m'];
-                                            const isActive = activeList.includes(tf);
-                                            return (
-                                                <button
-                                                    key={tf}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        let next: string[];
-                                                        if (isActive) {
-                                                            next = activeList.filter(t => t !== tf);
-                                                            if (next.length === 0) next = [tf]; // Minimum 1 timeframe active
-                                                        } else {
-                                                            next = [...activeList, tf];
-                                                        }
-                                                        onSettingsChange({
-                                                            ...settings,
-                                                            emaTimeframes: next
-                                                        });
-                                                    }}
-                                                    className={`flex items-center justify-center gap-1.5 py-1 px-1.5 rounded-lg text-xs font-mono font-bold transition-all border ${
-                                                        isActive
-                                                            ? 'bg-slate-900 text-white dark:bg-black/60 dark:text-white shadow-sm'
-                                                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-gray-400 border-slate-200 dark:border-transparent hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-gray-200'
-                                                    }`}
-                                                    style={{
-                                                        borderColor: isActive ? tfStyle.color : 'transparent',
-                                                        boxShadow: isActive ? `0 0 10px ${tfStyle.color}25` : undefined
-                                                    }}
-                                                    title={`Toggle EMA ${settings.emaPeriod} on ${tf}`}
-                                                >
-                                                    <span
-                                                        className="w-1.5 h-1.5 rounded-full shrink-0"
-                                                        style={{ backgroundColor: tfStyle.color }}
-                                                    />
-                                                    <span>{tfStyle.label}</span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-
-                                    {/* Presets Row */}
-                                    <div className="flex items-center justify-between pt-1 text-[9px] text-gray-500">
-                                        <span className="font-semibold text-slate-600 dark:text-gray-400">Presets:</span>
-                                        <div className="flex items-center gap-1">
-                                            <button
-                                                type="button"
-                                                onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['1m', '3m', '5m'] })}
-                                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                    {/* MA Type + Price Source + Line Width */}
+                                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                                        <div className="flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10">
+                                            <span className="text-gray-500 dark:text-gray-400">Type</span>
+                                            <select
+                                                value={settings.emaType || 'EMA'}
+                                                onChange={(e) => onSettingsChange({ ...settings, emaType: e.target.value as any })}
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none cursor-pointer"
                                             >
-                                                Scalp
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['5m', '15m', '1h'] })}
-                                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                <option value="EMA" className="bg-white dark:bg-gray-900">EMA</option>
+                                                <option value="SMA" className="bg-white dark:bg-gray-900">SMA</option>
+                                                <option value="DEMA" className="bg-white dark:bg-gray-900">DEMA</option>
+                                                <option value="HMA" className="bg-white dark:bg-gray-900">HMA</option>
+                                            </select>
+                                        </div>
+                                        <div className="flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10">
+                                            <span className="text-gray-500 dark:text-gray-400">Src</span>
+                                            <select
+                                                value={settings.emaSource || 'close'}
+                                                onChange={(e) => onSettingsChange({ ...settings, emaSource: e.target.value as any })}
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none cursor-pointer"
                                             >
-                                                Intraday
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['1h', '4h', '1d'] })}
-                                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                <option value="close" className="bg-white dark:bg-gray-900">Close</option>
+                                                <option value="hl2" className="bg-white dark:bg-gray-900">HL2</option>
+                                                <option value="hlc3" className="bg-white dark:bg-gray-900">HLC3</option>
+                                                <option value="ohlc4" className="bg-white dark:bg-gray-900">OHLC4</option>
+                                            </select>
+                                        </div>
+                                        <div className="flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10">
+                                            <span className="text-gray-500 dark:text-gray-400">Width</span>
+                                            <select
+                                                value={settings.emaLineWidth || 1}
+                                                onChange={(e) => onSettingsChange({ ...settings, emaLineWidth: Number(e.target.value) as 1 | 2 | 3 })}
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none cursor-pointer"
                                             >
-                                                Swing
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => onSettingsChange({ ...settings, emaTimeframes: Object.keys(DEFAULT_EMA_TIMEFRAMES) })}
-                                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
-                                            >
-                                                All
-                                            </button>
+                                                <option value={1} className="bg-white dark:bg-gray-900">1px</option>
+                                                <option value={2} className="bg-white dark:bg-gray-900">2px</option>
+                                                <option value={3} className="bg-white dark:bg-gray-900">3px</option>
+                                            </select>
                                         </div>
                                     </div>
 
-                                    {/* Show Price Column Labels Checkbox */}
-                                    <div className="flex items-center justify-between pt-2 border-t border-gray-200/80 dark:border-white/10">
-                                        <label className="flex items-center gap-2 cursor-pointer select-none">
+                                    {(settings.emaMode || 'mtf') === 'mtf' ? (
+                                        <>
+                                            {/* Timeframe Pills Grid + Custom Color Dot */}
+                                            <div className="grid grid-cols-4 gap-1.5">
+                                                {Object.entries(DEFAULT_EMA_TIMEFRAMES).map(([tf, tfStyle]) => {
+                                                    const activeList = settings.emaTimeframes && settings.emaTimeframes.length > 0 ? settings.emaTimeframes : ['1m'];
+                                                    const isActive = activeList.includes(tf);
+                                                    const lineColor = (settings.emaCustomColors && settings.emaCustomColors[tf]) || tfStyle.color;
+                                                    return (
+                                                        <div
+                                                            key={tf}
+                                                            className={`flex items-center justify-between gap-1 py-1 px-1.5 rounded-lg text-xs font-mono font-bold transition-all border ${
+                                                                isActive
+                                                                    ? 'bg-slate-900 text-white dark:bg-black/60 dark:text-white shadow-sm'
+                                                                    : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-gray-400 border-slate-200 dark:border-transparent hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-gray-200'
+                                                            }`}
+                                                            style={{
+                                                                borderColor: isActive ? lineColor : 'transparent',
+                                                                boxShadow: isActive ? `0 0 10px ${lineColor}25` : undefined
+                                                            }}
+                                                        >
+                                                            <input
+                                                                type="color"
+                                                                value={lineColor}
+                                                                onClick={(e) => e.stopPropagation()}
+                                                                onChange={(e) => onSettingsChange({
+                                                                    ...settings,
+                                                                    emaCustomColors: { ...(settings.emaCustomColors || {}), [tf]: e.target.value }
+                                                                })}
+                                                                title={`Pick custom color for ${tfStyle.label}`}
+                                                                className="w-2.5 h-2.5 p-0 border-0 rounded-full bg-transparent cursor-pointer shrink-0"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    let next: string[];
+                                                                    if (isActive) {
+                                                                        next = activeList.filter(t => t !== tf);
+                                                                        if (next.length === 0) next = [tf];
+                                                                    } else {
+                                                                        next = [...activeList, tf];
+                                                                    }
+                                                                    onSettingsChange({ ...settings, emaTimeframes: next });
+                                                                }}
+                                                                className="flex-1 text-center cursor-pointer"
+                                                                title={`Toggle ${settings.emaType || 'EMA'} ${settings.emaPeriod} on ${tf}`}
+                                                            >
+                                                                {tfStyle.label}
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+
+                                            {/* Presets Row */}
+                                            <div className="flex items-center justify-between pt-0.5 text-[9px] text-gray-500">
+                                                <span className="font-semibold text-slate-600 dark:text-gray-400">Presets:</span>
+                                                <div className="flex items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['1m', '3m', '5m'] })}
+                                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                    >
+                                                        Scalp
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['5m', '15m', '1h'] })}
+                                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                    >
+                                                        Intraday
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, emaTimeframes: ['1h', '4h', '1d'] })}
+                                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                    >
+                                                        Swing
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, emaTimeframes: Object.keys(DEFAULT_EMA_TIMEFRAMES) })}
+                                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-black/40 dark:hover:bg-white/10 text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white border border-slate-200 dark:border-white/5 transition-colors"
+                                                    >
+                                                        All
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        /* Pro Ribbon 4x Periods & Colors */
+                                        <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+                                            {(['Fast', 'Mid', 'Slow', 'Macro'] as const).map((slotName, idx) => {
+                                                const ribbonPeriods = settings.emaRibbonPeriods || [9, 21, 50, 200];
+                                                const defaultColors = ['#22d3ee', '#10b981', '#f59e0b', '#ec4899'];
+                                                const colorKey = `ribbon_${idx}`;
+                                                const lineColor = (settings.emaCustomColors && settings.emaCustomColors[colorKey]) || defaultColors[idx];
+                                                return (
+                                                    <div key={slotName} className="flex flex-col gap-0.5 bg-white dark:bg-white/5 p-1 rounded border border-gray-200 dark:border-white/10">
+                                                        <div className="flex items-center justify-between">
+                                                            <span className="text-[8.5px] font-bold text-gray-500 dark:text-gray-400">{slotName}</span>
+                                                            <input
+                                                                type="color"
+                                                                value={lineColor}
+                                                                onChange={(e) => onSettingsChange({
+                                                                    ...settings,
+                                                                    emaCustomColors: { ...(settings.emaCustomColors || {}), [colorKey]: e.target.value }
+                                                                })}
+                                                                className="w-2.5 h-2.5 p-0 border-0 rounded-full bg-transparent cursor-pointer"
+                                                            />
+                                                        </div>
+                                                        <BufferedNumberInput
+                                                            value={ribbonPeriods[idx]}
+                                                            min={1}
+                                                            max={500}
+                                                            integer
+                                                            step={1}
+                                                            onChange={(val) => {
+                                                                const next: [number, number, number, number] = [...ribbonPeriods] as any;
+                                                                next[idx] = val;
+                                                                onSettingsChange({ ...settings, emaRibbonPeriods: next });
+                                                            }}
+                                                            className="w-full text-[11px] bg-transparent text-gray-800 dark:text-gray-100 font-bold text-center font-mono focus:outline-none"
+                                                        />
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    {/* Pro Feature Toggles Grid */}
+                                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-1.5 border-t border-gray-200/80 dark:border-white/10 text-[10px]">
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.emaShowCloud !== false}
+                                                onChange={() => onSettingsChange({ ...settings, emaShowCloud: !(settings.emaShowCloud !== false) })}
+                                                className="w-3 h-3 rounded text-emerald-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Ribbon Cloud</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.emaSlopeColoring)}
+                                                onChange={() => onSettingsChange({ ...settings, emaSlopeColoring: !settings.emaSlopeColoring })}
+                                                className="w-3 h-3 rounded text-cyan-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Slope Colors</span>
+                                        </label>
+                                        <div className="flex items-center justify-between gap-1">
+                                            <label className="flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={Boolean(settings.emaShowAtrBand)}
+                                                    onChange={() => onSettingsChange({ ...settings, emaShowAtrBand: !settings.emaShowAtrBand })}
+                                                    className="w-3 h-3 rounded text-indigo-500"
+                                                />
+                                                <span className="text-gray-700 dark:text-gray-300">ATR Band</span>
+                                            </label>
+                                            {settings.emaShowAtrBand && (
+                                                <BufferedNumberInput
+                                                    value={settings.emaAtrMult ?? 2.0}
+                                                    min={0.5}
+                                                    max={5.0}
+                                                    step={0.5}
+                                                    onChange={(val) => onSettingsChange({ ...settings, emaAtrMult: val })}
+                                                    className="w-8 text-[9.5px] bg-white dark:bg-white/10 rounded px-1 text-center font-mono font-bold text-indigo-500 focus:outline-none"
+                                                    title="ATR Multiplier (0.5 - 5.0)"
+                                                />
+                                            )}
+                                        </div>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.emaShowSignals !== false}
+                                                onChange={() => onSettingsChange({ ...settings, emaShowSignals: !(settings.emaShowSignals !== false) })}
+                                                className="w-3 h-3 rounded text-amber-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Cross Signals</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.emaShowConfluence !== false}
+                                                onChange={() => onSettingsChange({ ...settings, emaShowConfluence: !(settings.emaShowConfluence !== false) })}
+                                                className="w-3 h-3 rounded text-emerald-500"
+                                            />
+                                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">L2 Confluence</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.emaShowHud !== false}
+                                                onChange={() => onSettingsChange({ ...settings, emaShowHud: !(settings.emaShowHud !== false) })}
+                                                className="w-3 h-3 rounded text-amber-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Floating HUD</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.emaEnableAlerts)}
+                                                onChange={() => onSettingsChange({ ...settings, emaEnableAlerts: !settings.emaEnableAlerts })}
+                                                className="w-3 h-3 rounded text-rose-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Touch Alerts</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
                                             <input
                                                 type="checkbox"
                                                 checked={settings.emaShowPriceLabels !== false}
-                                                onChange={(e) => onSettingsChange({
-                                                    ...settings,
-                                                    emaShowPriceLabels: e.target.checked
-                                                })}
-                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-1 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                                onChange={(e) => onSettingsChange({ ...settings, emaShowPriceLabels: e.target.checked })}
+                                                className="w-3 h-3 rounded text-brand-primary"
                                             />
-                                            <span className="text-[10px] font-medium text-gray-700 dark:text-gray-300">
-                                                Show Price Column Labels
-                                            </span>
+                                            <span className="text-gray-700 dark:text-gray-300">Price Labels</span>
                                         </label>
-                                        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${settings.emaShowPriceLabels !== false ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' : 'text-slate-500 dark:text-gray-500 bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/5'}`}>
-                                            {settings.emaShowPriceLabels !== false ? 'ON' : 'OFF'}
-                                        </span>
                                     </div>
+                                    {settings.emaCustomColors && Object.keys(settings.emaCustomColors).length > 0 && (
+                                        <div className="flex justify-end pt-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => onSettingsChange({ ...settings, emaCustomColors: {} })}
+                                                className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-white/5 dark:hover:bg-white/10 text-slate-600 dark:text-gray-400 transition-colors cursor-pointer"
+                                            >
+                                                ↺ Reset Custom Colors
+                                            </button>
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>

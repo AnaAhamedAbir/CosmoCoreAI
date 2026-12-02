@@ -679,6 +679,23 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }));
                         useBotStore.getState().setPendingAutoFiboSync(null);
                     }
+                    const pendingEmaSync = useBotStore.getState().pendingEmaSync;
+                    if (pendingEmaSync && pendingEmaSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingEmaSync.timestamp < 60000) {
+                        const supportedDualTfs = ['1s', '1m', '3m', '5m', '15m', '1h'];
+                        setForm(prev => ({
+                            ...prev,
+                            enableDualEngine: true,
+                            dualEngineMode: 'Classic',
+                            dualEngineTimeframe: supportedDualTfs.includes(pendingEmaSync.timeframe) ? pendingEmaSync.timeframe : prev.dualEngineTimeframe,
+                            dualEngineEmaFilter: pendingEmaSync.mode === 'mtf',
+                            dualEngineEmaLength: pendingEmaSync.period,
+                            dualEngineTripleEmaFilter: pendingEmaSync.mode === 'ribbon',
+                            dualEngineEmaFast: pendingEmaSync.ribbonPeriods[0],
+                            dualEngineEmaMed: pendingEmaSync.ribbonPeriods[1],
+                            dualEngineEmaSlow: pendingEmaSync.ribbonPeriods[2],
+                        }));
+                        useBotStore.getState().setPendingEmaSync(null);
+                    }
                 });
             } catch (e) { }
         }

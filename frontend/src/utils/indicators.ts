@@ -178,6 +178,63 @@ export const resampleCandles = (
     return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
 };
 
+/**
+ * Reconciles cached HTF candles against the latest LTF chart candles without
+ * mutating the cached array in-place, rolling forward into new HTF buckets
+ * whenever live candles cross a target timeframe boundary.
+ */
+export const reconcileHtfCandlesWithLive = (
+    htfCandles: { time: any; open: number; high: number; low: number; close: number; volume?: number }[],
+    chartCandles: { time: any; open?: number; high?: number; low?: number; close: number; volume?: number }[],
+    targetTf: string
+): { time: number; open: number; high: number; low: number; close: number; volume: number }[] => {
+    if (!htfCandles || htfCandles.length === 0) return [];
+    const secTarget = intervalToSeconds(targetTf);
+    if (secTarget <= 0) return htfCandles as any;
+
+    const out = htfCandles.map(c => ({
+        time: normalizeTimeSec(c.time),
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume || 0,
+    }));
+
+    if (!chartCandles || chartCandles.length === 0) return out;
+
+    const lastHtfTime = out[out.length - 1].time;
+    for (let i = 0; i < chartCandles.length; i++) {
+        const c = chartCandles[i];
+        const tSec = normalizeTimeSec(c.time);
+        if (!tSec) continue;
+        const bucketTime = Math.floor(tSec / secTarget) * secTarget;
+        if (bucketTime < lastHtfTime) continue;
+
+        const cHigh = Number.isFinite(Number(c.high)) ? Number(c.high) : c.close;
+        const cLow = Number.isFinite(Number(c.low)) ? Number(c.low) : c.close;
+        const cOpen = Number.isFinite(Number(c.open)) ? Number(c.open) : c.close;
+
+        const tail = out[out.length - 1];
+        if (bucketTime === tail.time) {
+            tail.high = Math.max(tail.high, cHigh);
+            tail.low = Math.min(tail.low, cLow);
+            tail.close = c.close;
+        } else if (bucketTime > tail.time) {
+            out.push({
+                time: bucketTime,
+                open: cOpen,
+                high: cHigh,
+                low: cLow,
+                close: c.close,
+                volume: c.volume || 0,
+            });
+        }
+    }
+
+    return out;
+};
+
 export const calculateMTFEMA = (
     chartCandles: { time: any; open?: number; high?: number; low?: number; close: number }[],
     chartInterval: string,
@@ -218,12 +275,12 @@ export const calculateMTFEMA = (
     const firstTfTime = normalizeTimeSec(tfEma[0].time);
     const lastTfEmaVal = tfEma[tfEma.length - 1].value;
     const lastChartIdx = chartCandles.length - 1;
+    const lastChartTime = normalizeTimeSec(chartCandles[lastChartIdx].time);
 
     for (let i = 0; i < chartCandles.length; i++) {
         const cTime = normalizeTimeSec(chartCandles[i].time);
         if (!cTime) continue;
 
-        // If this is the active/latest candle on the chart, use the latest known EMA for this timeframe
         if (i === lastChartIdx) {
             result.push({ time: chartCandles[i].time, value: lastTfEmaVal });
             continue;
@@ -260,14 +317,25 @@ export const calculateMTFEMA = (
             if (mode === 'stepped') {
                 result.push({ time: chartCandles[i].time, value: curr.value });
             } else {
+                const currTime = normalizeTimeSec(curr.time);
                 const next = tfIdx < tfEma.length - 1 ? tfEma[tfIdx + 1] : null;
                 if (next) {
-                    const span = normalizeTimeSec(next.time) - normalizeTimeSec(curr.time);
-                    const progress = span > 0 ? (cTime - normalizeTimeSec(curr.time)) / span : 0;
+                    const nextTime = normalizeTimeSec(next.time);
+                    const span = nextTime - currTime;
+                    const progress = span > 0 ? Math.max(0, Math.min(1, (cTime - currTime) / span)) : 0;
                     const interpolated = curr.value + progress * (next.value - curr.value);
                     result.push({ time: chartCandles[i].time, value: interpolated });
                 } else {
-                    result.push({ time: chartCandles[i].time, value: curr.value });
+                    // Forming HTF bar: smoothly bridge from previous HTF EMA across the active bucket
+                    const prev = tfIdx > 0 ? tfEma[tfIdx - 1] : null;
+                    if (prev && lastChartTime > currTime) {
+                        const span = lastChartTime - currTime;
+                        const progress = Math.max(0, Math.min(1, (cTime - currTime) / span));
+                        const interpolated = prev.value + progress * (curr.value - prev.value);
+                        result.push({ time: chartCandles[i].time, value: interpolated });
+                    } else {
+                        result.push({ time: chartCandles[i].time, value: curr.value });
+                    }
                 }
             }
         }

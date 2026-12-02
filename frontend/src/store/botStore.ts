@@ -33,6 +33,15 @@ export interface AutoFiboSyncPayload {
     timestamp: number;
 }
 
+export interface EmaSyncPayload {
+    symbol: string;
+    timeframe: string;
+    mode: 'mtf' | 'ribbon';
+    period: number;
+    ribbonPeriods: [number, number, number, number];
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -45,6 +54,8 @@ interface BotState {
     setPendingTrendFinderSync: (payload: TrendFinderSyncPayload | null) => void;
     pendingAutoFiboSync: AutoFiboSyncPayload | null;
     setPendingAutoFiboSync: (payload: AutoFiboSyncPayload | null) => void;
+    pendingEmaSync: EmaSyncPayload | null;
+    setPendingEmaSync: (payload: EmaSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -63,6 +74,28 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         emaRenderMode: (settings.emaRenderMode === 'stepped' ? 'stepped' : 'smooth') as 'smooth' | 'stepped',
         emaCustomColors: settings.emaCustomColors || {},
         emaShowPriceLabels: settings.emaShowPriceLabels !== false,
+        emaMode: (settings.emaMode === 'ribbon' ? 'ribbon' : 'mtf') as 'mtf' | 'ribbon',
+        emaType: (['EMA', 'SMA', 'DEMA', 'HMA'].includes(String(settings.emaType)) ? settings.emaType : 'EMA') as 'EMA' | 'SMA' | 'DEMA' | 'HMA',
+        emaSource: (['close', 'hl2', 'hlc3', 'ohlc4'].includes(String(settings.emaSource)) ? settings.emaSource : 'close') as 'close' | 'hl2' | 'hlc3' | 'ohlc4',
+        emaRibbonPeriods: Array.isArray(settings.emaRibbonPeriods) && settings.emaRibbonPeriods.length === 4
+            ? [
+                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[0]) || 9))),
+                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[1]) || 21))),
+                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[2]) || 50))),
+                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[3]) || 200))),
+              ]
+            : [9, 21, 50, 200],
+        emaShowCloud: settings.emaShowCloud !== false,
+        emaSlopeColoring: Boolean(settings.emaSlopeColoring),
+        emaShowAtrBand: Boolean(settings.emaShowAtrBand),
+        emaAtrMult: Number.isFinite(Number(settings.emaAtrMult)) && Number(settings.emaAtrMult) >= 0.5
+            ? Math.min(5.0, Number(settings.emaAtrMult))
+            : 2.0,
+        emaLineWidth: ([1, 2, 3].includes(Number(settings.emaLineWidth)) ? Number(settings.emaLineWidth) : 1) as 1 | 2 | 3,
+        emaShowHud: settings.emaShowHud !== false,
+        emaShowConfluence: settings.emaShowConfluence !== false,
+        emaEnableAlerts: Boolean(settings.emaEnableAlerts),
+        emaShowSignals: settings.emaShowSignals !== false,
         bbPeriod: Math.max(1, Math.floor(Number(settings.bbPeriod) || 20)),
         bbStdDev: Number.isFinite(Number(settings.bbStdDev)) && Number(settings.bbStdDev) > 0 ? Number(settings.bbStdDev) : 2,
         rsiPeriod: Math.max(1, Math.floor(Number(settings.rsiPeriod) || 14)),
@@ -252,6 +285,19 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         emaRenderMode: 'smooth',
         emaCustomColors: {},
         emaShowPriceLabels: true,
+        emaMode: 'mtf',
+        emaType: 'EMA',
+        emaSource: 'close',
+        emaRibbonPeriods: [9, 21, 50, 200],
+        emaShowCloud: true,
+        emaSlopeColoring: false,
+        emaShowAtrBand: false,
+        emaAtrMult: 2.0,
+        emaLineWidth: 1,
+        emaShowHud: true,
+        emaShowConfluence: true,
+        emaEnableAlerts: false,
+        emaShowSignals: true,
         bbPeriod: 20,
         bbStdDev: 2,
         rsiPeriod: 14,
@@ -541,6 +587,8 @@ export const useBotStore = create<BotState>()(
             setPendingTrendFinderSync: (payload) => set({ pendingTrendFinderSync: payload }),
             pendingAutoFiboSync: null,
             setPendingAutoFiboSync: (payload) => set({ pendingAutoFiboSync: payload }),
+            pendingEmaSync: null,
+            setPendingEmaSync: (payload) => set({ pendingEmaSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -602,6 +650,7 @@ export const useBotStore = create<BotState>()(
                 state.pendingUtBotSync = null;
                 state.pendingTrendFinderSync = null;
                 state.pendingAutoFiboSync = null;
+                state.pendingEmaSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
                     if (!cfg.utBotPresetVersion || cfg.utBotPresetVersion < 2) {
                         return { ...cfg, ...PRO_UT_BOT_DEFAULTS };

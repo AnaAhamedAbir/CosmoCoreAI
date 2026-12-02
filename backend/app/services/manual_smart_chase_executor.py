@@ -8,6 +8,7 @@ to an emergency Market sweep if the market drops too fast or max retries are rea
 """
 
 import asyncio
+from collections import deque
 import logging
 import time
 from datetime import datetime
@@ -442,7 +443,7 @@ async def execute_manual_smart_chase(
                 return await exchange.edit_order_ws(oid, symbol, ws_t, exit_side, order_amt, order_px, ws_p), "WS"
             except Exception as ws_e:
                 err_l = str(ws_e).lower()
-                if any(k in err_l for k in ('filled', 'unknown order', '-2011', '-2013', '-5022', 'post')):
+                if any(k in err_l for k in ('filled', 'unknown order', '-2011', '-2013', '-5022', '-2021', 'cancelresult', 'immediately match', 'post')):
                     raise
                 logger.debug(f"[Manual Smart Chase] edit_order_ws fallback to REST: {ws_e}")
         return await exchange.edit_order(oid, symbol, 'limit', exit_side, order_amt, order_px, params_dict), "Native"
@@ -464,7 +465,7 @@ async def execute_manual_smart_chase(
     ob_depth_limit = 20 if peg_strategy == 'wall_aware' else 5
 
     exec_info = (
-        f"Real-Time BBO Shadowing (FIFO resting: {max(1.2, min(chase_delay_sec, 2.5)):.1f}s)"
+        "Aggressive Real-Time BBO Shadowing (25ms poll, 0ms >=2t / 50ms 1t micro-confirm + Ping-Pong Guard)"
         if chase_mode == 'dynamic_bbo'
         else f"Interval Timer ({chase_delay_ms}ms throttle)"
     )
@@ -638,8 +639,31 @@ async def execute_manual_smart_chase(
             except Exception as notify_err:
                 logger.warning(f"Telegram notification failed (non-fatal): {notify_err}")
 
-    # ── STEP 1: IMMEDIATELY CANCEL TP & DISASTER SL CONCURRENTLY ──
-    had_cancelled_orders = await _cleanup_other_orders()
+    # ── STEP 1 & 2: ULTRA-FAST STARTUP (1-RTT FUTURES PARALLEL CLEANUP / FAST SPOT RELEASE) ──
+    # - Real Binance Futures: `reduceOnly` / Hedge `positionSide` orders do NOT require waiting for
+    #   TP/Disaster SL cancel or a blocking pre-place `fetch_positions()` RTT -> 1 RTT total!
+    # - Real Spot: Cancel linked TP first (if any) to unlock Spot balance, then skip blocking
+    #   80ms sleep + `fetch_balance()` RTT (Binance enforces balance atomically and `-2010` auto-clamps!).
+    is_real_futures_fast_startup = bool(
+        is_futures
+        and isinstance(getattr(exchange, 'urls', None), dict)
+        and sell_amount_raw > 0
+    )
+    is_real_spot_fast_startup = bool(
+        not is_futures
+        and isinstance(getattr(exchange, 'urls', None), dict)
+        and sell_amount_raw > 0
+    )
+    _startup_cleanup_task: Optional[asyncio.Task] = None
+    had_cancelled_orders = False
+    if is_real_futures_fast_startup:
+        if tp_order_id or disaster_sl_order_id or entry_order_id:
+            _startup_cleanup_task = asyncio.create_task(_cleanup_other_orders(scan_unlinked=False))
+    elif is_real_spot_fast_startup:
+        if tp_order_id or disaster_sl_order_id or entry_order_id:
+            had_cancelled_orders = await _cleanup_other_orders(scan_unlinked=False)
+    else:
+        had_cancelled_orders = await _cleanup_other_orders()
 
     # Format initial amount
     remaining_amount = sell_amount_raw
@@ -654,9 +678,15 @@ async def execute_manual_smart_chase(
     # Balance sync helper to avoid "insufficient balance" rejections
     async def _sync_and_clamp_amount(price: float, cached_bal: Optional[dict] = None, force_refresh: bool = False) -> float:
         nonlocal remaining_amount
-        # Ultra-fast path: on subsequent re-peg attempts without balance errors or partial fills, avoid 300ms REST roundtrip
-        if not force_refresh and attempts > 1 and cached_bal is None and remaining_amount > 0:
-            return remaining_amount
+        # Ultra-fast path: on real Futures & real Spot initial attempt (and subsequent re-peg attempts without
+        # balance/reduceOnly errors), avoid a blocking 250-300ms REST roundtrip (exchange enforces atomically).
+        if not force_refresh and remaining_amount > 0:
+            if is_futures and is_real_futures_fast_startup:
+                return remaining_amount
+            if not is_futures and is_real_spot_fast_startup and cached_bal is None:
+                return remaining_amount
+            if attempts > 1 and cached_bal is None:
+                return remaining_amount
 
         if is_futures:
             try:
@@ -723,8 +753,23 @@ async def execute_manual_smart_chase(
 
         return remaining_amount
 
+    async def _await_startup_cleanup():
+        if _startup_cleanup_task is not None and not _startup_cleanup_task.done():
+            try:
+                await asyncio.wait_for(_startup_cleanup_task, timeout=2.0)
+            except Exception:
+                pass
+
     async def _fetch_ob_fast_or_rest(depth_limit: int = 5):
-        if peg_strategy in ('bbo', 'inside_spread'):
+        if peg_strategy == 'wall_aware':
+            try:
+                from app.services.liquidity_wall_navigator import fetch_l2_depth_fast
+                l2_ob = await fetch_l2_depth_fast(exchange, symbol, limit=max(20, depth_limit))
+                if l2_ob and l2_ob.get('bids') and l2_ob.get('asks'):
+                    return l2_ob
+            except Exception:
+                pass
+        elif peg_strategy in ('bbo', 'inside_spread'):
             try:
                 from app.services.smart_peg_entry_executor import _fetch_bbo_fast
                 bbo_ob = await _fetch_bbo_fast(exchange, symbol)
@@ -739,25 +784,54 @@ async def execute_manual_smart_chase(
     cached_initial_ob = None
     initial_bal = None
     if not is_futures:
-        if had_cancelled_orders:
-            await asyncio.sleep(0.08)  # Minimal ledger release buffer only when an exchange order was actually cancelled
-        bal_res, ob_res = await asyncio.gather(
-            exchange.fetch_balance(),
-            _fetch_ob_fast_or_rest(ob_depth_limit),
-            return_exceptions=True
-        )
-        if not isinstance(ob_res, Exception) and isinstance(ob_res, dict):
-            cached_initial_ob = ob_res
-        if not isinstance(bal_res, Exception) and isinstance(bal_res, dict):
-            initial_bal = bal_res
+        if is_real_spot_fast_startup:
+            # 0ms in-process RAM BBO read + RAM cached balance (when no TP cancelled);
+            # skips 80ms sleep + 273ms REST fetch_balance() RTT! (-2010 handler auto-clamps on ledger lag)
+            try:
+                ob_res = await _fetch_ob_fast_or_rest(ob_depth_limit)
+                if isinstance(ob_res, dict):
+                    cached_initial_ob = ob_res
+            except Exception:
+                pass
+            if not had_cancelled_orders and getattr(api_key_record, 'id', None) is not None:
+                try:
+                    from app.services.manual_trade_service import ManualTradeService
+                    ram_bal = ManualTradeService._get_cached_wallet_balance(
+                        int(api_key_record.id), is_futures=False, max_age_seconds=300.0
+                    )
+                    if isinstance(ram_bal, dict) and ram_bal:
+                        initial_bal = ram_bal
+                except Exception:
+                    pass
+        else:
+            if had_cancelled_orders:
+                await asyncio.sleep(0.08)  # Minimal ledger release buffer only when an exchange order was actually cancelled
+            bal_res, ob_res = await asyncio.gather(
+                exchange.fetch_balance(),
+                _fetch_ob_fast_or_rest(ob_depth_limit),
+                return_exceptions=True
+            )
+            if not isinstance(ob_res, Exception) and isinstance(ob_res, dict):
+                cached_initial_ob = ob_res
+            if not isinstance(bal_res, Exception) and isinstance(bal_res, dict):
+                initial_bal = bal_res
     else:
-        pos_fut_res, ob_res = await asyncio.gather(
-            _sync_and_clamp_amount(original_sl),
-            _fetch_ob_fast_or_rest(ob_depth_limit),
-            return_exceptions=True
-        )
-        if not isinstance(ob_res, Exception) and isinstance(ob_res, dict):
-            cached_initial_ob = ob_res
+        if is_real_futures_fast_startup:
+            # 0ms in-process RAM BBO read -> immediately proceed to 1st maker order (1 RTT total!)
+            try:
+                ob_res = await _fetch_ob_fast_or_rest(ob_depth_limit)
+                if isinstance(ob_res, dict):
+                    cached_initial_ob = ob_res
+            except Exception:
+                pass
+        else:
+            pos_fut_res, ob_res = await asyncio.gather(
+                _sync_and_clamp_amount(original_sl),
+                _fetch_ob_fast_or_rest(ob_depth_limit),
+                return_exceptions=True
+            )
+            if not isinstance(ob_res, Exception) and isinstance(ob_res, dict):
+                cached_initial_ob = ob_res
 
     # Initial clamp (instant, using pre-fetched balance)
     if not is_futures:
@@ -780,6 +854,7 @@ async def execute_manual_smart_chase(
         logger.info(
             f"✅ [Manual Smart Chase] Position for {symbol} is already 0.0 before start. Terminating immediately."
         )
+        await _await_startup_cleanup()
         return {'status': 'closed', 'id': 'position_already_closed', 'filled': sell_amount_raw}
 
     initial_notional = _calc_order_notional_usd(exchange, symbol, remaining_amount, original_sl)
@@ -787,12 +862,14 @@ async def execute_manual_smart_chase(
         logger.info(
             f"✅ [Manual Smart Chase] Aborted: initial amount {remaining_amount} (~${initial_notional:.2f}) is dust or below Min Notional ${min_notional:.2f}."
         )
+        await _await_startup_cleanup()
         return {'status': 'closed', 'id': 'dust_prevented', 'filled': sell_amount_raw}
 
     # Circuit Breaker Price Boundary
     max_chase_price = _compute_max_chase_price(original_sl, max_deviation_pct, exit_side)
 
     cancel_event = asyncio.Event()
+    order_event = asyncio.Event()
 
     ACTIVE_SMART_CHASES[cid] = {
         'chase_id': cid,
@@ -816,6 +893,8 @@ async def execute_manual_smart_chase(
         'peg_strategy': peg_strategy,
         'wall_multiplier': wall_multiplier,
         'cancel_event': cancel_event,
+        'order_event': order_event,
+        'ws_order_snapshot': None,
         'started_at': datetime.utcnow().isoformat()
     }
     try:
@@ -1087,6 +1166,11 @@ async def execute_manual_smart_chase(
                     f"⚠️ [Manual Smart Chase] ReduceOnly rejection (-2022/-4118) #{reduce_only_rejections} on attempt {attempts}: {err_str}. "
                     f"Force clearing unlinked open orders on exchange and checking live position..."
                 )
+                if _startup_cleanup_task is not None and not _startup_cleanup_task.done():
+                    try:
+                        await _startup_cleanup_task
+                    except Exception:
+                        pass
                 await _cleanup_other_orders(scan_unlinked=True)
                 if is_futures:
                     is_inv = _is_inverse_market(exchange, symbol)
@@ -1144,8 +1228,10 @@ async def execute_manual_smart_chase(
         if chase_res and chase_res.get('id'):
             order_id = str(chase_res['id'])
             order_processed_filled = 0.0
+            order_event.clear()
             if cid in ACTIVE_SMART_CHASES:
                 ACTIVE_SMART_CHASES[cid]['current_order_id'] = order_id
+                ACTIVE_SMART_CHASES[cid]['ws_order_snapshot'] = None
             try:
                 from app.services.manual_trade_persistence import schedule_update_monitor
                 schedule_update_monitor(
@@ -1164,13 +1250,20 @@ async def execute_manual_smart_chase(
 
             if latest_order_chk is None:
                 if chase_mode == 'dynamic_bbo':
-                    peg_poll_interval = 0.04 if peg_strategy in ('bbo', 'inside_spread') else 0.15
-                    chk_poll_every = max(1, int(round(0.75 / peg_poll_interval)))
-                    min_resting_sec = max(1.2, min(chase_delay_sec, 2.5))  # Minimum 1.2s - 2.5s queue holding time
+                    peg_poll_interval = 0.025 if peg_strategy in ('bbo', 'inside_spread') else 0.10
+                    chk_poll_every = max(1, int(round(0.50 / peg_poll_interval)))
+                    # Aggressive Tiered Micro-Confirm (SaaS-safe):
+                    # - >= 2 ticks drift away: 0ms confirm (instant 1-RTT re-peg!)
+                    # - 1 tick drift away: 50ms micro-confirm (filters 1-tick micro-flickers without 1.5s lag!)
+                    micro_confirm_sec = 0.05
                     max_peg_watch_time = max(15.0, chase_delay_sec * 5.0)  # Give resting order ample time (15s+) at Top-of-Book
                     start_watch_time = asyncio.get_event_loop().time()
                     poll_count = 0
                     order_chk_task = None
+                    away_since_mono: Optional[float] = None
+                    prev_maker_price: Optional[float] = None
+                    repeg_timestamps = deque(maxlen=24)
+                    last_repeg_mono = 0.0
 
                     try:
                         while True:
@@ -1192,80 +1285,93 @@ async def execute_manual_smart_chase(
                                 if cid in ACTIVE_SMART_CHASES:
                                     ACTIVE_SMART_CHASES[cid]['current_maker_price'] = target_maker_price
 
+                            # PRIORITY 0: Sub-millisecond WS UserOrderStream fill / cancel wakeup
+                            ws_snap = None
+                            if order_event.is_set():
+                                order_event.clear()
+                                chase_entry = ACTIVE_SMART_CHASES.get(cid)
+                                cand_snap = chase_entry.get('ws_order_snapshot') if chase_entry else None
+                                if isinstance(cand_snap, dict) and str(cand_snap.get('id') or '') == str(order_id):
+                                    ws_snap = cand_snap
+                                    chase_entry['ws_order_snapshot'] = None
+
                             # Harvest non-blocking background fill check (0ms stall on BBO / Circuit Breaker!)
+                            chk_in_loop = ws_snap
                             if order_chk_task is not None and order_chk_task.done():
-                                chk_in_loop = None
                                 try:
-                                    chk_in_loop = order_chk_task.result()
+                                    rest_chk = order_chk_task.result()
+                                    if chk_in_loop is None:
+                                        chk_in_loop = rest_chk
                                 except Exception as poll_chk_e:
                                     logger.debug(f"Order poll check notice: {poll_chk_e}")
                                 finally:
                                     order_chk_task = None
 
-                                if chk_in_loop:
-                                    chk_st = str(chk_in_loop.get('status', '')).lower()
-                                    if chk_st in ['closed', 'filled']:
-                                        logger.info(f"✅ [Dynamic BBO Peg] Order #{order_id} filled detected during BBO shadow watch!")
-                                        latest_order_chk = chk_in_loop
-                                        break
-                                    elif chk_st in ['expired', 'canceled', 'cancelled', 'rejected']:
-                                        curr_loop_filled = float(chk_in_loop.get('filled') or 0.0)
-                                        chunk_filled = max(0.0, curr_loop_filled - order_processed_filled)
-                                        if chunk_filled > 0:
-                                            order_processed_filled = curr_loop_filled
-                                            remaining_amount = _format_rem_amount(remaining_amount - chunk_filled)
-                                            if cid in ACTIVE_SMART_CHASES:
-                                                ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
-                                            try:
-                                                from app.services.manual_trade_persistence import schedule_update_monitor
-                                                schedule_update_monitor(cid, fields={'amount': float(remaining_amount)})
-                                            except Exception:
-                                                pass
-                                            rem_val = _calc_order_notional_usd(exchange, symbol, remaining_amount, target_maker_price)
-                                            if remaining_amount <= 0 or rem_val < min_notional:
-                                                latest_order_chk = {
-                                                    'status': 'closed',
-                                                    'id': order_id,
-                                                    'filled': curr_loop_filled,
-                                                    'average': chk_in_loop.get('average') or target_maker_price,
-                                                }
-                                                break
-                                        order_already_cancelled = True
-                                        repeg_triggered = True
-                                        break
-                                    else:
-                                        curr_loop_filled = float(chk_in_loop.get('filled') or 0.0)
-                                        if curr_loop_filled > order_processed_filled:
-                                            chunk_filled = curr_loop_filled - order_processed_filled
-                                            order_processed_filled = curr_loop_filled
-                                            remaining_amount = _format_rem_amount(remaining_amount - chunk_filled)
-                                            if cid in ACTIVE_SMART_CHASES:
-                                                ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
-                                            try:
-                                                from app.services.manual_trade_persistence import schedule_update_monitor
-                                                schedule_update_monitor(cid, fields={'amount': float(remaining_amount)})
-                                            except Exception:
-                                                pass
+                            if chk_in_loop:
+                                chk_st = str(chk_in_loop.get('status', '')).lower()
+                                if chk_st in ['closed', 'filled']:
+                                    src_lbl = "WS UserOrderStream" if ws_snap is not None else "BBO shadow watch"
+                                    logger.info(f"✅ [Dynamic BBO Peg] Order #{order_id} filled detected via {src_lbl}!")
+                                    latest_order_chk = chk_in_loop
+                                    break
+                                elif chk_st in ['expired', 'canceled', 'cancelled', 'rejected']:
+                                    curr_loop_filled = float(chk_in_loop.get('filled') or 0.0)
+                                    chunk_filled = max(0.0, curr_loop_filled - order_processed_filled)
+                                    if chunk_filled > 0:
+                                        order_processed_filled = curr_loop_filled
+                                        remaining_amount = _format_rem_amount(remaining_amount - chunk_filled)
+                                        if cid in ACTIVE_SMART_CHASES:
+                                            ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
+                                        try:
+                                            from app.services.manual_trade_persistence import schedule_update_monitor
+                                            schedule_update_monitor(cid, fields={'amount': float(remaining_amount)})
+                                        except Exception:
+                                            pass
+                                        rem_val = _calc_order_notional_usd(exchange, symbol, remaining_amount, target_maker_price)
+                                        if remaining_amount <= 0 or rem_val < min_notional:
+                                            latest_order_chk = {
+                                                'status': 'closed',
+                                                'id': order_id,
+                                                'filled': curr_loop_filled,
+                                                'average': chk_in_loop.get('average') or target_maker_price,
+                                            }
+                                            break
+                                    order_already_cancelled = True
+                                    repeg_triggered = True
+                                    break
+                                else:
+                                    curr_loop_filled = float(chk_in_loop.get('filled') or 0.0)
+                                    if curr_loop_filled > order_processed_filled:
+                                        chunk_filled = curr_loop_filled - order_processed_filled
+                                        order_processed_filled = curr_loop_filled
+                                        remaining_amount = _format_rem_amount(remaining_amount - chunk_filled)
+                                        if cid in ACTIVE_SMART_CHASES:
+                                            ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
+                                        try:
+                                            from app.services.manual_trade_persistence import schedule_update_monitor
+                                            schedule_update_monitor(cid, fields={'amount': float(remaining_amount)})
+                                        except Exception:
+                                            pass
+                                        logger.info(
+                                            f"⚡ [Dynamic BBO Peg] Resting Partial Fill detected on #{order_id}: "
+                                            f"+{chunk_filled} (Remaining: {remaining_amount})"
+                                        )
+                                        rem_val = _calc_order_notional_usd(exchange, symbol, remaining_amount, target_maker_price)
+                                        if remaining_amount <= 0 or rem_val < min_notional:
                                             logger.info(
-                                                f"⚡ [Dynamic BBO Peg] Resting Partial Fill detected on #{order_id}: "
-                                                f"+{chunk_filled} (Remaining: {remaining_amount})"
+                                                f"✅ [Dynamic BBO Peg] Remaining ${rem_val:.2f} < Min Notional ${min_notional:.2f} after partial fill."
                                             )
-                                            rem_val = _calc_order_notional_usd(exchange, symbol, remaining_amount, target_maker_price)
-                                            if remaining_amount <= 0 or rem_val < min_notional:
-                                                logger.info(
-                                                    f"✅ [Dynamic BBO Peg] Remaining ${rem_val:.2f} < Min Notional ${min_notional:.2f} after partial fill."
-                                                )
-                                                try:
-                                                    await _sc_cancel(order_id)
-                                                except Exception:
-                                                    pass
-                                                latest_order_chk = {
-                                                    'status': 'closed',
-                                                    'id': order_id,
-                                                    'filled': curr_loop_filled,
-                                                    'average': chk_in_loop.get('average') or target_maker_price,
-                                                }
-                                                break
+                                            try:
+                                                await _sc_cancel(order_id)
+                                            except Exception:
+                                                pass
+                                            latest_order_chk = {
+                                                'status': 'closed',
+                                                'id': order_id,
+                                                'filled': curr_loop_filled,
+                                                'average': chk_in_loop.get('average') or target_maker_price,
+                                            }
+                                            break
 
                             elapsed = asyncio.get_event_loop().time() - start_watch_time
                             if elapsed >= max_peg_watch_time:
@@ -1280,7 +1386,7 @@ async def execute_manual_smart_chase(
                                     l_best_ask = float(latest_ob['asks'][0][0])
                                     l_tick = _get_market_tick(exchange, symbol, l_best_bid)
 
-                                    # ── CIRCUIT BREAKER IN-LOOP CHECK ──
+                                    # ── CIRCUIT BREAKER IN-LOOP CHECK (NEVER THROTTLED) ──
                                     if (exit_side == "sell" and l_best_bid < max_chase_price) or (exit_side == "buy" and l_best_ask > max_chase_price):
                                         logger.warning(
                                             f"🚨 [Dynamic BBO Peg] Circuit Breaker breached during orderbook watch! "
@@ -1299,29 +1405,58 @@ async def execute_manual_smart_chase(
                                         symbol=symbol
                                     )
 
+                                    now_mono = time.monotonic()
                                     is_running_away = (
                                         (new_maker_price > target_maker_price)
                                         if exit_side == "buy"
                                         else (new_maker_price < target_maker_price)
                                     )
                                     drift_ticks = abs(new_maker_price - target_maker_price) / l_tick if l_tick > 0 else 1.0
-                                    is_urgent_drift = is_running_away and (drift_ticks >= 3.0)
+                                    if is_running_away:
+                                        if away_since_mono is None:
+                                            away_since_mono = now_mono
+                                        is_fast_drift = (drift_ticks >= 2.0)
+                                        confirmed_away = is_fast_drift or ((now_mono - away_since_mono) >= micro_confirm_sec)
+                                    else:
+                                        away_since_mono = None
+                                        confirmed_away = False
 
-                                    if (is_running_away and (elapsed >= min_resting_sec or is_urgent_drift)) or (target_changed and new_maker_price != target_maker_price):
-                                        logger.info(
-                                            f"⚡ [Dynamic BBO Peg] Market shifted away: {target_maker_price} ➜ {new_maker_price} "
-                                            f"(Bid={l_best_bid}, Ask={l_best_ask}) after {elapsed:.2f}s resting. Fast re-pegging to maintain maker priority..."
-                                        )
-                                        # ── CIRCUIT BREAKER PRE-CHECK ON NEW TARGET PRICE ──
+                                    if (is_running_away and confirmed_away) or (target_changed and new_maker_price != target_maker_price):
+                                        # ── CIRCUIT BREAKER PRE-CHECK ON NEW TARGET PRICE (BEFORE ANY THROTTLE) ──
                                         if (exit_side == "sell" and new_maker_price < max_chase_price) or (exit_side == "buy" and new_maker_price > max_chase_price):
                                             logger.warning(
                                                 f"🚨 [Dynamic BBO Peg] Circuit breaker breached on new target price {new_maker_price}! Sweeping market immediately!"
                                             )
                                             break
 
+                                        # ── SAAS SMART PING-PONG & BURST GUARD (0ms ON DIRECTIONAL DUMPS) ──
+                                        while repeg_timestamps and (now_mono - repeg_timestamps[0]) > 10.0:
+                                            repeg_timestamps.popleft()
+                                        recent_rp_cnt = len(repeg_timestamps)
+                                        is_true_ping_pong = (prev_maker_price is not None and new_maker_price == prev_maker_price)
+                                        if not target_changed and ((is_true_ping_pong and recent_rp_cnt >= 4) or recent_rp_cnt >= 16):
+                                            min_gap = 0.25 if recent_rp_cnt >= 16 else 0.15
+                                            if (now_mono - last_repeg_mono) < min_gap:
+                                                # Non-blocking skip so next 25ms poll still evaluates Circuit Breaker & WS fills!
+                                                continue
+
+                                        last_repeg_mono = now_mono
+                                        repeg_timestamps.append(last_repeg_mono)
+
+                                        logger.info(
+                                            f"⚡ [Dynamic BBO Peg] Market shifted away ({drift_ticks:.1f}t): {target_maker_price} ➜ {new_maker_price} "
+                                            f"(Bid={l_best_bid}, Ask={l_best_ask}) after {elapsed:.2f}s resting. Fast re-pegging..."
+                                        )
+
                                         if order_chk_task is not None and not order_chk_task.done():
                                             order_chk_task.cancel()
                                             order_chk_task = None
+
+                                        try:
+                                            from app.services.user_order_stream import mark_order_replaced
+                                            mark_order_replaced(str(order_id))
+                                        except Exception:
+                                            pass
 
                                         t_repeg_start = time.perf_counter()
                                         edit_res = None
@@ -1357,7 +1492,50 @@ async def execute_manual_smart_chase(
                                                             break
                                                     except Exception:
                                                         pass
-                                                logger.info(f"Native editOrder fallback notice ({edit_err}) [{repeg_ms}ms], proceeding with zero-delay cancel+create")
+                                                # Spot Binance cancelReplace (-2021) where cancelResult=SUCCESS & new order rejected (-5022/post-only):
+                                                # Skip redundant cancel_order RTT and immediately place 1 safe inline recovery order!
+                                                spot_cancel_already_done = (
+                                                    not is_futures
+                                                    and (
+                                                        '"cancelresult":"success"' in err_str.replace(' ', '')
+                                                        or "'cancelresult':'success'" in err_str.replace(' ', '')
+                                                    )
+                                                )
+                                                if spot_cancel_already_done:
+                                                    order_already_cancelled = True
+                                                    try:
+                                                        rec_ob = await _fetch_ob_fast_or_rest(5)
+                                                        if rec_ob and rec_ob.get('bids') and rec_ob.get('asks'):
+                                                            rec_bid = float(rec_ob['bids'][0][0])
+                                                            rec_ask = float(rec_ob['asks'][0][0])
+                                                            if (exit_side == "sell" and rec_bid < max_chase_price) or (exit_side == "buy" and rec_ask > max_chase_price):
+                                                                break
+                                                            rec_px = _calculate_target_maker_price(
+                                                                exit_side=exit_side,
+                                                                ob=rec_ob,
+                                                                tick=l_tick,
+                                                                peg_strategy=peg_strategy,
+                                                                wall_multiplier=wall_multiplier,
+                                                                max_chase_price=max_chase_price,
+                                                                exchange=exchange,
+                                                                symbol=symbol,
+                                                            )
+                                                            if rec_px == new_maker_price:
+                                                                safe_cand = (rec_ask + l_tick) if exit_side == "sell" else (rec_bid - l_tick)
+                                                                if hasattr(exchange, 'price_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
+                                                                    safe_cand = float(exchange.price_to_precision(symbol, safe_cand))
+                                                                rec_px = safe_cand
+                                                            if (exit_side == "sell" and rec_px >= max_chase_price) or (exit_side == "buy" and rec_px <= max_chase_price):
+                                                                p_rec = await _sc_create_limit(remaining_amount, rec_px, ex_params)
+                                                                if isinstance(p_rec, dict) and p_rec.get('id') and str(p_rec.get('status', '')).lower() not in ('expired', 'rejected', 'canceled', 'cancelled'):
+                                                                    new_maker_price = rec_px
+                                                                    edit_res = p_rec
+                                                                    edit_channel = 'SPOT-RECOVER'
+                                                                    repeg_ms = int((time.perf_counter() - t_repeg_start) * 1000)
+                                                    except Exception as spot_rec_e:
+                                                        logger.debug(f"[Dynamic BBO Peg] Spot inline cancelReplace recovery notice: {spot_rec_e}")
+                                                if not edit_res:
+                                                    logger.info(f"Native editOrder fallback notice ({edit_err}) [{repeg_ms}ms], proceeding with zero-delay cancel+create")
 
                                         # Concurrent 1-RTT cancel + GTX create ONLY for real Binance Futures Post-Only
                                         # (bypasses doomed PUT /order -5026). Standard editOrder fallbacks still use Priority 2 cancel
@@ -1399,10 +1577,69 @@ async def execute_manual_smart_chase(
                                                     edit_res = p_res
                                                     edit_channel = 'PARALLEL-1RTT'
                                             elif isinstance(p_res, dict) and p_res.get('id') and not p_postonly_rejected:
+                                                if isinstance(c_res, dict):
+                                                    c_info_d = c_res.get('info') if isinstance(c_res.get('info'), dict) else {}
+                                                    c_raw_f = float(c_res.get('filled') or c_info_d.get('executedQty') or 0.0)
+                                                    if c_raw_f > order_processed_filled:
+                                                        p_res.setdefault('info', {})['cancelResponse'] = {
+                                                            'executedQty': str(c_raw_f),
+                                                        }
                                                 edit_res = p_res
                                                 edit_channel = 'PARALLEL-1RTT'
                                             elif isinstance(c_res, dict):
                                                 order_already_cancelled = True
+                                                # Deduct any partial fill on cancelled leg right away
+                                                c_info_d = c_res.get('info') if isinstance(c_res.get('info'), dict) else {}
+                                                c_raw_f = float(c_res.get('filled') or c_info_d.get('executedQty') or 0.0)
+                                                c_chunk = max(0.0, c_raw_f - order_processed_filled)
+                                                if c_chunk > 0:
+                                                    order_processed_filled = c_raw_f
+                                                    remaining_amount = _format_rem_amount(remaining_amount - c_chunk)
+                                                    if cid in ACTIVE_SMART_CHASES:
+                                                        ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
+                                                rem_val_chk = _calc_order_notional_usd(exchange, symbol, remaining_amount, new_maker_price)
+                                                if remaining_amount <= 0 or rem_val_chk < min_notional:
+                                                    latest_order_chk = {
+                                                        'status': 'closed',
+                                                        'id': order_id,
+                                                        'filled': c_raw_f,
+                                                        'average': c_res.get('average') or target_maker_price,
+                                                    }
+                                                    break
+                                                # Instant inline -5022 recovery (0ms RAM BBO re-sample -> place immediately!)
+                                                if p_postonly_rejected:
+                                                    try:
+                                                        rec_ob = await _fetch_ob_fast_or_rest(5)
+                                                        if rec_ob and rec_ob.get('bids') and rec_ob.get('asks'):
+                                                            rec_bid = float(rec_ob['bids'][0][0])
+                                                            rec_ask = float(rec_ob['asks'][0][0])
+                                                            if (exit_side == "sell" and rec_bid < max_chase_price) or (exit_side == "buy" and rec_ask > max_chase_price):
+                                                                break  # Circuit breaker breached -> sweep market!
+                                                            rec_px = _calculate_target_maker_price(
+                                                                exit_side=exit_side,
+                                                                ob=rec_ob,
+                                                                tick=l_tick,
+                                                                peg_strategy=peg_strategy,
+                                                                wall_multiplier=wall_multiplier,
+                                                                max_chase_price=max_chase_price,
+                                                                exchange=exchange,
+                                                                symbol=symbol,
+                                                            )
+                                                            # If local BBO snapshot hasn't caught up yet, step 1 tick safer
+                                                            if rec_px == new_maker_price:
+                                                                safe_cand = (rec_ask + l_tick) if exit_side == "sell" else (rec_bid - l_tick)
+                                                                if hasattr(exchange, 'price_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
+                                                                    safe_cand = float(exchange.price_to_precision(symbol, safe_cand))
+                                                                rec_px = safe_cand
+                                                            if (exit_side == "sell" and rec_px >= max_chase_price) or (exit_side == "buy" and rec_px <= max_chase_price):
+                                                                p_rec = await _sc_create_limit(remaining_amount, rec_px, ex_params)
+                                                                if isinstance(p_rec, dict) and p_rec.get('id') and str(p_rec.get('status', '')).lower() not in ('expired', 'rejected', 'canceled', 'cancelled'):
+                                                                    new_maker_price = rec_px
+                                                                    edit_res = p_rec
+                                                                    edit_channel = 'PARALLEL-RECOVER'
+                                                                    repeg_ms = int((time.perf_counter() - t_par) * 1000)
+                                                    except Exception as rec_e:
+                                                        logger.debug(f"[Dynamic BBO Peg] Inline -5022 recovery notice: {rec_e}")
 
                                         if filled_during_repeg:
                                             break
@@ -1411,7 +1648,10 @@ async def execute_manual_smart_chase(
                                             old_oid = order_id
                                             order_id = str(edit_res.get('id'))
                                             order_already_cancelled = False
+                                            order_event.clear()
+                                            prev_maker_price = target_maker_price
                                             target_maker_price = new_maker_price
+                                            away_since_mono = None
                                             attempts += 1
 
                                             edit_info = edit_res.get('info') if isinstance(edit_res, dict) and isinstance(edit_res.get('info'), dict) else {}
@@ -1451,6 +1691,7 @@ async def execute_manual_smart_chase(
 
                                             if cid in ACTIVE_SMART_CHASES:
                                                 ACTIVE_SMART_CHASES[cid]['current_order_id'] = order_id
+                                                ACTIVE_SMART_CHASES[cid]['ws_order_snapshot'] = None
                                                 ACTIVE_SMART_CHASES[cid]['current_maker_price'] = target_maker_price
                                                 ACTIVE_SMART_CHASES[cid]['current_attempt'] = attempts
                                                 ACTIVE_SMART_CHASES[cid]['amount'] = remaining_amount
@@ -1509,7 +1750,7 @@ async def execute_manual_smart_chase(
                             except Exception as ob_poll_e:
                                 logger.debug(f"BBO poll non-fatal error: {ob_poll_e}")
 
-                            # Spawn non-blocking background order check every ~0.75s
+                            # Spawn non-blocking background order check every ~0.50s (fallback when WS stream unavailable)
                             if not repeg_handled and poll_count % chk_poll_every == 0 and (order_chk_task is None or order_chk_task.done()):
                                 order_chk_task = asyncio.create_task(exchange.fetch_order(order_id, symbol))
                     finally:
@@ -1691,6 +1932,7 @@ async def execute_manual_smart_chase(
     # Check if cancelled by user
     if final_res and final_res.get('status') == 'cancelled':
         logger.info(f"🛑 [Manual Smart Chase] Cancelled by user. Skipping final fallback market sweep.")
+        await _await_startup_cleanup()
         try:
             from app.services.manual_trade_persistence import schedule_mark_terminal
             schedule_mark_terminal(cid, status='cancelled', reason='smart_chase_user_cancelled')
@@ -1757,6 +1999,7 @@ async def execute_manual_smart_chase(
             )
             final_res = {'status': 'closed', 'id': 'dust_sweep_skipped', 'filled': remaining_amount}
 
+    await _await_startup_cleanup()
     try:
         from app.services.manual_trade_persistence import schedule_mark_terminal
         schedule_mark_terminal(cid, status='completed', reason='smart_chase_finished')

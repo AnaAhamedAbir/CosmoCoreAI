@@ -329,6 +329,16 @@ async def _stream_worker(
                                             ev.set()
                             except Exception:
                                 pass
+                            try:
+                                from app.services.manual_smart_chase_executor import ACTIVE_SMART_CHASES
+                                for cdata in list(ACTIVE_SMART_CHASES.values()):
+                                    if str(cdata.get("current_order_id") or "") == oid:
+                                        cdata["ws_order_snapshot"] = o
+                                        ev = cdata.get("order_event")
+                                        if ev and not ev.is_set():
+                                            ev.set()
+                            except Exception:
+                                pass
 
                         prev_status = seen_statuses.get(oid)
                         if prev_status == status:

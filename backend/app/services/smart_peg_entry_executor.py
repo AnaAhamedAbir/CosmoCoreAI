@@ -131,14 +131,35 @@ async def _fetch_ticker_fast(
     require_last: bool = False,
 ) -> Dict[str, Any]:
     """
-    Zero-REST live ticker reader backed by Redis @bookTicker (`bbo:`) and @trade (`last_price:`).
-    Cuts per-position `fetch_ticker()` REST weight to ~0 while falling back cleanly to REST.
+    Zero-REST live ticker reader backed by in-process RAM BBO (~0ms, 0 Redis/REST load for SaaS scale),
+    Redis @bookTicker (`bbo:`) and @trade (`last_price:`), falling back cleanly to REST.
     """
+    ex_id = str(getattr(exchange, 'id', 'binance') or 'binance').lower()
+    if not require_last:
+        try:
+            from app.services.market_data_streamer import market_data_streamer
+            norm_ex, _, _ = market_data_streamer._normalize_exchange_and_key(ex_id, symbol)
+            eff_max_age = max_age_seconds
+            if f"{norm_ex}:{symbol}" in market_data_streamer._active_streams:
+                eff_max_age = max(max_age_seconds, market_data_streamer.BBO_KEEPALIVE_SEC + 1.0)
+            mem_bbo = market_data_streamer.get_mem_bbo(ex_id, symbol, max_age_seconds=eff_max_age)
+            if mem_bbo is not None:
+                bid_p, ask_p = float(mem_bbo[0]), float(mem_bbo[1])
+                if bid_p > 0 and ask_p > 0:
+                    eff_last = (bid_p + ask_p) / 2.0
+                    return {
+                        'bid': bid_p,
+                        'ask': ask_p,
+                        'last': eff_last,
+                        'close': eff_last,
+                    }
+        except Exception:
+            pass
+
     try:
         from app.services.user_order_stream import _get_redis_pub
         r_cli = await _get_redis_pub()
         if r_cli is not None:
-            ex_id = str(getattr(exchange, 'id', 'binance') or 'binance').lower()
             now_ts = time.time()
             k_bbo = f"bbo:{ex_id}:{symbol}"
             k_last = f"last_price:{ex_id}:{symbol}"
@@ -1037,8 +1058,8 @@ async def execute_smart_peg_entry(
             except Exception as notify_first_err:
                 logger.warning(f"Failed to send Smart Peg trade fired notification: {notify_first_err}")
 
-        # 5. Dynamic BBO Peg Watch Loop (25ms in urgent/Force mode, 40ms standard; non-blocking fill check + 1ms Redis BBO)
-        peg_poll_interval = 0.025 if urgent_mode else 0.04
+        # 5. Dynamic BBO Peg Watch Loop (25ms across standard & urgent/Force modes; 0ms RAM BBO + non-blocking fill check)
+        peg_poll_interval = 0.025
         poll_count = 0
         latest_order_chk = None
         user_cancelled = False
@@ -1311,6 +1332,7 @@ async def execute_smart_peg_entry(
                                                 break
                                         except Exception as edit_err:
                                             repeg_ms = int((time.perf_counter() - t_repeg_start) * 1000)
+                                            err_l = str(edit_err).lower()
                                             if _is_order_already_closed_error(edit_err):
                                                 logger.info(f"✅ [Smart Peg Entry] Order #{order_id} filled or closed during edit ({edit_err}). Verifying fill status...")
                                                 try:
@@ -1321,13 +1343,44 @@ async def execute_smart_peg_entry(
                                                         break
                                                 except Exception:
                                                     pass
+                                            # Spot Binance cancelReplace (-2021) where cancelResult=SUCCESS & new order rejected (-5022/post-only):
+                                            # Skip redundant cancel_order RTT and immediately place 1 safe inline recovery order!
+                                            spot_cancel_already_done = (
+                                                not is_futures
+                                                and (
+                                                    '"cancelresult":"success"' in err_l.replace(' ', '')
+                                                    or "'cancelresult':'success'" in err_l.replace(' ', '')
+                                                )
+                                            )
+                                            if spot_cancel_already_done:
+                                                order_already_cancelled = True
+                                                try:
+                                                    rec_ob = await _fetch_bbo_fast(exchange, symbol)
+                                                    rec_bid = float(rec_ob['bids'][0][0]) if (rec_ob and rec_ob.get('bids')) else l_best_bid
+                                                    rec_ask = float(rec_ob['asks'][0][0]) if (rec_ob and rec_ob.get('asks')) else l_best_ask
+                                                    safe_px = (rec_bid - l_tick) if side.lower() == 'buy' else (rec_ask + l_tick)
+                                                    if anchor_price and float(anchor_price) > 0:
+                                                        safe_px = min(safe_px, float(anchor_price)) if side.lower() == 'buy' else max(safe_px, float(anchor_price))
+                                                    if hasattr(exchange, 'price_to_precision') and getattr(exchange, 'markets', None) and symbol in exchange.markets:
+                                                        safe_px = float(exchange.price_to_precision(symbol, safe_px))
+                                                    p_rec = await _place_maker_order(
+                                                        exchange, symbol, side, remaining_amount, safe_px, ex_params, is_futures
+                                                    )
+                                                    if isinstance(p_rec, dict) and p_rec.get('id'):
+                                                        new_maker = safe_px
+                                                        edit_res = p_rec
+                                                        edit_channel = 'SPOT-RECOVER'
+                                                        repeg_ms = int((time.perf_counter() - t_repeg_start) * 1000)
+                                                except Exception as spot_rec_e:
+                                                    logger.debug(f"[Smart Peg Entry] Spot inline cancelReplace recovery notice: {spot_rec_e}")
+                                                break
                                             logger.info(f"{ch_name} editOrder fallback notice ({edit_err}) [{repeg_ms}ms]")
 
                                     if order_filled_during_edit:
                                         break
 
                                     # ── SAFE RE-PEG: SERIAL CANCEL->PLACE FOR ENTRIES (PREVENT 2x DOUBLE FILL), PARALLEL-1RTT ONLY FOR REDUCE-ONLY ──
-                                    if not edit_res:
+                                    if not edit_res and not order_already_cancelled:
                                         t_par_start = time.perf_counter()
                                         async def _place_next_leg():
                                             # Stagger replacements slightly when running parallel reduceOnly so cancel lands first
@@ -1613,9 +1666,9 @@ async def execute_smart_peg_entry(
                     except Exception as ob_p_err:
                         logger.debug(f"Entry BBO poll non-fatal error: {ob_p_err}")
 
-                    # PRIORITY B: Trigger non-blocking background fill check every ~400ms (10 polls * 40ms)
-                    # so slow 255ms REST fetch_order calls NEVER pause BBO tracking!
-                    if not repeg_handled and poll_count % 10 == 0 and (order_chk_task is None or order_chk_task.done()):
+                    # PRIORITY B: Trigger non-blocking background fill check every ~400ms (16 polls * 25ms)
+                    # so slow REST fetch_order calls NEVER pause BBO tracking or raise SaaS API weight!
+                    if not repeg_handled and poll_count % 16 == 0 and (order_chk_task is None or order_chk_task.done()):
                         order_chk_task = asyncio.create_task(exchange.fetch_order(order_id, symbol))
             finally:
                 if order_chk_task is not None and not order_chk_task.done():

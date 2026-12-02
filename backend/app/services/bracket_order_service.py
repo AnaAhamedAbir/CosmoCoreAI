@@ -3723,6 +3723,23 @@ class BracketOrderService:
         loop_tick = 0
         pos_closed_streak = 0
         was_tp_touched = False
+        trail_start_mono = time.monotonic()
+        last_trail_rest_mono = trail_start_mono
+
+        # Proactively warm live RAM BBO WS stream & UserOrderStream at arm time (0ms jitter on Trailing Chase trigger)
+        if is_smart_chase_exit:
+            try:
+                ex_id_warm = str(getattr(exchange, 'id', '') or '').lower()
+                if ex_id_warm and isinstance(getattr(exchange, 'urls', None), dict):
+                    from app.services.market_data_streamer import market_data_streamer
+                    asyncio.create_task(market_data_streamer.start_streaming(ex_id_warm, symbol))
+                    if user_id and api_key_record and hasattr(exchange, 'apiKey'):
+                        from app.services.user_order_stream import ensure_user_order_stream
+                        uos_res = ensure_user_order_stream(user_id, api_key_record, is_futures, symbol)
+                        if asyncio.iscoroutine(uos_res):
+                            uos_res.close()
+            except Exception:
+                pass
         
         ut_bot = None
         if mode == 'atr':
@@ -3734,7 +3751,30 @@ class BracketOrderService:
             aw_trail_pre = str(
                 (BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id) or {}).get('anti_wick_mode') or anti_wick_mode or 'instant'
             ).lower() != 'instant'
-            await asyncio.sleep(0.3 if (is_smart_chase_exit or aw_trail_pre) else 1.0)  # Ultra-responsive 300ms poll for Trailing Chase & Anti-Wick
+            if is_smart_chase_exit:
+                cur_trail_trig = float((BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id) or {}).get('trigger_price') or 0.0)
+                trail_dist_pct = (
+                    abs(current_price - cur_trail_trig) / cur_trail_trig
+                    if (current_price > 0 and cur_trail_trig > 0)
+                    else 1.0
+                )
+                has_trail_mem_bbo = False
+                if trail_dist_pct <= 0.015 and trigger_source in ['bid_ask', 'bbo']:
+                    try:
+                        from app.services.market_data_streamer import market_data_streamer
+                        ex_id_tchk = str(getattr(exchange, 'id', 'binance') or 'binance').lower()
+                        has_trail_mem_bbo = market_data_streamer.get_mem_bbo(ex_id_tchk, symbol) is not None
+                    except Exception:
+                        has_trail_mem_bbo = False
+                if trail_dist_pct <= 0.005:
+                    trail_sleep_sec = 0.04 if has_trail_mem_bbo else 0.15
+                elif trail_dist_pct <= 0.015:
+                    trail_sleep_sec = 0.15 if has_trail_mem_bbo else 0.25
+                else:
+                    trail_sleep_sec = 0.25 if has_trail_mem_bbo else 0.30
+            else:
+                trail_sleep_sec = 0.3 if aw_trail_pre else 1.0
+            await asyncio.sleep(trail_sleep_sec)
             loop_tick += 1
             # Check if monitor was cancelled by user
             sl_meta = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id)
@@ -3810,9 +3850,12 @@ class BracketOrderService:
                     elif opposite_side == 'buy' and min(last_price, best_bid, best_ask) <= curr_tp_price * 1.002:
                         was_tp_touched = True
 
-                # Security Check: Ensure linked TP or Futures position hasn't closed (keep REST cadence ~3.6-4.0s even at 0.3s loop)
-                trail_rest_mod = 12 if (is_smart_chase_exit or aw_trail_pre) else 4
-                if was_tp_touched or not curr_tp_price or loop_tick % trail_rest_mod == 0:
+                # Security Check: Time-paced (~3.6s) REST cadence keeps SaaS rate-limit constant even at 40ms RAM BBO poll
+                now_t_mono = time.monotonic()
+                trail_rest_due = (now_t_mono - last_trail_rest_mono) >= 3.6
+                if was_tp_touched or not curr_tp_price or trail_rest_due:
+                    if trail_rest_due:
+                        last_trail_rest_mono = now_t_mono
                     tp_filled = await BracketOrderService._check_linked_tp_filled(
                         exchange=exchange,
                         symbol=symbol,
@@ -3910,7 +3953,6 @@ class BracketOrderService:
                 
                 # Fetch ATR periodically if mode is ATR
                 if mode == 'atr' and ut_bot:
-                    import time
                     now = time.time()
                     # Refresh ATR every 10 seconds to closely track the indicator
                     if now - last_atr_fetch_time > 10:
@@ -4665,6 +4707,22 @@ class BracketOrderService:
         pos_closed_streak = 0
         was_tp_touched = False
         tp_touch_grace = 0
+        monitor_start_mono = time.monotonic()
+        last_periodic_check_mono = monitor_start_mono
+        last_tp_touch_check_mono = 0.0
+        # Proactively warm live RAM BBO WS stream & UserOrderStream at SL arm time (0ms jitter when SL triggers!)
+        try:
+            ex_id_warm = str(getattr(exchange, 'id', '') or '').lower()
+            if ex_id_warm and isinstance(getattr(exchange, 'urls', None), dict):
+                from app.services.market_data_streamer import market_data_streamer
+                asyncio.create_task(market_data_streamer.start_streaming(ex_id_warm, symbol))
+                if user_id and api_key_record and hasattr(exchange, 'apiKey'):
+                    from app.services.user_order_stream import ensure_user_order_stream
+                    uos_res = ensure_user_order_stream(user_id, api_key_record, is_futures, symbol)
+                    if asyncio.iscoroutine(uos_res):
+                        uos_res.close()
+        except Exception:
+            pass
 
         while True:
             # Check if monitor was cancelled by user
@@ -4834,7 +4892,7 @@ class BracketOrderService:
                             break
 
                         # Ensure position didn't already close externally (manual close / sellout)
-                        if loop_tick > 6 and pos_closed_streak > 0:
+                        if (time.monotonic() - monitor_start_mono) >= 1.5 and pos_closed_streak > 0:
                             pos_still_open = await BracketOrderService._check_position_still_open(
                                 exchange=exchange,
                                 symbol=symbol,
@@ -4861,16 +4919,18 @@ class BracketOrderService:
                         sl_triggered = True
                         break
 
-                # ── PRIORITY 2: FAST PRICE-TRIGGERED + ADAPTIVE PERIODIC TP / POSITION CHECK ──
-                # Immediately checks TP fill when live ticker reaches TP price (~0.5s), and falls back to adaptive periodic polling
+                # ── PRIORITY 2: FAST PRICE-TRIGGERED + TIME-PACED PERIODIC TP / POSITION CHECK ──
+                # Time-paced (wall-clock) periodic REST checks keep SaaS rate-limit weight constant even when
+                # BBO SL-trigger polling accelerates to 40ms near the SL line!
                 loop_tick += 1
+                now_mon = time.monotonic()
                 curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
                 curr_tp_price = float(sl_meta.get('tp_price') or tp_price or 0.0)
                 active_sl_count = sum(
                     1 for s in BracketOrderService.ACTIVE_SOFTWARE_SL.values()
                     if not s.get('cancelled') and s.get('status') == 'monitoring'
                 )
-                periodic_mod = 8 if active_sl_count <= 3 else (14 if active_sl_count <= 10 else 24)
+                periodic_interval_sec = 2.0 if active_sl_count <= 3 else (3.5 if active_sl_count <= 10 else 6.0)
 
                 tp_touched = False
                 tp_near = False
@@ -4893,16 +4953,20 @@ class BracketOrderService:
                     tp_touch_grace -= 1
                 was_tp_touched = tp_touched
 
-                should_run_periodic = (loop_tick % periodic_mod == 0)
+                should_run_periodic = (now_mon - last_periodic_check_mono) >= periodic_interval_sec
                 should_run_tp_check = bool(
                     curr_tp_id and (
                         first_touch
-                        or ((tp_touched or tp_near or tp_touch_grace > 0) and loop_tick % 2 == 0)
+                        or ((tp_touched or tp_near or tp_touch_grace > 0) and (now_mon - last_tp_touch_check_mono) >= 0.5)
                         or should_run_periodic
                     )
                 )
 
                 if should_run_tp_check or should_run_periodic:
+                    if should_run_periodic:
+                        last_periodic_check_mono = now_mon
+                    if should_run_tp_check:
+                        last_tp_touch_check_mono = now_mon
                     tp_or_disaster_filled = False
                     try:
                         # Check if TP already filled on exchange (using latest dynamic TP ID)
@@ -4935,7 +4999,7 @@ class BracketOrderService:
                             except Exception:
                                 pass
 
-                        if not tp_or_disaster_filled and should_run_periodic and loop_tick >= 12:
+                        if not tp_or_disaster_filled and should_run_periodic and (now_mon - monitor_start_mono) >= 3.0:
                             pos_open = await BracketOrderService._check_position_still_open(
                                 exchange=exchange,
                                 symbol=symbol,
@@ -4970,13 +5034,29 @@ class BracketOrderService:
             except Exception as e:
                 logger.debug(f"Smart Chase monitor tick error: {e}")
 
-            # Ultra-responsive 250ms–350ms adaptive sleep (250ms when within 0.5% of trigger, 350ms otherwise)
-            near_sl_trigger = (
-                current_price > 0
-                and current_sl_trigger > 0
-                and abs(current_price - current_sl_trigger) / current_sl_trigger <= 0.005
+            # SaaS-safe ultra-responsive SL trigger sleep:
+            # - 40ms when price is within 0.5% of SL trigger (and RAM BBO stream is hot -> 0ms/0-weight reads)
+            # - 150ms when within 1.5% of SL trigger, 250ms otherwise
+            dist_pct = (
+                abs(current_price - current_sl_trigger) / current_sl_trigger
+                if (current_price > 0 and current_sl_trigger > 0)
+                else 1.0
             )
-            await asyncio.sleep(0.25 if near_sl_trigger else 0.35)
+            has_mem_bbo_hot = False
+            if dist_pct <= 0.015 and trigger_source in ['bid_ask', 'bbo']:
+                try:
+                    from app.services.market_data_streamer import market_data_streamer
+                    ex_id_chk = str(getattr(exchange, 'id', 'binance') or 'binance').lower()
+                    has_mem_bbo_hot = market_data_streamer.get_mem_bbo(ex_id_chk, symbol) is not None
+                except Exception:
+                    has_mem_bbo_hot = False
+            if dist_pct <= 0.005:
+                sl_sleep_sec = 0.04 if has_mem_bbo_hot else 0.15
+            elif dist_pct <= 0.015:
+                sl_sleep_sec = 0.15 if has_mem_bbo_hot else 0.25
+            else:
+                sl_sleep_sec = 0.25 if has_mem_bbo_hot else 0.35
+            await asyncio.sleep(sl_sleep_sec)
 
         # ── EXTRACT LATEST DYNAMIC PARAMS BEFORE REMOVING FROM ACTIVE_SOFTWARE_SL ──
         curr_entry_id = (sl_meta.get('entry_order_id') if sl_meta else None) or entry_order_id

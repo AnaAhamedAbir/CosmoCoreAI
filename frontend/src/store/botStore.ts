@@ -25,6 +25,14 @@ export interface TrendFinderSyncPayload {
     timestamp: number;
 }
 
+export interface AutoFiboSyncPayload {
+    symbol: string;
+    timeframe: string;
+    lookback: number;
+    targetLevel: number;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -35,6 +43,8 @@ interface BotState {
     setPendingUtBotSync: (payload: UTBotSyncPayload | null) => void;
     pendingTrendFinderSync: TrendFinderSyncPayload | null;
     setPendingTrendFinderSync: (payload: TrendFinderSyncPayload | null) => void;
+    pendingAutoFiboSync: AutoFiboSyncPayload | null;
+    setPendingAutoFiboSync: (payload: AutoFiboSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -59,6 +69,27 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         macdFast: Math.max(1, Math.floor(Number(settings.macdFast) || 12)),
         macdSlow: Math.max(1, Math.floor(Number(settings.macdSlow) || 26)),
         macdSignal: Math.max(1, Math.floor(Number(settings.macdSignal) || 9)),
+        autoFiboLookback: Math.min(1000, Math.max(10, Math.floor(Number(settings.autoFiboLookback) || 50))),
+        autoFiboAnchorMode: (settings.autoFiboAnchorMode === 'rolling' ? 'rolling' : 'pivot') as 'pivot' | 'rolling',
+        autoFiboPivotDepth: Math.min(20, Math.max(2, Math.floor(Number(settings.autoFiboPivotDepth) || 5))),
+        autoFiboTimeframe: ['chart', '5m', '15m', '1h', '4h', '1d'].includes(String(settings.autoFiboTimeframe))
+            ? String(settings.autoFiboTimeframe)
+            : 'chart',
+        autoFiboPreset: (['all', 'core', 'ote'].includes(String(settings.autoFiboPreset)) ? settings.autoFiboPreset : 'all') as 'all' | 'core' | 'ote',
+        autoFiboShowRetracements: settings.autoFiboShowRetracements !== false,
+        autoFiboShowExtensions: settings.autoFiboShowExtensions !== false,
+        autoFiboShowCloud: settings.autoFiboShowCloud !== false,
+        autoFiboCloudOpacity: Number.isFinite(Number(settings.autoFiboCloudOpacity))
+            ? Math.min(0.45, Math.max(0.03, Number(settings.autoFiboCloudOpacity)))
+            : 0.15,
+        autoFiboShowGoldenPocket: settings.autoFiboShowGoldenPocket !== false,
+        autoFiboShowOteZone: Boolean(settings.autoFiboShowOteZone),
+        autoFiboLabelAlign: (settings.autoFiboLabelAlign === 'right' ? 'right' : 'left') as 'left' | 'right',
+        autoFiboShowPctDistance: settings.autoFiboShowPctDistance !== false,
+        autoFiboCompactLabels: Boolean(settings.autoFiboCompactLabels),
+        autoFiboShowHud: settings.autoFiboShowHud !== false,
+        autoFiboShowConfluence: settings.autoFiboShowConfluence !== false,
+        autoFiboEnableAlerts: Boolean(settings.autoFiboEnableAlerts),
         tenkanPeriod: Math.max(1, Math.floor(Number(settings.tenkanPeriod) || 9)),
         kijunPeriod: Math.max(1, Math.floor(Number(settings.kijunPeriod) || 26)),
         senkouBPeriod: Math.max(1, Math.floor(Number(settings.senkouBPeriod) || 52)),
@@ -228,6 +259,22 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         macdSlow: 26,
         macdSignal: 9,
         autoFiboLookback: 50,
+        autoFiboAnchorMode: 'pivot',
+        autoFiboPivotDepth: 5,
+        autoFiboTimeframe: 'chart',
+        autoFiboPreset: 'all',
+        autoFiboShowRetracements: true,
+        autoFiboShowExtensions: true,
+        autoFiboShowCloud: true,
+        autoFiboCloudOpacity: 0.15,
+        autoFiboShowGoldenPocket: true,
+        autoFiboShowOteZone: false,
+        autoFiboLabelAlign: 'left',
+        autoFiboShowPctDistance: true,
+        autoFiboCompactLabels: false,
+        autoFiboShowHud: true,
+        autoFiboShowConfluence: true,
+        autoFiboEnableAlerts: false,
         tenkanPeriod: 9,
         kijunPeriod: 26,
         senkouBPeriod: 52,
@@ -492,6 +539,8 @@ export const useBotStore = create<BotState>()(
             setPendingUtBotSync: (payload) => set({ pendingUtBotSync: payload }),
             pendingTrendFinderSync: null,
             setPendingTrendFinderSync: (payload) => set({ pendingTrendFinderSync: payload }),
+            pendingAutoFiboSync: null,
+            setPendingAutoFiboSync: (payload) => set({ pendingAutoFiboSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -552,6 +601,7 @@ export const useBotStore = create<BotState>()(
                 if (!state) return;
                 state.pendingUtBotSync = null;
                 state.pendingTrendFinderSync = null;
+                state.pendingAutoFiboSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
                     if (!cfg.utBotPresetVersion || cfg.utBotPresetVersion < 2) {
                         return { ...cfg, ...PRO_UT_BOT_DEFAULTS };

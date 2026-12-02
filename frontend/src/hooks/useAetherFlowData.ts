@@ -14,12 +14,13 @@ export const useAetherFlowData = (symbol: string, exchange: string, interval: st
         }
 
         let isMounted = true;
+        setData(null);
+        setError(null);
         
         const fetchData = async () => {
             setLoading(true);
             try {
-                // Ensure symbol is formatted correctly (e.g. BTC/USDT)
-                const formattedSymbol = symbol.includes('/') ? symbol : `${symbol.substring(0, symbol.length-4)}/${symbol.substring(symbol.length-4)}`;
+                const formattedSymbol = symbol.trim().toUpperCase();
                 const response = await apiClient.get<AetherFlowData>(`/market-data/aether-flow`, {
                     params: {
                         symbol: formattedSymbol,

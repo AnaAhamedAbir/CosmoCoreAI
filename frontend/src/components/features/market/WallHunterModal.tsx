@@ -593,6 +593,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
+                            autoFiboTargetLevel: c.auto_fibo_target_level !== undefined ? c.auto_fibo_target_level : 0.236,
                             autoFiboTimeframe: c.auto_fibo_timeframe || '15m',
                             autoFiboLookback: c.auto_fibo_lookback || 50,
 
@@ -665,6 +666,18 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             trendVolumeMultiplier: pendingTrendSync.volumeMultiplier,
                         }));
                         useBotStore.getState().setPendingTrendFinderSync(null);
+                    }
+                    const pendingFiboSync = useBotStore.getState().pendingAutoFiboSync;
+                    if (pendingFiboSync && pendingFiboSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingFiboSync.timestamp < 60000) {
+                        const supportedFiboTfs = ['1m', '3m', '5m', '15m', '1h', '4h'];
+                        setForm(prev => ({
+                            ...prev,
+                            enableAutoFiboTp: true,
+                            autoFiboTimeframe: supportedFiboTfs.includes(pendingFiboSync.timeframe) ? pendingFiboSync.timeframe : prev.autoFiboTimeframe,
+                            autoFiboLookback: Math.min(150, Math.max(10, pendingFiboSync.lookback)),
+                            autoFiboTargetLevel: pendingFiboSync.targetLevel,
+                        }));
+                        useBotStore.getState().setPendingAutoFiboSync(null);
                     }
                 });
             } catch (e) { }

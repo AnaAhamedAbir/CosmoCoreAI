@@ -444,16 +444,17 @@ class AetherFlowAnalyzer:
         levels_data = []
         for level in fib_levels:
             if is_bullish:
-                # Retracement from high to low
-                price = highest - (diff * level)
+                # Retracements (<=1) pull back from high; extensions (>1) project above high
+                price = highest - (diff * level) if level <= 1.0 else lowest + (diff * level)
             else:
-                # Retracement from low to high
-                price = lowest + (diff * level)
-                
-            levels_data.append({
-                "level": level,
-                "price": price
-            })
+                # Retracements (<=1) bounce from low; extensions (>1) project below low
+                price = lowest + (diff * level) if level <= 1.0 else highest - (diff * level)
+
+            if price > 0:
+                levels_data.append({
+                    "level": level,
+                    "price": price
+                })
             
         return {
             "start_time": min(last_high['time'], last_low['time']),

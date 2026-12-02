@@ -32,6 +32,8 @@ import { LiquidationRenderer } from '../../components/features/market/Liquidatio
 import { SmartMoneyHUD } from '../../components/features/market/SmartMoneyHUD';
 import { useGodModeData } from '../../hooks/useGodModeData';
 import { FibonacciCloudRenderer, FibonacciData } from '../../components/features/market/FibonacciCloudRenderer';
+import { AutoFiboHUD } from '../../components/features/market/AutoFiboHUD';
+import { calculateAutoFibo, detectFiboLevelCross, playAutoFiboAlertSound } from '../../utils/autoFibo';
 import { IchimokuRenderer } from '../../components/features/market/IchimokuRenderer';
 import { calculateQuantumAi, QuantumAiResult } from '../../utils/quantumAi';
 import { calculateGodModeSignal } from '../../utils/godModeSignal';
@@ -212,7 +214,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -905,6 +907,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         volume: liveTick.volume || 0,
                                     };
                                     allCandlesRef.current.push(reconciled);
+                                    candlesVersionRef.current += 1;
                                 } else {
                                     reconciled = {
                                         ...lastC,
@@ -913,6 +916,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         low: Math.min(lastC.low, liveTick.price, liveTick.low ?? liveTick.price),
                                     };
                                     allCandlesRef.current[allCandlesRef.current.length - 1] = reconciled;
+                                    candlesVersionRef.current += 1;
                                 }
                                 candlestickSeriesRef.current.update(reconciled);
                                 lastCandleRef.current = reconciled;
@@ -939,6 +943,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             };
                             candlestickSeriesRef.current.setData([seeded]);
                             allCandlesRef.current = [seeded];
+                            candlesVersionRef.current += 1;
                             lastCandleRef.current = seeded;
                             const side: 'buy' | 'sell' = liveTick.side || (liveTick.isBuyerMaker ? 'sell' : 'buy');
                             syncCurrentPriceLineRef.current(seeded.close, side);
@@ -3132,6 +3137,10 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         lastDirectTickTimestampRef.current = 0;
         lastProcessedCandleKeyRef.current = '';
         lastSessionsKeyRef.current = '';
+        lastFiboSigRef.current = '';
+        fiboAlertCooldownRef.current.clear();
+        prevFiboAlertPriceRef.current = 0;
+        setFiboData(null);
         setTrendFinderData(null);
         setTrendFinderMtfData(null);
         lastAlertedTrendSigRef.current = '';
@@ -3358,68 +3367,238 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.showSessions
     ]);
 
-    // Auto Fibonacci Indicator
+    // Auto Fibonacci Pro Indicator (Pivot/Rolling + MTF + Golden Pocket/OTE + L2 Confluence + Touch Alerts)
+    const lastFiboSigRef = useRef<string>('');
+    const autoFiboLiveRef = useRef({ walls, godModeData, currentPrice });
+    autoFiboLiveRef.current = { walls, godModeData, currentPrice };
+    const fiboAlertCooldownRef = useRef<Map<number, number>>(new Map());
+    const prevFiboAlertPriceRef = useRef<number>(0);
+    const htfFiboInFlightRef = useRef<Set<string>>(new Set());
+
     useEffect(() => {
-        if (!indicatorSettings.showAutoFibo || allCandlesRef.current.length === 0) {
+        if (!indicatorSettings.showAutoFibo) {
+            lastFiboSigRef.current = '';
             setFiboData(null);
             return;
         }
 
-        const data = allCandlesRef.current;
-        const lookback = Math.min(indicatorSettings.autoFiboLookback, data.length);
-        const windowData = data.slice(-lookback);
+        let isCancelled = false;
+        let lastVersion = -1;
+        let lastConfluenceBucket = -1;
 
-        let highest = -Infinity;
-        let lowest = Infinity;
-        let highTime = 0;
-        let lowTime = 0;
+        const targetTf = indicatorSettings.autoFiboTimeframe && indicatorSettings.autoFiboTimeframe !== 'chart'
+            ? indicatorSettings.autoFiboTimeframe
+            : interval;
+        const isMtf = targetTf !== interval;
+        const safeLookback = Math.min(1000, Math.max(10, Math.floor(Number(indicatorSettings.autoFiboLookback) || 50)));
 
-        for (let i = 0; i < windowData.length; i++) {
-            if (windowData[i].high > highest) {
-                highest = windowData[i].high;
-                highTime = windowData[i].time;
+        const runFiboWithSource = (sourceCandles: any[]) => {
+            if (isCancelled) return;
+            const { walls: liveWalls, godModeData: liveGodMode, currentPrice: livePx } = autoFiboLiveRef.current;
+            const effectivePx = livePx > 0
+                ? livePx
+                : Number(allCandlesRef.current[allCandlesRef.current.length - 1]?.close ?? 0);
+
+            const result = calculateAutoFibo(sourceCandles, {
+                lookback: safeLookback,
+                anchorMode: indicatorSettings.autoFiboAnchorMode || 'pivot',
+                pivotDepth: indicatorSettings.autoFiboPivotDepth ?? 5,
+                preset: indicatorSettings.autoFiboPreset || 'all',
+                showRetracements: indicatorSettings.autoFiboShowRetracements !== false,
+                showExtensions: indicatorSettings.autoFiboShowExtensions !== false,
+                showCloud: indicatorSettings.autoFiboShowCloud !== false,
+                cloudOpacity: indicatorSettings.autoFiboCloudOpacity ?? 0.15,
+                showGoldenPocket: indicatorSettings.autoFiboShowGoldenPocket !== false,
+                showOteZone: Boolean(indicatorSettings.autoFiboShowOteZone),
+                labelAlign: indicatorSettings.autoFiboLabelAlign || 'left',
+                showPctDistance: indicatorSettings.autoFiboShowPctDistance !== false,
+                compactLabels: Boolean(indicatorSettings.autoFiboCompactLabels),
+                showConfluence: indicatorSettings.autoFiboShowConfluence !== false,
+                timeframeLabel: targetTf,
+                isDark,
+                currentPrice: effectivePx,
+                walls: liveWalls,
+                magnetZones: liveGodMode?.magnet_zones,
+            });
+
+            if (!result) {
+                if (lastFiboSigRef.current !== '') {
+                    lastFiboSigRef.current = '';
+                    setFiboData(null);
+                }
+                return;
             }
-            if (windowData[i].low < lowest) {
-                lowest = windowData[i].low;
-                lowTime = windowData[i].time;
-            }
-        }
 
-        if (highest === lowest) {
-            setFiboData(null);
+            const confSig = result.levels
+                .map(l => `${l.level}:${l.confluence?.badgeText || ''}`)
+                .join(',');
+            const sig = [
+                result.highest,
+                result.lowest,
+                result.highTime,
+                result.lowTime,
+                result.isBullish ? 1 : 0,
+                result.anchorMode,
+                result.timeframeLabel,
+                result.showCloud ? 1 : 0,
+                result.cloudOpacity,
+                result.labelAlign,
+                result.showPctDistance ? 1 : 0,
+                result.compactLabels ? 1 : 0,
+                result.zones.map(z => z.id).join('+'),
+                result.showPctDistance ? effectivePx : 0,
+                confSig,
+                isDark ? 1 : 0,
+            ].join('|');
+
+            if (sig === lastFiboSigRef.current) return;
+            lastFiboSigRef.current = sig;
+            setFiboData(result);
+        };
+
+        const computeAutoFibo = () => {
+            if (isCancelled || document.hidden) return;
+            const chartCandles = allCandlesRef.current;
+            if (!chartCandles || chartCandles.length < 2) {
+                if (lastFiboSigRef.current !== '') {
+                    lastFiboSigRef.current = '';
+                    setFiboData(null);
+                }
+                return;
+            }
+
+            const now = Date.now();
+            const confluenceBucket = Math.floor(now / 1500);
+            const versionChanged = lastVersion !== candlesVersionRef.current;
+            const bucketChanged = confluenceBucket !== lastConfluenceBucket;
+            if (!versionChanged && !bucketChanged) return;
+            lastVersion = candlesVersionRef.current;
+            lastConfluenceBucket = confluenceBucket;
+
+            if (!isMtf) {
+                runFiboWithSource(chartCandles);
+                return;
+            }
+
+            const reconcileAndRunMtf = (htfCandles: any[]) => {
+                const latestChartBar = chartCandles[chartCandles.length - 1];
+                const htfCopy = htfCandles.slice();
+                if (latestChartBar && htfCopy.length > 0) {
+                    const lastHtf = { ...htfCopy[htfCopy.length - 1] };
+                    const livePx = autoFiboLiveRef.current.currentPrice || latestChartBar.close;
+                    lastHtf.high = Math.max(lastHtf.high, livePx);
+                    lastHtf.low = Math.min(lastHtf.low, livePx);
+                    lastHtf.close = livePx;
+                    htfCopy[htfCopy.length - 1] = lastHtf;
+                }
+                runFiboWithSource(htfCopy);
+            };
+
+            const cacheKey = `${exchange}:${symbol.toUpperCase()}:${targetTf}`;
+            const cached = htfCandlesCacheRef.current[cacheKey];
+            if (cached && cached.candles.length >= 2) {
+                // Always render immediately from cached HTF candles (even while refreshing in background)
+                reconcileAndRunMtf(cached.candles);
+                if (now - cached.lastFetch < 30000) return;
+            }
+
+            if (htfFiboInFlightRef.current.has(cacheKey)) return;
+            htfFiboInFlightRef.current.add(cacheKey);
+
+            const reqSym = symbol.toUpperCase();
+            const reqEx = exchange;
+            const reqInt = interval;
+            const fetchLimit = Math.min(1000, Math.max(safeLookback + 20, 200));
+            marketDepthService.getOHLCV(reqSym, reqEx, targetTf, fetchLimit)
+                .then((fetched) => {
+                    if (
+                        isCancelled ||
+                        activeSymbolRef.current.toUpperCase() !== reqSym ||
+                        activeExchangeRef.current !== reqEx ||
+                        activeIntervalRef.current !== reqInt
+                    ) return;
+                    const formatted = sanitizeAndSortCandles(Array.isArray(fetched) ? fetched : []);
+                    htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
+                    if (formatted.length >= 2) {
+                        reconcileAndRunMtf(formatted);
+                    }
+                })
+                .catch(() => {})
+                .finally(() => {
+                    htfFiboInFlightRef.current.delete(cacheKey);
+                });
+        };
+
+        lastFiboSigRef.current = '';
+        const cleanup = startStaggeredInterval(
+            computeAutoFibo,
+            Math.round((isThermalGuard ? 1500 : 600) * thermalIntervalScale),
+            staggerDelayMs
+        );
+        return () => {
+            isCancelled = true;
+            cleanup();
+        };
+    }, [
+        indicatorSettings.showAutoFibo,
+        indicatorSettings.autoFiboLookback,
+        indicatorSettings.autoFiboAnchorMode,
+        indicatorSettings.autoFiboPivotDepth,
+        indicatorSettings.autoFiboTimeframe,
+        indicatorSettings.autoFiboPreset,
+        indicatorSettings.autoFiboShowRetracements,
+        indicatorSettings.autoFiboShowExtensions,
+        indicatorSettings.autoFiboShowCloud,
+        indicatorSettings.autoFiboCloudOpacity,
+        indicatorSettings.autoFiboShowGoldenPocket,
+        indicatorSettings.autoFiboShowOteZone,
+        indicatorSettings.autoFiboLabelAlign,
+        indicatorSettings.autoFiboShowPctDistance,
+        indicatorSettings.autoFiboCompactLabels,
+        indicatorSettings.autoFiboShowConfluence,
+        candlesReadyTick,
+        symbol,
+        exchange,
+        interval,
+        isDark,
+        isThermalGuard,
+        thermalIntervalScale,
+        staggerDelayMs
+    ]);
+
+    // Real-Time Auto Fibo Touch / Breakout Alerts
+    useEffect(() => {
+        if (!indicatorSettings.showAutoFibo || !indicatorSettings.autoFiboEnableAlerts || !fiboData || currentPrice <= 0) {
+            prevFiboAlertPriceRef.current = currentPrice > 0 ? currentPrice : 0;
             return;
         }
+        const prev = prevFiboAlertPriceRef.current;
+        prevFiboAlertPriceRef.current = currentPrice;
+        if (!prev || prev <= 0) return;
 
-        const diff = highest - lowest;
-        // Match the colors and levels from standard premium trading tools (like the user image)
-        const levels = [
-            { level: 0, title: '0% (Low)', color: '#ffffff', cloudColor: 'rgba(239, 68, 68, 0.15)' },
-            { level: 0.236, title: '23.6%', color: '#ef4444', cloudColor: 'rgba(132, 204, 22, 0.15)' },
-            { level: 0.382, title: '38.2%', color: '#84cc16', cloudColor: 'rgba(34, 197, 94, 0.15)' },
-            { level: 0.5, title: '50.0%', color: '#22c55e', cloudColor: 'rgba(20, 184, 166, 0.15)' },
-            { level: 0.618, title: '61.8%', color: '#14b8a6', cloudColor: 'rgba(59, 130, 246, 0.15)' },
-            { level: 0.786, title: '78.6%', color: '#3b82f6', cloudColor: 'rgba(156, 163, 175, 0.15)' },
-            { level: 1, title: '100% (High)', color: '#ffffff', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 1.272, title: '1.272 (Cons)', color: '#d946ef', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 1.618, title: '1.618 (Golden)', color: '#a855f7', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 2.000, title: '2.0 (Double)', color: '#ec4899', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 2.618, title: '2.618 (Aggr)', color: '#f43f5e', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 3.618, title: '3.618 (Extr)', color: '#fb923c', cloudColor: 'rgba(0,0,0,0)' },
-            { level: 4.236, title: '4.236 (Max)', color: '#f59e0b', cloudColor: 'rgba(0,0,0,0)' }
-        ].map(l => ({
-            ...l,
-            price: lowest + diff * l.level
-        }));
-
-        setFiboData({
-            highest,
-            lowest,
-            highTime,
-            lowTime,
-            levels
-        });
-
-    }, [indicatorSettings.showAutoFibo, indicatorSettings.autoFiboLookback, candlesReadyTick]);
+        const evt = detectFiboLevelCross(
+            prev,
+            currentPrice,
+            fiboData.levels,
+            fiboAlertCooldownRef.current,
+            Date.now(),
+            60000
+        );
+        if (evt) {
+            playAutoFiboAlertSound(evt.direction, evt.isExtension);
+            const arrow = evt.direction === 'up' ? '▲' : '▼';
+            toast(`${arrow} ${symbol.toUpperCase()} (${fiboData.timeframeLabel}) touched Fibo ${evt.title} @ ${formatDisplayPrice(evt.price)}`, {
+                icon: evt.isExtension ? '🎯' : '📐',
+                duration: 4500,
+            });
+        }
+    }, [
+        currentPrice,
+        fiboData,
+        indicatorSettings.showAutoFibo,
+        indicatorSettings.autoFiboEnableAlerts,
+        symbol,
+    ]);
 
     // Ichimoku Cloud Calculation
     useEffect(() => {
@@ -5005,7 +5184,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         registerDragSyncRef={dragOverlaySyncRef}
                         formatPrice={formatDisplayPrice}
                     />
-                </div>
+                    </div>
                 <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden" style={{ right: axisOffsets.right, bottom: 26 }}>
                     {indicatorSettings.showDualEngine && <DualEngineDashboard settings={indicatorSettings} candles={allCandlesRef.current} currentPrice={currentPrice} />}
                     {indicatorSettings.showWatchlistScanner && <WatchlistScanner settings={indicatorSettings} exchange={exchange} interval={interval} />}
@@ -5030,7 +5209,15 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     {advancedMetrics.showDeltaDivergence && <DeltaDivergenceRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showDeltaDivergence} data={advancedMetricsData?.divergenceData} />}
                     {indicatorSettings.showAetherFlow && <AetherFlowRenderer chart={chartRef.current} series={candlestickSeriesRef.current!} data={aetherFlowData} settings={indicatorSettings} />}
 
-                    {indicatorSettings.showAutoFibo && <FibonacciCloudRenderer chart={chartRef.current} series={candlestickSeriesRef.current} data={fiboData} />}
+                    {indicatorSettings.showAutoFibo && (
+                        <FibonacciCloudRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            data={fiboData}
+                            isDark={isDark}
+                            formatPrice={formatDisplayPrice}
+                        />
+                    )}
                     {indicatorSettings.showBB && <BollingerBandsRenderer chart={chartRef.current} series={candlestickSeriesRef.current} data={bbData} visible={indicatorSettings.showBB} />}
                     {indicatorSettings.showMACD && (
                         <MACDRenderer
@@ -5213,18 +5400,18 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-[#22c55e]" />
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-bold text-slate-600 dark:text-gray-400`}>BB UPPER:</span>
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-mono font-bold text-emerald-600 dark:text-[#22c55e]`}>{last.upper.toFixed(5)}</span>
-                                </div>
+                                    </div>
                                 <div className={`flex items-center ${isCompactPhone ? 'gap-1 px-1.5 py-0.5' : 'gap-2 px-2 py-1'} ${isThermalGuard ? 'bg-white/95 dark:bg-black/85' : 'bg-white/90 dark:bg-black/60 backdrop-blur-md'} rounded border border-slate-200 dark:border-white/10 shadow-sm dark:shadow-none`}>
                                     <div className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-[#3b82f6]" />
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-bold text-slate-600 dark:text-gray-400`}>BB MIDDLE:</span>
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-mono font-bold text-blue-600 dark:text-[#3b82f6]`}>{last.middle.toFixed(5)}</span>
-                                </div>
+                                    </div>
                                 <div className={`flex items-center ${isCompactPhone ? 'gap-1 px-1.5 py-0.5' : 'gap-2 px-2 py-1'} ${isThermalGuard ? 'bg-white/95 dark:bg-black/85' : 'bg-white/90 dark:bg-black/60 backdrop-blur-md'} rounded border border-slate-200 dark:border-white/10 shadow-sm dark:shadow-none`}>
                                     <div className="w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-[#ef4444]" />
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-bold text-slate-600 dark:text-gray-400`}>BB LOWER:</span>
                                     <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-mono font-bold text-rose-600 dark:text-[#ef4444]`}>{last.lower.toFixed(5)}</span>
+                                    </div>
                                 </div>
-                            </div>
                         );
                     })()}
                     {/* ── Multi-Timeframe EMA HUD Overlay ── */}
@@ -5245,11 +5432,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
                                             <span className="text-slate-500 dark:text-gray-400 font-normal">{tfStyle.label}:</span>
                                             <span style={{ color }}>{formatDisplayPrice(val)}</span>
-                                        </div>
+                                            </div>
                                     );
                                 })}
+                                </div>
                             </div>
-                        </div>
                     )}
                     {indicatorSettings.showSupertrend && (
                         <SupertrendRenderer
@@ -5342,6 +5529,23 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             onSyncToBot={() => onSyncTrendFinderToBot?.(trendFinderData.period)}
                         />
                     )}
+                    {indicatorSettings.showAutoFibo && indicatorSettings.autoFiboShowHud !== false && fiboData && (
+                        <AutoFiboHUD
+                            chartId={chartId}
+                            visible={true}
+                            data={fiboData}
+                            alertsEnabled={Boolean(indicatorSettings.autoFiboEnableAlerts)}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleAutoFiboAlerts?.()}
+                            onSnapPrice={(px, label) => {
+                                onChartBackgroundClick?.(px);
+                                toast.success(`📐 Snapped Fibo ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
+                            }}
+                            onSyncToBot={(targetLvl) => onSyncAutoFiboToBot?.(targetLvl)}
+                        />
+                    )}
                 </div>
                 {indicatorSettings.showSessions && <SessionsDashboard settings={indicatorSettings} statuses={sessionStatuses} />}
                 {showVPVR && (
@@ -5352,7 +5556,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             data={vpvrData}
                             leftAxisOffset={axisOffsets.left}
                         />
-                    </div>
+                        </div>
                 )}
 
                 {/* ── Quantum AI v8 Dashboard HUD ── */}
@@ -5372,7 +5576,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             <div className="flex-1 h-[1px] border-t border-dashed border-gray-300 dark:border-white/10" />
                             <span style={{ color }} className="text-[9px] font-bold tracking-widest uppercase px-1 whitespace-nowrap">{label}</span>
                             <div className="flex-1 h-[1px] border-t border-dashed border-gray-300 dark:border-white/10" />
-                        </div>
+                            </div>
                     );
                     const HudRow = ({ label, value, dot, valColor }: { label: string; value: string; dot?: string; valColor?: string }) => (
                         <div className="flex justify-between items-center py-0.5 border-b border-gray-100 dark:border-white/5">
@@ -5380,7 +5584,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             <span style={{ color: valColor }} className="flex items-center text-[10px] font-semibold text-gray-800 dark:text-gray-200 font-mono">
                                 {dot && <HudDot color={dot} />}{value}
                             </span>
-                        </div>
+                            </div>
                     );
 
                     const signalColor = hasSignal ? (isBull ? '#059669' : '#dc2626') : '#64748b';
@@ -5417,7 +5621,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     <span className="ml-auto text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-white/10 text-indigo-600 dark:text-indigo-300">
                                         DRAG ME
                                     </span>
-                                </div>
+                                    </div>
 
                                 {/* Body */}
                                 <div className="p-3">
@@ -5456,7 +5660,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     <HudRow label="Volatility" value={volLabel} dot={volColor} valColor={volColor} />
                                     <HudRow label="Trend" value={trendLabel} dot={trendColor} valColor={trendColor} />
                                     <HudRow label="Quantum Signal" value={hasSignal ? signalLabel : '—'} valColor={signalColor} />
-                                </div>
+                                    </div>
 
                                 {/* Footer signal badge */}
                                 <div className={`border-t border-gray-200 dark:border-white/10 px-3.5 py-2 text-center transition-all ${
@@ -5467,9 +5671,9 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     <span style={{ color: signalColor }} className="text-[11px] font-black tracking-widest uppercase">
                                         {hasSignal ? `⚡ ${signalLabel} SIGNAL` : '○ NO SIGNAL'}
                                     </span>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
                     );
 
                     return typeof window !== 'undefined' ? createPortal(quantumHudElement, document.body) : null;
@@ -5499,7 +5703,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     {botStatus && botStatus.is_absorbing && (
                         <div className="bg-orange-600 border border-orange-400 text-white text-[16px] font-bold px-3 py-1.5 rounded animate-pulse shadow-lg">
                             🧬 ABSORPTION DETECTED
-                        </div>
+                            </div>
                     )}
                     {botStatus && botStatus.absorption_delta !== undefined && (
                         <div className={`${isThermalGuard ? 'bg-black/85' : 'bg-black/60 backdrop-blur-md'} border border-white/10 text-[14px] font-mono px-3 py-1.5 rounded`}>
@@ -5509,7 +5713,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     ? botStatus.absorption_delta.toLocaleString(undefined, { maximumFractionDigits: 0 })
                                     : botStatus.absorption_delta}
                             </span>
-                        </div>
+                            </div>
                     )}
                     <LiveFeedHealthBadge
                         symbol={symbol}
@@ -5520,7 +5724,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         isThermalGuard={isThermalGuard}
                     />
                     <CandleCountdown interval={interval} lastCandleRef={lastCandleRef} compact={deviceProfile.isPhoneMobileUI} />
-                </div>
+                    </div>
             </div>
             {showFootprint && orderFlowConfig.showBottomMatrix && (
                 <FootprintSummaryMatrix
@@ -5554,7 +5758,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     : 'bg-slate-400/60 dark:bg-white/25 group-hover:bg-cyan-400'
                             }`}
                         />
-                    </div>
+                        </div>
                     <div
                         style={{ height: `${cvdPaneHeightPct}%` }}
                         className="shrink-0 relative z-0 bg-white dark:bg-[#000000]"
@@ -5567,7 +5771,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             loading={orderFlowLoading}
                             interval={interval}
                         />
-                    </div>
+                        </div>
                 </>
             )}
             {/* ── DRAG & DROP ORDER CONFIRMATION MODAL ── */}
@@ -5589,7 +5793,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                 <div className="flex items-center gap-2.5">
                                     <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-lg ${pendingModification.isSL ? 'bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/25 dark:border-red-500/30' : 'bg-cyan-500/10 dark:bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25 dark:border-cyan-500/30'}`}>
                                         {pendingModification.isSL ? '🛡️' : '🔄'}
-                                    </div>
+                                        </div>
                                     <div>
                                         <h3 className="font-semibold text-base tracking-wide text-gray-900 dark:text-white">
                                             {pendingModification.isSL ? 'Confirm Stop-Loss Adjustment' : 'Confirm Order Adjustment'}
@@ -5597,8 +5801,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         <p className="text-xs text-gray-500 dark:text-gray-400">
                                             Verify price change before updating
                                         </p>
+                                        </div>
                                     </div>
-                                </div>
                                 <button
                                     onClick={() => cancelOrderModification(pendingModification)}
                                     className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
@@ -5606,7 +5810,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                 >
                                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                                 </button>
-                            </div>
+                                </div>
 
                             {/* Order Details Body */}
                             <div className="py-5 space-y-4">
@@ -5619,11 +5823,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         <span className="font-mono font-bold text-sm text-gray-800 dark:text-gray-200">
                                             {pendingModification.symbol}
                                         </span>
-                                    </div>
+                                        </div>
                                     <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 border border-cyan-500/20">
                                         {pendingModification.isSL ? `${pendingModification.modeName} SL` : 'LIMIT'}
                                     </span>
-                                </div>
+                                    </div>
 
                                 {/* Price Comparison Grid */}
                                 <div className="grid grid-cols-2 gap-3">
@@ -5633,7 +5837,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         <span className="font-mono text-base font-bold text-gray-800 dark:text-gray-300 mt-0.5">
                                             ${pendingModification.originalPrice < 1 ? pendingModification.originalPrice.toFixed(6) : pendingModification.originalPrice.toFixed(4)}
                                         </span>
-                                    </div>
+                                        </div>
 
                                     {/* New Price */}
                                     <div className={`p-3 rounded-xl border flex flex-col justify-center ${pendingModification.isSL ? 'border-red-500/30 bg-red-50/80 dark:bg-red-950/20' : 'border-cyan-500/30 bg-cyan-50/80 dark:bg-cyan-950/20'}`}>
@@ -5649,12 +5853,12 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                                     </span>
                                                 );
                                             })()}
-                                        </div>
+                                            </div>
                                         <span className={`font-mono text-base font-bold mt-0.5 ${pendingModification.isSL ? 'text-red-600 dark:text-red-400' : 'text-cyan-600 dark:text-cyan-400'}`}>
                                             ${pendingModification.newPrice < 1 ? pendingModification.newPrice.toFixed(6) : pendingModification.newPrice.toFixed(4)}
                                         </span>
+                                        </div>
                                     </div>
-                                </div>
 
                                 {/* Market Reference */}
                                 <div className="flex items-center justify-between text-xs px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-white/[0.02] border border-gray-200 dark:border-white/5 text-gray-500 dark:text-gray-400">
@@ -5662,7 +5866,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     <span className="font-mono font-medium text-gray-800 dark:text-gray-200">
                                         ${pendingModification.livePrice < 1 ? pendingModification.livePrice.toFixed(6) : pendingModification.livePrice.toFixed(4)}
                                     </span>
-                                </div>
+                                    </div>
 
                                 {(() => {
                                     const order = pendingModification.targetOrder;
@@ -5687,7 +5891,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                             <span className="font-mono font-bold">
                                                 {formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)}
                                             </span>
-                                        </div>
+                                            </div>
                                     );
                                 })()}
 
@@ -5708,7 +5912,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                     />
                                     <span>Don't ask confirmation for drag & drop again</span>
                                 </label>
-                            </div>
+                                </div>
 
                             {/* Modal Actions */}
                             <div className="flex items-center gap-2 pt-3 border-t border-gray-200 dark:border-white/10">
@@ -5786,9 +5990,9 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                         </>
                                     )}
                                 </button>
-                            </div>
+                                </div>
                         </motion.div>
-                    </div>
+                        </div>
                 )}
             </AnimatePresence>
 
@@ -5884,7 +6088,7 @@ const DepthChart: React.FC<{
                     <span className={hover.side === 'bid' ? 'text-green-400' : 'text-red-400'}>{hover.side.toUpperCase()}</span>
                     <span className="text-gray-300 ml-1">@ {formatPrice(hover.price)}</span>
                     <span className="text-white ml-1">Vol: {formatSize(hover.vol)}</span>
-                </div>
+                    </div>
             )}
         </div>
     );
@@ -6107,18 +6311,18 @@ const OrderBook: React.FC<{
                     <div className="flex justify-between items-center mb-1">
                         <span className="text-[9.5px] uppercase tracking-widest font-black" style={{ color: imbalanceColor }}>{imbalanceLabel}</span>
                         <span className="text-[9.5px] text-slate-500 dark:text-gray-400 tabular-nums font-bold">{imbalancePct}% Bid · {100 - imbalancePct}% Ask</span>
-                    </div>
+                        </div>
                     <div className="relative h-1.5 rounded-full bg-rose-500/35 overflow-hidden">
                         <div className={`absolute left-0 top-0 h-full rounded-full ${isOrderBookThermalGuard ? '' : 'transition-all duration-300'}`}
                             style={{ width: `${imbalancePct}%`, background: `linear-gradient(90deg, #22c55e, ${imbalanceColor})` }} />
                         <div className="absolute left-1/2 top-0 h-full w-px bg-white/40" />
-                    </div>
+                        </div>
                     <div className="flex justify-between text-[8.5px] text-slate-500 dark:text-gray-400 mt-0.5 font-semibold">
                         <span>Bids Dominance</span>
                         <span className="text-cyan-600 dark:text-cyan-400">Click row to snap price</span>
                         <span>Asks Dominance</span>
+                        </div>
                     </div>
-                </div>
 
                 {/* ── Toolbar ────────────────────────────────────────────────── */}
                 <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-200 dark:border-white/10 flex-shrink-0 gap-1">
@@ -6128,7 +6332,7 @@ const OrderBook: React.FC<{
                                 className={`px-2 py-0.5 uppercase tracking-wider font-black transition-all cursor-pointer ${view === v ? 'bg-cyan-500 text-slate-950' : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'}`}>{v}
                             </button>
                         ))}
-                    </div>
+                        </div>
                     {view === 'book' && (
                         <div className="flex items-center gap-0.5 flex-wrap justify-end">
                             <span className="text-[8.5px] text-slate-500 dark:text-gray-400 mr-0.5 font-bold">Grp</span>
@@ -6138,15 +6342,15 @@ const OrderBook: React.FC<{
                                     {b === 0 ? 'Tick' : b}
                                 </button>
                             ))}
-                        </div>
+                            </div>
                     )}
-                </div>
+                    </div>
 
                 {/* ── STEP 2: Depth Chart ──────────────────────────────────────── */}
                 {view === 'depth' ? (
                     <div className="flex-1 p-2 overflow-hidden">
                         <DepthChart bidPoints={depthData.bidPoints} askPoints={depthData.askPoints} formatPrice={formatPrice} formatSize={formatSize} />
-                    </div>
+                        </div>
                 ) : (
                     <>
                         {/* Column headers */}
@@ -6154,7 +6358,7 @@ const OrderBook: React.FC<{
                             <div className="w-2/5 text-left">Price (USD)</div>
                             <div className="w-[30%] text-right">Size</div>
                             <div className="w-[30%] text-right">Cum. Total</div>
-                        </div>
+                            </div>
 
                         {/* Asks */}
                         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col-reverse">
@@ -6176,17 +6380,17 @@ const OrderBook: React.FC<{
                                                     WALL
                                                 </span>
                                             )}
-                                        </div>
+                                            </div>
                                         <div className={`w-[30%] text-right relative z-10 ${isWall ? 'text-slate-900 dark:text-white font-black' : 'text-slate-700 dark:text-slate-200'}`}>
                                             {formatSize(ask.size)}
-                                        </div>
+                                            </div>
                                         <div className="w-[30%] text-right text-slate-500 dark:text-slate-400 relative z-10">
                                             {formatSize(ask.total)}
+                                            </div>
                                         </div>
-                                    </div>
                                 );
                             })}
-                        </div>
+                            </div>
 
                         {/* Spread & Mid Price Bar */}
                         <div className="flex-shrink-0 px-2.5 py-1.5 border-y border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-[#050811]">
@@ -6202,12 +6406,12 @@ const OrderBook: React.FC<{
                                         <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-300 text-[9px] font-black">
                                             {spreadInfo.bps.toFixed(1)} bps
                                         </span>
-                                    </div>
+                                        </div>
                                 ) : (
                                     <span className="text-slate-400">--</span>
                                 )}
+                                </div>
                             </div>
-                        </div>
 
                         {/* Bids */}
                         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
@@ -6229,17 +6433,17 @@ const OrderBook: React.FC<{
                                                     WALL
                                                 </span>
                                             )}
-                                        </div>
+                                            </div>
                                         <div className={`w-[30%] text-right relative z-10 ${isWall ? 'text-slate-900 dark:text-white font-black' : 'text-slate-700 dark:text-slate-200'}`}>
                                             {formatSize(bid.size)}
-                                        </div>
+                                            </div>
                                         <div className="w-[30%] text-right text-slate-500 dark:text-slate-400 relative z-10">
                                             {formatSize(bid.total)}
+                                            </div>
                                         </div>
-                                    </div>
                                 );
                             })}
-                        </div>
+                            </div>
                     </>
                 )}
 
@@ -6257,7 +6461,7 @@ const OrderBook: React.FC<{
                         {events.length > 0 && (
                             <button type="button" onClick={() => setEvents([])} className="text-[9px] text-slate-500 hover:text-rose-500 transition-colors uppercase font-bold tracking-wider cursor-pointer">clear</button>
                         )}
-                    </div>
+                        </div>
                     <div className="h-[68px] overflow-y-auto custom-scrollbar">
                         {events.length === 0 ? (
                             <div className="text-center text-[10px] text-slate-500 dark:text-gray-500 py-6">Monitoring L2 depth for Whale Walls, Absorption & Spoofing...</div>
@@ -6274,11 +6478,11 @@ const OrderBook: React.FC<{
                                     <span className="text-[10px] font-bold flex-shrink-0" style={{ color: cfg.color }}>{cfg.icon} {cfg.label}</span>
                                     <span className={`text-[10px] font-black flex-shrink-0 ${ev.side === 'bid' ? 'text-emerald-500' : 'text-rose-500'}`}>{ev.side.toUpperCase()}</span>
                                     <span className="text-[10px] text-slate-700 dark:text-gray-200 truncate font-mono tracking-wide">${formatSize(ev.size)} <span className="text-slate-400 text-[9px] mx-0.5">@</span> ${formatPrice(ev.price)}</span>
-                                </div>
+                                    </div>
                             );
                         })}
+                        </div>
                     </div>
-                </div>
             </>)}
         </div>
     );
@@ -6409,6 +6613,7 @@ const OrderFlowChartPanel = React.memo<{
     const activeBotsByChartId = useBotStore(state => state.activeBotsByChartId);
     const setPendingUtBotSync = useBotStore(state => state.setPendingUtBotSync);
     const setPendingTrendFinderSync = useBotStore(state => state.setPendingTrendFinderSync);
+    const setPendingAutoFiboSync = useBotStore(state => state.setPendingAutoFiboSync);
 
     const panelDeviceProfile = useDeviceProfile();
     const chartBotId = activeBotsByChartId[config.id] || null;
@@ -6549,7 +6754,7 @@ const OrderFlowChartPanel = React.memo<{
                         >
                             📈 TradingView
                         </button>
-                    </div>
+                        </div>
 
                     <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-mono font-bold">
                         <span>🧱 {filteredWalls.length} Whale {filteredWalls.length === 1 ? 'Wall' : 'Walls'}</span>
@@ -6594,9 +6799,9 @@ const OrderFlowChartPanel = React.memo<{
                             >
                                 <span>Forex Bot</span>
                             </button>
-                        </div>
+                            </div>
                     )}
-                </div>
+                    </div>
                 <div className="flex items-center gap-1.5">
                     <button 
                         type="button"
@@ -6623,7 +6828,7 @@ const OrderFlowChartPanel = React.memo<{
                             <X className="w-4 h-4" />
                         </button>
                     )}
-                </div>
+                    </div>
             </div>
             <div className="flex-1 relative min-h-0 bg-white dark:bg-[#000000]">
                 {isTradingViewMode ? (
@@ -6671,6 +6876,21 @@ const OrderFlowChartPanel = React.memo<{
                             });
                             setIsWallHunterOpen(true);
                             toast.success(`Synced Adaptive Trend (${mode.toUpperCase()} ${syncLookback}p, ${indicatorSettings.trendFinderThreshold}) to WallHunter`);
+                        }}
+                        onToggleAutoFiboAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, autoFiboEnableAlerts: !indicatorSettings.autoFiboEnableAlerts })}
+                        onSyncAutoFiboToBot={(targetLevel) => {
+                            const fibTf = indicatorSettings.autoFiboTimeframe && indicatorSettings.autoFiboTimeframe !== 'chart'
+                                ? indicatorSettings.autoFiboTimeframe
+                                : config.interval;
+                            setPendingAutoFiboSync({
+                                symbol: config.symbol,
+                                timeframe: fibTf,
+                                lookback: indicatorSettings.autoFiboLookback,
+                                targetLevel,
+                                timestamp: Date.now(),
+                            });
+                            setIsWallHunterOpen(true);
+                            toast.success(`📐 Synced Auto-Fibo (${fibTf}, LB ${indicatorSettings.autoFiboLookback}, ${targetLevel}x TP) to WallHunter`);
                         }}
                     />
                 )}
@@ -7269,7 +7489,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     </svg>
                                 </button>
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">TA Ind</span>
-                            </div>
+                                </div>
 
                             {/* TOP TOKENS DASHBOARD */}
                             <div className="flex flex-col items-center gap-1">
@@ -7284,7 +7504,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     </svg>
                                 </button>
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Tokens</span>
-                            </div>
+                                </div>
 
                             {/* LEVEL 2 ORDER BOOK */}
                             <div className="flex flex-col items-center gap-1">
@@ -7297,8 +7517,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="group-hover:scale-110 transition-transform"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
                                 </button>
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">L2 Book</span>
+                                </div>
                             </div>
-                        </div>
 
                         {/* GROUP 2: AI & ORDER FLOW CHARTS */}
                         <div className="flex items-end gap-2 sm:pr-2 sm:border-r border-slate-200 dark:border-white/10">
@@ -7323,7 +7543,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     </svg>
                                 </button>
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">AI Bot</span>
-                            </div>
+                                </div>
 
                             {/* ALGO PREDICTOR MODAL */}
                             <div className="flex flex-col items-center gap-1">
@@ -7337,7 +7557,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     onToggleCrosshairAIPredict={handleToggleCrosshairAIPredict}
                                 />
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Predict</span>
-                            </div>
+                                </div>
 
                             {/* FLOATING ORDER FLOW CHART */}
                             <div className="flex flex-col items-center gap-1">
@@ -7345,10 +7565,10 @@ const OrderFlowHeatmap: React.FC = () => {
                                     {(isFloatingToolbarOpen || !deviceProfile.isThermalGuardActive) && (
                                         <FloatingTVChartButton size="sm" symbol={activeChart?.symbol || symbol} exchange={activeChart?.exchange || exchange} />
                                     )}
-                                </div>
+                                    </div>
                                 <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Chart</span>
+                                </div>
                             </div>
-                        </div>
 
                         {/* GROUP 3: EXECUTION & BOTS */}
                         <div className="flex items-end gap-2">
@@ -7372,9 +7592,9 @@ const OrderFlowHeatmap: React.FC = () => {
                                         onChartDragBracketMove={handleModalDragBracketMove}
                                         onChartDragBracketEnd={handleModalDragBracketEnd}
                                     />
-                                </div>
+                                    </div>
                                 <span className="text-[9px] font-mono font-extrabold text-cyan-600 dark:text-cyan-300 leading-none">Trade</span>
-                            </div>
+                                </div>
 
                             {/* WALLHUNTER / FOREX BOT CONTROLS */}
                             {selectedHudBotId ? (
@@ -7393,10 +7613,10 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 <svg className="w-4.5 h-4.5 text-white group-hover:rotate-90 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                                                 </svg>
-                                            </div>
+                                                </div>
                                         </button>
                                         <span className="text-[9px] font-mono font-extrabold text-indigo-600 dark:text-indigo-300 leading-none">Edit Bot</span>
-                                    </div>
+                                        </div>
                                     <div className="flex flex-col items-center gap-1">
                                         <button
                                             type="button"
@@ -7422,10 +7642,10 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 <svg className="w-5 h-5 text-white group-hover:rotate-180 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
                                                 </svg>
-                                            </div>
+                                                </div>
                                         </button>
                                         <span className="text-[9px] font-mono font-extrabold text-rose-600 dark:text-rose-400 leading-none">Stop Bot</span>
-                                    </div>
+                                        </div>
                                 </>
                             ) : (
                                 <>
@@ -7443,10 +7663,10 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 <svg className="w-5 h-5 text-white group-hover:-rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
                                                 </svg>
-                                            </div>
+                                                </div>
                                         </button>
                                         <span className="text-[9px] font-mono font-extrabold text-emerald-600 dark:text-emerald-300 leading-none">ForexBot</span>
-                                    </div>
+                                        </div>
                                     <div className="flex flex-col items-center gap-1">
                                         <button
                                             type="button"
@@ -7461,13 +7681,13 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 <svg className="w-5 h-5 text-white group-hover:rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
                                                 </svg>
-                                            </div>
+                                                </div>
                                         </button>
                                         <span className="text-[9px] font-mono font-extrabold text-amber-600 dark:text-amber-300 leading-none">WallBot</span>
-                                    </div>
+                                        </div>
                                 </>
                             )}
-                        </div>
+                            </div>
                     </motion.div>
 
                     {/* PRO SAAS COMMAND LAUNCHER PILL / COLLAPSE BUTTON */}
@@ -7512,7 +7732,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     ) : (
                                         <SlidersHorizontal className="w-4 h-4 group-hover:rotate-12 transition-transform" />
                                     )}
-                                </div>
+                                    </div>
                                 <div className="flex flex-col text-left min-w-0 leading-tight">
                                     <div className="flex items-center gap-1.5">
                                         <span className="text-[11.5px] font-black tracking-tight whitespace-nowrap">
@@ -7527,16 +7747,16 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 9
                                             </span>
                                         )}
-                                    </div>
+                                        </div>
                                     <span className="text-[9px] font-mono text-slate-500 dark:text-gray-400 whitespace-nowrap">
                                         Trade • WallBot • AI • L2
                                     </span>
-                                </div>
+                                    </div>
                                 <ChevronLeft className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0 group-hover:-translate-x-0.5 transition-transform" />
                             </>
                         )}
                     </button>
-                </div>
+                    </div>
         </>
     );
 
@@ -7670,7 +7890,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         <span className={`text-xs font-mono font-black ${lastPriceSide === 'buy' ? 'text-emerald-500' : 'text-rose-500'}`}>
                             ${formatDisplayPrice(currentPrice)}
                         </span>
-                    </div>
+                        </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                         <button
                             type="button"
@@ -7700,8 +7920,8 @@ const OrderFlowHeatmap: React.FC = () => {
                         >
                             {showSubNav ? 'Hide Deck' : 'L2 Deck'}
                         </button>
+                        </div>
                     </div>
-                </div>
             )}
 
             {/* ── Animated Institutional SaaS Command Deck (Header + L2 Radar + SubNav) ── */}
@@ -7757,8 +7977,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                 <span className="text-[10px]">{lastPriceSide === 'buy' ? '▲' : '▼'}</span>
                                 ${formatDisplayPrice(activeDisplayPrice)}
                             </span>
+                            </div>
                         </div>
-                    </div>
 
                     {/* Center: Live L2 Orderbook Imbalance & Click-to-Snap Whale Wall Radar (Visible across Desktop, Laptop & Redmi Pad Tablet) */}
                     <div className="hidden md:flex flex-wrap items-center gap-2 bg-slate-50 dark:bg-[#050811] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/10">
@@ -7772,11 +7992,11 @@ const OrderFlowHeatmap: React.FC = () => {
                                     className="h-full bg-emerald-500"
                                     style={{ width: `${Math.min(96, Math.max(4, l2RadarTelemetry.bidDomPct))}%` }}
                                 />
-                            </div>
+                                </div>
                             <span className="text-[10px] font-mono font-black text-rose-600 dark:text-rose-400">
                                 {(100 - l2RadarTelemetry.bidDomPct).toFixed(0)}% A
                             </span>
-                        </div>
+                            </div>
 
                         {/* Nearest Buy Support Wall (Click to Snap Manual Trade) */}
                         <button
@@ -7867,7 +8087,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                 </span>
                             )}
                         </button>
-                    </div>
+                        </div>
 
                     {/* Right: Primary Pro Execution & Bot Action Cluster */}
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -7946,7 +8166,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         >
                             <span>🔥 Scanner</span>
                         </button>
-                    </div>
+                        </div>
                 </header>
 
                 <HeatmapSubNav
@@ -8103,7 +8323,7 @@ const OrderFlowHeatmap: React.FC = () => {
                             />
                         );
                     })}
-                </div>
+                    </div>
 
 
                 {/* ACTIVE WALLHUNTER BOT INSTITUTIONAL TELEMETRY HUD — DRAGGABLE */}
@@ -8142,7 +8362,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                             Bot #{bId}
                                         </button>
                                     ))}
-                                </div>
+                                    </div>
                             )}
 
                             {/* Draggable HUD Header */}
@@ -8167,7 +8387,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                             ? `In Position (${botStatus.position_side === 'sell' ? 'SHORT' : 'LONG'})`
                                             : `Bot #${selectedHudBotId} L2 Hunting`}
                                     </span>
-                                </div>
+                                    </div>
 
                                 <div className="flex items-center gap-1 shrink-0">
                                     <button
@@ -8194,8 +8414,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                     >
                                         Logs
                                     </button>
+                                    </div>
                                 </div>
-                            </div>
 
                             {/* Telemetry Metrics Body */}
                             <div className="p-3 space-y-2.5 text-xs font-mono">
@@ -8215,7 +8435,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                         {(botStatus.pnl_percent || 0) > 0 ? '+' : ''}
                                         {(botStatus.pnl_percent || 0).toFixed(2)}%)
                                     </span>
-                                </div>
+                                    </div>
 
                                 {/* Net Realized PnL & Fee Breakdown */}
                                 <div className="bg-slate-50 dark:bg-[#050811] p-2.5 rounded-xl border border-slate-200 dark:border-white/10 space-y-1.5">
@@ -8237,7 +8457,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                         >
                                             ${(botStatus.total_pnl || 0).toFixed(2)}
                                         </span>
-                                    </div>
+                                        </div>
                                     <div className="flex justify-between items-center border-t border-slate-200 dark:border-white/10 pt-1 text-[9.5px]">
                                         <span className="text-slate-500 dark:text-gray-400">
                                             Gross: ${(botStatus.total_gross_pnl || 0).toFixed(2)}
@@ -8245,8 +8465,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                         <span className="text-rose-500/90">
                                             Fees: -${(botStatus.total_fees_paid || 0).toFixed(2)}
                                         </span>
+                                        </div>
                                     </div>
-                                </div>
 
                                 {/* 4-Cell Execution Matrix */}
                                 {(() => {
@@ -8265,7 +8485,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                                     {winRatePct}
                                                     {closedCount > 0 ? '%' : ''}
                                                 </span>
-                                            </div>
+                                                </div>
                                             <div className="bg-slate-50 dark:bg-[#050811] p-1.5 rounded-lg border border-slate-200 dark:border-white/10">
                                                 <span className="block text-[9px] text-slate-500 dark:text-gray-400 uppercase">
                                                     W / L
@@ -8275,7 +8495,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                                     <span className="text-gray-500"> / </span>
                                                     <span className="text-rose-500">{losses}</span>
                                                 </span>
-                                            </div>
+                                                </div>
                                             <div className="bg-slate-50 dark:bg-[#050811] p-1.5 rounded-lg border border-slate-200 dark:border-white/10">
                                                 <span className="block text-[9px] text-slate-500 dark:text-gray-400 uppercase">
                                                     L / S
@@ -8289,8 +8509,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                                         {botStatus.total_shorts || 0}
                                                     </span>
                                                 </span>
+                                                </div>
                                             </div>
-                                        </div>
                                     );
                                 })()}
 
@@ -8302,14 +8522,14 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 <span className="font-black text-emerald-400">
                                                     {formatDisplayPrice(botStatus.tp_price)}
                                                 </span>
-                                            </div>
+                                                </div>
                                             <div className="px-2 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 flex justify-between">
                                                 <span className="text-rose-300">SL</span>
                                                 <span className="font-black text-rose-400">
                                                     {formatDisplayPrice(botStatus.sl_price)}
                                                 </span>
+                                                </div>
                                             </div>
-                                        </div>
 
                                         <div className="grid grid-cols-2 gap-1.5">
                                             <button
@@ -8329,12 +8549,12 @@ const OrderFlowHeatmap: React.FC = () => {
                                             >
                                                 {botStatus.mode === 'short' ? 'Lim Close' : 'Lim Sell'}
                                             </button>
+                                            </div>
                                         </div>
-                                    </div>
                                 )}
+                                </div>
                             </div>
                         </div>
-                    </div>
                 )}
 
             </div>
@@ -8430,7 +8650,7 @@ const OrderFlowHeatmap: React.FC = () => {
                             symbol={symbol}
                         />
                     )}
-                </div>,
+                    </div>,
                 document.body
             )}
         </div >

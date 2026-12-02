@@ -47,6 +47,22 @@ export interface IndicatorSettings {
     macdSlow: number;
     macdSignal: number;
     autoFiboLookback: number;
+    autoFiboAnchorMode?: 'pivot' | 'rolling';
+    autoFiboPivotDepth?: number;
+    autoFiboTimeframe?: string;
+    autoFiboPreset?: 'all' | 'core' | 'ote';
+    autoFiboShowRetracements?: boolean;
+    autoFiboShowExtensions?: boolean;
+    autoFiboShowCloud?: boolean;
+    autoFiboCloudOpacity?: number;
+    autoFiboShowGoldenPocket?: boolean;
+    autoFiboShowOteZone?: boolean;
+    autoFiboLabelAlign?: 'left' | 'right';
+    autoFiboShowPctDistance?: boolean;
+    autoFiboCompactLabels?: boolean;
+    autoFiboShowHud?: boolean;
+    autoFiboShowConfluence?: boolean;
+    autoFiboEnableAlerts?: boolean;
     tenkanPeriod: number;
     kijunPeriod: number;
     senkouBPeriod: number;
@@ -305,23 +321,28 @@ interface BufferedNumberInputProps {
     min: number;
     max: number;
     integer?: boolean;
+    step?: number;
     onChange: (val: number) => void;
     className?: string;
     placeholder?: string;
+    title?: string;
 }
 
 /**
  * Buffered numeric input that preserves partial typing (empty, trailing dot, or
- * first digit below `min` like typing `2` before `0` for `20`) and clamps on blur.
+ * first digit below `min` like typing `2` before `0` for `20`), supports ArrowUp/Down
+ * stepping, and clamps on blur.
  */
 const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
     value,
     min,
     max,
     integer = false,
+    step = 1,
     onChange,
     className = '',
     placeholder,
+    title,
 }) => {
     const [local, setLocal] = useState<string>(() => String(value));
 
@@ -332,13 +353,31 @@ const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
         });
     }, [value, integer]);
 
+    const applyDelta = (direction: 1 | -1, multiplier: number) => {
+        const parsed = integer ? parseInt(local, 10) : parseFloat(local);
+        const base = Number.isFinite(parsed) ? parsed : value;
+        const delta = step * multiplier * direction;
+        const rawNext = base + delta;
+        const clamped = Math.min(
+            max,
+            Math.max(min, integer ? Math.round(rawNext) : Number(rawNext.toFixed(4)))
+        );
+        setLocal(String(clamped));
+        if (clamped !== value) {
+            onChange(clamped);
+        }
+    };
+
     return (
         <input
             type="text"
             inputMode={integer ? 'numeric' : 'decimal'}
             value={local}
             placeholder={placeholder}
+            title={title}
             className={className}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
             onChange={(e) => {
                 const raw = e.target.value;
                 const pattern = integer ? /^\d*$/ : /^\d*\.?\d*$/;
@@ -358,6 +397,18 @@ const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
                 setLocal(String(clamped));
                 if (clamped !== value) {
                     onChange(clamped);
+                }
+            }}
+            onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    applyDelta(1, e.shiftKey ? 5 : 1);
+                } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    applyDelta(-1, e.shiftKey ? 5 : 1);
+                } else if (e.key === 'Enter') {
+                    (e.currentTarget as HTMLInputElement).blur();
                 }
             }}
         />
@@ -583,7 +634,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
 
     const updateSetting = (key: keyof IndicatorSettings, value: number) => {
         if (!isNaN(value)) {
-            const isPeriod = /period|lookback|length|len|fast|slow|signal|minconf|touches/i.test(String(key));
+            const isPeriod = /period|lookback|length|len|fast|slow|signal|minconf|touches|depth/i.test(String(key));
             const isPositiveFloat = /stddev|dev|mult|multiplier|factor|sensitiv/i.test(String(key));
             let safeValue = value;
             if (isPeriod) {
@@ -603,6 +654,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
             ref={usePortal ? portalMenuRef : undefined}
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
             style={usePortal ? (portalPos ? {
                 position: 'fixed',
                 top: portalPos.top,
@@ -913,26 +965,231 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                             </label>
                         </div>
 
-                        <div className="flex items-center justify-between p-2 hover:bg-gray-100/60 dark:hover:bg-white/5 rounded-lg transition-colors group">
-                            <label className="flex items-center cursor-pointer flex-1">
-                                <input
-                                    type="checkbox"
-                                    checked={settings.showAutoFibo}
-                                    onChange={() => toggleIndicator('showAutoFibo')}
-                                    className="w-4 h-4 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
-                                />
-                                <span className="ml-3 text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">Auto Fibo</span>
-                            </label>
-                            <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent">
-                                <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">LB:</span>
-                                <input
-                                    type="number"
-                                    value={settings.autoFiboLookback}
-                                    onChange={(e) => updateSetting('autoFiboLookback', Number(e.target.value))}
-                                    className="w-10 text-xs bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-brand-primary"
-                                    min={10} max={1000} step={10}
-                                />
+                        {/* ── Auto Fibo Pro Section ── */}
+                        <div className="flex flex-col bg-gray-50/80 dark:bg-white/[0.02] border border-gray-200 dark:border-white/5 rounded-xl p-2 transition-all">
+                            <div className="flex items-center justify-between">
+                                <label className="flex items-center cursor-pointer flex-1">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.showAutoFibo}
+                                        onChange={() => toggleIndicator('showAutoFibo')}
+                                        className="w-4 h-4 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                    />
+                                    <div className="ml-3 flex items-center gap-1.5">
+                                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">Auto Fibo</span>
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">PRO</span>
+                                    </div>
+                                </label>
+                                <div className="flex items-center gap-1 bg-white dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-white/10 shadow-sm">
+                                    <span className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">LB:</span>
+                                    <BufferedNumberInput
+                                        value={settings.autoFiboLookback}
+                                        min={10}
+                                        max={1000}
+                                        integer
+                                        step={10}
+                                        onChange={(val) => updateSetting('autoFiboLookback', val)}
+                                        className="w-11 text-xs bg-transparent text-gray-800 dark:text-gray-200 font-bold text-right font-mono focus:outline-none focus:text-brand-primary"
+                                        title="Auto Fibo Lookback (10 - 1000 candles · Type or use ↑/↓ arrows)"
+                                    />
+                                </div>
                             </div>
+
+                            {settings.showAutoFibo && (
+                                <div className="mt-2 pt-2 border-t border-gray-200/80 dark:border-white/10 flex flex-col gap-2 pl-1">
+                                    {/* Anchor Mode + Pivot Depth + Timeframe */}
+                                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                                        <div className="flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10">
+                                            <span className="text-gray-500 dark:text-gray-400 font-medium">Mode</span>
+                                            <select
+                                                value={settings.autoFiboAnchorMode || 'pivot'}
+                                                onChange={(e) => onSettingsChange({ ...settings, autoFiboAnchorMode: e.target.value as 'pivot' | 'rolling' })}
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none cursor-pointer"
+                                            >
+                                                <option value="pivot" className="bg-white dark:bg-gray-900">Pivot</option>
+                                                <option value="rolling" className="bg-white dark:bg-gray-900">Rolling</option>
+                                            </select>
+                                        </div>
+                                        <div className={`flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10 ${(settings.autoFiboAnchorMode || 'pivot') === 'rolling' ? 'opacity-40 pointer-events-none' : ''}`}>
+                                            <span className="text-gray-500 dark:text-gray-400 font-medium">Depth</span>
+                                            <BufferedNumberInput
+                                                value={settings.autoFiboPivotDepth ?? 5}
+                                                min={2}
+                                                max={20}
+                                                integer
+                                                onChange={(val) => updateSetting('autoFiboPivotDepth', val)}
+                                                className="w-7 bg-transparent text-gray-800 dark:text-gray-200 font-bold text-right font-mono focus:outline-none"
+                                                title="ZigZag Pivot Confirmation Bars (2 - 20)"
+                                            />
+                                        </div>
+                                        <div className="flex items-center justify-between bg-white dark:bg-white/5 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10">
+                                            <span className="text-gray-500 dark:text-gray-400 font-medium">MTF</span>
+                                            <select
+                                                value={settings.autoFiboTimeframe || 'chart'}
+                                                onChange={(e) => onSettingsChange({ ...settings, autoFiboTimeframe: e.target.value })}
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none cursor-pointer"
+                                                title="Calculate Auto Fibo on Higher Timeframe"
+                                            >
+                                                <option value="chart" className="bg-white dark:bg-gray-900">Chart</option>
+                                                <option value="5m" className="bg-white dark:bg-gray-900">5m</option>
+                                                <option value="15m" className="bg-white dark:bg-gray-900">15m</option>
+                                                <option value="1h" className="bg-white dark:bg-gray-900">1h</option>
+                                                <option value="4h" className="bg-white dark:bg-gray-900">4h</option>
+                                                <option value="1d" className="bg-white dark:bg-gray-900">1d</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    {/* Presets & Label Align */}
+                                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                                        <div className="flex items-center gap-1">
+                                            {(['all', 'core', 'ote'] as const).map((preset) => {
+                                                const active = (settings.autoFiboPreset || 'all') === preset;
+                                                return (
+                                                    <button
+                                                        key={preset}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({
+                                                            ...settings,
+                                                            autoFiboPreset: preset,
+                                                            autoFiboShowOteZone: preset === 'ote' ? true : settings.autoFiboShowOteZone,
+                                                        })}
+                                                        className={`px-1.5 py-0.5 rounded font-bold uppercase transition-colors ${active ? 'bg-indigo-500 text-white' : 'bg-white dark:bg-white/5 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-white/10 hover:text-gray-900 dark:hover:text-white'}`}
+                                                    >
+                                                        {preset}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="flex items-center gap-1 bg-white dark:bg-white/5 p-0.5 rounded border border-gray-200 dark:border-white/10">
+                                            {(['left', 'right'] as const).map((align) => {
+                                                const active = (settings.autoFiboLabelAlign || 'left') === align;
+                                                return (
+                                                    <button
+                                                        key={align}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ ...settings, autoFiboLabelAlign: align })}
+                                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase transition-colors ${active ? 'bg-cyan-500/20 text-cyan-600 dark:text-cyan-400' : 'text-gray-500 dark:text-gray-400'}`}
+                                                    >
+                                                        {align}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    {/* Cloud Opacity Slider */}
+                                    <div className="flex items-center gap-2 text-[10px] bg-white dark:bg-white/5 px-2 py-1 rounded border border-gray-200 dark:border-white/10">
+                                        <label className="flex items-center gap-1.5 cursor-pointer shrink-0">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowCloud !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowCloud: !(settings.autoFiboShowCloud !== false) })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300 font-semibold">Cloud</span>
+                                        </label>
+                                        <input
+                                            type="range"
+                                            min={5}
+                                            max={40}
+                                            step={1}
+                                            disabled={settings.autoFiboShowCloud === false}
+                                            value={Math.round((settings.autoFiboCloudOpacity ?? 0.15) * 100)}
+                                            onChange={(e) => onSettingsChange({ ...settings, autoFiboCloudOpacity: Number(e.target.value) / 100 })}
+                                            className="flex-1 h-1 accent-indigo-500 cursor-pointer disabled:opacity-40"
+                                        />
+                                        <span className="font-mono font-bold text-gray-600 dark:text-gray-300 w-7 text-right">
+                                            {Math.round((settings.autoFiboCloudOpacity ?? 0.15) * 100)}%
+                                        </span>
+                                    </div>
+
+                                    {/* Feature Toggles Grid */}
+                                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowRetracements !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowRetracements: !(settings.autoFiboShowRetracements !== false) })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Retracements</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowExtensions !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowExtensions: !(settings.autoFiboShowExtensions !== false) })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Extensions (TP)</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowGoldenPocket !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowGoldenPocket: !(settings.autoFiboShowGoldenPocket !== false) })}
+                                                className="w-3 h-3 rounded text-amber-500"
+                                            />
+                                            <span className="text-amber-600 dark:text-amber-400 font-semibold">Golden Pocket</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.autoFiboShowOteZone)}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowOteZone: !settings.autoFiboShowOteZone })}
+                                                className="w-3 h-3 rounded text-sky-500"
+                                            />
+                                            <span className="text-sky-600 dark:text-sky-400 font-semibold">ICT OTE Zone</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowConfluence !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowConfluence: !(settings.autoFiboShowConfluence !== false) })}
+                                                className="w-3 h-3 rounded text-emerald-500"
+                                            />
+                                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">L2 Confluence</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowPctDistance !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowPctDistance: !(settings.autoFiboShowPctDistance !== false) })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">% Distance</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.autoFiboCompactLabels)}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboCompactLabels: !settings.autoFiboCompactLabels })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Compact Labels</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.autoFiboShowHud !== false}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboShowHud: !(settings.autoFiboShowHud !== false) })}
+                                                className="w-3 h-3 rounded text-indigo-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Floating HUD</span>
+                                        </label>
+                                        <label className="flex items-center gap-1.5 cursor-pointer col-span-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.autoFiboEnableAlerts)}
+                                                onChange={() => onSettingsChange({ ...settings, autoFiboEnableAlerts: !settings.autoFiboEnableAlerts })}
+                                                className="w-3 h-3 rounded text-rose-500"
+                                            />
+                                            <span className="text-gray-700 dark:text-gray-300">Touch / Breakout Sound Alerts</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         <div className="flex flex-col gap-2 p-2 hover:bg-gray-100/60 dark:hover:bg-white/5 rounded-lg transition-colors group">

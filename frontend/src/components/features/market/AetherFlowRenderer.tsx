@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { ISeriesApi, LineStyle, LineSeries, IChartApi } from 'lightweight-charts';
+import { isChartDisposed } from '@/utils/chartLifecycle';
 import { IndicatorSettings } from './IndicatorSelector';
 
 export interface AetherFlowData {
@@ -123,15 +124,17 @@ export const AetherFlowRenderer: React.FC<AetherFlowRendererProps> = ({ chart, s
         const drawLabel = (x: number, y: number, text: string, color: string, align: 'left'|'center'|'right' = 'center', yOffset = '-50%') => {
             const span = document.createElement('span');
             span.innerText = text;
+            const xTranslate = align === 'center' ? '-50%' : align === 'right' ? '-100%' : '0';
             span.style.cssText = `
                 position:absolute;
-                left:${align === 'right' ? x - 40 : x}px;
+                left:${x}px;
                 top:${y}px;
                 color:${color};
                 font-size:10px;
                 font-weight:bold;
+                white-space:nowrap;
                 pointer-events:none;
-                transform:translate(${align === 'center' ? '-50%' : '0'}, ${yOffset});
+                transform:translate(${xTranslate}, ${yOffset});
             `;
             el.appendChild(span);
         };
@@ -229,23 +232,45 @@ export const AetherFlowRenderer: React.FC<AetherFlowRendererProps> = ({ chart, s
         }
 
         // 4. Auto Fibonacci (SMC)
-        if (settings.aetherAutoFibo && data.auto_fibo && data.auto_fibo.levels) {
+        if (settings.aetherAutoFibo && data.auto_fibo && data.auto_fibo.levels?.length) {
             const startX = toX(data.auto_fibo.start_time!);
             const endX = toX(data.auto_fibo.end_time!);
-            if (startX !== null && endX !== null) {
-                // Draw connecting line between swing high and low
-                const startY = toY(data.auto_fibo.is_bullish ? data.auto_fibo.highest! : data.auto_fibo.lowest!);
-                const endY = toY(data.auto_fibo.is_bullish ? data.auto_fibo.lowest! : data.auto_fibo.highest!);
-                if (startY !== null && endY !== null) {
-                    drawLine(startX, startY, endX, endY, 'rgba(255, 255, 255, 0.3)', true, 1);
-                }
 
+            // Draw connecting line between swing start and swing end
+            if (startX !== null && endX !== null) {
+                const startY = toY(data.auto_fibo.is_bullish ? data.auto_fibo.lowest! : data.auto_fibo.highest!);
+                const endY = toY(data.auto_fibo.is_bullish ? data.auto_fibo.highest! : data.auto_fibo.lowest!);
+                if (startY !== null && endY !== null) {
+                    drawLine(startX, startY, endX, endY, 'rgba(255, 255, 255, 0.35)', true, 1);
+                }
+            }
+
+            let fibStartX: number | null = endX !== null ? Math.max(0, endX) : null;
+            if (fibStartX === null && data.auto_fibo.end_time) {
+                try {
+                    const vr = timeScale.getVisibleRange();
+                    const endSec = data.auto_fibo.end_time < 10_000_000_000 ? data.auto_fibo.end_time : Math.floor(data.auto_fibo.end_time / 1000);
+                    if (vr && Number(vr.from) > endSec) {
+                        fibStartX = 0;
+                    }
+                } catch {}
+            }
+
+            if (fibStartX !== null && fibStartX < W) {
                 // Get the last known time to align the end of the fib line
                 let lastCandleX = W;
                 if (data.supertrend?.length) {
                     const lx = toX(data.supertrend[data.supertrend.length - 1].time);
-                    if (lx !== null) lastCandleX = lx;
+                    if (lx !== null) lastCandleX = Math.max(fibStartX + 40, Math.min(W, lx));
                 }
+
+                const formatFibPrice = (p: number) => {
+                    const abs = Math.abs(p);
+                    if (abs < 0.0001) return p.toFixed(8);
+                    if (abs < 1) return p.toFixed(5);
+                    if (abs < 10) return p.toFixed(4);
+                    return p.toFixed(2);
+                };
 
                 const FIB_COLORS = [
                     'rgba(239, 68, 68, 0.8)',   // Red
@@ -261,11 +286,11 @@ export const AetherFlowRenderer: React.FC<AetherFlowRendererProps> = ({ chart, s
                 // Draw Fibonacci levels
                 data.auto_fibo.levels.forEach((lvl, index) => {
                     const y = toY(lvl.price);
-                    if (y !== null) {
+                    if (y !== null && y >= -10 && y <= H + 10) {
                         const color = FIB_COLORS[index % FIB_COLORS.length];
                         const isKeyLevel = lvl.level === 0 || lvl.level === 1 || lvl.level === 0.5 || lvl.level === 0.618;
-                        drawLine(endX, y, lastCandleX, y, color, !isKeyLevel, isKeyLevel ? 2 : 1);
-                        drawLabel(lastCandleX - 5, y, `${lvl.level} (${lvl.price.toFixed(4)})`, color, 'right');
+                        drawLine(fibStartX!, y, lastCandleX, y, color, !isKeyLevel, isKeyLevel ? 2 : 1);
+                        drawLabel(Math.max(50, lastCandleX - 5), y, `${lvl.level} (${formatFibPrice(lvl.price)})`, color, 'right');
                     }
                 });
             }
@@ -366,9 +391,9 @@ export const AetherFlowRenderer: React.FC<AetherFlowRendererProps> = ({ chart, s
         };
     }, [chart, series, data, settings]);
 
-    // Re-render HTML overlays on scroll/zoom
+    // Re-render HTML overlays on scroll/zoom/resize
     useEffect(() => {
-        if (!chart) return;
+        if (!chart || isChartDisposed(chart)) return;
 
         const scheduleRender = () => {
             cancelAnimationFrame(animFrameRef.current);
@@ -377,13 +402,21 @@ export const AetherFlowRenderer: React.FC<AetherFlowRendererProps> = ({ chart, s
 
         scheduleRender();
 
-        chart.timeScale().subscribeVisibleTimeRangeChange(scheduleRender);
-        chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleRender);
+        const timeScale = chart.timeScale();
+        timeScale.subscribeVisibleTimeRangeChange(scheduleRender);
+        timeScale.subscribeVisibleLogicalRangeChange(scheduleRender);
+        timeScale.subscribeSizeChange(scheduleRender);
 
         return () => {
             cancelAnimationFrame(animFrameRef.current);
-            chart.timeScale().unsubscribeVisibleTimeRangeChange(scheduleRender);
-            chart.timeScale().unsubscribeVisibleLogicalRangeChange(scheduleRender);
+            if (!isChartDisposed(chart)) {
+                try {
+                    const ts = chart.timeScale();
+                    ts.unsubscribeVisibleTimeRangeChange(scheduleRender);
+                    ts.unsubscribeVisibleLogicalRangeChange(scheduleRender);
+                    ts.unsubscribeSizeChange(scheduleRender);
+                } catch {}
+            }
         };
     }, [chart, renderOverlays]);
 

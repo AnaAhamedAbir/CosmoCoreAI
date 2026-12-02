@@ -71,7 +71,17 @@ import { UTBotHUD, playUTBotSignalSound } from '../../components/features/market
 import { calculateUTBotPro, UTBotProResult } from '../../utils/utBotPro';
 import { MsbObRenderer } from '../../components/features/market/MsbObRenderer';
 import { SMCRenderer } from '../../components/features/market/SMCRenderer';
+import { SmcProHUD } from '../../components/features/market/SmcProHUD';
 import { calculateSMC, SMCResult, DEFAULT_SMC_SETTINGS } from '../../utils/smartMoneyConcepts';
+import {
+    buildSmcProOverlay,
+    computeMtfSmcPoi,
+    detectSmcProAlert,
+    playSmcProAlertSound,
+    resolveSmcHtf,
+    SmcMtfPoi,
+    SmcProOverlayData,
+} from '../../utils/smcPro';
 import { calculateICTSuite, ICTResult } from '../../utils/ictKillzones';
 import { ICTKillzonesRenderer } from '../../components/features/market/ICTKillzonesRenderer';
 import { calculateLuxIctConcepts, LuxIctResult } from '../../utils/luxIctConcepts';
@@ -234,7 +244,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -459,6 +469,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     });
     const [sessionStatuses, setSessionStatuses] = useState<SessionStatus[]>([]);
     const [smcData, setSmcData] = useState<SMCResult | null>(null);
+    const [smcProData, setSmcProData] = useState<SmcProOverlayData | null>(null);
+    const smcAlertCooldownRef = useRef<Map<string, number>>(new Map());
+    const prevSmcAlertPriceRef = useRef<number>(0);
+    const lastAlertedSmcStructRef = useRef<string>('');
+    const smcHtfInFlightRef = useRef<Set<string>>(new Set());
     const [ictData, setIctData] = useState<ICTResult | null>(null);
     const [ictPO3Data, setIctPO3Data] = useState<ICTPO3Data | null>(null);
     const [luxIctData, setLuxIctData] = useState<LuxIctResult | null>(null);
@@ -2104,10 +2119,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const smcDataRef = useRef({ walls, cvdData, footprintData, currentPrice });
     smcDataRef.current = { walls, cvdData, footprintData, currentPrice };
 
-    // SMC Calculation Effect (Throttled)
+    // SMC Calculation Effect (Base + Pro Overlays: Breakers/IFVG + OTE + MTF POI + L2 Confluence)
     useEffect(() => {
         if (!indicatorSettings.showSMC) {
             setSmcData(null);
+            setSmcProData(null);
             return;
         }
 
@@ -2145,24 +2161,101 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         };
 
         let isCancelled = false;
-        let lastVersion = -1;
+        let lastSig = '';
+        const htfTarget = indicatorSettings.smcShowMtfPoi
+            ? resolveSmcHtf(interval, indicatorSettings.smcMtfTimeframe)
+            : null;
+        const curSym = symbol.toUpperCase();
+        const curEx = exchange;
 
-        const runCalc = () => {
-            if (document.hidden) return;
+        const computeWithOptionalHtf = () => {
+            if (isCancelled) return;
             const candles = allCandlesRef.current;
             if (candles.length < 10) return;
-            if (lastVersion === candlesVersionRef.current) return;
-            lastVersion = candlesVersionRef.current;
+
             const { walls: liveWalls, cvdData: liveCvd, footprintData: liveFp, currentPrice: livePx } = smcDataRef.current;
+            const liveGodMode = autoFiboLiveRef.current.godModeData;
+
+            let mtfPoi: SmcMtfPoi | null = null;
+            if (htfTarget) {
+                const cacheKey = `${curEx}:${curSym}:${htfTarget}`;
+                const cached = htfCandlesCacheRef.current[cacheKey];
+                const isFresh = Boolean(cached && Date.now() - cached.lastFetch < 30000 && cached.candles.length >= 20);
+                if (!isFresh && !smcHtfInFlightRef.current.has(cacheKey)) {
+                    smcHtfInFlightRef.current.add(cacheKey);
+                    marketDepthService.getOHLCV(curSym, curEx, htfTarget, 300)
+                        .then((fetched) => {
+                            if (
+                                isCancelled ||
+                                activeSymbolRef.current.toUpperCase() !== curSym ||
+                                activeExchangeRef.current !== curEx
+                            ) return;
+                            if (Array.isArray(fetched) && fetched.length > 0) {
+                                const formatted = sanitizeAndSortCandles(fetched);
+                                htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
+                                lastSig = '';
+                                computeWithOptionalHtf();
+                            }
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                            smcHtfInFlightRef.current.delete(cacheKey);
+                        });
+                }
+                if (cached && cached.candles.length >= 20) {
+                    const reconciled = reconcileHtfCandlesWithLive(cached.candles, candles, htfTarget);
+                    mtfPoi = computeMtfSmcPoi(
+                        reconciled as any,
+                        htfTarget,
+                        smcSettings as any,
+                        liveWalls as any,
+                        liveGodMode?.magnet_zones || [],
+                        livePx
+                    );
+                }
+            }
+
             try {
                 const result = calculateSMC(candles, smcSettings as any, liveWalls as any, liveCvd, liveFp as any, livePx);
-                if (!isCancelled) setSmcData(result);
+                const proOverlay = buildSmcProOverlay({
+                    candles,
+                    base: result,
+                    settings: smcSettings as any,
+                    walls: liveWalls as any,
+                    magnetZones: liveGodMode?.magnet_zones || [],
+                    currentPrice: livePx,
+                    mtfPoi,
+                    showBreakers: indicatorSettings.smcShowBreakers !== false,
+                    showOte: indicatorSettings.smcShowOte !== false,
+                    showMtfPoi: Boolean(indicatorSettings.smcShowMtfPoi),
+                });
+                if (!isCancelled) {
+                    setSmcData(result);
+                    setSmcProData(proOverlay);
+                }
             } catch (err) {
                 console.warn('SMC calculation error:', err);
             }
         };
 
-        // Throttle updates to 4s desktop / 6s mobile thermal guard (scaled & staggered per chart when multi-chart active)
+        const runCalc = () => {
+            if (document.hidden) return;
+            const candles = allCandlesRef.current;
+            if (candles.length < 10) return;
+            const { walls: liveWalls, cvdData: liveCvd, footprintData: liveFp } = smcDataRef.current;
+            const liveGodMode = autoFiboLiveRef.current.godModeData;
+            const l2Sig = `${liveWalls.length}:${liveWalls.slice(0, 3).map(w => `${w.price}:${w.size || 0}`).join(',')}:${liveGodMode?.magnet_zones?.length || 0}`;
+            const cvdSig = indicatorSettings.smcCVDTrap ? `${liveCvd.length}:${liveCvd[liveCvd.length - 1]?.value || 0}` : '0';
+            const fpSig = (indicatorSettings.smcMicroFVG || indicatorSettings.smcSweepDetection) ? `${liveFp.length}` : '0';
+            const htfSig = htfTarget ? `${htfTarget}:${htfCandlesCacheRef.current[`${curEx}:${curSym}:${htfTarget}`]?.candles?.length || 0}` : '0';
+            const sig = `${candlesVersionRef.current}|${l2Sig}|${cvdSig}|${fpSig}|${htfSig}`;
+            if (sig === lastSig) return;
+            lastSig = sig;
+            computeWithOptionalHtf();
+        };
+
+        // Run immediately when settings toggle or candles become ready, then refresh on staggered interval
+        runCalc();
         const cleanup = startStaggeredInterval(
             runCalc,
             Math.round((isThermalGuard ? 6000 : 4000) * thermalIntervalScale),
@@ -2204,6 +2297,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.smcMicroFVG,
         indicatorSettings.smcSweepDetection,
         indicatorSettings.smcShowSwingPatterns,
+        indicatorSettings.smcShowBreakers,
+        indicatorSettings.smcShowOte,
+        indicatorSettings.smcShowMtfPoi,
+        indicatorSettings.smcMtfTimeframe,
+        candlesReadyTick,
+        symbol,
+        interval,
+        exchange,
         isThermalGuard,
         thermalIntervalScale,
         staggerDelayMs
@@ -3374,6 +3475,12 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         fiboAlertCooldownRef.current.clear();
         prevFiboAlertPriceRef.current = 0;
         setFiboData(null);
+        setSmcData(null);
+        setSmcProData(null);
+        smcAlertCooldownRef.current.clear();
+        prevSmcAlertPriceRef.current = 0;
+        lastAlertedSmcStructRef.current = '';
+        smcHtfInFlightRef.current.clear();
         setMtfEmaValues({});
         setEmaCloudData(null);
         lastEmaHudSigRef.current = '';
@@ -3821,6 +3928,42 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.showAutoFibo,
         indicatorSettings.autoFiboEnableAlerts,
         symbol,
+    ]);
+
+    // Real-Time SMC Pro Structure (CHoCH / BOS / Trap) & OB/Breaker Tap Alerts
+    useEffect(() => {
+        if (!indicatorSettings.showSMC || !indicatorSettings.smcEnableAlerts || !smcData || !smcProData || currentPrice <= 0) {
+            prevSmcAlertPriceRef.current = currentPrice > 0 ? currentPrice : 0;
+            return;
+        }
+        const prev = prevSmcAlertPriceRef.current;
+        prevSmcAlertPriceRef.current = currentPrice;
+
+        const evt = detectSmcProAlert(
+            smcData,
+            smcProData,
+            prev,
+            currentPrice,
+            lastAlertedSmcStructRef,
+            smcAlertCooldownRef.current,
+            Date.now(),
+            60000
+        );
+        if (evt) {
+            playSmcProAlertSound(evt.direction, evt.kind === 'choch' || evt.kind === 'trap');
+            toast(`${evt.direction === 'up' ? '▲' : '▼'} ${symbol.toUpperCase()} (${interval}) ${evt.title} @ ${formatDisplayPrice(evt.price)}`, {
+                icon: evt.kind === 'trap' ? '⚠️' : evt.kind === 'poi_tap' ? '🧱' : '🏛️',
+                duration: 4500,
+            });
+        }
+    }, [
+        currentPrice,
+        smcData,
+        smcProData,
+        indicatorSettings.showSMC,
+        indicatorSettings.smcEnableAlerts,
+        symbol,
+        interval,
     ]);
 
     // Ichimoku Cloud Calculation
@@ -5540,6 +5683,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         chart={chartRef.current}
                         series={candlestickSeriesRef.current}
                         data={smcData}
+                        proData={smcProData}
                         settings={{
                             mode: indicatorSettings.smcMode,
                             style: indicatorSettings.smcStyle,
@@ -5566,6 +5710,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             fvgAutoThreshold: indicatorSettings.smcFVGAutoThreshold,
                             fvgExtendBars: indicatorSettings.smcFVGExtendBars,
                             showPDZones: indicatorSettings.smcShowPDZones,
+                            smcL2Validation: indicatorSettings.smcL2Validation,
+                            smcCVDTrap: indicatorSettings.smcCVDTrap,
+                            smcMicroFVG: indicatorSettings.smcMicroFVG,
+                            smcSweepDetection: indicatorSettings.smcSweepDetection,
+                            smcShowSwingPatterns: indicatorSettings.smcShowSwingPatterns,
                         }}
                         visible={indicatorSettings.showSMC}
                     />
@@ -5807,6 +5956,26 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                                 toast.success(`📐 Snapped Fibo ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
                             }}
                             onSyncToBot={(targetLvl) => onSyncAutoFiboToBot?.(targetLvl)}
+                        />
+                    )}
+                    {indicatorSettings.showSMC && isActiveChart && indicatorSettings.smcShowHud !== false && smcProData?.telemetry && (
+                        <SmcProHUD
+                            chartId={chartId}
+                            visible={true}
+                            telemetry={smcProData.telemetry}
+                            alertsEnabled={Boolean(indicatorSettings.smcEnableAlerts)}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleSmcAlerts?.()}
+                            onSnapPrice={(px, label) => {
+                                onChartBackgroundClick?.(px);
+                                toast.success(`🏛️ Snapped SMC ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
+                            }}
+                            onSyncToBot={() => onSyncSmcToBot?.({
+                                swingBias: smcProData.telemetry.swingBias,
+                                internalBias: smcProData.telemetry.internalBias,
+                            })}
                         />
                     )}
                 </div>
@@ -6878,6 +7047,7 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingTrendFinderSync = useBotStore(state => state.setPendingTrendFinderSync);
     const setPendingAutoFiboSync = useBotStore(state => state.setPendingAutoFiboSync);
     const setPendingEmaSync = useBotStore(state => state.setPendingEmaSync);
+    const setPendingSmcSync = useBotStore(state => state.setPendingSmcSync);
 
     const panelDeviceProfile = useDeviceProfile();
     const chartBotId = activeBotsByChartId[config.id] || null;
@@ -7170,6 +7340,25 @@ const OrderFlowChartPanel = React.memo<{
                             });
                             setIsWallHunterOpen(true);
                             toast.success(`📈 Synced ${indicatorSettings.emaType || 'EMA'} (${mode === 'ribbon' ? ribbonPeriods.slice(0, 3).join('/') : `${indicatorSettings.emaPeriod}p`}) to WallHunter`);
+                        }}
+                        onToggleSmcAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, smcEnableAlerts: !indicatorSettings.smcEnableAlerts })}
+                        onSyncSmcToBot={(ctx) => {
+                            const smcTf = indicatorSettings.smcShowMtfPoi && indicatorSettings.smcMtfTimeframe && indicatorSettings.smcMtfTimeframe !== 'auto'
+                                ? indicatorSettings.smcMtfTimeframe
+                                : config.interval;
+                            const swingBias = ctx?.swingBias || 'neutral';
+                            const internalBias = ctx?.internalBias || 'neutral';
+                            setPendingSmcSync({
+                                symbol: config.symbol,
+                                timeframe: smcTf,
+                                swingBias,
+                                internalBias,
+                                swingLength: indicatorSettings.smcSwingLength,
+                                enableSweepAbsorption: Boolean(indicatorSettings.smcSweepDetection || indicatorSettings.smcCVDTrap),
+                                timestamp: Date.now(),
+                            });
+                            setIsWallHunterOpen(true);
+                            toast.success(`🏛️ Synced SMC (${swingBias.toUpperCase()} · Swg ${indicatorSettings.smcSwingLength}) to WallHunter`);
                         }}
                     />
                 )}

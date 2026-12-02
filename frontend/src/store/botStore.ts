@@ -42,6 +42,16 @@ export interface EmaSyncPayload {
     timestamp: number;
 }
 
+export interface SmcSyncPayload {
+    symbol: string;
+    timeframe: string;
+    swingBias: 'bullish' | 'bearish' | 'neutral';
+    internalBias: 'bullish' | 'bearish' | 'neutral';
+    swingLength: number;
+    enableSweepAbsorption: boolean;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -56,6 +66,8 @@ interface BotState {
     setPendingAutoFiboSync: (payload: AutoFiboSyncPayload | null) => void;
     pendingEmaSync: EmaSyncPayload | null;
     setPendingEmaSync: (payload: EmaSyncPayload | null) => void;
+    pendingSmcSync: SmcSyncPayload | null;
+    setPendingSmcSync: (payload: SmcSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -215,6 +227,46 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         lsaShowHistoricalZones: settings.lsaShowHistoricalZones !== false,
         lsaShowHudSummary: settings.lsaShowHudSummary !== false,
         lsaEnableAlerts: Boolean(settings.lsaEnableAlerts),
+        showSMC: Boolean(settings.showSMC),
+        smcStyle: (settings.smcStyle === 'Monochrome' ? 'Monochrome' : 'Colored') as 'Colored' | 'Monochrome',
+        smcMode: (settings.smcMode === 'Present' ? 'Present' : 'Historical') as 'Historical' | 'Present',
+        smcShowInternals: settings.smcShowInternals !== false,
+        smcInternalBullFilter: (['All', 'BOS', 'CHoCH'].includes(String(settings.smcInternalBullFilter)) ? settings.smcInternalBullFilter : 'All') as 'All' | 'BOS' | 'CHoCH',
+        smcInternalBearFilter: (['All', 'BOS', 'CHoCH'].includes(String(settings.smcInternalBearFilter)) ? settings.smcInternalBearFilter : 'All') as 'All' | 'BOS' | 'CHoCH',
+        smcConfluenceFilter: Boolean(settings.smcConfluenceFilter),
+        smcShowSwing: settings.smcShowSwing !== false,
+        smcSwingBullFilter: (['All', 'BOS', 'CHoCH'].includes(String(settings.smcSwingBullFilter)) ? settings.smcSwingBullFilter : 'All') as 'All' | 'BOS' | 'CHoCH',
+        smcSwingBearFilter: (['All', 'BOS', 'CHoCH'].includes(String(settings.smcSwingBearFilter)) ? settings.smcSwingBearFilter : 'All') as 'All' | 'BOS' | 'CHoCH',
+        smcSwingLength: Math.min(200, Math.max(2, Math.floor(Number(settings.smcSwingLength) || 50))),
+        smcShowStrongWeakHL: settings.smcShowStrongWeakHL !== false,
+        smcShowInternalOB: settings.smcShowInternalOB !== false,
+        smcInternalOBCount: Math.min(25, Math.max(1, Math.floor(Number(settings.smcInternalOBCount) || 5))),
+        smcShowSwingOB: Boolean(settings.smcShowSwingOB),
+        smcSwingOBCount: Math.min(25, Math.max(1, Math.floor(Number(settings.smcSwingOBCount) || 5))),
+        smcOBFilter: (settings.smcOBFilter === 'CumMeanRange' ? 'CumMeanRange' : 'Atr') as 'Atr' | 'CumMeanRange',
+        smcOBMitigation: (settings.smcOBMitigation === 'Close' ? 'Close' : 'High/Low') as 'High/Low' | 'Close',
+        smcShowEqualHL: settings.smcShowEqualHL !== false,
+        smcEqualHLLength: Math.min(20, Math.max(2, Math.floor(Number(settings.smcEqualHLLength) || 3))),
+        smcEqualHLThreshold: Number.isFinite(Number(settings.smcEqualHLThreshold))
+            ? Math.min(1.0, Math.max(0, Number(settings.smcEqualHLThreshold)))
+            : 0.1,
+        smcShowFVG: Boolean(settings.smcShowFVG),
+        smcFVGAutoThreshold: settings.smcFVGAutoThreshold !== false,
+        smcFVGExtendBars: Math.min(50, Math.max(0, Number.isFinite(Number(settings.smcFVGExtendBars)) ? Math.floor(Number(settings.smcFVGExtendBars)) : 1)),
+        smcShowPDZones: Boolean(settings.smcShowPDZones),
+        smcL2Validation: settings.smcL2Validation !== false,
+        smcCVDTrap: settings.smcCVDTrap !== false,
+        smcMicroFVG: settings.smcMicroFVG !== false,
+        smcSweepDetection: settings.smcSweepDetection !== false,
+        smcShowSwingPatterns: settings.smcShowSwingPatterns !== false,
+        smcShowBreakers: settings.smcShowBreakers !== false,
+        smcShowOte: settings.smcShowOte !== false,
+        smcShowMtfPoi: Boolean(settings.smcShowMtfPoi),
+        smcMtfTimeframe: ['auto', '15m', '1h', '4h', '1d', '1w'].includes(String(settings.smcMtfTimeframe))
+            ? String(settings.smcMtfTimeframe)
+            : 'auto',
+        smcShowHud: settings.smcShowHud !== false,
+        smcEnableAlerts: Boolean(settings.smcEnableAlerts),
         liquidationHeatmapIntensity:
             Number.isFinite(Number(settings.liquidationHeatmapIntensity)) && Number(settings.liquidationHeatmapIntensity) >= 10
                 ? Math.min(100, Number(settings.liquidationHeatmapIntensity))
@@ -379,6 +431,12 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         smcMicroFVG: true,
         smcSweepDetection: true,
         smcShowSwingPatterns: true,
+        smcShowBreakers: true,
+        smcShowOte: true,
+        smcShowMtfPoi: false,
+        smcMtfTimeframe: 'auto',
+        smcShowHud: true,
+        smcEnableAlerts: false,
         // ── Order Flow Visual Overlays ──
         showHeatmap: false,
         showVPVR: false,
@@ -589,6 +647,8 @@ export const useBotStore = create<BotState>()(
             setPendingAutoFiboSync: (payload) => set({ pendingAutoFiboSync: payload }),
             pendingEmaSync: null,
             setPendingEmaSync: (payload) => set({ pendingEmaSync: payload }),
+            pendingSmcSync: null,
+            setPendingSmcSync: (payload) => set({ pendingSmcSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -651,6 +711,7 @@ export const useBotStore = create<BotState>()(
                 state.pendingTrendFinderSync = null;
                 state.pendingAutoFiboSync = null;
                 state.pendingEmaSync = null;
+                state.pendingSmcSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
                     if (!cfg.utBotPresetVersion || cfg.utBotPresetVersion < 2) {
                         return { ...cfg, ...PRO_UT_BOT_DEFAULTS };

@@ -696,6 +696,28 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }));
                         useBotStore.getState().setPendingEmaSync(null);
                     }
+                    const pendingSmcSync = useBotStore.getState().pendingSmcSync;
+                    if (pendingSmcSync && pendingSmcSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingSmcSync.timestamp < 60000) {
+                        const supportedWickTfs = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
+                        const syncedDir =
+                            pendingSmcSync.swingBias === 'bullish' && pendingSmcSync.internalBias !== 'bearish'
+                                ? 'long'
+                                : pendingSmcSync.swingBias === 'bearish' && pendingSmcSync.internalBias !== 'bullish'
+                                    ? 'short'
+                                    : 'auto';
+                        setForm(prev => ({
+                            ...prev,
+                            enableTrendFilter: true,
+                            trendFilterMode: 'fixed',
+                            trendFilterLookback: Math.min(2000, Math.max(20, pendingSmcSync.swingLength)),
+                            enableWickSr: true,
+                            wickSrModes: ['bounce', 'sweep'],
+                            wickSrTimeframe: supportedWickTfs.includes(pendingSmcSync.timeframe) ? pendingSmcSync.timeframe : prev.wickSrTimeframe,
+                            enableAbsorption: pendingSmcSync.enableSweepAbsorption ? true : prev.enableAbsorption,
+                            positionDirection: symbol.includes(':') ? syncedDir : prev.positionDirection,
+                        }));
+                        useBotStore.getState().setPendingSmcSync(null);
+                    }
                 });
             } catch (e) { }
         }

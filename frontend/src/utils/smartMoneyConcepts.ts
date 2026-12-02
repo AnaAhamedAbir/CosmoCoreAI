@@ -128,6 +128,8 @@ export interface SMCSwingPattern {
 /** Full result of a single SMC calculation pass */
 export interface SMCResult {
     structureEvents: SMCStructureEvent[];
+    /** Full unfiltered structure timeline used by Pro analytics (Breakers, HUD, Alerts) */
+    rawStructureEvents?: SMCStructureEvent[];
     internalOrderBlocks: SMCOrderBlock[];
     swingOrderBlocks: SMCOrderBlock[];
     fairValueGaps: SMCFairValueGap[];
@@ -212,43 +214,53 @@ export const DEFAULT_SMC_SETTINGS: SMCSettings = {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/** Wilder RMA (same as Pine's ta.atr internally uses) */
+/** Normalize any epoch timestamp (ms or sec) to whole seconds */
+function normalizeSec(t: number): number {
+    if (!Number.isFinite(t) || t <= 0) return 0;
+    return t >= 10_000_000_000 ? Math.floor(t / 1000) : Math.floor(t);
+}
+
+/** Wilder RMA (safe for arrays shorter than period) */
 function rma(values: number[], period: number): number[] {
-    const result: number[] = new Array(values.length).fill(0);
+    const n = values.length;
+    const result: number[] = new Array(n).fill(0);
+    if (n === 0) return result;
+    const effPeriod = Math.max(1, Math.min(period, n));
     let sum = 0;
-    for (let i = 0; i < period; i++) sum += values[i];
-    result[period - 1] = sum / period;
-    const alpha = 1 / period;
-    for (let i = period; i < values.length; i++) {
+    for (let i = 0; i < effPeriod; i++) {
+        sum += values[i];
+        result[i] = sum / (i + 1);
+    }
+    const alpha = 1 / effPeriod;
+    for (let i = effPeriod; i < n; i++) {
         result[i] = alpha * values[i] + (1 - alpha) * result[i - 1];
     }
     return result;
 }
 
-/** ATR using Wilder's RMA (Pine's default) */
+/** ATR using Wilder's RMA (handles < 200 candle datasets gracefully) */
 function calculateATR(candles: SMCCandle[], period: number = 200): number[] {
-    const trs: number[] = [0];
+    if (candles.length === 0) return [];
+    const trs: number[] = [Math.max(0, candles[0].high - candles[0].low)];
     for (let i = 1; i < candles.length; i++) {
         const h = candles[i].high;
         const l = candles[i].low;
         const pc = candles[i - 1].close;
-        trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+        trs.push(Math.max(0, h - l, Math.abs(h - pc), Math.abs(l - pc)));
     }
-    const atrArr = rma(trs, period);
-    return atrArr;
+    return rma(trs, period);
 }
 
-/** 
- * Get the current "leg" value at candle index `i` using `size` lookback.
- * Returns 1 (BULLISH_LEG) or 0 (BEARISH_LEG).
- * Mirrors Pine's `leg(size)` function.
+/**
+ * Updates the current "leg" value at candle index `i` using `size` lookback.
+ * Mirrors Pine's persistent `var leg`: returns 1 (BULLISH_LEG) on new pivot low,
+ * 0 (BEARISH_LEG) on new pivot high, or preserves `currentLeg` otherwise.
  */
-function getLeg(candles: SMCCandle[], i: number, size: number): 0 | 1 {
-    if (i < size) return 0;
+function nextLeg(candles: SMCCandle[], i: number, size: number, currentLeg: 0 | 1): 0 | 1 {
+    if (i < size || size < 1) return currentLeg;
     const high_i = candles[i - size].high;
     const low_i = candles[i - size].low;
 
-    // Is high[size] greater than highest(size) looking forward from i-size?
     let highest = -Infinity;
     let lowest = Infinity;
     for (let j = i - size + 1; j <= i; j++) {
@@ -256,12 +268,9 @@ function getLeg(candles: SMCCandle[], i: number, size: number): 0 | 1 {
         if (candles[j].low < lowest) lowest = candles[j].low;
     }
 
-    const newLegHigh = high_i > highest; // high[size] > ta.highest(size) in pine (looks at current bar forward, size bars)
-    const newLegLow = low_i < lowest;
-
-    if (newLegHigh) return 0; // BEARISH_LEG
-    if (newLegLow) return 1;  // BULLISH_LEG
-    return 0;
+    if (high_i > highest) return 0; // BEARISH_LEG (pivot high formed at i - size)
+    if (low_i < lowest) return 1;   // BULLISH_LEG (pivot low formed at i - size)
+    return currentLeg;
 }
 
 // ─── Main SMC Calculation ─────────────────────────────────────────────────────
@@ -340,26 +349,50 @@ export function calculateSMC(
     }
 
     const n = candles.length;
+    const swingLength = Math.max(2, Math.min(200, Math.floor(Number(settings.swingLength) || 50)));
+    const equalHLLength = Math.max(1, Math.min(50, Math.floor(Number(settings.equalHLLength) || 3)));
+    const equalHLThreshold = Number.isFinite(Number(settings.equalHLThreshold))
+        ? Math.max(0, Math.min(2.0, Number(settings.equalHLThreshold)))
+        : 0.1;
+    const internalOBCount = Math.max(1, Math.min(50, Math.floor(Number(settings.internalOBCount) || 5)));
+    const swingOBCount = Math.max(1, Math.min(50, Math.floor(Number(settings.swingOBCount) || 5)));
+
     const ATR_PERIOD = 200;
     const atrArr = calculateATR(candles, ATR_PERIOD);
 
+    // Pre-index CVD & Footprint by normalized seconds for O(1) lookup (ms/sec safe)
+    const cvdBySec = new Map<number, number>();
+    if (cvdData && cvdData.length > 0) {
+        for (let i = 0; i < cvdData.length; i++) {
+            cvdBySec.set(normalizeSec(cvdData[i].time), cvdData[i].value);
+        }
+    }
+    const fpBySec = new Map<number, SMCFootprintCandle>();
+    if (footprintData && footprintData.length > 0) {
+        for (let i = 0; i < footprintData.length; i++) {
+            fpBySec.set(normalizeSec(footprintData[i].time), footprintData[i]);
+        }
+    }
+
     // Cumulative mean range (alternative to ATR for OB filtering)
-    let cumTR = 0;
-    const cumMeanRange: number[] = new Array(n).fill(0);
+    let cumTR = Math.max(0, candles[0].high - candles[0].low);
+    const cumMeanRange: number[] = new Array(n).fill(cumTR);
     for (let i = 1; i < n; i++) {
         const tr = Math.max(
+            0,
             candles[i].high - candles[i].low,
             Math.abs(candles[i].high - candles[i - 1].close),
             Math.abs(candles[i].low - candles[i - 1].close)
         );
         cumTR += tr;
-        cumMeanRange[i] = cumTR / i;
+        cumMeanRange[i] = cumTR / (i + 1);
     }
 
     // Volatility measure per bar
-    const volatility: number[] = candles.map((c, i) =>
-        settings.obFilter === 'Atr' ? (atrArr[i] || atrArr[ATR_PERIOD] || 0) : cumMeanRange[i]
-    );
+    const volatility: number[] = candles.map((_, i) => {
+        const v = settings.obFilter === 'Atr' ? atrArr[i] : cumMeanRange[i];
+        return v > 0 ? v : (cumMeanRange[i] || 1e-8);
+    });
 
     // "parsed" highs/lows (high-vol bars get swapped)
     const parsedHighs: number[] = candles.map((c, i) => {
@@ -402,6 +435,7 @@ export function calculateSMC(
 
     // Output arrays
     const structureEvents: SMCStructureEvent[] = [];
+    const rawStructureEvents: SMCStructureEvent[] = [];
     const internalOrderBlocks: SMCOrderBlock[] = [];
     const swingOrderBlocks: SMCOrderBlock[] = [];
     const fairValueGaps: SMCFairValueGap[] = [];
@@ -413,6 +447,10 @@ export function calculateSMC(
     let prevInternalLeg: 0 | 1 = 0;
     let prevEqualLeg: 0 | 1 = 0;
 
+    // Cumulative FVG bar delta tracking for realistic auto-thresholding
+    let cumFvgDelta = 0;
+    let fvgSampleCount = 0;
+
     // Helper: process pivot detection for a given size
     const processLeg = (
         i: number,
@@ -420,123 +458,103 @@ export function calculateSMC(
         isInternal: boolean,
         isEqualHL: boolean,
     ) => {
-        const currentLeg = getLeg(candles, i, size);
+        const currentPrev = isInternal ? prevInternalLeg : isEqualHL ? prevEqualLeg : prevSwingLeg;
+        const currentLeg = nextLeg(candles, i, size, currentPrev);
+        if (currentLeg === currentPrev) return;
 
-        let legChanged = false;
-        let pivotLow = false;
-        let pivotHigh_ = false;
+        if (isInternal) prevInternalLeg = currentLeg;
+        else if (isEqualHL) prevEqualLeg = currentLeg;
+        else prevSwingLeg = currentLeg;
 
-        if (isInternal) {
-            if (currentLeg !== prevInternalLeg) {
-                legChanged = true;
-                pivotLow = currentLeg === 1; // transition to bullish leg = new low pivot was found
-                pivotHigh_ = currentLeg === 0;
-                prevInternalLeg = currentLeg;
-            }
-        } else if (isEqualHL) {
-            if (currentLeg !== prevEqualLeg) {
-                legChanged = true;
-                pivotLow = currentLeg === 1;
-                pivotHigh_ = currentLeg === 0;
-                prevEqualLeg = currentLeg;
-            }
-        } else {
-            if (currentLeg !== prevSwingLeg) {
-                legChanged = true;
-                pivotLow = currentLeg === 1;
-                pivotHigh_ = currentLeg === 0;
-                prevSwingLeg = currentLeg;
-            }
-        }
-
-        if (!legChanged) return;
-
-        const atr = atrArr[i] || 0;
+        const pivotLow = currentLeg === 1;
+        const pivotHigh_ = currentLeg === 0;
+        const atr = atrArr[i] || cumMeanRange[i] || 0;
+        const pivotIdx = i - size;
+        const pivotCandle = candles[pivotIdx];
+        if (!pivotCandle) return;
 
         if (pivotLow) {
             const pivotRef = isEqualHL ? equalLow : isInternal ? internalLow : swingLow;
-            const pivotLevel = candles[i - size]?.low ?? NaN;
+            const pivotLevel = pivotCandle.low;
 
             // Check for equal lows
-            if (isEqualHL && !isNaN(pivotRef.currentLevel) && Math.abs(pivotRef.currentLevel - pivotLevel) < settings.equalHLThreshold * atr) {
+            if (isEqualHL && !isNaN(pivotRef.currentLevel) && atr > 0 && Math.abs(pivotRef.currentLevel - pivotLevel) < equalHLThreshold * atr) {
                 equalHighsLows.push({
                     type: 'EQL',
                     level: pivotLevel,
                     fromTime: pivotRef.barTime,
                     fromIndex: pivotRef.barIndex,
-                    toTime: candles[i - size]?.time ?? 0,
-                    toIndex: i - size,
+                    toTime: pivotCandle.time,
+                    toIndex: pivotIdx,
                 });
             }
 
             pivotRef.lastLevel = pivotRef.currentLevel;
             pivotRef.currentLevel = pivotLevel;
             pivotRef.crossed = false;
-            pivotRef.barTime = candles[i - size]?.time ?? 0;
-            pivotRef.barIndex = i - size;
+            pivotRef.barTime = pivotCandle.time;
+            pivotRef.barIndex = pivotIdx;
 
             if (!isEqualHL && !isInternal) {
-                trailing.bottom = Math.min(trailing.bottom, pivotLevel);
-                trailing.lastBottomTime = pivotLevel <= trailing.bottom ? candles[i - size].time : trailing.lastBottomTime;
-                trailing.lastBottomIndex = pivotLevel <= trailing.bottom ? i - size : trailing.lastBottomIndex;
-                trailing.barTime = candles[i - size]?.time ?? 0;
-                trailing.barIndex = i - size;
+                // Reset active dealing-range low to the new swing low pivot (Pine trailing.bottom := low[size])
+                trailing.bottom = pivotLevel;
+                trailing.lastBottomTime = pivotCandle.time;
+                trailing.lastBottomIndex = pivotIdx;
+                trailing.barTime = pivotCandle.time;
+                trailing.barIndex = pivotIdx;
             }
         } else if (pivotHigh_) {
             const pivotRef = isEqualHL ? equalHigh : isInternal ? internalHigh : swingHigh;
-            const pivotLevel = candles[i - size]?.high ?? NaN;
+            const pivotLevel = pivotCandle.high;
 
             // Check for equal highs
-            if (isEqualHL && !isNaN(pivotRef.currentLevel) && Math.abs(pivotRef.currentLevel - pivotLevel) < settings.equalHLThreshold * atr) {
+            if (isEqualHL && !isNaN(pivotRef.currentLevel) && atr > 0 && Math.abs(pivotRef.currentLevel - pivotLevel) < equalHLThreshold * atr) {
                 equalHighsLows.push({
                     type: 'EQH',
                     level: pivotLevel,
                     fromTime: pivotRef.barTime,
                     fromIndex: pivotRef.barIndex,
-                    toTime: candles[i - size]?.time ?? 0,
-                    toIndex: i - size,
+                    toTime: pivotCandle.time,
+                    toIndex: pivotIdx,
                 });
             }
 
             pivotRef.lastLevel = pivotRef.currentLevel;
             pivotRef.currentLevel = pivotLevel;
             pivotRef.crossed = false;
-            pivotRef.barTime = candles[i - size]?.time ?? 0;
-            pivotRef.barIndex = i - size;
+            pivotRef.barTime = pivotCandle.time;
+            pivotRef.barIndex = pivotIdx;
 
             if (!isEqualHL && !isInternal) {
-                trailing.top = Math.max(trailing.top, pivotLevel);
-                trailing.lastTopTime = pivotLevel >= trailing.top ? candles[i - size].time : trailing.lastTopTime;
-                trailing.lastTopIndex = pivotLevel >= trailing.top ? i - size : trailing.lastTopIndex;
-                trailing.barTime = candles[i - size]?.time ?? 0;
-                trailing.barIndex = i - size;
+                // Reset active dealing-range high to the new swing high pivot (Pine trailing.top := high[size])
+                trailing.top = pivotLevel;
+                trailing.lastTopTime = pivotCandle.time;
+                trailing.lastTopIndex = pivotIdx;
+                trailing.barTime = pivotCandle.time;
+                trailing.barIndex = pivotIdx;
             }
         }
 
         if (!isEqualHL && settings.smcShowSwingPatterns) {
-            const pivotIdx = i - size;
-            if (pivotIdx >= 0) {
-                // Check the pivot and the two candles immediately following it to catch confirmations
-                let pat = detectCandlePattern(candles, pivotIdx);
-                if (!pat && pivotIdx + 1 < candles.length) pat = detectCandlePattern(candles, pivotIdx + 1);
-                if (!pat && pivotIdx + 2 < candles.length) pat = detectCandlePattern(candles, pivotIdx + 2);
+            let pat = detectCandlePattern(candles, pivotIdx);
+            if (!pat && pivotIdx + 1 < candles.length) pat = detectCandlePattern(candles, pivotIdx + 1);
+            if (!pat && pivotIdx + 2 < candles.length) pat = detectCandlePattern(candles, pivotIdx + 2);
 
-                if (pat) {
-                    if (pivotLow && pat.type !== 'bearish') {
-                        swingPatterns.push({
-                            time: candles[pivotIdx].time,
-                            level: candles[pivotIdx].low,
-                            type: pat.type,
-                            patternName: pat.name
-                        });
-                    } else if (pivotHigh_ && pat.type !== 'bullish') {
-                        swingPatterns.push({
-                            time: candles[pivotIdx].time,
-                            level: candles[pivotIdx].high,
-                            type: pat.type,
-                            patternName: pat.name
-                        });
-                    }
+            if (pat) {
+                if (pivotLow && pat.type !== 'bearish') {
+                    swingPatterns.push({
+                        time: pivotCandle.time,
+                        level: pivotCandle.low,
+                        type: pat.type,
+                        patternName: pat.name
+                    });
+                } else if (pivotHigh_ && pat.type !== 'bullish') {
+                    swingPatterns.push({
+                        time: pivotCandle.time,
+                        level: pivotCandle.high,
+                        type: pat.type,
+                        patternName: pat.name
+                    });
                 }
             }
         }
@@ -546,20 +564,21 @@ export function calculateSMC(
     const processStructure = (i: number, isInternal: boolean) => {
         const c = candles[i];
 
-        // Confluence filter (optional)
+        // Confluence filter: reject weak breakouts dominated by opposing rejection wicks
         let bullishBarOk = true;
         let bearishBarOk = true;
         if (settings.confluenceFilter && isInternal) {
-            const bodyUp = c.high - Math.max(c.close, c.open);
-            const bodyDown = Math.min(c.close, c.open) - c.low;
-            bullishBarOk = bodyUp > bodyDown;
-            bearishBarOk = bodyUp < bodyDown;
+            const upperWick = c.high - Math.max(c.close, c.open);
+            const lowerWick = Math.min(c.close, c.open) - c.low;
+            const body = Math.abs(c.close - c.open);
+            bullishBarOk = c.close >= c.open && upperWick <= Math.max(lowerWick, body * 0.75);
+            bearishBarOk = c.close <= c.open && lowerWick <= Math.max(upperWick, body * 0.75);
         }
 
         const highPivot = isInternal ? internalHigh : swingHigh;
         const lowPivot = isInternal ? internalLow : swingLow;
 
-        // Extra condition: internal structure shouldn't overlap swing structure
+        // Extra condition: internal structure shouldn't duplicate exact swing structure
         const extraBullOk = isInternal
             ? (internalHigh.currentLevel !== swingHigh.currentLevel && bullishBarOk)
             : true;
@@ -577,41 +596,38 @@ export function calculateSMC(
         ) {
             const tag: 'BOS' | 'CHoCH' = (isInternal ? internalBias : swingBias) === 'bearish' ? 'CHoCH' : 'BOS';
 
-            // Check filter
-            const filter = isInternal ? settings.internalBullFilter : settings.swingBullFilter;
-            const shouldDisplay = filter === 'All' || filter === tag;
-
-            if (shouldDisplay) {
-                let isTrap = false;
-                if (settings.smcCVDTrap && cvdData) {
-                    const prevCVD = cvdData.find(d => d.time === highPivot.barTime)?.value;
-                    const curCVD = cvdData.find(d => d.time === c.time)?.value;
-                    if (prevCVD !== undefined && curCVD !== undefined) {
-                        // Price broke higher, but CVD is lower (divergence)
-                        if (c.close > highPivot.currentLevel && curCVD < prevCVD) {
-                            isTrap = true;
-                        }
-                    }
+            let isTrap = false;
+            if (settings.smcCVDTrap && cvdBySec.size > 0) {
+                const prevCVD = cvdBySec.get(normalizeSec(highPivot.barTime));
+                const curCVD = cvdBySec.get(normalizeSec(c.time));
+                if (prevCVD !== undefined && curCVD !== undefined && curCVD < prevCVD) {
+                    isTrap = true;
                 }
-                
-                structureEvents.push({
-                    type: tag,
-                    bias: 'bullish',
-                    level: highPivot.currentLevel,
-                    fromTime: highPivot.barTime,
-                    toTime: c.time,
-                    fromIndex: highPivot.barIndex,
-                    toIndex: i,
-                    isInternal,
-                    isTrap,
-                });
+            }
+
+            const bullEv: SMCStructureEvent = {
+                type: tag,
+                bias: 'bullish',
+                level: highPivot.currentLevel,
+                fromTime: highPivot.barTime,
+                toTime: c.time,
+                fromIndex: highPivot.barIndex,
+                toIndex: i,
+                isInternal,
+                isTrap,
+            };
+            rawStructureEvents.push(bullEv);
+
+            const filter = isInternal ? settings.internalBullFilter : settings.swingBullFilter;
+            const showStruct = isInternal ? settings.showInternals : settings.showSwing;
+            if (showStruct && (filter === 'All' || filter === tag)) {
+                structureEvents.push(bullEv);
             }
 
             highPivot.crossed = true;
             if (isInternal) internalBias = 'bullish';
             else swingBias = 'bullish';
 
-            // Store order block on bullish BOS/CHoCH
             if ((isInternal && settings.showInternalOB) || (!isInternal && settings.showSwingOB)) {
                 storeOrderBlock(highPivot.barIndex, i, 'bullish', isInternal);
             }
@@ -627,40 +643,38 @@ export function calculateSMC(
         ) {
             const tag: 'BOS' | 'CHoCH' = (isInternal ? internalBias : swingBias) === 'bullish' ? 'CHoCH' : 'BOS';
 
-            const filter = isInternal ? settings.internalBearFilter : settings.swingBearFilter;
-            const shouldDisplay = filter === 'All' || filter === tag;
-
-            if (shouldDisplay) {
-                let isTrap = false;
-                if (settings.smcCVDTrap && cvdData) {
-                    const prevCVD = cvdData.find(d => d.time === lowPivot.barTime)?.value;
-                    const curCVD = cvdData.find(d => d.time === c.time)?.value;
-                    if (prevCVD !== undefined && curCVD !== undefined) {
-                        // Price broke lower, but CVD is higher (divergence)
-                        if (c.close < lowPivot.currentLevel && curCVD > prevCVD) {
-                            isTrap = true;
-                        }
-                    }
+            let isTrap = false;
+            if (settings.smcCVDTrap && cvdBySec.size > 0) {
+                const prevCVD = cvdBySec.get(normalizeSec(lowPivot.barTime));
+                const curCVD = cvdBySec.get(normalizeSec(c.time));
+                if (prevCVD !== undefined && curCVD !== undefined && curCVD > prevCVD) {
+                    isTrap = true;
                 }
-                
-                structureEvents.push({
-                    type: tag,
-                    bias: 'bearish',
-                    level: lowPivot.currentLevel,
-                    fromTime: lowPivot.barTime,
-                    toTime: c.time,
-                    fromIndex: lowPivot.barIndex,
-                    toIndex: i,
-                    isInternal,
-                    isTrap,
-                });
+            }
+
+            const bearEv: SMCStructureEvent = {
+                type: tag,
+                bias: 'bearish',
+                level: lowPivot.currentLevel,
+                fromTime: lowPivot.barTime,
+                toTime: c.time,
+                fromIndex: lowPivot.barIndex,
+                toIndex: i,
+                isInternal,
+                isTrap,
+            };
+            rawStructureEvents.push(bearEv);
+
+            const filter = isInternal ? settings.internalBearFilter : settings.swingBearFilter;
+            const showStruct = isInternal ? settings.showInternals : settings.showSwing;
+            if (showStruct && (filter === 'All' || filter === tag)) {
+                structureEvents.push(bearEv);
             }
 
             lowPivot.crossed = true;
             if (isInternal) internalBias = 'bearish';
             else swingBias = 'bearish';
 
-            // Store order block on bearish BOS/CHoCH
             if ((isInternal && settings.showInternalOB) || (!isInternal && settings.showSwingOB)) {
                 storeOrderBlock(lowPivot.barIndex, i, 'bearish', isInternal);
             }
@@ -674,26 +688,31 @@ export function calculateSMC(
         bias: 'bullish' | 'bearish',
         isInternal: boolean,
     ) => {
-        if (pivotIdx >= breakIdx) return;
-        const slice_ph = parsedHighs.slice(pivotIdx, breakIdx);
-        const slice_pl = parsedLows.slice(pivotIdx, breakIdx);
+        if (pivotIdx < 0 || pivotIdx >= breakIdx) return;
 
-        let obIdx: number;
+        let obIdx = pivotIdx;
         if (bias === 'bearish') {
-            // Pine: find index of max parsed high
-            const maxVal = Math.max(...slice_ph);
-            obIdx = pivotIdx + slice_ph.indexOf(maxVal);
+            let bestHigh = -Infinity;
+            for (let k = pivotIdx; k < breakIdx; k++) {
+                if (parsedHighs[k] > bestHigh) {
+                    bestHigh = parsedHighs[k];
+                    obIdx = k;
+                }
+            }
         } else {
-            // Pine: find index of min parsed low
-            const minVal = Math.min(...slice_pl);
-            obIdx = pivotIdx + slice_pl.indexOf(minVal);
+            let bestLow = Infinity;
+            for (let k = pivotIdx; k < breakIdx; k++) {
+                if (parsedLows[k] < bestLow) {
+                    bestLow = parsedLows[k];
+                    obIdx = k;
+                }
+            }
         }
 
         if (obIdx < 0 || obIdx >= candles.length) return;
 
-        let isValidated = undefined;
+        let isValidated: boolean | undefined = undefined;
         if (settings.smcL2Validation && walls && walls.length > 0) {
-            // Check if there is a significant wall resting within the OB range
             const obHigh = candles[obIdx].high;
             const obLow = candles[obIdx].low;
             isValidated = walls.some(w => {
@@ -715,7 +734,6 @@ export function calculateSMC(
 
         if (isInternal) {
             internalOrderBlocks.unshift(ob);
-            // Trim to max count (keep only the most recent N)
         } else {
             swingOrderBlocks.unshift(ob);
         }
@@ -726,33 +744,33 @@ export function calculateSMC(
         if (i < 2) return;
 
         const c0 = candles[i];     // Current bar
-        const c1 = candles[i - 1]; // Middle bar
+        const c1 = candles[i - 1]; // Middle displacement bar
         const c2 = candles[i - 2]; // Two bars ago
 
-        // Cumulative percentage change for auto-threshold
-        let threshold = 0;
-        if (settings.fvgAutoThreshold) {
-            // Simplified: use average |% change| over history
-            const pDelta = Math.abs((c1.close - c1.open) / (c1.open || 1));
-            threshold = pDelta * 0.5; // simplified version of Pine's rolling avg * 2
-        }
-
         const barDeltaPct = (c1.close - c1.open) / (c1.open || 1);
+        const absDelta = Math.abs(barDeltaPct);
+        cumFvgDelta += absDelta;
+        fvgSampleCount += 1;
 
-        // Bullish FVG: gap between previous high and current low
+        // Auto-threshold compares displacement bar strength against cumulative mean delta
+        const threshold = settings.fvgAutoThreshold && fvgSampleCount >= 5
+            ? (cumFvgDelta / fvgSampleCount) * 1.35
+            : 0;
+
+        // Bullish FVG: gap between c2 high and c0 low
         if (c0.low > c2.high && c1.close > c2.high && barDeltaPct > threshold) {
             let microImbalances: number[] = [];
-            if (settings.smcMicroFVG && footprintData) {
-                const fp = footprintData.find(d => d.time === c1.time);
+            if (settings.smcMicroFVG && fpBySec.size > 0) {
+                const fp = fpBySec.get(normalizeSec(c1.time));
                 if (fp) {
                     fp.ticks.forEach(t => {
-                        if (t.price >= c2.high && t.price <= c0.low && t.ask > (t.bid * 2)) {
+                        if (t.price >= c2.high && t.price <= c0.low && t.ask > t.bid * 2) {
                             microImbalances.push(t.price);
                         }
                     });
                 }
             }
-            
+
             fairValueGaps.push({
                 bias: 'bullish',
                 top: c0.low,
@@ -765,20 +783,20 @@ export function calculateSMC(
             });
         }
 
-        // Bearish FVG: gap between previous low and current high
+        // Bearish FVG: gap between c0 high and c2 low
         if (c0.high < c2.low && c1.close < c2.low && -barDeltaPct > threshold) {
             let microImbalances: number[] = [];
-            if (settings.smcMicroFVG && footprintData) {
-                const fp = footprintData.find(d => d.time === c1.time);
+            if (settings.smcMicroFVG && fpBySec.size > 0) {
+                const fp = fpBySec.get(normalizeSec(c1.time));
                 if (fp) {
                     fp.ticks.forEach(t => {
-                        if (t.price >= c0.high && t.price <= c2.low && t.bid > (t.ask * 2)) {
+                        if (t.price >= c0.high && t.price <= c2.low && t.bid > t.ask * 2) {
                             microImbalances.push(t.price);
                         }
                     });
                 }
             }
-            
+
             fairValueGaps.push({
                 bias: 'bearish',
                 top: c2.low,
@@ -815,6 +833,7 @@ export function calculateSMC(
     const mitigateFVGs = (i: number, fvgs: SMCFairValueGap[], toRemove: Set<number>) => {
         const c = candles[i];
         fvgs.forEach((fvg, idx) => {
+            if (fvg.barIndex >= i) return;
             if (fvg.bias === 'bullish' && c.low < fvg.bottom) {
                 toRemove.add(idx);
             } else if (fvg.bias === 'bearish' && c.high > fvg.top) {
@@ -825,28 +844,31 @@ export function calculateSMC(
 
     // ── MAIN LOOP ─────────────────────────────────────────────────────────────
     for (let i = 0; i < n; i++) {
-        // 1. Detect swing pivots (size = swingLength)
-        processLeg(i, settings.swingLength, false, false);
+        // 1. Mitigate existing Order Blocks & FVGs BEFORE minting new ones on this bar
+        const intToRemove = new Set<number>();
+        const swgToRemove = new Set<number>();
+        const fvgToRemove = new Set<number>();
 
-        // 2. Detect internal pivots (size = 5, hardcoded in Pine)
+        mitigateOrderBlocks(i, internalOrderBlocks, intToRemove);
+        mitigateOrderBlocks(i, swingOrderBlocks, swgToRemove);
+        if (settings.showFVG) mitigateFVGs(i, fairValueGaps, fvgToRemove);
+
+        [...intToRemove].sort((a, b) => b - a).forEach(idx => internalOrderBlocks.splice(idx, 1));
+        [...swgToRemove].sort((a, b) => b - a).forEach(idx => swingOrderBlocks.splice(idx, 1));
+        [...fvgToRemove].sort((a, b) => b - a).forEach(idx => fairValueGaps.splice(idx, 1));
+
+        // 2. Detect swing pivots (size = swingLength)
+        processLeg(i, swingLength, false, false);
+
+        // 3. Detect internal pivots (size = 5, hardcoded in Pine)
         processLeg(i, 5, true, false);
 
-        // 3. Detect equal highs/lows (size = equalHLLength)
+        // 4. Detect equal highs/lows (size = equalHLLength)
         if (settings.showEqualHL) {
-            processLeg(i, settings.equalHLLength, false, true);
+            processLeg(i, equalHLLength, false, true);
         }
 
-        // 4. Detect internal structure (BOS/CHoCH) and order blocks
-        if (settings.showInternals || settings.showInternalOB) {
-            processStructure(i, true);
-        }
-
-        // 5. Detect swing structure (BOS/CHoCH) and order blocks
-        if (settings.showSwing || settings.showSwingOB || settings.showStrongWeakHL) {
-            processStructure(i, false);
-        }
-
-        // 6. Update trailing extremes
+        // 5. Update active trailing extremes (keeps Strong/Weak H/L & PD Zones current)
         if (settings.showStrongWeakHL || settings.showPDZones) {
             if (candles[i].high > trailing.top) {
                 trailing.top = candles[i].high;
@@ -860,47 +882,76 @@ export function calculateSMC(
             }
         }
 
-        // 7. FVG detection
+        // 6. Detect internal structure (BOS/CHoCH) and order blocks
+        if (settings.showInternals || settings.showInternalOB) {
+            processStructure(i, true);
+        }
+
+        // 7. Detect swing structure (BOS/CHoCH) and order blocks
+        if (settings.showSwing || settings.showSwingOB || settings.showStrongWeakHL) {
+            processStructure(i, false);
+        }
+
+        // 8. FVG detection
         if (settings.showFVG) {
             detectFVG(i);
         }
-
-        // 8. Mitigate order blocks and FVGs on each bar
-        const intToRemove = new Set<number>();
-        const swgToRemove = new Set<number>();
-        const fvgToRemove = new Set<number>();
-
-        mitigateOrderBlocks(i, internalOrderBlocks, intToRemove);
-        mitigateOrderBlocks(i, swingOrderBlocks, swgToRemove);
-        if (settings.showFVG) mitigateFVGs(i, fairValueGaps, fvgToRemove);
-
-        // Remove mitigated items (reverse order to preserve indices)
-        [...intToRemove].sort((a, b) => b - a).forEach(idx => internalOrderBlocks.splice(idx, 1));
-        [...swgToRemove].sort((a, b) => b - a).forEach(idx => swingOrderBlocks.splice(idx, 1));
-        [...fvgToRemove].sort((a, b) => b - a).forEach(idx => fairValueGaps.splice(idx, 1));
     }
 
-    // ── Live Sweep Detection at Equal H/L ─────────────────────────────────────
-    if (settings.smcSweepDetection && currentPrice && footprintData && footprintData.length > 0) {
-        const lastFp = footprintData[footprintData.length - 1];
-        const fpVol = lastFp.ticks.reduce((sum, t) => sum + t.volume, 0);
-        const fpDelta = lastFp.ticks.reduce((sum, t) => sum + t.delta, 0);
-        
+    // ── Sweep Detection at Equal H/L (Wick Sweep + Footprint Absorption) ───────
+    if (settings.smcSweepDetection && equalHighsLows.length > 0) {
+        const recentStart = Math.max(0, n - 40);
+        const lastFp = footprintData && footprintData.length > 0 ? footprintData[footprintData.length - 1] : null;
+        const fpVol = lastFp ? lastFp.ticks.reduce((sum, t) => sum + t.volume, 0) : 0;
+        const fpDelta = lastFp ? lastFp.ticks.reduce((sum, t) => sum + t.delta, 0) : 0;
+        const recentVols = candles.slice(Math.max(0, n - 20)).map(c => Number(c.volume) || 0);
+        const avgCandleVol = recentVols.length > 0 ? recentVols.reduce((a, b) => a + b, 0) / recentVols.length : 0;
+        const atrLast = atrArr[n - 1] || cumMeanRange[n - 1] || 0;
+        const eqRange = equalHLThreshold * atrLast;
+
         equalHighsLows.forEach(eq => {
-            const range = settings.equalHLThreshold * (atrArr[candles.length - 1] || 1);
-            if (Math.abs(currentPrice - eq.level) <= range) {
-                // If price is near EQH/EQL, check for massive volume & heavy delta with no push
-                if (fpVol > 500) { 
-                    // basic heuristic: large volume at equal high/low = absorption sweep
+            // 1) Historical/recent wick sweep & close back inside range
+            const scanFrom = Math.max(eq.toIndex + 1, recentStart);
+            for (let k = scanFrom; k < n; k++) {
+                const c = candles[k];
+                if (eq.type === 'EQH' && c.high > eq.level && c.close < eq.level) {
+                    eq.isSweep = true;
+                    break;
+                }
+                if (eq.type === 'EQL' && c.low < eq.level && c.close > eq.level) {
+                    eq.isSweep = true;
+                    break;
+                }
+            }
+
+            // 2) Live footprint absorption sweep (coin-agnostic volume/delta check)
+            if (!eq.isSweep && currentPrice && lastFp && fpVol > 0 && Math.abs(currentPrice - eq.level) <= eqRange) {
+                const hasRelativeVolSpike = avgCandleVol <= 0 || fpVol >= avgCandleVol * 1.1;
+                const absorbed = eq.type === 'EQH'
+                    ? (fpDelta <= 0 || Math.abs(fpDelta) < fpVol * 0.25)
+                    : (fpDelta >= 0 || Math.abs(fpDelta) < fpVol * 0.25);
+                if (hasRelativeVolSpike && absorbed) {
                     eq.isSweep = true;
                 }
             }
         });
     }
 
+    // ── Mode Filtering ('Present' keeps chart uncluttered with recent structure) ─
+    let visibleStructure = structureEvents;
+    let visibleEq = equalHighsLows;
+    let visibleFvg = fairValueGaps.slice(-30);
+    if (settings.mode === 'Present') {
+        const lastSwing = [...structureEvents].reverse().find(e => !e.isInternal);
+        const recentInternals = structureEvents.filter(e => e.isInternal).slice(-3);
+        visibleStructure = lastSwing ? [...recentInternals, lastSwing].sort((a, b) => a.toIndex - b.toIndex) : recentInternals;
+        visibleEq = equalHighsLows.slice(-4);
+        visibleFvg = fairValueGaps.slice(-10);
+    }
+
     // ── Trim Order Blocks to user-specified count ─────────────────────────────
-    const trimmedInternalOB = internalOrderBlocks.slice(0, settings.internalOBCount);
-    const trimmedSwingOB = swingOrderBlocks.slice(0, settings.swingOBCount);
+    const trimmedInternalOB = internalOrderBlocks.slice(0, internalOBCount);
+    const trimmedSwingOB = swingOrderBlocks.slice(0, swingOBCount);
 
     // Update toTime on all surviving OBs to last candle time
     const lastBarTime = candles[n - 1].time;
@@ -909,21 +960,22 @@ export function calculateSMC(
 
     // ── Premium / Discount Zones ──────────────────────────────────────────────
     let zones: SMCZones | null = null;
-    if (settings.showPDZones && trailing.top !== -Infinity && trailing.bottom !== Infinity) {
+    if (settings.showPDZones && trailing.top !== -Infinity && trailing.bottom !== Infinity && trailing.top > trailing.bottom) {
         zones = {
             top: trailing.top,
             bottom: trailing.bottom,
             equilibrium: (trailing.top + trailing.bottom) / 2,
-            startTime: trailing.barTime,
+            startTime: Math.min(trailing.lastTopTime, trailing.lastBottomTime) || trailing.barTime,
         };
     }
 
     return {
-        structureEvents,
+        structureEvents: visibleStructure,
+        rawStructureEvents,
         internalOrderBlocks: trimmedInternalOB,
         swingOrderBlocks: trimmedSwingOB,
-        fairValueGaps,
-        equalHighsLows,
+        fairValueGaps: visibleFvg,
+        equalHighsLows: visibleEq,
         swingPatterns,
         trailingExtreme: (settings.showStrongWeakHL || settings.showPDZones)
             ? { ...trailing }

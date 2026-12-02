@@ -8,8 +8,9 @@ import type {
     SeriesAttachedParameter
 } from 'lightweight-charts';
 import { CanvasRenderingTarget2D } from 'fancy-canvas';
-import { safeDetachPrimitive } from '@/utils/chartLifecycle';
+import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
 import type { SMCResult, SMCSettings } from '../../../utils/smartMoneyConcepts';
+import type { SmcProOverlayData } from '../../../utils/smcPro';
 
 const COLORS = {
     bullish: '#089981',
@@ -32,6 +33,7 @@ interface SMCRendererProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     data: SMCResult | null;
+    proData?: SmcProOverlayData | null;
     settings: SMCSettings;
     visible: boolean;
 }
@@ -54,14 +56,42 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
         const chart = this._primitive.chart;
         const series = this._primitive.series;
         const data = this._primitive.data;
+        const proData = this._primitive.proData;
         const settings = this._primitive.settings;
         const visible = this._primitive.visible;
 
-        if (!chart || !series || !data || !visible) return;
+        if (!chart || isChartDisposed(chart) || !series || !data || !visible) return;
+        if (W <= 0 || H <= 0) return;
 
         const timeScale = chart.timeScale();
         const priceScale = series.priceScale();
         if (!timeScale || !priceScale) return;
+
+        let barSpacingPx = 8;
+        let vrFromSec: number | null = null;
+        let vrToSec: number | null = null;
+        try {
+            const lr = timeScale.getVisibleLogicalRange();
+            if (lr && lr.to > lr.from) {
+                barSpacingPx = Math.max(2, Math.min(40, W / (lr.to - lr.from)));
+            }
+            const vr = timeScale.getVisibleRange();
+            if (vr) {
+                const f = Number(vr.from);
+                const t = Number(vr.to);
+                if (Number.isFinite(f)) vrFromSec = f >= 10_000_000_000 ? Math.floor(f / 1000) : f;
+                if (Number.isFinite(t)) vrToSec = t >= 10_000_000_000 ? Math.floor(t / 1000) : t;
+            }
+        } catch {}
+
+        const drawnRightLabelYs: number[] = [];
+        const drawRightEdgeLabel = (y: number, text: string, color: string, yOffset: number = 0, fontSize: number = 9, fontWeight: string = 'bold') => {
+            const targetY = y + yOffset;
+            if (targetY < 8 || targetY > H - 8) return;
+            if (drawnRightLabelYs.some(prev => Math.abs(prev - targetY) < 11)) return;
+            drawnRightLabelYs.push(targetY);
+            drawLabel(W - 8, y, text, color, 'right', yOffset, fontSize, fontWeight);
+        };
 
         const isMono = settings.style === 'Monochrome';
         const getColor = (type: 'bull' | 'bear', mono: boolean) => {
@@ -72,7 +102,8 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
         const toX = (time: number): number | null => {
             try {
                 const t = time < 10_000_000_000 ? time : Math.floor(time / 1000);
-                return timeScale.timeToCoordinate(t as any);
+                const coord = timeScale.timeToCoordinate(t as any);
+                return coord !== null && Number.isFinite(coord) ? coord : null;
             } catch {
                 return null;
             }
@@ -80,7 +111,8 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
         const toY = (price: number): number | null => {
             try {
-                return series.priceToCoordinate(price);
+                const coord = series.priceToCoordinate(price);
+                return coord !== null && Number.isFinite(coord) ? coord : null;
             } catch {
                 return null;
             }
@@ -93,18 +125,20 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
             bg: string, border: string = 'transparent', borderWidth: number = 0
         ) => {
             const left = Math.max(0, Math.min(x1, x2));
+            const right = Math.min(W, Math.max(x1, x2));
             const top = Math.max(0, Math.min(y1, y2));
-            const width = Math.abs(x2 - x1);
-            const height = Math.abs(y2 - y1);
+            const bottom = Math.min(H, Math.max(y1, y2));
+            const width = right - left;
+            const height = bottom - top;
             if (width < 1 || height < 1) return;
 
             ctx.fillStyle = bg;
-            ctx.fillRect(left, top, Math.min(width, W - left), Math.min(height, H - top));
+            ctx.fillRect(left, top, width, height);
 
             if (borderWidth > 0 && border !== 'transparent') {
                 ctx.strokeStyle = border;
                 ctx.lineWidth = borderWidth;
-                ctx.strokeRect(left, top, Math.min(width, W - left), Math.min(height, H - top));
+                ctx.strokeRect(left, top, width, height);
             }
         };
 
@@ -142,11 +176,14 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
         // ── 1. Order Blocks ────────────────────────────────────────────────────
         if (settings.showInternalOB) {
             data.internalOrderBlocks.slice(0, settings.internalOBCount).forEach(ob => {
-                const x1 = toX(ob.barTime);
-                const x2 = toX(ob.toTime) ?? W;
+                const rawX1 = toX(ob.barTime);
+                const rawX2 = toX(ob.toTime);
+                if (rawX1 === null && rawX2 === null) return;
+                const x1 = rawX1 ?? 0;
+                const x2 = rawX2 ?? W;
                 const y1 = toY(ob.barHigh);
                 const y2 = toY(ob.barLow);
-                if (x1 === null || y1 === null || y2 === null) return;
+                if (y1 === null || y2 === null || x2 <= 0 || x1 >= W) return;
 
                 let bg: string;
                 let border: string;
@@ -170,21 +207,38 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
                 drawBox(x1, y1, x2, y2, bg, border, borderWidth);
 
-                const xRight = Math.min(x2, W - 30);
-                const yMid = (y1 + y2) / 2;
-                const labelText = ob.isValidated ? 'Valid OB' : (ob.bias === 'bullish' ? 'Bull OB' : 'Bear OB');
-                drawLabel(xRight - 28, yMid, labelText,
-                    ob.isValidated ? border : getColor(ob.bias === 'bullish' ? 'bull' : 'bear', isMono), 'right', 0, 8);
+                const boxRight = Math.min(x2, W - 8);
+                const boxLeft = Math.max(x1, 0);
+                if (boxRight - boxLeft >= 24) {
+                    const yMid = (y1 + y2) / 2;
+                    const conf = proData?.obConfluence.get(`int:${ob.barTime}:${ob.bias}`);
+                    const baseLabel = ob.isValidated ? 'Valid OB' : (ob.bias === 'bullish' ? 'Bull OB' : 'Bear OB');
+                    const labelText = conf ? `${baseLabel} · 🧱 ${conf.badgeText}` : baseLabel;
+                    drawLabel(
+                        boxRight - 6,
+                        yMid,
+                        labelText,
+                        ob.isValidated && border !== 'transparent'
+                            ? border
+                            : getColor(ob.bias === 'bullish' ? 'bull' : 'bear', isMono),
+                        'right',
+                        0,
+                        8
+                    );
+                }
             });
         }
 
         if (settings.showSwingOB) {
             data.swingOrderBlocks.slice(0, settings.swingOBCount).forEach(ob => {
-                const x1 = toX(ob.barTime);
-                const x2 = toX(ob.toTime) ?? W;
+                const rawX1 = toX(ob.barTime);
+                const rawX2 = toX(ob.toTime);
+                if (rawX1 === null && rawX2 === null) return;
+                const x1 = rawX1 ?? 0;
+                const x2 = rawX2 ?? W;
                 const y1 = toY(ob.barHigh);
                 const y2 = toY(ob.barLow);
-                if (x1 === null || y1 === null || y2 === null) return;
+                if (y1 === null || y2 === null || x2 <= 0 || x1 >= W) return;
 
                 let bg: string;
                 let border: string;
@@ -208,11 +262,115 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
                 drawBox(x1, y1, x2, y2, bg, border, borderWidth);
 
-                const xRight = Math.min(x2, W - 30);
-                const yMid = (y1 + y2) / 2;
-                const labelText = ob.isValidated ? 'OB +' : (ob.bias === 'bullish' ? 'OB ▲' : 'OB ▼');
-                drawLabel(xRight - 28, yMid, labelText,
-                    ob.isValidated ? border : getColor(ob.bias === 'bullish' ? 'bull' : 'bear', isMono), 'right', 0, 8, '900');
+                const boxRight = Math.min(x2, W - 8);
+                const boxLeft = Math.max(x1, 0);
+                if (boxRight - boxLeft >= 24) {
+                    const yMid = (y1 + y2) / 2;
+                    const conf = proData?.obConfluence.get(`swg:${ob.barTime}:${ob.bias}`);
+                    const baseLabel = ob.isValidated ? 'OB +' : (ob.bias === 'bullish' ? 'OB ▲' : 'OB ▼');
+                    const labelText = conf ? `${baseLabel} · 🧱 ${conf.badgeText}` : baseLabel;
+                    drawLabel(boxRight - 6, yMid, labelText,
+                        ob.isValidated ? border : getColor(ob.bias === 'bullish' ? 'bull' : 'bear', isMono), 'right', 0, 8, '900');
+                }
+            });
+        }
+
+        // ── 1B. HTF MTF POI Overlay (Higher Timeframe OB / FVG) ────────────────
+        if (proData?.showMtfPoi && proData.mtfPoi) {
+            const mtf = proData.mtfPoi;
+            mtf.orderBlocks.forEach(ob => {
+                const obSec = ob.barTime >= 10_000_000_000 ? Math.floor(ob.barTime / 1000) : ob.barTime;
+                if (vrToSec !== null && obSec > vrToSec) return;
+                const rawX1 = toX(ob.barTime);
+                const x1 = rawX1 !== null ? rawX1 : (vrFromSec !== null && obSec <= vrFromSec ? 0 : Math.max(0, W - 180));
+                const x2 = W;
+                const y1 = toY(ob.barHigh);
+                const y2 = toY(ob.barLow);
+                if (y1 === null || y2 === null || x1 >= W) return;
+
+                const isBull = ob.bias === 'bullish';
+                const bg = isBull ? 'rgba(6, 182, 212, 0.10)' : 'rgba(244, 63, 94, 0.10)';
+                const border = isBull ? 'rgba(6, 182, 212, 0.65)' : 'rgba(244, 63, 94, 0.65)';
+                drawBox(x1, y1, x2, y2, bg, border, 1);
+
+                const label = `${ob.timeframe} OB ${isBull ? '▲' : '▼'}${ob.confluence ? ` · 🧱 ${ob.confluence.badgeText}` : ''}`;
+                drawRightEdgeLabel((y1 + y2) / 2, label, isBull ? '#22d3ee' : '#fb7185', 0, 8.5, '900');
+            });
+
+            mtf.fairValueGaps.forEach(fvg => {
+                const fvgSec = fvg.startTime >= 10_000_000_000 ? Math.floor(fvg.startTime / 1000) : fvg.startTime;
+                if (vrToSec !== null && fvgSec > vrToSec) return;
+                const rawX1 = toX(fvg.startTime);
+                const x1 = rawX1 !== null ? rawX1 : (vrFromSec !== null && fvgSec <= vrFromSec ? 0 : Math.max(0, W - 140));
+                const x2 = W;
+                const yTop = toY(fvg.top);
+                const yBot = toY(fvg.bottom);
+                if (yTop === null || yBot === null || x1 >= W) return;
+
+                const isBull = fvg.bias === 'bullish';
+                const bg = isBull ? 'rgba(34, 211, 238, 0.08)' : 'rgba(251, 113, 133, 0.08)';
+                const border = isBull ? 'rgba(34, 211, 238, 0.5)' : 'rgba(251, 113, 133, 0.5)';
+                drawBox(x1, yTop, x2, yBot, bg, border, 0.75);
+                drawRightEdgeLabel((yTop + yBot) / 2, `${fvg.timeframe} FVG`, isBull ? '#22d3ee' : '#fb7185', 0, 8, 'bold');
+            });
+        }
+
+        // ── 1C. Breaker Blocks (BB) & Inverse FVGs (IFVG) ──────────────────────
+        if (proData?.showBreakers) {
+            proData.breakers.forEach(bb => {
+                const rawX1 = toX(bb.startTime);
+                const rawX2 = toX(bb.toTime);
+                if (rawX1 === null && rawX2 === null) return;
+                const x1 = rawX1 ?? 0;
+                const x2 = rawX2 ?? W;
+                const y1 = toY(bb.barHigh);
+                const y2 = toY(bb.barLow);
+                if (y1 === null || y2 === null || x2 <= 0 || x1 >= W) return;
+
+                const isBull = bb.bias === 'bullish';
+                const bg = isBull ? 'rgba(168, 85, 247, 0.14)' : 'rgba(245, 158, 11, 0.14)';
+                const stroke = isBull ? '#a855f7' : '#f59e0b';
+                drawBox(x1, y1, x2, y2, bg);
+                ctx.save();
+                ctx.setLineDash([4, 3]);
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = 1;
+                const left = Math.max(0, Math.min(x1, x2));
+                const right = Math.min(W, Math.max(x1, x2));
+                const top = Math.max(0, Math.min(y1, y2));
+                const bot = Math.min(H, Math.max(y1, y2));
+                if (right - left > 1 && bot - top > 1) {
+                    ctx.strokeRect(left, top, right - left, bot - top);
+                }
+                ctx.restore();
+
+                const boxRight = Math.min(x2, W - 8);
+                if (boxRight - Math.max(x1, 0) >= 28) {
+                    const txt = `BB ${isBull ? '▲' : '▼'}${bb.confluence ? ` · 🧱 ${bb.confluence.badgeText}` : ''}`;
+                    drawLabel(boxRight - 6, (y1 + y2) / 2, txt, stroke, 'right', 0, 8, '900');
+                }
+            });
+
+            proData.inverseFvgs.forEach(inv => {
+                const rawX1 = toX(inv.startTime);
+                const rawX2 = toX(inv.toTime);
+                if (rawX1 === null && rawX2 === null) return;
+                const x1 = rawX1 ?? 0;
+                const x2 = rawX2 ?? W;
+                const yTop = toY(inv.top);
+                const yMid = toY(inv.midpoint);
+                const yBot = toY(inv.bottom);
+                if (yTop === null || yMid === null || yBot === null || x2 <= 0 || x1 >= W) return;
+
+                const isBull = inv.bias === 'bullish';
+                const stroke = isBull ? '#38bdf8' : '#fb923c';
+                const bg = isBull ? 'rgba(56, 189, 248, 0.10)' : 'rgba(251, 146, 60, 0.10)';
+                drawBox(x1, yTop, x2, yBot, bg, stroke, 0.75);
+                drawLine(Math.max(0, x1), yMid, Math.min(W, x2), yMid, stroke, true, 0.75);
+                const boxRight = Math.min(x2, W - 8);
+                if (boxRight - Math.max(x1, 0) >= 24) {
+                    drawLabel(boxRight - 6, yMid, `IFVG ${isBull ? '▲' : '▼'}`, stroke, 'right', -6, 7.5, 'bold');
+                }
             });
         }
 
@@ -256,7 +414,9 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
                 let yOffset = eq.type === 'EQH' ? -13 : 3;
 
                 drawLine(x1, y, x2, y, color, true, 1);
-                drawLabel(xMid, y, eq.type, color, 'center', yOffset, 9);
+                const eqConf = proData?.eqConfluence.get(`${eq.type}:${eq.toTime}`);
+                const eqText = eqConf ? `${eq.type} · 🧱 ${eqConf.badgeText}` : eq.type;
+                drawLabel(xMid, y, eqText, color, 'center', yOffset, 9);
 
                 if (eq.isSweep) {
                     const sweepColor = '#9400D3';
@@ -269,13 +429,15 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
         // ── 4. Fair Value Gaps ─────────────────────────────────────────────────
         if (settings.showFVG) {
-            data.fairValueGaps.forEach(fvg => {
+            const totalFvgs = data.fairValueGaps.length;
+            data.fairValueGaps.forEach((fvg, idx) => {
                 const x1 = toX(fvg.startTime);
                 let x2 = toX(fvg.endTime);
                 if (x1 === null || x2 === null) return;
 
-                const barWidthApprox = 8;
-                x2 = Math.min(W, x2 + settings.fvgExtendBars * barWidthApprox);
+                const isNewestActive = proData?.fvgExtendUnmitigated && idx >= Math.max(0, totalFvgs - 2);
+                const extendedEnd = x2 + Math.max(0, settings.fvgExtendBars) * barSpacingPx;
+                x2 = Math.min(W, isNewestActive ? Math.max(extendedEnd, W - 28) : extendedEnd);
 
                 const yTop = toY(fvg.top);
                 const yMid = toY(fvg.midpoint);
@@ -289,6 +451,9 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
                 drawBox(x1, yTop, x2, yMid, bg, border, 0.5);
                 drawBox(x1, yMid, x2, yBot, bg, border, 0.5);
+                if (proData?.showOte) {
+                    drawLine(Math.max(0, x1), yMid, Math.min(W, x2), yMid, border, true, 0.8);
+                }
 
                 if (fvg.microImbalances && fvg.microImbalances.length > 0) {
                     const intenseBg = fvg.bias === 'bullish' ? '#00FF68' : '#FF0008';
@@ -340,15 +505,32 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
                 if (yTop !== null && yEqTop !== null) {
                     drawBox(xStart, yTop, xEnd, yEqTop, COLORS.premium);
-                    drawLabel(xEnd - 60, (yTop + yEqTop) / 2, 'Premium', isMono ? COLORS.monoBear : COLORS.bearish, 'right', 0, 9);
+                    drawRightEdgeLabel((yTop + yEqTop) / 2, 'Premium', isMono ? COLORS.monoBear : COLORS.bearish, 0, 9);
                 }
                 if (yEqHi !== null && yEqLo !== null) {
                     drawBox(xStart, yEqHi, xEnd, yEqLo, COLORS.equilibrium);
-                    if (yEq !== null) drawLabel(xEnd - 60, yEq, 'Equilibrium', COLORS.neutral, 'right', 0, 9);
+                    if (yEq !== null) drawRightEdgeLabel(yEq, 'Equilibrium', COLORS.neutral, 0, 9);
                 }
                 if (yEqBot !== null && yBot !== null) {
                     drawBox(xStart, yEqBot, xEnd, yBot, COLORS.discount);
-                    drawLabel(xEnd - 60, (yEqBot + yBot) / 2, 'Discount', isMono ? COLORS.monoBull : COLORS.bullish, 'right', 0, 9);
+                    drawRightEdgeLabel((yEqBot + yBot) / 2, 'Discount', isMono ? COLORS.monoBull : COLORS.bullish, 0, 9);
+                }
+            }
+        }
+
+        // ── 6B. OTE Golden Entry Zone (0.618 - 0.786 + 0.705 Sweet Spot) ───────
+        if (proData?.showOte && proData.oteZone) {
+            const ote = proData.oteZone;
+            const xStart = toX(ote.startTime) ?? 0;
+            const yTop = toY(ote.top);
+            const yBot = toY(ote.bottom);
+            const ySweet = toY(ote.sweetSpot);
+            if (yTop !== null && yBot !== null && xStart < W) {
+                const bg = ote.inOte ? 'rgba(245, 158, 11, 0.16)' : 'rgba(245, 158, 11, 0.08)';
+                drawBox(Math.max(0, xStart), yTop, W, yBot, bg, 'rgba(245, 158, 11, 0.45)', 0.75);
+                if (ySweet !== null) {
+                    drawLine(Math.max(0, xStart), ySweet, W, ySweet, '#f59e0b', true, 1);
+                    drawRightEdgeLabel(ySweet, `OTE 0.705 (${ote.bias === 'bullish' ? 'Long' : 'Short'})`, '#f59e0b', -7, 8, '900');
                 }
             }
         }
@@ -366,15 +548,15 @@ class SMCRendererImpl implements IPrimitivePaneRenderer {
 
             if (xTopStart !== null && yTop !== null) {
                 drawLine(xTopStart, yTop, W, yTop, bearColor, false, 1.5);
-                drawLabel(W - 70, yTop,
+                drawRightEdgeLabel(yTop,
                     data.swingBias === 'bearish' ? 'Strong High' : 'Weak High',
-                    bearColor, 'right', -10, 9, '700');
+                    bearColor, -10, 9, '700');
             }
             if (xBotStart !== null && yBot !== null) {
                 drawLine(xBotStart, yBot, W, yBot, bullColor, false, 1.5);
-                drawLabel(W - 70, yBot,
+                drawRightEdgeLabel(yBot,
                     data.swingBias === 'bullish' ? 'Strong Low' : 'Weak Low',
-                    bullColor, 'right', 2, 9, '700');
+                    bullColor, 10, 9, '700');
             }
         }
 
@@ -402,14 +584,16 @@ class SMCPrimitive implements ISeriesPrimitive<any> {
     public chart: IChartApi | null = null;
     public series: ISeriesApi<'Candlestick'> | null = null;
     public data: SMCResult | null = null;
+    public proData: SmcProOverlayData | null = null;
     public settings: SMCSettings;
     public visible: boolean = true;
 
     private _requestUpdate?: () => void;
     private _paneViews: SMCPaneView[];
 
-    constructor(data: SMCResult | null, settings: SMCSettings, visible: boolean) {
+    constructor(data: SMCResult | null, proData: SmcProOverlayData | null, settings: SMCSettings, visible: boolean) {
         this.data = data;
+        this.proData = proData;
         this.settings = settings;
         this.visible = visible;
         this._paneViews = [new SMCPaneView(this)];
@@ -428,8 +612,9 @@ class SMCPrimitive implements ISeriesPrimitive<any> {
         this._requestUpdate = undefined;
     }
 
-    updateParams(data: SMCResult | null, settings: SMCSettings, visible: boolean): void {
+    updateParams(data: SMCResult | null, proData: SmcProOverlayData | null, settings: SMCSettings, visible: boolean): void {
         this.data = data;
+        this.proData = proData;
         this.settings = settings;
         this.visible = visible;
         this.requestUpdate();
@@ -450,17 +635,23 @@ export const SMCRenderer: React.FC<SMCRendererProps> = ({
     chart,
     series,
     data,
+    proData = null,
     settings,
     visible,
 }) => {
     const primitiveRef = useRef<SMCPrimitive | null>(null);
 
     useEffect(() => {
-        if (!series || !chart) return;
+        if (!series || !chart || isChartDisposed(chart)) return;
 
-        const primitive = new SMCPrimitive(data, settings, visible);
+        const primitive = new SMCPrimitive(data, proData, settings, visible);
         primitiveRef.current = primitive;
-        series.attachPrimitive(primitive);
+        try {
+            series.attachPrimitive(primitive);
+        } catch {
+            primitiveRef.current = null;
+            return;
+        }
 
         return () => {
             safeDetachPrimitive(chart, series, primitive);
@@ -470,9 +661,9 @@ export const SMCRenderer: React.FC<SMCRendererProps> = ({
 
     useEffect(() => {
         if (primitiveRef.current) {
-            primitiveRef.current.updateParams(data, settings, visible);
+            primitiveRef.current.updateParams(data, proData, settings, visible);
         }
-    }, [data, settings, visible]);
+    }, [data, proData, settings, visible]);
 
     return null;
 };

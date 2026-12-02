@@ -159,6 +159,12 @@ export interface IndicatorSettings {
     smcMicroFVG: boolean;
     smcSweepDetection: boolean;
     smcShowSwingPatterns: boolean;
+    smcShowBreakers?: boolean;
+    smcShowOte?: boolean;
+    smcShowMtfPoi?: boolean;
+    smcMtfTimeframe?: string;
+    smcShowHud?: boolean;
+    smcEnableAlerts?: boolean;
     // ── Order Flow Visual Overlays ──
     showHeatmap?: boolean;
     showVPVR?: boolean;
@@ -3208,17 +3214,33 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                         Smart Money Concepts
                                     </span>
                                 </label>
-                                <div className="flex rounded overflow-hidden border border-gray-200 dark:border-white/10 text-[9px]">
-                                    {(['Colored', 'Monochrome'] as const).map(s => (
-                                        <button key={s}
-                                            onClick={() => onSettingsChange({ ...settings, smcStyle: s })}
-                                            className={`px-1.5 py-0.5 font-bold transition-all ${
-                                                settings.smcStyle === s 
-                                                    ? 'bg-amber-600 text-white' 
-                                                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`}>
-                                            {s.slice(0, 4)}
-                                        </button>
-                                    ))}
+                                <div className="flex items-center gap-1">
+                                    <div className="flex rounded overflow-hidden border border-gray-200 dark:border-white/10 text-[9px]">
+                                        {(['Historical', 'Present'] as const).map(m => (
+                                            <button key={m}
+                                                type="button"
+                                                onClick={() => onSettingsChange({ ...settings, smcMode: m })}
+                                                className={`px-1.5 py-0.5 font-bold transition-all ${
+                                                    settings.smcMode === m
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`}>
+                                                {m === 'Historical' ? 'Hist' : 'Pres'}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="flex rounded overflow-hidden border border-gray-200 dark:border-white/10 text-[9px]">
+                                        {(['Colored', 'Monochrome'] as const).map(s => (
+                                            <button key={s}
+                                                type="button"
+                                                onClick={() => onSettingsChange({ ...settings, smcStyle: s })}
+                                                className={`px-1.5 py-0.5 font-bold transition-all ${
+                                                    settings.smcStyle === s 
+                                                        ? 'bg-amber-600 text-white' 
+                                                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`}>
+                                                {s.slice(0, 4)}
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             </div>
 
@@ -3295,10 +3317,16 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                         </div>
                                         <div className="flex items-center gap-2 mb-1.5">
                                             <span className="text-gray-600 dark:text-gray-400">Swing Length:</span>
-                                            <input type="number" value={settings.smcSwingLength}
-                                                onChange={e => onSettingsChange({ ...settings, smcSwingLength: Number(e.target.value) })}
-                                                className="w-14 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1.5 py-0.5 text-gray-800 dark:text-gray-200 focus:outline-none"
-                                                min={10} max={200} step={5} />
+                                            <BufferedNumberInput
+                                                value={settings.smcSwingLength}
+                                                min={5}
+                                                max={200}
+                                                integer
+                                                step={5}
+                                                onChange={(val) => onSettingsChange({ ...settings, smcSwingLength: val })}
+                                                className="w-14 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1.5 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none"
+                                                title="Swing structure lookback (5 - 200)"
+                                            />
                                         </div>
                                         <label className="flex items-center gap-1.5 cursor-pointer">
                                             <input type="checkbox" checked={settings.smcShowStrongWeakHL}
@@ -3320,10 +3348,15 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                             </label>
                                             <div className="flex items-center gap-1">
                                                 <span className="text-gray-600 dark:text-gray-400">N:</span>
-                                                <input type="number" value={settings.smcInternalOBCount}
-                                                    onChange={e => onSettingsChange({ ...settings, smcInternalOBCount: Number(e.target.value) })}
-                                                    className="w-10 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 focus:outline-none"
-                                                    min={1} max={20} />
+                                                <BufferedNumberInput
+                                                    value={settings.smcInternalOBCount}
+                                                    min={1}
+                                                    max={25}
+                                                    integer
+                                                    step={1}
+                                                    onChange={(val) => onSettingsChange({ ...settings, smcInternalOBCount: val })}
+                                                    className="w-10 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none"
+                                                />
                                             </div>
                                         </div>
                                         <div className="grid grid-cols-2 gap-1.5 mb-1.5">
@@ -3335,10 +3368,15 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                             </label>
                                             <div className="flex items-center gap-1">
                                                 <span className="text-gray-600 dark:text-gray-400">N:</span>
-                                                <input type="number" value={settings.smcSwingOBCount}
-                                                    onChange={e => onSettingsChange({ ...settings, smcSwingOBCount: Number(e.target.value) })}
-                                                    className="w-10 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 focus:outline-none"
-                                                    min={1} max={20} />
+                                                <BufferedNumberInput
+                                                    value={settings.smcSwingOBCount}
+                                                    min={1}
+                                                    max={25}
+                                                    integer
+                                                    step={1}
+                                                    onChange={(val) => onSettingsChange({ ...settings, smcSwingOBCount: val })}
+                                                    className="w-10 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none"
+                                                />
                                             </div>
                                         </div>
                                         <div className="flex items-center justify-between mb-1">
@@ -3369,21 +3407,61 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-2.5 h-2.5 rounded text-amber-500" />
                                             <span className="text-gray-700 dark:text-gray-300 font-medium">Equal Highs/Lows</span>
                                             {settings.smcShowEqualHL && (
-                                                <div className="ml-auto flex items-center gap-1">
+                                                <div className="ml-auto flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                                                    <span className="text-gray-600 dark:text-gray-400">Len:</span>
+                                                    <BufferedNumberInput
+                                                        value={settings.smcEqualHLLength}
+                                                        min={2}
+                                                        max={20}
+                                                        integer
+                                                        step={1}
+                                                        onChange={(val) => onSettingsChange({ ...settings, smcEqualHLLength: val })}
+                                                        className="w-8 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none text-[9px]"
+                                                    />
                                                     <span className="text-gray-600 dark:text-gray-400">Thr:</span>
-                                                    <input type="number" value={settings.smcEqualHLThreshold}
-                                                        onChange={e => onSettingsChange({ ...settings, smcEqualHLThreshold: parseFloat(e.target.value) })}
-                                                        className="w-10 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 focus:outline-none text-[9px]"
-                                                        min={0} max={0.5} step={0.05} />
+                                                    <BufferedNumberInput
+                                                        value={settings.smcEqualHLThreshold}
+                                                        min={0}
+                                                        max={1.0}
+                                                        step={0.05}
+                                                        onChange={(val) => onSettingsChange({ ...settings, smcEqualHLThreshold: val })}
+                                                        className="w-11 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none text-[9px]"
+                                                    />
                                                 </div>
                                             )}
                                         </label>
-                                        <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
-                                            <input type="checkbox" checked={settings.smcShowFVG}
-                                                onChange={() => onSettingsChange({ ...settings, smcShowFVG: !settings.smcShowFVG })}
-                                                className="w-2.5 h-2.5 rounded text-amber-500" />
-                                            <span className="text-gray-700 dark:text-gray-300 font-medium">Fair Value Gaps</span>
-                                        </label>
+                                        <div className="p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5 flex flex-col gap-1">
+                                            <div className="flex items-center justify-between gap-1.5">
+                                                <label className="flex items-center gap-1.5 cursor-pointer">
+                                                    <input type="checkbox" checked={settings.smcShowFVG}
+                                                        onChange={() => onSettingsChange({ ...settings, smcShowFVG: !settings.smcShowFVG })}
+                                                        className="w-2.5 h-2.5 rounded text-amber-500" />
+                                                    <span className="text-gray-700 dark:text-gray-300 font-medium">Fair Value Gaps</span>
+                                                </label>
+                                                {settings.smcShowFVG && (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <label className="flex items-center gap-1 cursor-pointer text-[9px] text-gray-500 dark:text-gray-400">
+                                                            <input type="checkbox" checked={settings.smcFVGAutoThreshold}
+                                                                onChange={() => onSettingsChange({ ...settings, smcFVGAutoThreshold: !settings.smcFVGAutoThreshold })}
+                                                                className="w-2.5 h-2.5 rounded text-amber-500" />
+                                                            Auto
+                                                        </label>
+                                                        <div className="flex items-center gap-0.5 text-[9px]">
+                                                            <span className="text-gray-500 dark:text-gray-400">Ext:</span>
+                                                            <BufferedNumberInput
+                                                                value={settings.smcFVGExtendBars}
+                                                                min={0}
+                                                                max={50}
+                                                                integer
+                                                                step={1}
+                                                                onChange={(val) => onSettingsChange({ ...settings, smcFVGExtendBars: val })}
+                                                                className="w-9 bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-gray-800 dark:text-gray-200 font-mono text-center focus:outline-none text-[9px]"
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
                                         <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
                                             <input type="checkbox" checked={settings.smcShowPDZones}
                                                 onChange={() => onSettingsChange({ ...settings, smcShowPDZones: !settings.smcShowPDZones })}
@@ -3428,6 +3506,54 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                     className="w-2.5 h-2.5 rounded text-amber-500 accent-amber-500" />
                                                 <span className="text-gray-700 dark:text-gray-300 font-medium">Swing Candlestick Patterns</span>
                                             </label>
+                                            <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
+                                                <input type="checkbox" checked={settings.smcShowBreakers !== false}
+                                                    onChange={() => onSettingsChange({ ...settings, smcShowBreakers: !(settings.smcShowBreakers !== false) })}
+                                                    className="w-2.5 h-2.5 rounded text-purple-500 accent-purple-500" />
+                                                <span className="text-gray-700 dark:text-gray-300 font-medium">Breaker Blocks & Inverse FVG</span>
+                                            </label>
+                                            <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
+                                                <input type="checkbox" checked={settings.smcShowOte !== false}
+                                                    onChange={() => onSettingsChange({ ...settings, smcShowOte: !(settings.smcShowOte !== false) })}
+                                                    className="w-2.5 h-2.5 rounded text-amber-500 accent-amber-500" />
+                                                <span className="text-gray-700 dark:text-gray-300 font-medium">OTE Zone (0.618–0.786) & CE 50%</span>
+                                            </label>
+                                            <div className="flex items-center justify-between gap-1.5 p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
+                                                <label className="flex items-center gap-1.5 cursor-pointer">
+                                                    <input type="checkbox" checked={Boolean(settings.smcShowMtfPoi)}
+                                                        onChange={() => onSettingsChange({ ...settings, smcShowMtfPoi: !settings.smcShowMtfPoi })}
+                                                        className="w-2.5 h-2.5 rounded text-cyan-500 accent-cyan-500" />
+                                                    <span className="text-gray-700 dark:text-gray-300 font-medium">HTF OB/FVG Overlay</span>
+                                                </label>
+                                                {settings.smcShowMtfPoi && (
+                                                    <select
+                                                        value={settings.smcMtfTimeframe || 'auto'}
+                                                        onChange={e => onSettingsChange({ ...settings, smcMtfTimeframe: e.target.value })}
+                                                        className="bg-white dark:bg-black/30 border border-gray-300 dark:border-white/10 rounded px-1 py-0.5 text-cyan-600 dark:text-cyan-400 font-bold text-[9px] focus:outline-none"
+                                                    >
+                                                        <option value="auto">Auto HTF</option>
+                                                        <option value="15m">15m</option>
+                                                        <option value="1h">1h</option>
+                                                        <option value="4h">4h</option>
+                                                        <option value="1d">1d</option>
+                                                        <option value="1w">1w</option>
+                                                    </select>
+                                                )}
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-1.5">
+                                                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
+                                                    <input type="checkbox" checked={settings.smcShowHud !== false}
+                                                        onChange={() => onSettingsChange({ ...settings, smcShowHud: !(settings.smcShowHud !== false) })}
+                                                        className="w-2.5 h-2.5 rounded text-amber-500 accent-amber-500" />
+                                                    <span className="text-gray-700 dark:text-gray-300 font-medium">Floating HUD</span>
+                                                </label>
+                                                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-gray-50 dark:bg-white/5 rounded border border-gray-100 dark:border-white/5">
+                                                    <input type="checkbox" checked={Boolean(settings.smcEnableAlerts)}
+                                                        onChange={() => onSettingsChange({ ...settings, smcEnableAlerts: !settings.smcEnableAlerts })}
+                                                        className="w-2.5 h-2.5 rounded text-rose-500 accent-rose-500" />
+                                                    <span className="text-gray-700 dark:text-gray-300 font-medium">Structure Alerts</span>
+                                                </label>
+                                            </div>
                                         </div>
                                     </div>
                                     

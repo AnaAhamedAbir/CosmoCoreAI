@@ -24,6 +24,11 @@ export interface AdvancedMetricsSettings {
     footprintStackedCount?: number;
     footprintShowZones?: boolean;
     footprintShowMitigated?: boolean;
+    tradeBubblePercentile?: number;
+    tradeBubbleMinNotional?: number;
+    tradeBubbleScale?: number;
+    tradeBubbleClusterSweeps?: boolean;
+    tradeBubbleShowLabels?: boolean;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -46,6 +51,11 @@ const defaultSettings: AdvancedMetricsSettings = {
     footprintStackedCount: 3,
     footprintShowZones: true,
     footprintShowMitigated: true,
+    tradeBubblePercentile: 95,
+    tradeBubbleMinNotional: 0,
+    tradeBubbleScale: 1,
+    tradeBubbleClusterSweeps: true,
+    tradeBubbleShowLabels: true,
 };
 
 export const useAdvancedMetricsSettings = () => {

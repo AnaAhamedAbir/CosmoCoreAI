@@ -749,6 +749,21 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingFootprintSync(null);
                     }
+                    const pendingBubbleSync = useBotStore.getState().pendingTradeBubbleSync;
+                    if (pendingBubbleSync && pendingBubbleSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingBubbleSync.timestamp < 60000) {
+                        const calibratedThresh = Math.max(10000, Math.min(2000000, Math.round(Number(pendingBubbleSync.notionalUsd || 50000) * 0.5)));
+                        setForm(prev => ({
+                            ...prev,
+                            enableAbsorption: true,
+                            absorptionThreshold: calibratedThresh,
+                            enableIcebergTrigger: pendingBubbleSync.printCount >= 3 ? true : prev.enableIcebergTrigger,
+                            positionDirection: symbol.includes(':') ? pendingBubbleSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingBubbleSync.bias);
+                        }
+                        useBotStore.getState().setPendingTradeBubbleSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -790,6 +805,25 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingFootprintSync(null);
     }, [isOpen, symbol, pendingFpSyncLive]);
+
+    const pendingBubbleSyncLive = useBotStore(state => state.pendingTradeBubbleSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingBubbleSyncLive) return;
+        if (pendingBubbleSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingBubbleSyncLive.timestamp >= 60000) return;
+        const calibratedThresh = Math.max(10000, Math.min(2000000, Math.round(Number(pendingBubbleSyncLive.notionalUsd || 50000) * 0.5)));
+        setForm(prev => ({
+            ...prev,
+            enableAbsorption: true,
+            absorptionThreshold: calibratedThresh,
+            enableIcebergTrigger: pendingBubbleSyncLive.printCount >= 3 ? true : prev.enableIcebergTrigger,
+            positionDirection: symbol.includes(':') ? pendingBubbleSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingBubbleSyncLive.bias);
+        }
+        useBotStore.getState().setPendingTradeBubbleSync(null);
+    }, [isOpen, symbol, pendingBubbleSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

@@ -113,16 +113,78 @@ async def get_delta_profile(
         logger.error(f"Failed to calculate Delta Profile for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/trade-bubbles", response_model=Dict[str, Any])
+@router.get(
+    "/trade-bubbles",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_trade_bubbles", max_requests=90, window_seconds=60))],
+)
 async def get_trade_bubbles(
-    symbol: str,
-    exchange: str = "binance",
-    limit: int = 1000
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    limit: int = Query(1000, ge=50, le=5000, description="Trade lookback limit"),
+    percentile: float = Query(95.0, ge=80.0, le=99.5, description="Block trade percentile threshold"),
+    min_notional_usd: float = Query(0.0, ge=0.0, description="Minimum USD notional filter (0 = percentile only)"),
+    cluster_sweeps: bool = Query(True, description="Cluster simultaneous same-level whale fills"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
-    """Get Block Trades represented as Bubbles using real CCXT trades."""
+    """Get institutional Block Trades & Whale Sweeps with SaaS tier enforcement."""
     try:
-        bubble_data = await advanced_metrics_service.calculate_trade_bubbles(symbol, exchange, limit)
-        return {"status": "success", "data": bubble_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "trade_bubbles_pro_enabled", False))
+
+        eff_pct = percentile if pro_unlocked else 95.0
+        eff_min_notional = min_notional_usd if pro_unlocked else 0.0
+        eff_cluster = bool(cluster_sweeps) if pro_unlocked else True
+        eff_max_bubbles = 80 if pro_unlocked else 20
+        entitlement_notice = None
+        if not pro_unlocked and (abs(percentile - 95.0) > 0.2 or min_notional_usd > 0 or not cluster_sweeps):
+            entitlement_notice = "Pro plan required for custom Percentile, Min $USD Notional & Sweep Controls."
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        cache_key = (
+            f"adv_trade_bubbles:{internal_ex}:{norm_sym}:{interval}:{limit}:"
+            f"{eff_pct:.1f}:{eff_min_notional:.0f}:{int(eff_cluster)}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.calculate_trade_bubbles_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            interval=interval,
+            limit=limit,
+            percentile=eff_pct,
+            min_notional_usd=eff_min_notional,
+            cluster_sweeps=eff_cluster,
+            max_bubbles=eff_max_bubbles,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to calculate Trade Bubbles for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

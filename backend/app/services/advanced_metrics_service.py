@@ -179,34 +179,56 @@ class AdvancedMetricsService:
             logger.error(f"Error calculating TPO: {e}")
             return {}
 
-    async def calculate_trade_bubbles(self, symbol: str, exchange_id: str, limit: int = 1000) -> List[Dict[str, Any]]:
+    async def calculate_trade_bubbles_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        interval: str = "5m",
+        limit: int = 1000,
+        percentile: float = 95.0,
+        min_notional_usd: float = 0.0,
+        cluster_sweeps: bool = True,
+        max_bubbles: int = 60,
+    ) -> Dict[str, Any]:
+        """
+        Detects institutional block trades & whale sweeps aligned to chart candles.
+        """
+        from app.services.trade_bubbles_service import trade_bubbles_service
+
+        return await trade_bubbles_service.detect_trade_bubbles_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            percentile=percentile,
+            min_notional_usd=min_notional_usd,
+            cluster_sweeps=cluster_sweeps,
+            max_bubbles=max_bubbles,
+        )
+
+    async def calculate_trade_bubbles(
+        self,
+        symbol: str,
+        exchange_id: str,
+        limit: int = 1000,
+        interval: str = "5m",
+        percentile: float = 95.0,
+        min_notional_usd: float = 0.0,
+        cluster_sweeps: bool = True,
+    ) -> List[Dict[str, Any]]:
         """
         Detects block trades from recent trades to show as bubbles.
         """
-        try:
-            trades = await self.fetch_recent_trades(symbol, exchange_id, limit)
-            if not trades:
-                return []
-            
-            df = pd.DataFrame(trades)
-            # Find block trades (e.g., top 5% by volume)
-            threshold = df['amount'].quantile(0.95)
-            block_trades = df[df['amount'] >= threshold]
-            
-            # Keep necessary fields: time, price, amount, side
-            result = []
-            for _, row in block_trades.iterrows():
-                result.append({
-                    'time': int(row['timestamp'] / 1000) if 'timestamp' in row else row['datetime'],
-                    'price': row['price'],
-                    'volume': row['amount'],
-                    'side': row['side']
-                })
-                
-            return result
-        except Exception as e:
-            logger.error(f"Error calculating trade bubbles: {e}")
-            return []
+        result = await self.calculate_trade_bubbles_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            percentile=percentile,
+            min_notional_usd=min_notional_usd,
+            cluster_sweeps=cluster_sweeps,
+        )
+        return result.get("rows", [])
 
     async def calculate_oib_oscillator(self, symbol: str, exchange_id: str) -> Dict[str, Any]:
         """

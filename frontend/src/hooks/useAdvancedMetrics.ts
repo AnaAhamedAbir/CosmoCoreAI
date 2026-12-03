@@ -3,6 +3,7 @@ import api from '../services/api';
 import { AdvancedMetricsSettings } from './useAdvancedMetricsSettings';
 import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
 import { useFootprintImbalances } from './useFootprintImbalances';
+import { useTradeBubbles } from './useTradeBubbles';
 
 export const useAdvancedMetrics = (
     symbol: string,
@@ -12,7 +13,6 @@ export const useAdvancedMetrics = (
     deltaProfileOptions?: Omit<UseDeltaProfileOptions, 'scope' | 'tickMult'>
 ) => {
     const [tpoData, setTpoData] = useState<any>(null);
-    const [tradeBubbles, setTradeBubbles] = useState<any[]>([]);
     const [oibData, setOibData] = useState<any>(null);
     const [spoofingData, setSpoofingData] = useState<any[]>([]);
     const [vwapData, setVwapData] = useState<any[]>([]);
@@ -47,8 +47,19 @@ export const useAdvancedMetrics = (
     });
 
     const {
+        tradeBubbles,
+        tradeBubblesMeta,
+        tradeBubblesLoading,
+        tradeBubblesError,
+    } = useTradeBubbles(symbol, exchange, interval, Boolean(settings.showTradeBubbles), 1000, {
+        percentile: settings.tradeBubblePercentile || 95,
+        minNotionalUsd: settings.tradeBubbleMinNotional || 0,
+        clusterSweeps: settings.tradeBubbleClusterSweeps !== false,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
         showTPOProfile,
-        showTradeBubbles,
         showOIBOscillator,
         showSpoofingDetection,
         showAnchoredVWAP,
@@ -68,13 +79,6 @@ export const useAdvancedMetrics = (
                     keys.push('tpo');
                 } else {
                     setTpoData(null);
-                }
-
-                if (showTradeBubbles) {
-                    promises.push(api.get('/advanced-metrics/trade-bubbles', { params: { symbol, exchange, limit: 1000 } }));
-                    keys.push('bubbles');
-                } else {
-                    setTradeBubbles([]);
                 }
 
                 if (showOIBOscillator) {
@@ -115,7 +119,6 @@ export const useAdvancedMetrics = (
                     if (res.status === 'fulfilled' && res.value.data?.status === 'success') {
                         const data = res.value.data.data;
                         if (key === 'tpo') setTpoData(data);
-                        if (key === 'bubbles') setTradeBubbles(data);
                         if (key === 'oib') setOibData(data);
                         if (key === 'spoofing') setSpoofingData(data);
                         if (key === 'vwap') setVwapData(data);
@@ -141,7 +144,6 @@ export const useAdvancedMetrics = (
         exchange,
         interval,
         showTPOProfile,
-        showTradeBubbles,
         showOIBOscillator,
         showSpoofingDetection,
         showAnchoredVWAP,
@@ -158,6 +160,9 @@ export const useAdvancedMetrics = (
         armDeltaFlipAlert,
         clearDeltaFlipAlerts,
         tradeBubbles,
+        tradeBubblesMeta,
+        tradeBubblesLoading,
+        tradeBubblesError,
         oibData,
         spoofingData,
         vwapData,

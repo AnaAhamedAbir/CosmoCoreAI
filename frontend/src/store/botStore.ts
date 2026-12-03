@@ -65,6 +65,17 @@ export interface DeltaProfileSyncPayload {
     timestamp: number;
 }
 
+export interface FootprintImbalanceSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    side: 'buy' | 'sell';
+    ratio: number;
+    stackedCount: number;
+    bias: 'long' | 'short' | 'auto';
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -83,6 +94,8 @@ interface BotState {
     setPendingSmcSync: (payload: SmcSyncPayload | null) => void;
     pendingDeltaProfileSync: DeltaProfileSyncPayload | null;
     setPendingDeltaProfileSync: (payload: DeltaProfileSyncPayload | null) => void;
+    pendingFootprintSync: FootprintImbalanceSyncPayload | null;
+    setPendingFootprintSync: (payload: FootprintImbalanceSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -666,6 +679,8 @@ export const useBotStore = create<BotState>()(
             setPendingSmcSync: (payload) => set({ pendingSmcSync: payload }),
             pendingDeltaProfileSync: null,
             setPendingDeltaProfileSync: (payload) => set({ pendingDeltaProfileSync: payload }),
+            pendingFootprintSync: null,
+            setPendingFootprintSync: (payload) => set({ pendingFootprintSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,

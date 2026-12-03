@@ -261,6 +261,99 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                                         </div>
                                     </div>
                                 )}
+                                {key === 'showFootprintImbalance' && settings.showFootprintImbalance && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Diagonal Imbalance Ratio */}
+                                        <div className="flex items-center justify-between gap-1">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Ratio:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[2, 3, 4, 5].map((r) => {
+                                                    const active = Math.abs((settings.footprintImbalanceRatio || 3) - r) < 0.1;
+                                                    const locked = r !== 3 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={r}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${r}x Imbalance Ratio`)) return;
+                                                                onSettingsChange({ footprintImbalanceRatio: r });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `${r}00% diagonal imbalance`}
+                                                        >
+                                                            <span>{r}x</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Stacked Count & Zone Overlays */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <div className="flex items-center gap-1">
+                                                <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Stack:</span>
+                                                {[2, 3, 4].map((cnt) => {
+                                                    const active = (settings.footprintStackedCount || 3) === cnt;
+                                                    const locked = !isPro;
+                                                    return (
+                                                        <button
+                                                            key={cnt}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Stacked Imbalance Zones')) return;
+                                                                onSettingsChange({ footprintStackedCount: cnt });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            <span>{cnt}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (!isPro && !requirePro('Stacked S/R Zones')) return;
+                                                        onSettingsChange({ footprintShowZones: !(settings.footprintShowZones !== false) });
+                                                    }}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        isPro && settings.footprintShowZones !== false
+                                                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Zones
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ footprintShowMitigated: !(settings.footprintShowMitigated !== false) })}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        settings.footprintShowMitigated !== false
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Mit
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
                             </React.Fragment>
                         ))}
                     </div>

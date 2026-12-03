@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { AdvancedMetricsSettings } from './useAdvancedMetricsSettings';
 import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
+import { useFootprintImbalances } from './useFootprintImbalances';
 
 export const useAdvancedMetrics = (
     symbol: string,
@@ -16,7 +17,6 @@ export const useAdvancedMetrics = (
     const [spoofingData, setSpoofingData] = useState<any[]>([]);
     const [vwapData, setVwapData] = useState<any[]>([]);
     const [divergenceData, setDivergenceData] = useState<any[]>([]);
-    const [footprintData, setFootprintData] = useState<any[]>([]);
 
     const {
         deltaProfile,
@@ -35,13 +35,24 @@ export const useAdvancedMetrics = (
     });
 
     const {
+        footprintData,
+        footprintStackedZones,
+        footprintMeta,
+        footprintLoading,
+        footprintError,
+    } = useFootprintImbalances(symbol, exchange, interval, Boolean(settings.showFootprintImbalance), 120, {
+        imbalanceRatio: settings.footprintImbalanceRatio || 3.0,
+        stackedCount: settings.footprintStackedCount || 3,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
         showTPOProfile,
         showTradeBubbles,
         showOIBOscillator,
         showSpoofingDetection,
         showAnchoredVWAP,
         showDeltaDivergence,
-        showFootprintImbalance,
     } = settings;
 
     useEffect(() => {
@@ -94,13 +105,6 @@ export const useAdvancedMetrics = (
                     setDivergenceData([]);
                 }
 
-                if (showFootprintImbalance) {
-                    promises.push(api.get('/advanced-metrics/footprint-imbalances', { params: { symbol, exchange, limit: 1000 } }));
-                    keys.push('footprint');
-                } else {
-                    setFootprintData([]);
-                }
-
                 if (promises.length === 0) return;
 
                 const results = await Promise.allSettled(promises);
@@ -116,7 +120,6 @@ export const useAdvancedMetrics = (
                         if (key === 'spoofing') setSpoofingData(data);
                         if (key === 'vwap') setVwapData(data);
                         if (key === 'divergence') setDivergenceData(data);
-                        if (key === 'footprint') setFootprintData(data);
                     }
                 });
             } catch (err) {
@@ -143,7 +146,6 @@ export const useAdvancedMetrics = (
         showSpoofingDetection,
         showAnchoredVWAP,
         showDeltaDivergence,
-        showFootprintImbalance,
     ]);
 
     return {
@@ -161,5 +163,9 @@ export const useAdvancedMetrics = (
         vwapData,
         divergenceData,
         footprintData,
+        footprintStackedZones,
+        footprintMeta,
+        footprintLoading,
+        footprintError,
     };
 };

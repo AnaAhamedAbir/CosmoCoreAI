@@ -165,15 +165,79 @@ async def get_anchored_vwap(
         logger.error(f"Failed to calculate VWAP for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/footprint-imbalances", response_model=Dict[str, Any])
+@router.get(
+    "/footprint-imbalances",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_footprint_imbalances", max_requests=90, window_seconds=60))],
+)
 async def get_footprint_imbalances(
-    symbol: str,
-    exchange: str = "binance",
-    limit: int = 1000
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    limit: int = Query(1000, ge=50, le=5000, description="Fallback trade limit"),
+    candles: int = Query(120, ge=10, le=300, description="Footprint candle lookback"),
+    imbalance_ratio: float = Query(3.0, ge=1.5, le=10.0, description="Diagonal imbalance multiplier"),
+    stacked_count: int = Query(3, ge=2, le=8, description="Consecutive imbalances for stacked S/R zone"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
+    """Get institutional diagonal Footprint Imbalances & Stacked S/R Zones with SaaS tier enforcement."""
     try:
-        imbalances = await advanced_metrics_service.detect_footprint_imbalances(symbol, exchange, limit)
-        return {"status": "success", "data": imbalances}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "footprint_imbalance_pro_enabled", False))
+
+        eff_ratio = imbalance_ratio if pro_unlocked else 3.0
+        eff_stacked = stacked_count if pro_unlocked else 3
+        eff_max_rows = 30 if pro_unlocked else 8
+        entitlement_notice = None
+        if not pro_unlocked and (abs(imbalance_ratio - 3.0) > 0.05 or stacked_count != 3):
+            entitlement_notice = "Pro plan required for custom Imbalance Ratio, Stacked Zones & Live Sync."
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        cache_key = (
+            f"adv_fp_imb:{internal_ex}:{norm_sym}:{interval}:{candles}:"
+            f"{eff_ratio:.2f}:{eff_stacked}:{limit}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.detect_footprint_imbalances_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            interval=interval,
+            limit=limit,
+            candles=candles,
+            imbalance_ratio=eff_ratio,
+            stacked_count=eff_stacked,
+            include_stacked_zones=pro_unlocked,
+            max_rows=eff_max_rows,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "stacked_zones": result.get("stacked_zones", []) if pro_unlocked else [],
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to calculate footprint imbalances for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

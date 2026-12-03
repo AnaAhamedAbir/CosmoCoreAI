@@ -735,6 +735,20 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingDeltaProfileSync(null);
                     }
+                    const pendingFpSync = useBotStore.getState().pendingFootprintSync;
+                    if (pendingFpSync && pendingFpSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingFpSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            enableObImbalance: true,
+                            obImbalanceRatio: Math.max(1.2, Math.min(5.0, Number(pendingFpSync.ratio || 3.0))),
+                            enableAbsorption: true,
+                            positionDirection: symbol.includes(':') ? pendingFpSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingFpSync.bias);
+                        }
+                        useBotStore.getState().setPendingFootprintSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -758,6 +772,24 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingDeltaProfileSync(null);
     }, [isOpen, symbol, pendingDeltaSyncLive]);
+
+    const pendingFpSyncLive = useBotStore(state => state.pendingFootprintSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingFpSyncLive) return;
+        if (pendingFpSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingFpSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            enableObImbalance: true,
+            obImbalanceRatio: Math.max(1.2, Math.min(5.0, Number(pendingFpSyncLive.ratio || 3.0))),
+            enableAbsorption: true,
+            positionDirection: symbol.includes(':') ? pendingFpSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingFpSyncLive.bias);
+        }
+        useBotStore.getState().setPendingFootprintSync(null);
+    }, [isOpen, symbol, pendingFpSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

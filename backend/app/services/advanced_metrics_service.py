@@ -335,46 +335,37 @@ class AdvancedMetricsService:
             logger.error(f"Error calculating Anchored VWAP: {e}")
             return []
             
+    async def detect_footprint_imbalances_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        interval: str = "5m",
+        limit: int = 1000,
+        candles: int = 120,
+        imbalance_ratio: float = 3.0,
+        stacked_count: int = 3,
+        include_stacked_zones: bool = True,
+        max_rows: int = 30,
+    ) -> Dict[str, Any]:
+        from app.services.footprint_imbalance_service import footprint_imbalance_service
+        return await footprint_imbalance_service.detect_imbalances_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            candles=candles,
+            imbalance_ratio=imbalance_ratio,
+            stacked_count=stacked_count,
+            include_stacked_zones=include_stacked_zones,
+            max_rows=max_rows,
+        )
+
     async def detect_footprint_imbalances(self, symbol: str, exchange_id: str, limit: int = 1000) -> List[Dict[str, Any]]:
-        try:
-            trades = await self.fetch_recent_trades(symbol, exchange_id, limit)
-            if not trades:
-                return []
-                
-            from app.services.footprint_recorder import compute_adaptive_footprint_step
-
-            df = pd.DataFrame(trades)
-            if 'price' not in df or 'amount' not in df or 'side' not in df:
-                return []
-            df['price'] = pd.to_numeric(df['price'], errors='coerce')
-            df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
-            df = df.dropna(subset=['price', 'amount'])
-            if df.empty:
-                return []
-            current_price = float(df['price'].iloc[-1])
-            tick_size = compute_adaptive_footprint_step(current_price)
-            decimals = max(2, min(10, -math.floor(math.log10(tick_size)) + 2)) if tick_size < 1 else 4
-
-            df['rounded_price'] = ((df['price'] / tick_size).round() * tick_size).round(decimals)
-            df['buy_vol'] = np.where(df['side'] == 'buy', df['amount'], 0)
-            df['sell_vol'] = np.where(df['side'] == 'sell', df['amount'], 0)
-            
-            grouped = df.groupby(['rounded_price']).agg({'buy_vol': 'sum', 'sell_vol': 'sum'}).reset_index()
-            
-            imbalances = []
-            for _, row in grouped.iterrows():
-                if row['buy_vol'] > 0 and row['sell_vol'] == 0:
-                    imbalances.append({'price': row['rounded_price'], 'type': 'buy_imbalance', 'ratio': 999})
-                elif row['sell_vol'] > 0 and row['buy_vol'] == 0:
-                    imbalances.append({'price': row['rounded_price'], 'type': 'sell_imbalance', 'ratio': 999})
-                elif row['buy_vol'] > row['sell_vol'] * 3:
-                    imbalances.append({'price': row['rounded_price'], 'type': 'buy_imbalance', 'ratio': row['buy_vol']/row['sell_vol']})
-                elif row['sell_vol'] > row['buy_vol'] * 3:
-                    imbalances.append({'price': row['rounded_price'], 'type': 'sell_imbalance', 'ratio': row['sell_vol']/row['buy_vol']})
-                    
-            return imbalances
-        except Exception as e:
-            logger.error(f"Error detecting footprint imbalances: {e}")
-            return []
+        result = await self.detect_footprint_imbalances_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            limit=limit,
+        )
+        return result.get("rows", [])
 
 advanced_metrics_service = AdvancedMetricsService()

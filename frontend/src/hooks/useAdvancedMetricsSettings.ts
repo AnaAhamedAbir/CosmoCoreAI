@@ -20,6 +20,10 @@ export interface AdvancedMetricsSettings {
     deltaProfileShowPoc?: boolean;
     deltaProfileShowDevDpoc?: boolean;
     deltaProfileShowExtremes?: boolean;
+    footprintImbalanceRatio?: number;
+    footprintStackedCount?: number;
+    footprintShowZones?: boolean;
+    footprintShowMitigated?: boolean;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -38,6 +42,10 @@ const defaultSettings: AdvancedMetricsSettings = {
     deltaProfileShowPoc: true,
     deltaProfileShowDevDpoc: true,
     deltaProfileShowExtremes: true,
+    footprintImbalanceRatio: 3.0,
+    footprintStackedCount: 3,
+    footprintShowZones: true,
+    footprintShowMitigated: true,
 };
 
 export const useAdvancedMetricsSettings = () => {

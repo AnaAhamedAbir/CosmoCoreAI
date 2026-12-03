@@ -1,16 +1,48 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { AdvancedMetricsSettings } from './useAdvancedMetricsSettings';
+import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
 
-export const useAdvancedMetrics = (symbol: string, exchange: string, interval: string, settings: AdvancedMetricsSettings) => {
+export const useAdvancedMetrics = (
+    symbol: string,
+    exchange: string,
+    interval: string,
+    settings: AdvancedMetricsSettings,
+    deltaProfileOptions?: Omit<UseDeltaProfileOptions, 'scope' | 'tickMult'>
+) => {
     const [tpoData, setTpoData] = useState<any>(null);
-    const [deltaProfile, setDeltaProfile] = useState<any[]>([]);
     const [tradeBubbles, setTradeBubbles] = useState<any[]>([]);
     const [oibData, setOibData] = useState<any>(null);
     const [spoofingData, setSpoofingData] = useState<any[]>([]);
     const [vwapData, setVwapData] = useState<any[]>([]);
     const [divergenceData, setDivergenceData] = useState<any[]>([]);
     const [footprintData, setFootprintData] = useState<any[]>([]);
+
+    const {
+        deltaProfile,
+        deltaProfileMeta,
+        deltaProfileLoading,
+        deltaProfileError,
+        watchedFlipPrices,
+        armDeltaFlipAlert,
+        clearDeltaFlipAlerts,
+    } = useDeltaProfile(symbol, exchange, interval, Boolean(settings.showDeltaProfile), 120, {
+        scope: settings.deltaProfileScope || 'rolling',
+        tickMult: settings.deltaProfileTickMult || 0,
+        visibleRange: deltaProfileOptions?.visibleRange,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+        onDeltaFlipAlert: deltaProfileOptions?.onDeltaFlipAlert,
+    });
+
+    const {
+        showTPOProfile,
+        showTradeBubbles,
+        showOIBOscillator,
+        showSpoofingDetection,
+        showAnchoredVWAP,
+        showDeltaDivergence,
+        showFootprintImbalance,
+    } = settings;
 
     useEffect(() => {
         let isMounted = true;
@@ -20,45 +52,54 @@ export const useAdvancedMetrics = (symbol: string, exchange: string, interval: s
                 const promises: Promise<any>[] = [];
                 const keys: string[] = [];
 
-                if (settings.showTPOProfile) {
-                    promises.push(api.get('/advanced-metrics/tpo', { params: { symbol, exchange, interval: interval || "5m", limit: 200 } }));
+                if (showTPOProfile) {
+                    promises.push(api.get('/advanced-metrics/tpo', { params: { symbol, exchange, interval: interval || '5m', limit: 200 } }));
                     keys.push('tpo');
-                } else { setTpoData(null); }
+                } else {
+                    setTpoData(null);
+                }
 
-                if (settings.showDeltaProfile) {
-                    promises.push(api.get('/advanced-metrics/delta-profile', { params: { symbol, exchange, limit: 1000 } }));
-                    keys.push('delta');
-                } else { setDeltaProfile([]); }
-
-                if (settings.showTradeBubbles) {
+                if (showTradeBubbles) {
                     promises.push(api.get('/advanced-metrics/trade-bubbles', { params: { symbol, exchange, limit: 1000 } }));
                     keys.push('bubbles');
-                } else { setTradeBubbles([]); }
+                } else {
+                    setTradeBubbles([]);
+                }
 
-                if (settings.showOIBOscillator) {
+                if (showOIBOscillator) {
                     promises.push(api.get('/advanced-metrics/oib-oscillator', { params: { symbol, exchange } }));
                     keys.push('oib');
-                } else { setOibData(null); }
+                } else {
+                    setOibData(null);
+                }
 
-                if (settings.showSpoofingDetection) {
+                if (showSpoofingDetection) {
                     promises.push(api.get('/advanced-metrics/spoofing', { params: { symbol, exchange } }));
                     keys.push('spoofing');
-                } else { setSpoofingData([]); }
+                } else {
+                    setSpoofingData([]);
+                }
 
-                if (settings.showAnchoredVWAP) {
-                    promises.push(api.get('/advanced-metrics/anchored-vwap', { params: { symbol, exchange, interval: interval || "5m", limit: 200 } }));
+                if (showAnchoredVWAP) {
+                    promises.push(api.get('/advanced-metrics/anchored-vwap', { params: { symbol, exchange, interval: interval || '5m', limit: 200 } }));
                     keys.push('vwap');
-                } else { setVwapData([]); }
+                } else {
+                    setVwapData([]);
+                }
 
-                if (settings.showDeltaDivergence) {
-                    promises.push(api.get('/advanced-metrics/delta-divergence', { params: { symbol, exchange, interval: interval || "5m" } }));
+                if (showDeltaDivergence) {
+                    promises.push(api.get('/advanced-metrics/delta-divergence', { params: { symbol, exchange, interval: interval || '5m' } }));
                     keys.push('divergence');
-                } else { setDivergenceData([]); }
+                } else {
+                    setDivergenceData([]);
+                }
 
-                if (settings.showFootprintImbalance) {
+                if (showFootprintImbalance) {
                     promises.push(api.get('/advanced-metrics/footprint-imbalances', { params: { symbol, exchange, limit: 1000 } }));
                     keys.push('footprint');
-                } else { setFootprintData([]); }
+                } else {
+                    setFootprintData([]);
+                }
 
                 if (promises.length === 0) return;
 
@@ -70,7 +111,6 @@ export const useAdvancedMetrics = (symbol: string, exchange: string, interval: s
                     if (res.status === 'fulfilled' && res.value.data?.status === 'success') {
                         const data = res.value.data.data;
                         if (key === 'tpo') setTpoData(data);
-                        if (key === 'delta') setDeltaProfile(data);
                         if (key === 'bubbles') setTradeBubbles(data);
                         if (key === 'oib') setOibData(data);
                         if (key === 'spoofing') setSpoofingData(data);
@@ -79,14 +119,13 @@ export const useAdvancedMetrics = (symbol: string, exchange: string, interval: s
                         if (key === 'footprint') setFootprintData(data);
                     }
                 });
-
             } catch (err) {
                 console.warn('Error fetching Advanced Metrics:', err);
             }
         };
 
         fetchData();
-        
+
         // Refresh every 60 seconds for dynamic metrics to avoid backend rate limiting
         const refreshInterval = setInterval(fetchData, 60000);
 
@@ -94,7 +133,33 @@ export const useAdvancedMetrics = (symbol: string, exchange: string, interval: s
             isMounted = false;
             clearInterval(refreshInterval);
         };
-    }, [symbol, exchange, interval, settings]);
+    }, [
+        symbol,
+        exchange,
+        interval,
+        showTPOProfile,
+        showTradeBubbles,
+        showOIBOscillator,
+        showSpoofingDetection,
+        showAnchoredVWAP,
+        showDeltaDivergence,
+        showFootprintImbalance,
+    ]);
 
-    return { tpoData, deltaProfile, tradeBubbles, oibData, spoofingData, vwapData, divergenceData, footprintData };
+    return {
+        tpoData,
+        deltaProfile,
+        deltaProfileMeta,
+        deltaProfileLoading,
+        deltaProfileError,
+        watchedFlipPrices,
+        armDeltaFlipAlert,
+        clearDeltaFlipAlerts,
+        tradeBubbles,
+        oibData,
+        spoofingData,
+        vwapData,
+        divergenceData,
+        footprintData,
+    };
 };

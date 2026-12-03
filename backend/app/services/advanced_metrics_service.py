@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 import logging
 import math
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.services.market_depth_service import market_depth_service
 
 import asyncio
@@ -26,7 +26,7 @@ class AdvancedMetricsService:
 
         symbol = str(symbol or "").strip().upper()
         base_ex, internal_ex = market_depth_service.normalize_exchange_id(exchange_id, symbol)
-        if base_ex == 'oanda':
+        if base_ex in ('oanda', 'cme'):
             return []
 
         lock = self._get_trade_lock(symbol, internal_ex)
@@ -41,12 +41,21 @@ class AdvancedMetricsService:
                     # If we have at least 10 trades, use cache to avoid 429. 
                     # Streamer will build it up to 1000 over time.
                     if cached_trades and len(cached_trades) >= 10: 
-                        return [json.loads(t) for t in cached_trades]
+                        parsed = []
+                        for raw_item in cached_trades:
+                            try:
+                                raw_str = raw_item.decode("utf-8", errors="ignore") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
+                                parsed.append(json.loads(raw_str))
+                            except Exception:
+                                continue
+                        if len(parsed) >= 10:
+                            return parsed
 
                 # 2. Fallback to REST API if cache is empty
                 if base_ex == 'binance':
-                    logger.warning(f"Skipping REST fetch_trades for {symbol} due to Binance IP ban protection. Waiting for WebSocket stream cache.")
-                    return []
+                    from app.services.delta_profile_service import delta_profile_service
+                    trades, _ = await delta_profile_service._fetch_fallback_trades(base_ex, internal_ex, symbol, limit)
+                    return trades
                     
                 exchange = await market_depth_service.get_exchange_instance(base_ex, symbol)
                 trades = await exchange.fetch_trades(symbol, limit=limit)
@@ -67,44 +76,69 @@ class AdvancedMetricsService:
                 logger.error(f"Error fetching trades for {symbol} on {base_ex}: {e}")
                 return []
 
-    async def calculate_delta_profile(self, symbol: str, exchange_id: str, limit: int = 1000) -> List[Dict[str, Any]]:
+    async def calculate_delta_profile_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        interval: str = "5m",
+        limit: int = 1000,
+        candles: int = 120,
+        tick_step: float = 0.0,
+        tick_mult: float = 0.0,
+        scope: str = "rolling",
+        from_ts: Optional[int] = None,
+        until_ts: Optional[int] = None,
+        include_developing_dpoc: bool = True,
+    ) -> Dict[str, Any]:
         """
-        Computes Bid-Ask volume profile for each price level based on real trades.
+        Computes Bid-Ask Delta Profile with metadata using FootprintRecorder clusters + live/fallback trades.
         """
-        try:
-            trades = await self.fetch_recent_trades(symbol, exchange_id, limit)
-            if not trades:
-                return []
-            
-            df = pd.DataFrame(trades)
-            if 'price' not in df or 'amount' not in df or 'side' not in df:
-                return []
+        from app.services.delta_profile_service import delta_profile_service
+        return await delta_profile_service.calculate_delta_profile_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            candles=candles,
+            tick_step=tick_step,
+            tick_mult=tick_mult,
+            scope=scope,
+            from_ts=from_ts,
+            until_ts=until_ts,
+            include_developing_dpoc=include_developing_dpoc,
+        )
 
-            # Group by rounded price to prevent fragmentation
-            # Find a suitable tick size based on price magnitude
-            current_price = df['price'].iloc[-1]
-            tick_size = 10 ** (math.floor(math.log10(current_price)) - 3) if current_price > 0 else 0.01
-            tick_size = max(tick_size, 0.01)
-
-            df['rounded_price'] = (df['price'] / tick_size).round() * tick_size
-            
-            df['buy_vol'] = np.where(df['side'] == 'buy', df['amount'], 0)
-            df['sell_vol'] = np.where(df['side'] == 'sell', df['amount'], 0)
-            
-            profile = df.groupby('rounded_price').agg({
-                'buy_vol': 'sum',
-                'sell_vol': 'sum'
-            }).reset_index()
-            
-            profile.rename(columns={'rounded_price': 'price'}, inplace=True)
-            profile['delta'] = profile['buy_vol'] - profile['sell_vol']
-            
-            # Convert to dict format
-            result = profile.to_dict('records')
-            return result
-        except Exception as e:
-            logger.error(f"Error calculating delta profile: {e}")
-            return []
+    async def calculate_delta_profile(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        limit: int = 1000,
+        interval: str = "5m",
+        candles: int = 120,
+        tick_step: float = 0.0,
+        tick_mult: float = 0.0,
+        scope: str = "rolling",
+        from_ts: Optional[int] = None,
+        until_ts: Optional[int] = None,
+        include_developing_dpoc: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Computes Bid-Ask volume profile for each price level based on real clusters/trades.
+        """
+        result = await self.calculate_delta_profile_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            candles=candles,
+            tick_step=tick_step,
+            tick_mult=tick_mult,
+            scope=scope,
+            from_ts=from_ts,
+            until_ts=until_ts,
+            include_developing_dpoc=include_developing_dpoc,
+        )
+        return result.get("rows", [])
 
     async def calculate_tpo_profile(self, symbol: str, exchange_id: str, interval: str = "5m", limit: int = 200) -> Dict[str, Any]:
         """
@@ -307,12 +341,21 @@ class AdvancedMetricsService:
             if not trades:
                 return []
                 
-            df = pd.DataFrame(trades)
-            current_price = df['price'].iloc[-1]
-            tick_size = 10 ** (math.floor(math.log10(current_price)) - 3) if current_price > 0 else 0.01
-            tick_size = max(tick_size, 0.01)
+            from app.services.footprint_recorder import compute_adaptive_footprint_step
 
-            df['rounded_price'] = (df['price'] / tick_size).round() * tick_size
+            df = pd.DataFrame(trades)
+            if 'price' not in df or 'amount' not in df or 'side' not in df:
+                return []
+            df['price'] = pd.to_numeric(df['price'], errors='coerce')
+            df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
+            df = df.dropna(subset=['price', 'amount'])
+            if df.empty:
+                return []
+            current_price = float(df['price'].iloc[-1])
+            tick_size = compute_adaptive_footprint_step(current_price)
+            decimals = max(2, min(10, -math.floor(math.log10(tick_size)) + 2)) if tick_size < 1 else 4
+
+            df['rounded_price'] = ((df['price'] / tick_size).round() * tick_size).round(decimals)
             df['buy_vol'] = np.where(df['side'] == 'buy', df['amount'], 0)
             df['sell_vol'] = np.where(df['side'] == 'sell', df['amount'], 0)
             

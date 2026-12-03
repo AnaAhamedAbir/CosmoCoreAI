@@ -26,6 +26,8 @@ class PlanLimits:
     indicator_sentinels_enabled: bool = False        # RSI / SMA cross / Volume spike rules
     # Task Command (active non-completed missions)
     max_trader_tasks: Optional[int] = 25
+    # Institutional OrderFlow Delta Profile Pro features (Visible/Session scope, Custom Tick, Developing dPOC)
+    delta_profile_pro_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -43,6 +45,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlist_symbols=30,
         indicator_sentinels_enabled=False,
         max_trader_tasks=25,
+        delta_profile_pro_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -58,6 +61,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlist_symbols=100,
         indicator_sentinels_enabled=True,
         max_trader_tasks=250,
+        delta_profile_pro_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -73,6 +77,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         max_watchlist_symbols=200,
         indicator_sentinels_enabled=True,
         max_trader_tasks=None,
+        delta_profile_pro_enabled=True,
     ),
 }
 

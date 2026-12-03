@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown, Layers } from 'lucide-react';
+import { ChevronDown, Layers, Lock } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { AdvancedMetricsSettings } from '../../../hooks/useAdvancedMetricsSettings';
+import { useSettings } from '@/context/SettingsContext';
 
 interface AdvancedMetricsDropdownProps {
     settings: AdvancedMetricsSettings;
@@ -13,6 +15,13 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
 }) => {
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const { userProfile } = useSettings();
+    const isPro = Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -26,6 +35,12 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
 
     const toggleFeature = (key: keyof AdvancedMetricsSettings) => {
         onSettingsChange({ [key]: !settings[key] });
+    };
+
+    const requirePro = (featureLabel: string): boolean => {
+        if (isPro) return true;
+        toast.error(`${featureLabel} requires a Pro or Enterprise plan.`);
+        return false;
     };
 
     const features: { key: keyof AdvancedMetricsSettings; label: string; icon: string }[] = [
@@ -65,7 +80,7 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
             </button>
 
             {isOpen && (
-                <div className="absolute left-0 mt-2 w-64 bg-white dark:bg-[#070b14] border border-slate-200 dark:border-purple-500/35 rounded-xl shadow-2xl z-50 overflow-hidden">
+                <div className="absolute left-0 mt-2 w-72 bg-white dark:bg-[#070b14] border border-slate-200 dark:border-purple-500/35 rounded-xl shadow-2xl z-50 overflow-hidden">
                     <div className="h-[2px] w-full bg-gradient-to-r from-purple-500 via-indigo-500 to-cyan-400" />
                     <div className="px-3 py-2.5 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
                         <h3 className="text-[10.5px] font-mono font-black text-purple-600 dark:text-purple-300 uppercase tracking-wider">
@@ -92,23 +107,161 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                             </button>
                         )}
                     </div>
-                    <div className="p-2 flex flex-col gap-0.5 max-h-[65vh] overflow-y-auto">
+                    <div className="p-2 flex flex-col gap-0.5 max-h-[70vh] overflow-y-auto">
                         {features.map(({ key, label, icon }) => (
-                            <label
-                                key={key}
-                                className="flex items-center justify-between px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-white/5 rounded-lg transition-colors cursor-pointer"
-                            >
-                                <span className="text-xs font-medium text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                                    <span>{icon}</span>
-                                    <span>{label}</span>
-                                </span>
-                                <input
-                                    type="checkbox"
-                                    checked={Boolean(settings[key])}
-                                    onChange={() => toggleFeature(key)}
-                                    className="w-3.5 h-3.5 accent-purple-500 rounded cursor-pointer"
-                                />
-                            </label>
+                            <React.Fragment key={key}>
+                                <label
+                                    className="flex items-center justify-between px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-white/5 rounded-lg transition-colors cursor-pointer"
+                                >
+                                    <span className="text-xs font-medium text-slate-800 dark:text-gray-200 flex items-center gap-2">
+                                        <span>{icon}</span>
+                                        <span>{label}</span>
+                                    </span>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(settings[key])}
+                                        onChange={() => toggleFeature(key)}
+                                        className="w-3.5 h-3.5 accent-purple-500 rounded cursor-pointer"
+                                    />
+                                </label>
+                                {key === 'showDeltaProfile' && settings.showDeltaProfile && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Mode & Dock */}
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1">
+                                                {(['both', 'net', 'split'] as const).map((m) => (
+                                                    <button
+                                                        key={m}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ deltaProfileMode: m })}
+                                                        className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                                                            (settings.deltaProfileMode || 'both') === m
+                                                                ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-bold border border-cyan-500/40'
+                                                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                        }`}
+                                                    >
+                                                        {m === 'net' ? 'Net Δ' : m}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <div className="flex items-center gap-1 border-l border-slate-300 dark:border-white/10 pl-1.5">
+                                                {(['left', 'right'] as const).map((d) => (
+                                                    <button
+                                                        key={d}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ deltaProfileDock: d })}
+                                                        className={`px-1.5 py-0.5 rounded uppercase cursor-pointer transition-colors ${
+                                                            (settings.deltaProfileDock || 'right') === d
+                                                                ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                        }`}
+                                                        title={`Dock profile on ${d} side`}
+                                                    >
+                                                        {d[0]}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Scope (Rolling / Session / Visible) */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Scope:</span>
+                                            <div className="flex items-center gap-1">
+                                                {(
+                                                    [
+                                                        { id: 'rolling', label: 'Roll', pro: false },
+                                                        { id: 'session', label: 'Sess', pro: true },
+                                                        { id: 'visible', label: 'Vis', pro: true },
+                                                    ] as const
+                                                ).map((sc) => {
+                                                    const active = (settings.deltaProfileScope || 'rolling') === sc.id;
+                                                    const locked = sc.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={sc.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${sc.label} Delta Profile`)) return;
+                                                                onSettingsChange({ deltaProfileScope: sc.id });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `Scope: ${sc.id}`}
+                                                        >
+                                                            <span>{sc.label}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Custom Tick Multiplier */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Tick:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[0, 2, 5, 10].map((mult) => {
+                                                    const active = (settings.deltaProfileTickMult || 0) === mult;
+                                                    const locked = mult > 0 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={mult}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Custom Tick Grouping')) return;
+                                                                onSettingsChange({ deltaProfileTickMult: mult });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : mult === 0 ? 'Auto adaptive tick' : `${mult}x tick grouping`}
+                                                        >
+                                                            <span>{mult === 0 ? 'Auto' : `${mult}x`}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 4: Microstructure Overlays */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            {(
+                                                [
+                                                    { k: 'deltaProfileShowPoc', label: 'POC/VA', def: true },
+                                                    { k: 'deltaProfileShowDevDpoc', label: 'Dev dPOC', def: true },
+                                                    { k: 'deltaProfileShowExtremes', label: 'Extremes', def: true },
+                                                ] as const
+                                            ).map((opt) => {
+                                                const on = settings[opt.k] !== undefined ? Boolean(settings[opt.k]) : opt.def;
+                                                return (
+                                                    <button
+                                                        key={opt.k}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ [opt.k]: !on })}
+                                                        className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                            on
+                                                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                                : 'text-slate-500 dark:text-gray-500 hover:text-slate-800 dark:hover:text-gray-200'
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </React.Fragment>
                         ))}
                     </div>
                 </div>

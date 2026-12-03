@@ -1,4 +1,4 @@
-from typing import Generator
+from typing import Generator, Optional
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
@@ -9,6 +9,10 @@ from app.db.session import SessionLocal
 from app import models, crud
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
+oauth2_scheme_optional = OAuth2PasswordBearer(
+    tokenUrl=f"{settings.API_V1_STR}/auth/login",
+    auto_error=False,
+)
 
 def get_db() -> Generator:
     try:
@@ -67,3 +71,28 @@ def get_current_active_superuser(
             status_code=400, detail="The user doesn't have enough privileges"
         )
     return current_user
+
+
+def get_optional_current_user(
+    db: Session = Depends(get_db),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
+) -> Optional[models.User]:
+    """Best-effort user resolution for tiered endpoints without breaking unauthenticated access."""
+    if not token:
+        return None
+    try:
+        payload = security.verify_token(token)
+        if payload is None:
+            return None
+        token_type = payload.get("type")
+        if token_type is not None and token_type != "access":
+            return None
+        email: Optional[str] = payload.get("sub")
+        if not email:
+            return None
+        user = crud.get_user_by_email(db, email=email)
+        if user is None or not user.is_active:
+            return None
+        return user
+    except Exception:
+        return None

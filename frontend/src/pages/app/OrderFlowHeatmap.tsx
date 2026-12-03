@@ -106,7 +106,10 @@ import { ModelPredictorModal, PredictionResult } from '../../components/features
 import { MLPredictionRenderer } from '../../components/features/market/MLPredictionRenderer';
 import { DualEngineDashboard } from '../../components/features/market/DualEngineDashboard';
 import { WatchlistScanner } from '../../components/features/market/WatchlistScanner';
-import { DeltaProfileRenderer } from '../../components/features/market/AdvancedMetrics/DeltaProfileRenderer';
+import { DeltaProfileRenderer, DeltaProfileBotSyncAction } from '../../components/features/market/AdvancedMetrics/DeltaProfileRenderer';
+import type { DeltaFlipEvent } from '../../hooks/useDeltaProfile';
+import { useSettings } from '@/context/SettingsContext';
+import { sentinelService } from '../../services/sentinelService';
 import { FootprintImbalanceRenderer } from '../../components/features/market/AdvancedMetrics/FootprintImbalanceRenderer';
 import { TradeBubbleChartRenderer } from '../../components/features/market/AdvancedMetrics/TradeBubbleChartRenderer';
 import { SpoofingDetectionRenderer } from '../../components/features/market/AdvancedMetrics/SpoofingDetectionRenderer';
@@ -244,7 +247,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -544,6 +547,42 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             setInspectedCandle(null);
         }
     }, [showFootprint, orderFlowConfig.showInspectorCard]);
+
+    // Visible-Range Delta Profile (VRDP) debounced viewport sync (only active when Visible scope is enabled)
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (
+            !chart ||
+            !advancedMetrics.showDeltaProfile ||
+            advancedMetrics.deltaProfileScope !== 'visible' ||
+            !onVisibleTimeRangeChange
+        ) {
+            onVisibleTimeRangeChange?.(null);
+            return;
+        }
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const emitRange = () => {
+            try {
+                const vr = chart.timeScale()?.getVisibleRange?.();
+                if (vr && typeof vr.from === 'number' && typeof vr.to === 'number' && vr.to > vr.from) {
+                    onVisibleTimeRangeChange({ from: Math.floor(vr.from), to: Math.ceil(vr.to) });
+                }
+            } catch {}
+        };
+        const scheduleEmit = () => {
+            if (timer !== null) clearTimeout(timer);
+            timer = setTimeout(emitRange, 450);
+        };
+        emitRange();
+        const ts = chart.timeScale();
+        ts.subscribeVisibleTimeRangeChange(scheduleEmit);
+        return () => {
+            if (timer !== null) clearTimeout(timer);
+            try {
+                ts.unsubscribeVisibleTimeRangeChange(scheduleEmit);
+            } catch {}
+        };
+    }, [advancedMetrics.showDeltaProfile, advancedMetrics.deltaProfileScope, candlesReadyTick, onVisibleTimeRangeChange]);
 
     useEffect(() => {
         const series = candlestickSeriesRef.current;
@@ -5565,7 +5604,29 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             currentPrice={currentPrice}
                         />
                     )}
-                    {advancedMetrics.showDeltaProfile && <DeltaProfileRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showDeltaProfile} data={advancedMetricsData?.deltaProfile} />}
+                    {advancedMetrics.showDeltaProfile && (
+                        <DeltaProfileRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={advancedMetrics.showDeltaProfile}
+                            data={advancedMetricsData?.deltaProfile}
+                            meta={advancedMetricsData?.deltaProfileMeta}
+                            loading={advancedMetricsData?.deltaProfileLoading}
+                            error={advancedMetricsData?.deltaProfileError}
+                            leftAxisOffset={axisOffsets.left}
+                            mode={advancedMetrics.deltaProfileMode || 'both'}
+                            dock={advancedMetrics.deltaProfileDock || 'right'}
+                            showPocAndVa={advancedMetrics.deltaProfileShowPoc !== false}
+                            showDevelopingDpoc={advancedMetrics.deltaProfileShowDevDpoc !== false}
+                            showExtremes={advancedMetrics.deltaProfileShowExtremes !== false}
+                            isProUser={isProUser}
+                            watchedFlipPrices={advancedMetricsData?.watchedFlipPrices || []}
+                            formatPrice={formatDisplayPrice}
+                            onSyncToBot={onSyncDeltaProfileToBot}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
+                            onToggleFlipWatch={onToggleDeltaFlipWatch}
+                        />
+                    )}
                     {advancedMetrics.showFootprintImbalance && <FootprintImbalanceRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showFootprintImbalance} data={advancedMetricsData?.footprintData} />}
                     {advancedMetrics.showTradeBubbles && <TradeBubbleChartRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showTradeBubbles} data={advancedMetricsData?.tradeBubbles} />}
                     {advancedMetrics.showSpoofingDetection && <SpoofingDetectionRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showSpoofingDetection} data={advancedMetricsData?.spoofingData} />}
@@ -7048,6 +7109,23 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingAutoFiboSync = useBotStore(state => state.setPendingAutoFiboSync);
     const setPendingEmaSync = useBotStore(state => state.setPendingEmaSync);
     const setPendingSmcSync = useBotStore(state => state.setPendingSmcSync);
+    const setPendingDeltaProfileSync = useBotStore(state => state.setPendingDeltaProfileSync);
+    const { userProfile } = useSettings();
+    const isProUser = Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
+    const [visibleTimeRange, setVisibleTimeRange] = useState<{ from: number; to: number } | null>(null);
+    useEffect(() => {
+        setVisibleTimeRange(null);
+    }, [config.symbol, config.exchange, config.interval]);
+    const handleDeltaFlipAlert = useCallback((ev: DeltaFlipEvent) => {
+        const dir = ev.newSign > 0 ? 'Bullish (+Δ)' : 'Bearish (-Δ)';
+        playTrendSignalSound(ev.newSign > 0 ? 'buy' : 'sell', 'A+');
+        toast.success(`🔄 Delta Flip (${dir}) at ${formatDisplayPrice(ev.price)} on ${ev.symbol}`);
+    }, []);
 
     const panelDeviceProfile = useDeviceProfile();
     const chartBotId = activeBotsByChartId[config.id] || null;
@@ -7068,7 +7146,53 @@ const OrderFlowChartPanel = React.memo<{
         if (liveBestAsk && liveBestAsk > 0) return liveBestAsk;
         return asks && asks.length ? Math.min(...asks.map((a: any) => a.price)) : 0;
     }, [liveBestAsk, asks, panelDeviceProfile.isThermalGuardActive, showBidAsk]);
-    const advancedMetricsData = useAdvancedMetrics(config.symbol, config.exchange, config.interval, advancedMetrics);
+    const advancedMetricsData = useAdvancedMetrics(config.symbol, config.exchange, config.interval, advancedMetrics, {
+        visibleRange: visibleTimeRange,
+        proUnlocked: isProUser,
+        onDeltaFlipAlert: handleDeltaFlipAlert,
+    });
+    const handleSyncDeltaProfileToBot = useCallback((action: DeltaProfileBotSyncAction) => {
+        if (!isProUser) {
+            toast.error('Delta Profile Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        setPendingDeltaProfileSync({
+            symbol: config.symbol,
+            timeframe: config.interval,
+            targetPrice: action.targetPrice,
+            dpocPrice: action.dpocPrice,
+            pocPrice: action.pocPrice,
+            netDelta: action.netDelta,
+            bias: action.bias,
+            enableAbsorption: action.enableAbsorption,
+            levelType: action.levelType,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        toast.success(`⚡ Synced ${action.levelType.toUpperCase()} (${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
+    }, [isProUser, config.symbol, config.interval, setPendingDeltaProfileSync]);
+
+    const handleCreateDeltaPriceAlert = useCallback(async (price: number, levelLabel: string) => {
+        try {
+            const rawSym = config.symbol.split(':')[0].replace('/', '').toUpperCase();
+            const isFutures = config.symbol.includes(':');
+            const triggerType = currentPrice > 0 && price < currentPrice ? 'price_below' : 'price_above';
+            await sentinelService.createAlert({
+                symbol: rawSym,
+                market: isFutures ? 'futures' : 'spot',
+                exchange: config.exchange.toLowerCase(),
+                trigger_type: triggerType,
+                params: { threshold: price },
+                frequency: 'once',
+                cooldown_minutes: 15,
+                channels: ['in_app'],
+                note: `Delta Profile ${levelLabel} (${config.interval})`,
+            });
+            toast.success(`🔔 Sentinel Alert armed at ${formatDisplayPrice(price)} (${levelLabel})`);
+        } catch (err: any) {
+            toast.error(err?.response?.data?.detail || 'Sign in or upgrade plan to arm Sentinel alerts');
+        }
+    }, [config.symbol, config.exchange, config.interval, currentPrice]);
     const usingParentOpenOrders = Boolean(parentOpenOrders && parentSymbol && config.symbol === parentSymbol);
     const ownOpenOrders = useOpenOrders(selectedApiKeyId, config.symbol, panelDeviceProfile.timings.openOrdersPollMs, !usingParentOpenOrders);
     const openOrders = usingParentOpenOrders ? parentOpenOrders! : ownOpenOrders;
@@ -7274,6 +7398,11 @@ const OrderFlowChartPanel = React.memo<{
                         isActiveChart={isActive || allChartsCount === 1}
                         totalChartsCount={allChartsCount}
                         chartSlotIndex={chartSlotIndex}
+                        isProUser={isProUser}
+                        onVisibleTimeRangeChange={setVisibleTimeRange}
+                        onSyncDeltaProfileToBot={handleSyncDeltaProfileToBot}
+                        onCreateDeltaPriceAlert={handleCreateDeltaPriceAlert}
+                        onToggleDeltaFlipWatch={advancedMetricsData.armDeltaFlipAlert}
                         onAIPredictClick={handleAIPredictClick}
                         onChartBackgroundClick={handleChartBackgroundClick}
                         onToggleUTBotAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, utBotEnableAlerts: !indicatorSettings.utBotEnableAlerts })}

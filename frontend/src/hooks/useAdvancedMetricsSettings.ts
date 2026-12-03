@@ -1,5 +1,9 @@
 import { useState, useEffect } from 'react';
 
+export type DeltaProfileMode = 'both' | 'net' | 'split';
+export type DeltaProfileDock = 'right' | 'left';
+export type DeltaProfileScope = 'rolling' | 'session' | 'visible';
+
 export interface AdvancedMetricsSettings {
     showDeltaProfile: boolean;
     showFootprintImbalance: boolean;
@@ -9,6 +13,13 @@ export interface AdvancedMetricsSettings {
     showOIBOscillator: boolean;
     showTPOProfile: boolean;
     showDeltaDivergence: boolean;
+    deltaProfileMode?: DeltaProfileMode;
+    deltaProfileDock?: DeltaProfileDock;
+    deltaProfileScope?: DeltaProfileScope;
+    deltaProfileTickMult?: number;
+    deltaProfileShowPoc?: boolean;
+    deltaProfileShowDevDpoc?: boolean;
+    deltaProfileShowExtremes?: boolean;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -20,6 +31,13 @@ const defaultSettings: AdvancedMetricsSettings = {
     showOIBOscillator: false,
     showTPOProfile: false,
     showDeltaDivergence: false,
+    deltaProfileMode: 'both',
+    deltaProfileDock: 'right',
+    deltaProfileScope: 'rolling',
+    deltaProfileTickMult: 0,
+    deltaProfileShowPoc: true,
+    deltaProfileShowDevDpoc: true,
+    deltaProfileShowExtremes: true,
 };
 
 export const useAdvancedMetricsSettings = () => {
@@ -27,7 +45,10 @@ export const useAdvancedMetricsSettings = () => {
         const saved = localStorage.getItem('advancedMetricsSettings');
         if (saved) {
             try {
-                return JSON.parse(saved);
+                const parsed = JSON.parse(saved);
+                if (parsed && typeof parsed === 'object') {
+                    return { ...defaultSettings, ...parsed };
+                }
             } catch (e) {
                 return defaultSettings;
             }

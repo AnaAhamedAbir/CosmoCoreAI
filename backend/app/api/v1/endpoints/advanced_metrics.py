@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import List, Dict, Any, Optional
-from app.services.advanced_metrics_service import advanced_metrics_service
+import json
 import logging
+from app import models
+from app.api.deps import get_optional_current_user
+from app.core.plans import PLAN_CATALOG, resolve_user_plan_tier
+from app.core.rate_limiter import rate_limit_by_ip
+from app.core.redis import redis_manager
+from app.services.advanced_metrics_service import advanced_metrics_service
+from app.services.market_depth_service import market_depth_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -21,16 +28,87 @@ async def get_tpo_profile(
         logger.error(f"Failed to calculate TPO for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/delta-profile", response_model=Dict[str, Any])
+@router.get(
+    "/delta-profile",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_delta_profile", max_requests=90, window_seconds=60))],
+)
 async def get_delta_profile(
-    symbol: str,
-    exchange: str = "binance",
-    limit: int = 1000
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    limit: int = Query(1000, ge=50, le=5000, description="Fallback trade limit"),
+    candles: int = Query(120, ge=10, le=300, description="Recorded footprint candles window"),
+    tick_step: float = Query(0.0, ge=0.0, description="Custom tick cluster size (0 = auto)"),
+    tick_mult: float = Query(0.0, ge=0.0, le=25.0, description="Adaptive tick multiplier (0 = auto)"),
+    scope: str = Query("rolling", description="Profile scope: rolling | session | visible"),
+    from_ts: Optional[int] = Query(None, description="Visible range start Unix timestamp (seconds)"),
+    until_ts: Optional[int] = Query(None, description="Visible range end Unix timestamp (seconds)"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
-    """Get Delta Profile (Bid-Ask volume per price level) using real CCXT trades."""
+    """Get Delta Profile (Bid-Ask volume per price level) with SaaS tier entitlement enforcement."""
     try:
-        profile_data = await advanced_metrics_service.calculate_delta_profile(symbol, exchange, limit)
-        return {"status": "success", "data": profile_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "delta_profile_pro_enabled", False))
+
+        eff_scope = scope if (pro_unlocked and scope in ("rolling", "session", "visible")) else "rolling"
+        eff_tick_step = tick_step if pro_unlocked else 0.0
+        eff_tick_mult = tick_mult if pro_unlocked else 0.0
+        eff_from = from_ts if (pro_unlocked and eff_scope == "visible") else None
+        eff_until = until_ts if (pro_unlocked and eff_scope == "visible") else None
+        entitlement_notice = None
+        if not pro_unlocked and (scope in ("session", "visible") or tick_step > 0 or tick_mult > 0):
+            entitlement_notice = "Pro plan required for Visible/Session Delta Profile & Custom Tick Grouping. Showing Rolling Auto view."
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        from_bucket = (int(eff_from) // 30) * 30 if eff_from else 0
+        until_bucket = (int(eff_until) // 30) * 30 if eff_until else 0
+        cache_key = (
+            f"adv_delta_profile:{internal_ex}:{norm_sym}:{interval}:{candles}:"
+            f"{eff_scope}:{from_bucket}:{until_bucket}:{eff_tick_step:.8g}:{eff_tick_mult:.4g}:{limit}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.calculate_delta_profile_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            interval=interval,
+            limit=limit,
+            candles=candles,
+            tick_step=eff_tick_step,
+            tick_mult=eff_tick_mult,
+            scope=eff_scope,
+            from_ts=eff_from,
+            until_ts=eff_until,
+            include_developing_dpoc=pro_unlocked,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to calculate Delta Profile for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

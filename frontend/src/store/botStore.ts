@@ -52,6 +52,19 @@ export interface SmcSyncPayload {
     timestamp: number;
 }
 
+export interface DeltaProfileSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    dpocPrice: number;
+    pocPrice: number;
+    netDelta: number;
+    bias: 'long' | 'short' | 'auto';
+    enableAbsorption: boolean;
+    levelType: 'dpoc' | 'poc' | 'absorption' | 'extreme' | 'level';
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -68,6 +81,8 @@ interface BotState {
     setPendingEmaSync: (payload: EmaSyncPayload | null) => void;
     pendingSmcSync: SmcSyncPayload | null;
     setPendingSmcSync: (payload: SmcSyncPayload | null) => void;
+    pendingDeltaProfileSync: DeltaProfileSyncPayload | null;
+    setPendingDeltaProfileSync: (payload: DeltaProfileSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -649,6 +664,8 @@ export const useBotStore = create<BotState>()(
             setPendingEmaSync: (payload) => set({ pendingEmaSync: payload }),
             pendingSmcSync: null,
             setPendingSmcSync: (payload) => set({ pendingSmcSync: payload }),
+            pendingDeltaProfileSync: null,
+            setPendingDeltaProfileSync: (payload) => set({ pendingDeltaProfileSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,

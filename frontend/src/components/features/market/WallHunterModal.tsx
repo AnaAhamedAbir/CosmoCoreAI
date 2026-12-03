@@ -121,6 +121,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
     const [strategyMode, setStrategyMode] = useState<'long' | 'short' | 'auto'>('long');
     const [availableExchanges, setAvailableExchanges] = useState<string[]>([]);
     const [isMinimized, setIsMinimized] = useState(false);
+    const hasLoadedBotRef = useRef(false);
 
     const [form, setForm] = useState({
         botName: '',
@@ -421,6 +422,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                     setMlModels(models || []);
                 }).catch(() => { });
 
+                hasLoadedBotRef.current = false;
                 botService.getAllBots().then((bots: any) => {
                     const activeWallHunter = bots.find((b: any) => b.market === symbol && b.strategy === 'wall_hunter' && b.status === 'active');
                     if (activeWallHunter) {
@@ -718,10 +720,44 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }));
                         useBotStore.getState().setPendingSmcSync(null);
                     }
+                    hasLoadedBotRef.current = true;
+                    const pendingDeltaSync = useBotStore.getState().pendingDeltaProfileSync;
+                    if (pendingDeltaSync && pendingDeltaSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingDeltaSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            vpvrEnabled: true,
+                            vpvrTolerance: 0.25,
+                            enableAbsorption: pendingDeltaSync.enableAbsorption ? true : prev.enableAbsorption,
+                            positionDirection: symbol.includes(':') ? pendingDeltaSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingDeltaSync.bias);
+                        }
+                        useBotStore.getState().setPendingDeltaProfileSync(null);
+                    }
                 });
             } catch (e) { }
         }
     }, [isOpen, symbol]);
+
+    // Also consume Delta Profile Sync immediately if modal was already open
+    const pendingDeltaSyncLive = useBotStore(state => state.pendingDeltaProfileSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingDeltaSyncLive) return;
+        if (pendingDeltaSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingDeltaSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            vpvrEnabled: true,
+            vpvrTolerance: 0.25,
+            enableAbsorption: pendingDeltaSyncLive.enableAbsorption ? true : prev.enableAbsorption,
+            positionDirection: symbol.includes(':') ? pendingDeltaSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingDeltaSyncLive.bias);
+        }
+        useBotStore.getState().setPendingDeltaProfileSync(null);
+    }, [isOpen, symbol, pendingDeltaSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

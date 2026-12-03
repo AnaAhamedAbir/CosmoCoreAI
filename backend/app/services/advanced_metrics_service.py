@@ -16,6 +16,7 @@ class AdvancedMetricsService:
         self._trade_locks = {}
         self._spoof_trackers: Dict[str, Dict[str, Any]] = {}
         self._spoof_locks: Dict[str, asyncio.Lock] = {}
+        self._oib_history: Dict[str, deque] = {}
 
     def _get_trade_lock(self, symbol: str, exchange_id: str):
         key = f"{exchange_id}_{symbol}"
@@ -245,32 +246,191 @@ class AdvancedMetricsService:
         )
         return result.get("rows", [])
 
-    async def calculate_oib_oscillator(self, symbol: str, exchange_id: str) -> Dict[str, Any]:
+    async def calculate_oib_oscillator_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        depth_band: str = "top10",
+        weighted: bool = True,
+    ) -> Dict[str, Any]:
         """
-        Calculates Order Book Imbalance (OIB) ratio from the live order book.
+        Calculates institutional Order Book Imbalance (OIB) across multi-band depth
+        (Top-10, Top-25, Full-100) with optional exponential bps-distance weighting,
+        USD notional dominance, EMA signal, and rolling history.
         """
+        norm_sym = str(symbol or "").strip().upper()
+        base_ex, internal_ex = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
+        eff_band = str(depth_band or "top10").strip().lower()
+        if eff_band not in ("top10", "top25", "full"):
+            eff_band = "top10"
+        now_ms = int(time.time() * 1000)
+
+        base_meta: Dict[str, Any] = {
+            "symbol": norm_sym,
+            "exchange": internal_ex,
+            "depth_band": eff_band,
+            "weighted": bool(weighted),
+            "source": "live_orderbook",
+            "supported": True,
+            "reason": None,
+            "levels_scanned": 0,
+            "mid_price": 0.0,
+            "regime": "neutral",
+            "timestamp": now_ms,
+        }
+        empty_data: Dict[str, Any] = {
+            "oib": 0.0,
+            "oib_top10": 0.0,
+            "oib_weighted": 0.0,
+            "oib_full": 0.0,
+            "oib_ema": 0.0,
+            "oib_delta": 0.0,
+            "bid_dominance": 0.5,
+            "total_bid_vol": 0.0,
+            "total_ask_vol": 0.0,
+            "total_bid_usd": 0.0,
+            "total_ask_usd": 0.0,
+            "mid_price": 0.0,
+            "timestamp": now_ms,
+            "history": [],
+        }
+
+        if base_ex in ("oanda", "cme"):
+            base_meta["supported"] = False
+            base_meta["source"] = "unsupported"
+            base_meta["reason"] = f"L2 Order Book Imbalance requires crypto orderbook depth (unsupported on {base_ex.upper()})."
+            return {"data": empty_data, "meta": base_meta}
+
         try:
-            ob = await market_depth_service.fetch_raw_order_book(symbol, exchange_id, limit=100)
-            bids = ob.get('bids', [])
-            asks = ob.get('asks', [])
-                
-            total_bid_vol = sum([b['size'] for b in bids])
-            total_ask_vol = sum([a['size'] for a in asks])
-            
-            if total_bid_vol + total_ask_vol == 0:
-                oib = 0.0
+            ob = await market_depth_service.fetch_raw_order_book(norm_sym, exchange_id, limit=100)
+            bids = ob.get("bids", []) or []
+            asks = ob.get("asks", []) or []
+
+            if not bids or not asks:
+                base_meta["source"] = "cold_cache" if base_ex == "binance" else "empty_book"
+                base_meta["reason"] = (
+                    "Waiting for live Binance L2 WebSocket depth stream..."
+                    if base_ex == "binance"
+                    else f"No live orderbook depth returned from {base_ex}."
+                )
+                return {"data": empty_data, "meta": base_meta}
+
+            sorted_bids = sorted(
+                [(float(b["price"]), float(b["size"])) for b in bids if float(b.get("price", 0) or 0) > 0 and float(b.get("size", 0) or 0) > 0],
+                key=lambda x: x[0],
+                reverse=True,
+            )
+            sorted_asks = sorted(
+                [(float(a["price"]), float(a["size"])) for a in asks if float(a.get("price", 0) or 0) > 0 and float(a.get("size", 0) or 0) > 0],
+                key=lambda x: x[0],
+            )
+            if not sorted_bids or not sorted_asks:
+                base_meta["source"] = "empty_book"
+                base_meta["reason"] = "Orderbook contained no positive bid/ask levels."
+                return {"data": empty_data, "meta": base_meta}
+
+            best_bid = sorted_bids[0][0]
+            best_ask = sorted_asks[0][0]
+            mid_price = (best_bid + best_ask) / 2.0
+            ob_ts_ms = int(ob.get("timestamp") or now_ms)
+
+            def _calc_band(b_list: List[tuple], a_list: List[tuple], exp_weight: bool) -> tuple[float, float, float, float, float]:
+                b_vol = 0.0
+                a_vol = 0.0
+                b_usd = 0.0
+                a_usd = 0.0
+                for px, sz in b_list:
+                    w = math.exp(-max(0.0, ((mid_price - px) / mid_price) * 10_000.0) / 25.0) if (exp_weight and mid_price > 0) else 1.0
+                    b_vol += sz * w
+                    b_usd += px * sz * w
+                for px, sz in a_list:
+                    w = math.exp(-max(0.0, ((px - mid_price) / mid_price) * 10_000.0) / 25.0) if (exp_weight and mid_price > 0) else 1.0
+                    a_vol += sz * w
+                    a_usd += px * sz * w
+                denom = b_usd + a_usd
+                ratio = (b_usd - a_usd) / denom if denom > 0 else 0.0
+                return ratio, b_vol, a_vol, b_usd, a_usd
+
+            oib_top10, _, _, _, _ = _calc_band(sorted_bids[:10], sorted_asks[:10], False)
+            oib_weighted, _, _, _, _ = _calc_band(sorted_bids[:50], sorted_asks[:50], True)
+            oib_full, full_bid_vol, full_ask_vol, full_bid_usd, full_ask_usd = _calc_band(sorted_bids, sorted_asks, False)
+
+            if eff_band == "top10":
+                sel_b, sel_a = sorted_bids[:10], sorted_asks[:10]
+            elif eff_band == "top25":
+                sel_b, sel_a = sorted_bids[:25], sorted_asks[:25]
             else:
-                oib = (total_bid_vol - total_ask_vol) / (total_bid_vol + total_ask_vol)
-                
+                sel_b, sel_a = sorted_bids, sorted_asks
+
+            active_oib, sel_bid_vol, sel_ask_vol, sel_bid_usd, sel_ask_usd = _calc_band(sel_b, sel_a, bool(weighted))
+            bid_dominance = sel_bid_usd / (sel_bid_usd + sel_ask_usd) if (sel_bid_usd + sel_ask_usd) > 0 else 0.5
+
+            hist_key = f"{internal_ex}:{norm_sym}:{eff_band}:{int(bool(weighted))}"
+            if hist_key not in self._oib_history and len(self._oib_history) >= 300:
+                oldest = next(iter(self._oib_history))
+                self._oib_history.pop(oldest, None)
+            hist_q = self._oib_history.setdefault(hist_key, deque(maxlen=120))
+
+            prev_ema = float(hist_q[-1]["ema"]) if hist_q else active_oib
+            alpha = 2.0 / (9.0 + 1.0)
+            oib_ema = alpha * active_oib + (1.0 - alpha) * prev_ema
+            oib_delta = active_oib - float(hist_q[-1]["oib"]) if hist_q else 0.0
+
+            hist_q.append(
+                {
+                    "timestamp": ob_ts_ms,
+                    "oib": round(active_oib, 4),
+                    "oib_top10": round(oib_top10, 4),
+                    "oib_weighted": round(oib_weighted, 4),
+                    "ema": round(oib_ema, 4),
+                    "mid_price": mid_price,
+                }
+            )
+
+            if active_oib >= 0.40:
+                regime = "strong_buy"
+            elif active_oib >= 0.15:
+                regime = "buy_bias"
+            elif active_oib <= -0.40:
+                regime = "strong_sell"
+            elif active_oib <= -0.15:
+                regime = "sell_bias"
+            else:
+                regime = "neutral"
+
+            base_meta["levels_scanned"] = len(sorted_bids) + len(sorted_asks)
+            base_meta["mid_price"] = mid_price
+            base_meta["regime"] = regime
+            base_meta["timestamp"] = ob_ts_ms
+
             return {
-                "oib": oib,
-                "total_bid_vol": total_bid_vol,
-                "total_ask_vol": total_ask_vol,
-                "timestamp": ob.get('timestamp')
+                "data": {
+                    "oib": round(active_oib, 4),
+                    "oib_top10": round(oib_top10, 4),
+                    "oib_weighted": round(oib_weighted, 4),
+                    "oib_full": round(oib_full, 4),
+                    "oib_ema": round(oib_ema, 4),
+                    "oib_delta": round(oib_delta, 4),
+                    "bid_dominance": round(bid_dominance, 4),
+                    "total_bid_vol": round(sel_bid_vol if not weighted else full_bid_vol, 4),
+                    "total_ask_vol": round(sel_ask_vol if not weighted else full_ask_vol, 4),
+                    "total_bid_usd": round(sel_bid_usd, 2),
+                    "total_ask_usd": round(sel_ask_usd, 2),
+                    "mid_price": mid_price,
+                    "timestamp": ob_ts_ms,
+                    "history": list(hist_q),
+                },
+                "meta": base_meta,
             }
         except Exception as e:
-            logger.error(f"Error calculating OIB: {e}")
-            return {"oib": 0.0, "total_bid_vol": 0, "total_ask_vol": 0}
+            logger.error(f"Error calculating OIB for {norm_sym}: {e}")
+            base_meta["reason"] = f"OIB calculation error: {e}"
+            return {"data": empty_data, "meta": base_meta}
+
+    async def calculate_oib_oscillator(self, symbol: str, exchange_id: str) -> Dict[str, Any]:
+        """Backward-compatible OIB oscillator helper."""
+        result = await self.calculate_oib_oscillator_with_meta(symbol, exchange_id)
+        return result.get("data", {})
 
     async def detect_spoofing_with_meta(
         self,
@@ -715,33 +875,230 @@ class AdvancedMetricsService:
             logger.error(f"Error detecting delta divergence: {e}")
             return []
             
-    async def calculate_anchored_vwap(self, symbol: str, exchange_id: str, anchor_timeframe: str = "5m", limit: int = 200) -> List[Dict[str, Any]]:
+    async def calculate_anchored_vwap_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        anchor_timeframe: str = "5m",
+        limit: int = 300,
+        anchor_mode: str = "daily",
+        anchor_time: Optional[int] = None,
+        sd_mult1: float = 1.0,
+        sd_mult2: float = 2.0,
+        include_bands: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Computes institutional Anchored VWAP with Standard Deviation Bands (±1σ, ±2σ),
+        Z-Score, slope, and dynamic anchors (daily UTC, weekly, swing_high, swing_low,
+        volume_spike, or custom timestamp). Handles zero-volume bars and timestamp normalization safely.
+        """
+        from datetime import datetime, timezone
+
+        norm_sym = str(symbol or "").strip().upper()
+        base_ex, internal_ex = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
+        eff_mode = str(anchor_mode or "daily").strip().lower()
+        if eff_mode not in ("daily", "weekly", "swing_high", "swing_low", "volume_spike", "custom"):
+            eff_mode = "daily"
+
+        base_meta: Dict[str, Any] = {
+            "symbol": norm_sym,
+            "exchange": internal_ex,
+            "interval": anchor_timeframe,
+            "anchor_mode": eff_mode,
+            "anchor_time": 0,
+            "anchor_price": 0.0,
+            "current_vwap": 0.0,
+            "current_price": 0.0,
+            "upper1": 0.0,
+            "lower1": 0.0,
+            "upper2": 0.0,
+            "lower2": 0.0,
+            "z_score": 0.0,
+            "distance_pct": 0.0,
+            "slope_bps": 0.0,
+            "regime": "neutral",
+            "bar_count": 0,
+            "cum_volume": 0.0,
+            "cum_pv": 0.0,
+            "cum_p2v": 0.0,
+            "source": "ohlcv",
+            "supported": True,
+            "reason": None,
+        }
+
         try:
-            klines = await market_depth_service.fetch_ohlcv(symbol, exchange_id, anchor_timeframe, limit)
+            tf_sec = market_depth_service._timeframe_to_seconds(anchor_timeframe)
+            eff_limit = int(limit or 300)
+            if eff_mode == "daily" and tf_sec > 0:
+                eff_limit = max(eff_limit, min(1500, int(86400 // tf_sec) + 20))
+            elif eff_mode in ("weekly", "custom") and tf_sec > 0:
+                eff_limit = max(eff_limit, min(1500, int((86400 * 7) // tf_sec) + 20))
+            eff_limit = max(30, min(1500, eff_limit))
+
+            klines = await market_depth_service.fetch_ohlcv(norm_sym, exchange_id, anchor_timeframe, eff_limit)
             if not klines:
-                return []
-            
-            df = pd.DataFrame(klines)
-            if df.empty:
-                return []
-                
-            df = df.sort_values('time')
-            df['typical_price'] = (df['high'] + df['low'] + df['close']) / 3
-            df['pv'] = df['typical_price'] * df['volume']
-            df['cum_pv'] = df['pv'].cumsum()
-            df['cum_vol'] = df['volume'].cumsum()
-            df['vwap'] = df['cum_pv'] / df['cum_vol']
-            
-            result = []
-            for _, row in df.iterrows():
-                result.append({
-                    'time': int(row['time']),
-                    'value': row['vwap']
-                })
-            return result
+                base_meta["reason"] = f"No OHLCV candles available for {norm_sym} ({anchor_timeframe})."
+                return {"rows": [], "meta": base_meta}
+
+            cleaned: Dict[int, Dict[str, float]] = {}
+            for row in klines:
+                try:
+                    raw_t = float(row.get("time", 0) or 0)
+                    t_sec = int(raw_t // 1000) if raw_t > 1e11 else int(raw_t)
+                    hi = float(row.get("high", 0) or 0)
+                    lo = float(row.get("low", 0) or 0)
+                    cl = float(row.get("close", 0) or 0)
+                    vol = float(row.get("volume", 0) or 0)
+                    if t_sec <= 0 or not (math.isfinite(hi) and math.isfinite(lo) and math.isfinite(cl)):
+                        continue
+                    if hi <= 0 or lo <= 0 or cl <= 0:
+                        continue
+                    cleaned[t_sec] = {
+                        "time": t_sec,
+                        "high": max(hi, lo),
+                        "low": min(hi, lo),
+                        "close": cl,
+                        "volume": max(0.0, vol) if math.isfinite(vol) else 0.0,
+                    }
+                except (TypeError, ValueError, AttributeError):
+                    continue
+
+            if not cleaned:
+                base_meta["reason"] = "Candles contained no valid OHLCV bars."
+                return {"rows": [], "meta": base_meta}
+
+            sorted_times = sorted(cleaned.keys())
+            bars = [cleaned[t] for t in sorted_times]
+
+            # Determine Anchor Index based on anchor_mode
+            anchor_idx = 0
+            last_dt = datetime.fromtimestamp(bars[-1]["time"], tz=timezone.utc)
+
+            if eff_mode == "custom" and anchor_time and anchor_time > 0:
+                target_t = int(anchor_time // 1000) if anchor_time > 1e11 else int(anchor_time)
+                anchor_idx = next((i for i, b in enumerate(bars) if b["time"] >= target_t), len(bars) - 1)
+                if bars[0]["time"] > target_t:
+                    base_meta["anchor_clamped"] = True
+                    base_meta["reason"] = "Requested anchor candle is older than fetched history; anchored to earliest available bar."
+            elif eff_mode == "daily":
+                day_start = int(last_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+                idx = next((i for i, b in enumerate(bars) if b["time"] >= day_start), 0)
+                # If only 1 bar exists in brand new UTC day, still start from day open cleanly
+                anchor_idx = idx
+            elif eff_mode == "weekly":
+                iso_year, iso_week, iso_weekday = last_dt.isocalendar()
+                week_start_dt = last_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+                week_start = int(week_start_dt.timestamp()) - (iso_weekday - 1) * 86400
+                anchor_idx = next((i for i, b in enumerate(bars) if b["time"] >= week_start), 0)
+            elif eff_mode == "swing_high":
+                anchor_idx = max(range(len(bars)), key=lambda i: bars[i]["high"])
+            elif eff_mode == "swing_low":
+                anchor_idx = min(range(len(bars)), key=lambda i: bars[i]["low"])
+            elif eff_mode == "volume_spike":
+                anchor_idx = max(range(len(bars)), key=lambda i: bars[i]["volume"])
+
+            anchored_bars = bars[anchor_idx:]
+            if not anchored_bars:
+                return {"rows": [], "meta": base_meta}
+
+            cum_vol = 0.0
+            cum_pv = 0.0
+            cum_p2v = 0.0
+            rows: List[Dict[str, Any]] = []
+
+            for b in anchored_bars:
+                tp = (b["high"] + b["low"] + b["close"]) / 3.0
+                # Use epsilon fallback only if volume is literally 0 so zero-vol forex/off-hours bars never NaN
+                eff_vol = b["volume"] if b["volume"] > 0 else 1e-6
+                cum_vol += eff_vol
+                cum_pv += tp * eff_vol
+                cum_p2v += (tp * tp) * eff_vol
+
+                vwap = cum_pv / cum_vol
+                variance = max(0.0, (cum_p2v / cum_vol) - (vwap * vwap))
+                sd = math.sqrt(variance)
+                z_score = (b["close"] - vwap) / sd if sd > 1e-12 else 0.0
+
+                row_item: Dict[str, Any] = {
+                    "time": int(b["time"]),
+                    "value": round(vwap, 8),
+                    "z_score": round(z_score, 3),
+                }
+                if include_bands:
+                    row_item["upper1"] = round(vwap + sd * sd_mult1, 8)
+                    row_item["lower1"] = round(vwap - sd * sd_mult1, 8)
+                    row_item["upper2"] = round(vwap + sd * sd_mult2, 8)
+                    row_item["lower2"] = round(vwap - sd * sd_mult2, 8)
+                rows.append(row_item)
+
+            last_row = rows[-1]
+            last_bar = anchored_bars[-1]
+            first_bar = anchored_bars[0]
+            curr_vwap = float(last_row["value"])
+            curr_px = float(last_bar["close"])
+            curr_z = float(last_row.get("z_score", 0.0))
+            dist_pct = ((curr_px - curr_vwap) / curr_vwap) * 100.0 if curr_vwap > 0 else 0.0
+
+            slope_bps = 0.0
+            if len(rows) >= 5:
+                prev_vwap = float(rows[-5]["value"])
+                if prev_vwap > 0:
+                    slope_bps = ((curr_vwap - prev_vwap) / prev_vwap) * 10_000.0
+
+            if curr_z >= sd_mult2:
+                regime = "overbought_2sd"
+            elif curr_z <= -sd_mult2:
+                regime = "oversold_2sd"
+            elif dist_pct > 0.05:
+                regime = "bullish_above"
+            elif dist_pct < -0.05:
+                regime = "bearish_below"
+            else:
+                regime = "at_vwap"
+
+            anchor_px = (
+                first_bar["high"]
+                if eff_mode == "swing_high"
+                else first_bar["low"]
+                if eff_mode == "swing_low"
+                else (first_bar["high"] + first_bar["low"] + first_bar["close"]) / 3.0
+            )
+
+            base_meta.update(
+                {
+                    "anchor_time": int(first_bar["time"]),
+                    "anchor_price": round(anchor_px, 8),
+                    "current_vwap": round(curr_vwap, 8),
+                    "current_price": round(curr_px, 8),
+                    "upper1": float(last_row.get("upper1", curr_vwap)),
+                    "lower1": float(last_row.get("lower1", curr_vwap)),
+                    "upper2": float(last_row.get("upper2", curr_vwap)),
+                    "lower2": float(last_row.get("lower2", curr_vwap)),
+                    "z_score": round(curr_z, 3),
+                    "distance_pct": round(dist_pct, 3),
+                    "slope_bps": round(slope_bps, 2),
+                    "regime": regime,
+                    "bar_count": len(rows),
+                    "cum_volume": cum_vol,
+                    "cum_pv": cum_pv,
+                    "cum_p2v": cum_p2v,
+                }
+            )
+            return {"rows": rows, "meta": base_meta}
         except Exception as e:
-            logger.error(f"Error calculating Anchored VWAP: {e}")
-            return []
+            logger.error(f"Error calculating Anchored VWAP for {norm_sym}: {e}")
+            base_meta["reason"] = f"Anchored VWAP error: {e}"
+            return {"rows": [], "meta": base_meta}
+
+    async def calculate_anchored_vwap(self, symbol: str, exchange_id: str, anchor_timeframe: str = "5m", limit: int = 200) -> List[Dict[str, Any]]:
+        """Backward-compatible Anchored VWAP list helper."""
+        result = await self.calculate_anchored_vwap_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            anchor_timeframe=anchor_timeframe,
+            limit=limit,
+        )
+        return result.get("rows", [])
             
     async def detect_footprint_imbalances_with_meta(
         self,

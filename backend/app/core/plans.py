@@ -34,6 +34,10 @@ class PlanLimits:
     trade_bubbles_pro_enabled: bool = False
     # Institutional Spoofing Detection Pro features (Custom USD Floor, Pull Window, Layering & Bot Sync)
     spoofing_detection_pro_enabled: bool = False
+    # Institutional Anchored VWAP Pro features (Weekly/Swing/Vol-Spike/Custom Pin, SD Bands & Bot Sync)
+    anchored_vwap_pro_enabled: bool = False
+    # Institutional OIB Oscillator Pro features (Top-10, Distance-Weighted, EMA Signal & Bot Sync)
+    oib_oscillator_pro_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -55,6 +59,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         footprint_imbalance_pro_enabled=False,
         trade_bubbles_pro_enabled=False,
         spoofing_detection_pro_enabled=False,
+        anchored_vwap_pro_enabled=False,
+        oib_oscillator_pro_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -74,6 +80,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         footprint_imbalance_pro_enabled=True,
         trade_bubbles_pro_enabled=True,
         spoofing_detection_pro_enabled=True,
+        anchored_vwap_pro_enabled=True,
+        oib_oscillator_pro_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -93,6 +101,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         footprint_imbalance_pro_enabled=True,
         trade_bubbles_pro_enabled=True,
         spoofing_detection_pro_enabled=True,
+        anchored_vwap_pro_enabled=True,
+        oib_oscillator_pro_enabled=True,
     ),
 }
 

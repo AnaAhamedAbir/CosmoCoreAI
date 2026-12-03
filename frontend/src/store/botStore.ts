@@ -101,6 +101,27 @@ export interface SpoofingSyncPayload {
     timestamp: number;
 }
 
+export interface AnchoredVwapSyncPayload {
+    symbol: string;
+    timeframe: string;
+    anchor: 'Session' | 'Daily' | 'Weekly';
+    multiplier: number;
+    vwapPrice: number;
+    zScore: number;
+    bias: 'long' | 'short' | 'auto';
+    timestamp: number;
+}
+
+export interface OibSyncPayload {
+    symbol: string;
+    timeframe: string;
+    minOibThreshold: number;
+    oibValue: number;
+    bidDominance: number;
+    bias: 'long' | 'short' | 'auto';
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -125,6 +146,10 @@ interface BotState {
     setPendingTradeBubbleSync: (payload: TradeBubbleSyncPayload | null) => void;
     pendingSpoofingSync: SpoofingSyncPayload | null;
     setPendingSpoofingSync: (payload: SpoofingSyncPayload | null) => void;
+    pendingAnchoredVwapSync: AnchoredVwapSyncPayload | null;
+    setPendingAnchoredVwapSync: (payload: AnchoredVwapSyncPayload | null) => void;
+    pendingOibSync: OibSyncPayload | null;
+    setPendingOibSync: (payload: OibSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -714,6 +739,10 @@ export const useBotStore = create<BotState>()(
             setPendingTradeBubbleSync: (payload) => set({ pendingTradeBubbleSync: payload }),
             pendingSpoofingSync: null,
             setPendingSpoofingSync: (payload) => set({ pendingSpoofingSync: payload }),
+            pendingAnchoredVwapSync: null,
+            setPendingAnchoredVwapSync: (payload) => set({ pendingAnchoredVwapSync: payload }),
+            pendingOibSync: null,
+            setPendingOibSync: (payload) => set({ pendingOibSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,

@@ -4,6 +4,8 @@ export type DeltaProfileMode = 'both' | 'net' | 'split';
 export type DeltaProfileDock = 'right' | 'left';
 export type DeltaProfileScope = 'rolling' | 'session' | 'visible';
 export type SpoofViewMode = 'all' | 'pulled' | 'active';
+export type AnchoredVwapMode = 'daily' | 'weekly' | 'swing_high' | 'swing_low' | 'volume_spike' | 'custom';
+export type OibDepthBand = 'top10' | 'top25' | 'full';
 
 export interface AdvancedMetricsSettings {
     showDeltaProfile: boolean;
@@ -35,6 +37,16 @@ export interface AdvancedMetricsSettings {
     spoofViewMode?: SpoofViewMode;
     spoofDetectLayering?: boolean;
     spoofShowHistoryMarkers?: boolean;
+    anchoredVwapAnchorMode?: AnchoredVwapMode;
+    anchoredVwapCustomTime?: number | null;
+    anchoredVwapShowBands?: boolean;
+    anchoredVwapBandMult1?: number;
+    anchoredVwapBandMult2?: number;
+    anchoredVwapPickNonce?: number;
+    oibDepthBand?: OibDepthBand;
+    oibWeighted?: boolean;
+    oibShowEma?: boolean;
+    oibThreshold?: number;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -67,6 +79,15 @@ const defaultSettings: AdvancedMetricsSettings = {
     spoofViewMode: 'all',
     spoofDetectLayering: true,
     spoofShowHistoryMarkers: true,
+    anchoredVwapAnchorMode: 'daily',
+    anchoredVwapCustomTime: null,
+    anchoredVwapShowBands: true,
+    anchoredVwapBandMult1: 1.0,
+    anchoredVwapBandMult2: 2.0,
+    oibDepthBand: 'top10',
+    oibWeighted: true,
+    oibShowEma: true,
+    oibThreshold: 0.4,
 };
 
 export const useAdvancedMetricsSettings = () => {

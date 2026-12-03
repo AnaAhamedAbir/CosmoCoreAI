@@ -778,6 +778,33 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingSpoofingSync(null);
                     }
+                    const pendingAvwapSync = useBotStore.getState().pendingAnchoredVwapSync;
+                    if (pendingAvwapSync && pendingAvwapSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingAvwapSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            enableVWAPSDSnipe: true,
+                            vwapSDAnchor: pendingAvwapSync.anchor,
+                            vwapSDMultiplier: Math.max(1.0, Math.min(5.0, Number(pendingAvwapSync.multiplier || 2.0))),
+                            positionDirection: symbol.includes(':') ? pendingAvwapSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingAvwapSync.bias);
+                        }
+                        useBotStore.getState().setPendingAnchoredVwapSync(null);
+                    }
+                    const pendingOibSync = useBotStore.getState().pendingOibSync;
+                    if (pendingOibSync && pendingOibSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingOibSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            enableOibFilter: true,
+                            minOibThreshold: Math.max(0.5, Math.min(0.95, Number(pendingOibSync.minOibThreshold || 0.65))),
+                            positionDirection: symbol.includes(':') ? pendingOibSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingOibSync.bias);
+                        }
+                        useBotStore.getState().setPendingOibSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -856,6 +883,41 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingSpoofingSync(null);
     }, [isOpen, symbol, pendingSpoofSyncLive]);
+
+    const pendingAvwapSyncLive = useBotStore(state => state.pendingAnchoredVwapSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingAvwapSyncLive) return;
+        if (pendingAvwapSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingAvwapSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            enableVWAPSDSnipe: true,
+            vwapSDAnchor: pendingAvwapSyncLive.anchor,
+            vwapSDMultiplier: Math.max(1.0, Math.min(5.0, Number(pendingAvwapSyncLive.multiplier || 2.0))),
+            positionDirection: symbol.includes(':') ? pendingAvwapSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingAvwapSyncLive.bias);
+        }
+        useBotStore.getState().setPendingAnchoredVwapSync(null);
+    }, [isOpen, symbol, pendingAvwapSyncLive]);
+
+    const pendingOibSyncLive = useBotStore(state => state.pendingOibSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingOibSyncLive) return;
+        if (pendingOibSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingOibSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            enableOibFilter: true,
+            minOibThreshold: Math.max(0.5, Math.min(0.95, Number(pendingOibSyncLive.minOibThreshold || 0.65))),
+            positionDirection: symbol.includes(':') ? pendingOibSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingOibSyncLive.bias);
+        }
+        useBotStore.getState().setPendingOibSync(null);
+    }, [isOpen, symbol, pendingOibSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

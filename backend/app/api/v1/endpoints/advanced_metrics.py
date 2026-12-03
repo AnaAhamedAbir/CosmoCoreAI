@@ -189,15 +189,47 @@ async def get_trade_bubbles(
         logger.error(f"Failed to calculate Trade Bubbles for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/oib-oscillator", response_model=Dict[str, Any])
+@router.get(
+    "/oib-oscillator",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_oib_oscillator", max_requests=120, window_seconds=60))],
+)
 async def get_oib_oscillator(
-    symbol: str,
-    exchange: str = "binance"
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    depth_band: str = Query("top10", description="Depth band: top10 | top25 | full"),
+    weighted: bool = Query(True, description="Apply exponential bps-distance weighting"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
-    """Get Order Book Imbalance (OIB) ratio using real CCXT Orderbook."""
+    """Get multi-band Order Book Imbalance (OIB) Oscillator with SaaS tier enforcement."""
     try:
-        oib_data = await advanced_metrics_service.calculate_oib_oscillator(symbol, exchange)
-        return {"status": "success", "data": oib_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "oib_oscillator_pro_enabled", False))
+
+        req_band = str(depth_band or "top10").strip().lower()
+        eff_band = req_band if (pro_unlocked and req_band in ("top10", "top25", "full")) else "top25"
+        eff_weighted = bool(weighted) if pro_unlocked else False
+        entitlement_notice = None
+        if not pro_unlocked and (req_band != "top25" or weighted):
+            entitlement_notice = "Pro plan required for Top-10 BBO / Full-Book Distance-Weighted OIB, EMA & Bot Sync."
+
+        result = await advanced_metrics_service.calculate_oib_oscillator_with_meta(
+            symbol=symbol,
+            exchange_id=exchange,
+            depth_band=eff_band,
+            weighted=eff_weighted,
+        )
+        data = dict(result.get("data") or {})
+        meta = dict(result.get("meta") or {})
+        if not pro_unlocked and isinstance(data.get("history"), list):
+            data["history"] = data["history"][-40:]
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        return {"status": "success", "data": data, "meta": meta}
     except Exception as e:
         logger.error(f"Failed to calculate OIB for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -261,16 +293,82 @@ async def get_spoofing(
         logger.error(f"Failed to detect spoofing for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/anchored-vwap", response_model=Dict[str, Any])
+@router.get(
+    "/anchored-vwap",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_anchored_vwap", max_requests=90, window_seconds=60))],
+)
 async def get_anchored_vwap(
-    symbol: str,
-    exchange: str = "binance",
-    interval: str = "5m",
-    limit: int = 200
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    limit: int = Query(300, ge=30, le=1500, description="Candle lookback"),
+    anchor_mode: str = Query("daily", description="Anchor mode: daily | weekly | swing_high | swing_low | volume_spike | custom"),
+    anchor_time: Optional[int] = Query(None, description="Custom anchor Unix timestamp (seconds)"),
+    sd_mult1: float = Query(1.0, ge=0.2, le=4.0, description="Inner standard deviation band multiplier"),
+    sd_mult2: float = Query(2.0, ge=0.5, le=6.0, description="Outer standard deviation band multiplier"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
+    """Get institutional Anchored VWAP + SD Bands + Z-Score with SaaS tier enforcement."""
     try:
-        vwap_data = await advanced_metrics_service.calculate_anchored_vwap(symbol, exchange, anchor_timeframe=interval, limit=limit)
-        return {"status": "success", "data": vwap_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "anchored_vwap_pro_enabled", False))
+
+        req_mode = str(anchor_mode or "daily").strip().lower()
+        eff_mode = req_mode if (pro_unlocked and req_mode in ("daily", "weekly", "swing_high", "swing_low", "volume_spike", "custom")) else "daily"
+        eff_anchor_time = anchor_time if (pro_unlocked and eff_mode == "custom") else None
+        eff_sd1 = sd_mult1 if pro_unlocked else 1.0
+        eff_sd2 = sd_mult2 if pro_unlocked else 2.0
+
+        entitlement_notice = None
+        if not pro_unlocked and req_mode != "daily":
+            entitlement_notice = "Pro plan required for Weekly, Swing High/Low, Volume Spike & Click-to-Pin Anchored VWAP."
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        cache_key = (
+            f"adv_avwap:{internal_ex}:{norm_sym}:{interval}:{limit}:"
+            f"{eff_mode}:{eff_anchor_time or 0}:{eff_sd1:.2f}:{eff_sd2:.2f}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.calculate_anchored_vwap_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            anchor_timeframe=interval,
+            limit=limit,
+            anchor_mode=eff_mode,
+            anchor_time=eff_anchor_time,
+            sd_mult1=eff_sd1,
+            sd_mult2=eff_sd2,
+            include_bands=pro_unlocked,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to calculate VWAP for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

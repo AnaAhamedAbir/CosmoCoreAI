@@ -5,6 +5,8 @@ import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
 import { useFootprintImbalances } from './useFootprintImbalances';
 import { useTradeBubbles } from './useTradeBubbles';
 import { useSpoofingDetection } from './useSpoofingDetection';
+import { useAnchoredVwap } from './useAnchoredVwap';
+import { useOibOscillator } from './useOibOscillator';
 
 export const useAdvancedMetrics = (
     symbol: string,
@@ -14,8 +16,6 @@ export const useAdvancedMetrics = (
     deltaProfileOptions?: Omit<UseDeltaProfileOptions, 'scope' | 'tickMult'>
 ) => {
     const [tpoData, setTpoData] = useState<any>(null);
-    const [oibData, setOibData] = useState<any>(null);
-    const [vwapData, setVwapData] = useState<any[]>([]);
     const [divergenceData, setDivergenceData] = useState<any[]>([]);
 
     const {
@@ -72,9 +72,31 @@ export const useAdvancedMetrics = (
     });
 
     const {
+        vwapData,
+        vwapMeta,
+        vwapLoading,
+        vwapError,
+    } = useAnchoredVwap(symbol, exchange, interval || '5m', Boolean(settings.showAnchoredVWAP), {
+        anchorMode: settings.anchoredVwapAnchorMode || 'daily',
+        customAnchorTime: settings.anchoredVwapCustomTime ?? null,
+        sdMult1: settings.anchoredVwapBandMult1 || 1.0,
+        sdMult2: settings.anchoredVwapBandMult2 || 2.0,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
+        oibData,
+        oibMeta,
+        oibLoading,
+        oibError,
+    } = useOibOscillator(symbol, exchange, Boolean(settings.showOIBOscillator), {
+        depthBand: settings.oibDepthBand || 'top10',
+        weighted: settings.oibWeighted !== false,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
         showTPOProfile,
-        showOIBOscillator,
-        showAnchoredVWAP,
         showDeltaDivergence,
     } = settings;
 
@@ -91,20 +113,6 @@ export const useAdvancedMetrics = (
                     keys.push('tpo');
                 } else {
                     setTpoData(null);
-                }
-
-                if (showOIBOscillator) {
-                    promises.push(api.get('/advanced-metrics/oib-oscillator', { params: { symbol, exchange } }));
-                    keys.push('oib');
-                } else {
-                    setOibData(null);
-                }
-
-                if (showAnchoredVWAP) {
-                    promises.push(api.get('/advanced-metrics/anchored-vwap', { params: { symbol, exchange, interval: interval || '5m', limit: 200 } }));
-                    keys.push('vwap');
-                } else {
-                    setVwapData([]);
                 }
 
                 if (showDeltaDivergence) {
@@ -124,8 +132,6 @@ export const useAdvancedMetrics = (
                     if (res.status === 'fulfilled' && res.value.data?.status === 'success') {
                         const data = res.value.data.data;
                         if (key === 'tpo') setTpoData(data);
-                        if (key === 'oib') setOibData(data);
-                        if (key === 'vwap') setVwapData(data);
                         if (key === 'divergence') setDivergenceData(data);
                     }
                 });
@@ -148,8 +154,6 @@ export const useAdvancedMetrics = (
         exchange,
         interval,
         showTPOProfile,
-        showOIBOscillator,
-        showAnchoredVWAP,
         showDeltaDivergence,
     ]);
 
@@ -167,11 +171,17 @@ export const useAdvancedMetrics = (
         tradeBubblesLoading,
         tradeBubblesError,
         oibData,
+        oibMeta,
+        oibLoading,
+        oibError,
         spoofingData,
         spoofingMeta,
         spoofingLoading,
         spoofingError,
         vwapData,
+        vwapMeta,
+        vwapLoading,
+        vwapError,
         divergenceData,
         footprintData,
         footprintStackedZones,

@@ -26,6 +26,7 @@ interface SpoofingDetectionRendererProps {
     error?: string | null;
     leftAxisOffset?: number;
     deltaProfileDockedRight?: boolean;
+    heatmapVisible?: boolean;
     showHistoryMarkers?: boolean;
     isProUser?: boolean;
     candlesReadyTick?: number;
@@ -81,6 +82,7 @@ export const SpoofingDetectionRenderer: React.FC<SpoofingDetectionRendererProps>
     error = null,
     leftAxisOffset = 0,
     deltaProfileDockedRight = false,
+    heatmapVisible = false,
     showHistoryMarkers = true,
     isProUser = false,
     candlesReadyTick = 0,
@@ -548,7 +550,7 @@ export const SpoofingDetectionRenderer: React.FC<SpoofingDetectionRendererProps>
             <div
                 onClick={(e) => e.stopPropagation()}
                 onPointerMove={(e) => e.stopPropagation()}
-                className="absolute top-2 pointer-events-auto flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] font-mono font-bold shadow-sm backdrop-blur-sm max-w-[calc(100%-16px)]"
+                className={`absolute ${heatmapVisible ? 'top-10' : 'top-2'} pointer-events-auto flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] font-mono font-bold shadow-sm backdrop-blur-sm max-w-[calc(100%-16px)]`}
                 style={{
                     left: `${Math.max(8, leftAxisOffset + 8)}px`,
                     backgroundColor: isDark ? 'rgba(9, 13, 24, 0.88)' : 'rgba(255, 255, 255, 0.94)',

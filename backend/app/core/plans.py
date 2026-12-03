@@ -32,6 +32,8 @@ class PlanLimits:
     footprint_imbalance_pro_enabled: bool = False
     # Institutional Trade Bubbles Pro features (Custom Percentile, Min USD Notional, Sweep Clusters, Live Sync)
     trade_bubbles_pro_enabled: bool = False
+    # Institutional Spoofing Detection Pro features (Custom USD Floor, Pull Window, Layering & Bot Sync)
+    spoofing_detection_pro_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -52,6 +54,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_profile_pro_enabled=False,
         footprint_imbalance_pro_enabled=False,
         trade_bubbles_pro_enabled=False,
+        spoofing_detection_pro_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -70,6 +73,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_profile_pro_enabled=True,
         footprint_imbalance_pro_enabled=True,
         trade_bubbles_pro_enabled=True,
+        spoofing_detection_pro_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -88,6 +92,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_profile_pro_enabled=True,
         footprint_imbalance_pro_enabled=True,
         trade_bubbles_pro_enabled=True,
+        spoofing_detection_pro_enabled=True,
     ),
 }
 

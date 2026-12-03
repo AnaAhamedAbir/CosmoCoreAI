@@ -88,6 +88,19 @@ export interface TradeBubbleSyncPayload {
     timestamp: number;
 }
 
+export interface SpoofingSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    side: 'buy' | 'sell';
+    notionalUsd: number;
+    lifetimeSec: number;
+    confidence: number;
+    pattern: string;
+    bias: 'long' | 'short' | 'auto';
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -110,6 +123,8 @@ interface BotState {
     setPendingFootprintSync: (payload: FootprintImbalanceSyncPayload | null) => void;
     pendingTradeBubbleSync: TradeBubbleSyncPayload | null;
     setPendingTradeBubbleSync: (payload: TradeBubbleSyncPayload | null) => void;
+    pendingSpoofingSync: SpoofingSyncPayload | null;
+    setPendingSpoofingSync: (payload: SpoofingSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -697,6 +712,8 @@ export const useBotStore = create<BotState>()(
             setPendingFootprintSync: (payload) => set({ pendingFootprintSync: payload }),
             pendingTradeBubbleSync: null,
             setPendingTradeBubbleSync: (payload) => set({ pendingTradeBubbleSync: payload }),
+            pendingSpoofingSync: null,
+            setPendingSpoofingSync: (payload) => set({ pendingSpoofingSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,

@@ -4,6 +4,7 @@ import { AdvancedMetricsSettings } from './useAdvancedMetricsSettings';
 import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
 import { useFootprintImbalances } from './useFootprintImbalances';
 import { useTradeBubbles } from './useTradeBubbles';
+import { useSpoofingDetection } from './useSpoofingDetection';
 
 export const useAdvancedMetrics = (
     symbol: string,
@@ -14,7 +15,6 @@ export const useAdvancedMetrics = (
 ) => {
     const [tpoData, setTpoData] = useState<any>(null);
     const [oibData, setOibData] = useState<any>(null);
-    const [spoofingData, setSpoofingData] = useState<any[]>([]);
     const [vwapData, setVwapData] = useState<any[]>([]);
     const [divergenceData, setDivergenceData] = useState<any[]>([]);
 
@@ -59,9 +59,21 @@ export const useAdvancedMetrics = (
     });
 
     const {
+        spoofingData,
+        spoofingMeta,
+        spoofingLoading,
+        spoofingError,
+    } = useSpoofingDetection(symbol, exchange, interval || '5m', Boolean(settings.showSpoofingDetection), {
+        minNotionalUsd: settings.spoofMinNotional || 0,
+        maxLifetimeSec: settings.spoofMaxLifetimeSec || 8,
+        viewMode: settings.spoofViewMode || 'all',
+        detectLayering: settings.spoofDetectLayering !== false,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
         showTPOProfile,
         showOIBOscillator,
-        showSpoofingDetection,
         showAnchoredVWAP,
         showDeltaDivergence,
     } = settings;
@@ -86,13 +98,6 @@ export const useAdvancedMetrics = (
                     keys.push('oib');
                 } else {
                     setOibData(null);
-                }
-
-                if (showSpoofingDetection) {
-                    promises.push(api.get('/advanced-metrics/spoofing', { params: { symbol, exchange } }));
-                    keys.push('spoofing');
-                } else {
-                    setSpoofingData([]);
                 }
 
                 if (showAnchoredVWAP) {
@@ -120,7 +125,6 @@ export const useAdvancedMetrics = (
                         const data = res.value.data.data;
                         if (key === 'tpo') setTpoData(data);
                         if (key === 'oib') setOibData(data);
-                        if (key === 'spoofing') setSpoofingData(data);
                         if (key === 'vwap') setVwapData(data);
                         if (key === 'divergence') setDivergenceData(data);
                     }
@@ -145,7 +149,6 @@ export const useAdvancedMetrics = (
         interval,
         showTPOProfile,
         showOIBOscillator,
-        showSpoofingDetection,
         showAnchoredVWAP,
         showDeltaDivergence,
     ]);
@@ -165,6 +168,9 @@ export const useAdvancedMetrics = (
         tradeBubblesError,
         oibData,
         spoofingData,
+        spoofingMeta,
+        spoofingLoading,
+        spoofingError,
         vwapData,
         divergenceData,
         footprintData,

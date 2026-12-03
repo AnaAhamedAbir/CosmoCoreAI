@@ -480,6 +480,147 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                                         </div>
                                     </div>
                                 )}
+                                {key === 'showSpoofingDetection' && settings.showSpoofingDetection && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Min USD Notional Floor */}
+                                        <div className="flex items-center justify-between gap-1">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Min$:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { v: 0, lbl: 'Auto' },
+                                                    { v: 50000, lbl: '50K' },
+                                                    { v: 250000, lbl: '250K' },
+                                                    { v: 1000000, lbl: '1M' },
+                                                ].map((opt) => {
+                                                    const active = (settings.spoofMinNotional || 0) === opt.v;
+                                                    const locked = opt.v > 0 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={opt.v}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`$${opt.lbl}+ Spoof Filter`)) return;
+                                                                onSettingsChange({ spoofMinNotional: opt.v });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold border border-rose-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : opt.v === 0 ? 'Adaptive median notional' : `Minimum $${opt.lbl} wall`}
+                                                        >
+                                                            <span>{opt.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Pull Speed Window */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Pull:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { s: 3, lbl: '3s', pro: true },
+                                                    { s: 8, lbl: '8s', pro: false },
+                                                    { s: 15, lbl: '15s', pro: true },
+                                                ].map((opt) => {
+                                                    const active = Math.round(settings.spoofMaxLifetimeSec || 8) === opt.s;
+                                                    const locked = opt.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={opt.s}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${opt.lbl} Pull Window`)) return;
+                                                                onSettingsChange({ spoofMaxLifetimeSec: opt.s });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `Flag walls pulled within ${opt.lbl}`}
+                                                        >
+                                                            <span>&lt;{opt.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Mode, Layering & Candle Ghost Markers */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <div className="flex items-center gap-1">
+                                                {(
+                                                    [
+                                                        { id: 'all', lbl: 'All', pro: false },
+                                                        { id: 'pulled', lbl: 'Pulled', pro: true },
+                                                    ] as const
+                                                ).map((m) => {
+                                                    const active = (settings.spoofViewMode || 'all') === m.id;
+                                                    const locked = m.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={m.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Pulled-Only Filter')) return;
+                                                                onSettingsChange({ spoofViewMode: m.id });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-bold border border-cyan-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            <span>{m.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (!isPro && !requirePro('Staircase Layering Detection')) return;
+                                                        onSettingsChange({ spoofDetectLayering: !(settings.spoofDetectLayering !== false) });
+                                                    }}
+                                                    className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                        isPro && settings.spoofDetectLayering !== false
+                                                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                    title="Detect multi-level staircase layering spoofs (Pro)"
+                                                >
+                                                    <span>Layer</span>
+                                                    {!isPro && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ spoofShowHistoryMarkers: !(settings.spoofShowHistoryMarkers !== false) })}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        settings.spoofShowHistoryMarkers !== false
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                    title="Show time-pinned pulled spoof markers on chart candles"
+                                                >
+                                                    Ghost
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
                             </React.Fragment>
                         ))}
                     </div>

@@ -112,7 +112,7 @@ import { useSettings } from '@/context/SettingsContext';
 import { sentinelService } from '../../services/sentinelService';
 import { FootprintImbalanceRenderer, FootprintBotSyncAction } from '../../components/features/market/AdvancedMetrics/FootprintImbalanceRenderer';
 import { TradeBubbleChartRenderer, TradeBubbleBotSyncAction } from '../../components/features/market/AdvancedMetrics/TradeBubbleChartRenderer';
-import { SpoofingDetectionRenderer } from '../../components/features/market/AdvancedMetrics/SpoofingDetectionRenderer';
+import { SpoofingDetectionRenderer, SpoofingBotSyncAction } from '../../components/features/market/AdvancedMetrics/SpoofingDetectionRenderer';
 import { AnchoredVWAPRenderer } from '../../components/features/market/AdvancedMetrics/AnchoredVWAPRenderer';
 import { VWAPSDRenderer } from '../../components/features/market/AdvancedMetrics/VWAPSDRenderer';
 import { OIBOscillatorRenderer } from '../../components/features/market/AdvancedMetrics/OIBOscillatorRenderer';
@@ -247,7 +247,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -5671,7 +5671,27 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             onCreatePriceAlert={onCreateDeltaPriceAlert}
                         />
                     )}
-                    {advancedMetrics.showSpoofingDetection && <SpoofingDetectionRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showSpoofingDetection} data={advancedMetricsData?.spoofingData} />}
+                    {advancedMetrics.showSpoofingDetection && (
+                        <SpoofingDetectionRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={advancedMetrics.showSpoofingDetection}
+                            data={advancedMetricsData?.spoofingData}
+                            meta={advancedMetricsData?.spoofingMeta}
+                            loading={advancedMetricsData?.spoofingLoading}
+                            error={advancedMetricsData?.spoofingError}
+                            leftAxisOffset={axisOffsets.left}
+                            deltaProfileDockedRight={Boolean(
+                                advancedMetrics.showDeltaProfile && (advancedMetrics.deltaProfileDock || 'right') === 'right'
+                            )}
+                            showHistoryMarkers={advancedMetrics.spoofShowHistoryMarkers !== false}
+                            isProUser={isProUser}
+                            candlesReadyTick={candlesReadyTick}
+                            formatPrice={formatDisplayPrice}
+                            onSyncToBot={onSyncSpoofingToBot}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
+                        />
+                    )}
                     {advancedMetrics.showAnchoredVWAP && <AnchoredVWAPRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showAnchoredVWAP} data={advancedMetricsData?.vwapData} />}
                     {advancedMetrics.showOIBOscillator && <OIBOscillatorRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showOIBOscillator} data={advancedMetricsData?.oibData} />}
                     {advancedMetrics.showTPOProfile && <TPOProfileRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showTPOProfile} data={advancedMetricsData?.tpoData} />}
@@ -6630,19 +6650,38 @@ const DepthChart: React.FC<{
 };
 
 const OrderBook: React.FC<{
+    symbol?: string;
     bids: any[];
     asks: any[];
     maxTotal: number;
     volumeThreshold: number;
+    volumeMode?: 'base' | 'quote';
     onPriceSelect?: (price: number, side?: 'buy' | 'sell') => void;
-}> = ({ bids, asks, maxTotal, volumeThreshold, onPriceSelect }) => {
+}> = ({ symbol = '', bids, asks, maxTotal, volumeThreshold, volumeMode = 'base', onPriceSelect }) => {
     const [view, setView] = useState<'book' | 'depth'>('book');
     const [bucket, setBucket] = useState<number>(0);
     const [events, setEvents] = useState<L2Event[]>([]);
     const prevBidsRef = useRef<Map<number, number>>(new Map());
     const prevAsksRef = useRef<Map<number, number>>(new Map());
     const wallTimestampsRef = useRef<Map<string, number>>(new Map());
+    const hasSeededBookRef = useRef<boolean>(false);
+    const prevSpanRef = useRef<{ bestBid: number; bestAsk: number; minBid: number; maxAsk: number }>({
+        bestBid: 0,
+        bestAsk: 0,
+        minBid: 0,
+        maxAsk: Infinity,
+    });
     const eventIdRef = useRef(0);
+
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    useEffect(() => {
+        prevBidsRef.current.clear();
+        prevAsksRef.current.clear();
+        wallTimestampsRef.current.clear();
+        hasSeededBookRef.current = false;
+        prevSpanRef.current = { bestBid: 0, bestAsk: 0, minBid: 0, maxAsk: Infinity };
+        setEvents([]);
+    }, [symbol]);
 
     const isEmpty = bids.length === 0 && asks.length === 0;
 
@@ -6679,6 +6718,17 @@ const OrderBook: React.FC<{
     const addEvent = (ev: Omit<L2Event, 'id' | 'time'>) =>
         setEvents(prev => [{ ...ev, id: ++eventIdRef.current, time: nowStr() }, ...prev].slice(0, 60));
 
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const sigSize = useMemo(() => {
+        if (volumeThreshold > 0) {
+            if (volumeMode === 'quote') return volumeThreshold;
+            return volumeThreshold * (refMidPrice > 0 ? refMidPrice : 1);
+        }
+        const totalBidQuote = bids.reduce((s: number, b: any) => s + Number(b.size || 0) * Number(b.price || 0), 0);
+        const totalAskQuote = asks.reduce((s: number, a: any) => s + Number(a.size || 0) * Number(a.price || 0), 0);
+        return Math.max(10_000, Math.max(totalBidQuote, totalAskQuote) * 0.08);
+    }, [bids, asks, volumeThreshold, volumeMode, refMidPrice]);
+
     // ── STEP 3 + 4 + 5: Absorption, Spoof, Event Detection ───────────────────
     // eslint-disable-next-line react-hooks/rules-of-hooks
     useEffect(() => {
@@ -6687,13 +6737,27 @@ const OrderBook: React.FC<{
             prevBidsRef.current.clear();
             prevAsksRef.current.clear();
             wallTimestampsRef.current.clear();
+            hasSeededBookRef.current = false;
             setEvents([]);
             return;
         }
-        const sigSize = volumeThreshold > 0 ? volumeThreshold : maxTotal * 0.05;
         const nowMs = Date.now();
         const curBids = new Map<number, number>(bids.map((b: any) => [b.price, b.size * b.price]));
         const curAsks = new Map<number, number>(asks.map((a: any) => [a.price, a.size * a.price]));
+
+        // First snapshot after mount/symbol change: seed baseline walls silently
+        if (!hasSeededBookRef.current) {
+            hasSeededBookRef.current = true;
+            curBids.forEach((qv, price) => {
+                if (qv >= sigSize) wallTimestampsRef.current.set(`bid-${price}`, nowMs);
+            });
+            curAsks.forEach((qv, price) => {
+                if (qv >= sigSize) wallTimestampsRef.current.set(`ask-${price}`, nowMs);
+            });
+            prevBidsRef.current = curBids;
+            prevAsksRef.current = curAsks;
+            return;
+        }
 
         // New large walls appeared (or existing orders sized up into walls)
         curBids.forEach((qv, price) => {
@@ -6714,33 +6778,54 @@ const OrderBook: React.FC<{
         });
 
         // Walls that disappeared → spoof or removed
-        const minBidPrice = bids.length > 0 ? bids[bids.length - 1].price : 0;
-        const maxAskPrice = asks.length > 0 ? asks[asks.length - 1].price : Infinity;
+        const curBestBid = bids.length > 0 ? Math.max(...bids.map((b: any) => Number(b.price || 0))) : 0;
+        const curBestAsk = asks.length > 0 ? Math.min(...asks.map((a: any) => Number(a.price || 0))) : 0;
+        const minBidPrice = bids.length > 0 ? Math.min(...bids.map((b: any) => Number(b.price || 0))) : 0;
+        const maxAskPrice = asks.length > 0 ? Math.max(...asks.map((a: any) => Number(a.price || 0))) : Infinity;
+        const prevSpan = prevSpanRef.current;
 
         prevBidsRef.current.forEach((qv, price) => {
             const key = `bid-${price}`;
             if (qv >= sigSize && !curBids.has(price)) {
-                if (price < minBidPrice) {
+                const scrolledOff =
+                    bids.length >= 20 &&
+                    price < minBidPrice &&
+                    prevSpan.minBid > 0 &&
+                    price <= prevSpan.minBid * 1.0005 &&
+                    curBestBid > prevSpan.bestBid;
+                if (scrolledOff) {
                     wallTimestampsRef.current.delete(key);
                     return; // Silently drop, just fell out of depth scope
                 }
-                const elapsed = nowMs - (wallTimestampsRef.current.get(key) ?? 0);
+                const firstSeen = wallTimestampsRef.current.get(key);
                 wallTimestampsRef.current.delete(key);
+                if (firstSeen === undefined) return;
+                const elapsed = nowMs - firstSeen;
                 addEvent({ type: elapsed < 6000 ? 'spoof' : 'removed', side: 'bid', price, size: qv });
             }
         });
         prevAsksRef.current.forEach((qv, price) => {
             const key = `ask-${price}`;
             if (qv >= sigSize && !curAsks.has(price)) {
-                if (price > maxAskPrice) {
+                const scrolledOff =
+                    asks.length >= 20 &&
+                    price > maxAskPrice &&
+                    Number.isFinite(prevSpan.maxAsk) &&
+                    price >= prevSpan.maxAsk * 0.9995 &&
+                    curBestAsk < prevSpan.bestAsk;
+                if (scrolledOff) {
                     wallTimestampsRef.current.delete(key);
                     return; // Silently drop, fell out of depth scope
                 }
-                const elapsed = nowMs - (wallTimestampsRef.current.get(key) ?? 0);
+                const firstSeen = wallTimestampsRef.current.get(key);
                 wallTimestampsRef.current.delete(key);
+                if (firstSeen === undefined) return;
+                const elapsed = nowMs - firstSeen;
                 addEvent({ type: elapsed < 6000 ? 'spoof' : 'removed', side: 'ask', price, size: qv });
             }
         });
+
+        prevSpanRef.current = { bestBid: curBestBid, bestAsk: curBestAsk, minBid: minBidPrice, maxAsk: maxAskPrice };
 
         // Absorption: existing wall lost ≥50% size without disappearing completely
         prevBidsRef.current.forEach((prevQv, price) => {
@@ -6756,7 +6841,7 @@ const OrderBook: React.FC<{
 
         prevBidsRef.current = curBids;
         prevAsksRef.current = curAsks;
-    }, [bids, asks, maxTotal, volumeThreshold]);
+    }, [bids, asks, sigSize]);
 
     // ── STEP 1: Imbalance ─────────────────────────────────────────────────────
     // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -6813,7 +6898,6 @@ const OrderBook: React.FC<{
         return { bidPoints, askPoints };
     }, [bids, asks]);
 
-    const sigSize = volumeThreshold > 0 ? volumeThreshold : maxTotal * 0.05;
     const eventCfg: Record<L2Event['type'], { icon: string; color: string; label: string }> = {
         new_wall: { icon: '🟢', color: '#22c55e', label: 'NEW WALL' },
         removed: { icon: '🔴', color: '#ef4444', label: 'REMOVED ' },
@@ -7154,6 +7238,7 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingDeltaProfileSync = useBotStore(state => state.setPendingDeltaProfileSync);
     const setPendingFootprintSync = useBotStore(state => state.setPendingFootprintSync);
     const setPendingTradeBubbleSync = useBotStore(state => state.setPendingTradeBubbleSync);
+    const setPendingSpoofingSync = useBotStore(state => state.setPendingSpoofingSync);
     const { userProfile } = useSettings();
     const isProUser = Boolean(
         userProfile?.is_superuser ||
@@ -7255,6 +7340,28 @@ const OrderFlowChartPanel = React.memo<{
         toast.success(`🫧 Synced ${action.side.toUpperCase()} Whale Block ($${Math.round(action.notionalUsd).toLocaleString()}) to WallHunter`);
     }, [isProUser, config.symbol, config.interval, setPendingTradeBubbleSync]);
 
+    const handleSyncSpoofingToBot = useCallback((action: SpoofingBotSyncAction) => {
+        if (!isProUser) {
+            toast.error('Spoofing Anti-Trap Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        setPendingSpoofingSync({
+            symbol: config.symbol,
+            timeframe: config.interval,
+            targetPrice: action.targetPrice,
+            side: action.side,
+            notionalUsd: action.notionalUsd,
+            lifetimeSec: action.lifetimeSec,
+            confidence: action.confidence,
+            pattern: action.pattern,
+            bias: action.bias,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        const guardSec = Math.min(30, Math.max(3, Number((action.lifetimeSec + 1.5).toFixed(1))));
+        toast.success(`🚨 Synced Anti-Spoof Guard (${guardSec}s wall min @ ${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
+    }, [isProUser, config.symbol, config.interval, setPendingSpoofingSync]);
+
     const handleCreateDeltaPriceAlert = useCallback(async (price: number, levelLabel: string) => {
         try {
             const rawSym = config.symbol.split(':')[0].replace('/', '').toUpperCase();
@@ -7272,7 +7379,9 @@ const OrderFlowChartPanel = React.memo<{
                 note:
                     levelLabel.toLowerCase().includes('imbalance') ||
                     levelLabel.toLowerCase().includes('stacked') ||
-                    levelLabel.toLowerCase().includes('whale')
+                    levelLabel.toLowerCase().includes('whale') ||
+                    levelLabel.toLowerCase().includes('spoof') ||
+                    levelLabel.toLowerCase().includes('layering')
                         ? `OrderFlow ${levelLabel} (${config.interval})`
                         : `Delta Profile ${levelLabel} (${config.interval})`,
             });
@@ -7491,6 +7600,7 @@ const OrderFlowChartPanel = React.memo<{
                         onSyncDeltaProfileToBot={handleSyncDeltaProfileToBot}
                         onSyncFootprintToBot={handleSyncFootprintToBot}
                         onSyncTradeBubbleToBot={handleSyncTradeBubbleToBot}
+                        onSyncSpoofingToBot={handleSyncSpoofingToBot}
                         onCreateDeltaPriceAlert={handleCreateDeltaPriceAlert}
                         onToggleDeltaFlipWatch={advancedMetricsData.armDeltaFlipAlert}
                         onAIPredictClick={handleAIPredictClick}
@@ -9260,10 +9370,12 @@ const OrderFlowHeatmap: React.FC = () => {
                             symbol={symbol}
                         >
                             <OrderBook
+                                symbol={symbol}
                                 bids={bids}
                                 asks={asks}
                                 maxTotal={maxTotal}
                                 volumeThreshold={volumeThreshold}
+                                volumeMode={volumeMode}
                                 onPriceSelect={(px) => {
                                     handleManualTradeClick(activeChartId, activeChart?.symbol || symbol, px);
                                     setManualTradeTrigger(Date.now());

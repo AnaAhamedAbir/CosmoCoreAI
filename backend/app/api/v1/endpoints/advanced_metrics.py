@@ -201,14 +201,62 @@ async def get_oib_oscillator(
     except Exception as e:
         logger.error(f"Failed to calculate OIB for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-@router.get("/spoofing", response_model=Dict[str, Any])
+@router.get(
+    "/spoofing",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_spoofing", max_requests=90, window_seconds=60))],
+)
 async def get_spoofing(
-    symbol: str,
-    exchange: str = "binance"
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    depth_limit: int = Query(200, ge=20, le=500, description="Orderbook depth levels to scan"),
+    min_notional_usd: float = Query(0.0, ge=0.0, description="Minimum USD notional floor (0 = adaptive)"),
+    max_lifetime_sec: float = Query(8.0, ge=1.0, le=60.0, description="Max lifetime threshold (seconds) for fast-pull spoofs"),
+    detect_layering: bool = Query(True, description="Detect staircase layering spoofs"),
+    mode: str = Query("all", description="Filter mode: all | pulled | active"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
     try:
-        spoofing_data = await advanced_metrics_service.detect_spoofing(symbol, exchange)
-        return {"status": "success", "data": spoofing_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "spoofing_detection_pro_enabled", False))
+
+        eff_min_notional = min_notional_usd if pro_unlocked else 0.0
+        eff_max_lifetime = max_lifetime_sec if pro_unlocked else 8.0
+        eff_layering = bool(detect_layering) if pro_unlocked else False
+        eff_mode = mode if (pro_unlocked and mode in ("all", "pulled", "active")) else "all"
+        eff_max_rows = 35 if pro_unlocked else 8
+
+        entitlement_notice = None
+        if not pro_unlocked and (
+            min_notional_usd > 0
+            or abs(max_lifetime_sec - 8.0) > 0.2
+            or mode in ("pulled", "active")
+            or detect_layering
+        ):
+            entitlement_notice = "Pro plan required for custom $USD Notional, Pull Window, Layering & Bot Sync."
+
+        result = await advanced_metrics_service.detect_spoofing_with_meta(
+            symbol=symbol,
+            exchange_id=exchange,
+            depth_limit=depth_limit,
+            min_notional_usd=eff_min_notional,
+            max_lifetime_sec=eff_max_lifetime,
+            detect_layering=eff_layering,
+            view_mode=eff_mode,
+            max_rows=eff_max_rows,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        return {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
     except Exception as e:
         logger.error(f"Failed to detect spoofing for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

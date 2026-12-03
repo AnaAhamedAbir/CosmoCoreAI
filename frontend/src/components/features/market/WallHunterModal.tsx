@@ -764,6 +764,20 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingTradeBubbleSync(null);
                     }
+                    const pendingSpoofSync = useBotStore.getState().pendingSpoofingSync;
+                    if (pendingSpoofSync && pendingSpoofSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingSpoofSync.timestamp < 60000) {
+                        const safeSpoofGuardSec = Math.min(30, Math.max(3, Number((pendingSpoofSync.lifetimeSec + 1.5).toFixed(1))));
+                        setForm(prev => ({
+                            ...prev,
+                            spoofTime: safeSpoofGuardSec,
+                            enableAbsorption: true,
+                            positionDirection: symbol.includes(':') ? pendingSpoofSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingSpoofSync.bias);
+                        }
+                        useBotStore.getState().setPendingSpoofingSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -824,6 +838,24 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingTradeBubbleSync(null);
     }, [isOpen, symbol, pendingBubbleSyncLive]);
+
+    const pendingSpoofSyncLive = useBotStore(state => state.pendingSpoofingSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingSpoofSyncLive) return;
+        if (pendingSpoofSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingSpoofSyncLive.timestamp >= 60000) return;
+        const safeSpoofGuardSec = Math.min(30, Math.max(3, Number((pendingSpoofSyncLive.lifetimeSec + 1.5).toFixed(1))));
+        setForm(prev => ({
+            ...prev,
+            spoofTime: safeSpoofGuardSec,
+            enableAbsorption: true,
+            positionDirection: symbol.includes(':') ? pendingSpoofSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingSpoofSyncLive.bias);
+        }
+        useBotStore.getState().setPendingSpoofingSync(null);
+    }, [isOpen, symbol, pendingSpoofSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

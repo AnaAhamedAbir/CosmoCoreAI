@@ -1033,6 +1033,29 @@ class MarketDepthService:
                 raise e
 
 
+    @staticmethod
+    def _normalize_raw_book_levels(raw_levels: Any, limit: int) -> List[Dict[str, float]]:
+        normalized: List[Dict[str, float]] = []
+        if not raw_levels:
+            return normalized
+        for item in raw_levels:
+            try:
+                if isinstance(item, dict):
+                    px = float(item.get("price", 0.0))
+                    sz = float(item.get("size", 0.0))
+                elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                    px = float(item[0])
+                    sz = float(item[1])
+                else:
+                    continue
+                if math.isfinite(px) and math.isfinite(sz) and px > 0 and sz > 0:
+                    normalized.append({"price": px, "size": sz})
+                    if len(normalized) >= limit:
+                        break
+            except (TypeError, ValueError):
+                continue
+        return normalized
+
     async def fetch_raw_order_book(self, symbol: str, exchange_id: str, limit: int = 100) -> Dict[str, Any]:
         """
         Fetches the raw order book from the exchange. Uses live cache if available.
@@ -1054,13 +1077,13 @@ class MarketDepthService:
                     return {
                         "symbol": symbol,
                         "exchange": base_ex,
-                        "bids": [{"price": b["price"], "size": b["size"]} for b in data.get("bids", [])][:limit],
-                        "asks": [{"price": a["price"], "size": a["size"]} for a in data.get("asks", [])][:limit],
+                        "bids": self._normalize_raw_book_levels(data.get("bids", []), limit),
+                        "asks": self._normalize_raw_book_levels(data.get("asks", []), limit),
                         "timestamp": ob_ts_ms,
                         "datetime": None
                     }
 
-            if base_ex == 'oanda':
+            if base_ex in ('oanda', 'cme'):
                 return {
                     "symbol": symbol,
                     "exchange": base_ex,
@@ -1070,22 +1093,22 @@ class MarketDepthService:
                     "datetime": None
                 }
 
+            # ✅ Bypass REST API for Binance to prevent rate limits
+            if base_ex == 'binance':
+                logger.debug(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
+                return {"symbol": symbol, "exchange": base_ex, "bids": [], "asks": [], "timestamp": None, "datetime": None}
+
             exchange = await self.get_exchange_instance(base_ex, symbol)
             try:
                 # Normalize limit for different exchanges
                 limit = self._normalize_order_book_limit(internal_ex, limit)
-                
-                # ✅ Bypass REST API for Binance to prevent rate limits
-                if base_ex == 'binance':
-                    logger.debug(f"Bypassing Binance REST API for {symbol} to prevent rate limits. Relying on WebSocket stream cache.")
-                    return {"symbol": symbol, "exchange": base_ex, "bids": [], "asks": [], "timestamp": None, "datetime": None}
                     
                 order_book = await exchange.fetch_order_book(symbol, limit=limit)
                 return {
                     "symbol": symbol,
                     "exchange": base_ex,
-                    "bids": [{"price": b[0], "size": b[1]} for b in order_book.get('bids', [])],
-                    "asks": [{"price": a[0], "size": a[1]} for a in order_book.get('asks', [])],
+                    "bids": self._normalize_raw_book_levels(order_book.get('bids', []), limit),
+                    "asks": self._normalize_raw_book_levels(order_book.get('asks', []), limit),
                     "timestamp": order_book.get('timestamp'),
                     "datetime": order_book.get('datetime')
                 }

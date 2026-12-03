@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 export type DeltaProfileMode = 'both' | 'net' | 'split';
 export type DeltaProfileDock = 'right' | 'left';
 export type DeltaProfileScope = 'rolling' | 'session' | 'visible';
+export type SpoofViewMode = 'all' | 'pulled' | 'active';
 
 export interface AdvancedMetricsSettings {
     showDeltaProfile: boolean;
@@ -29,6 +30,11 @@ export interface AdvancedMetricsSettings {
     tradeBubbleScale?: number;
     tradeBubbleClusterSweeps?: boolean;
     tradeBubbleShowLabels?: boolean;
+    spoofMinNotional?: number;
+    spoofMaxLifetimeSec?: number;
+    spoofViewMode?: SpoofViewMode;
+    spoofDetectLayering?: boolean;
+    spoofShowHistoryMarkers?: boolean;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -56,6 +62,11 @@ const defaultSettings: AdvancedMetricsSettings = {
     tradeBubbleScale: 1,
     tradeBubbleClusterSweeps: true,
     tradeBubbleShowLabels: true,
+    spoofMinNotional: 0,
+    spoofMaxLifetimeSec: 8,
+    spoofViewMode: 'all',
+    spoofDetectLayering: true,
+    spoofShowHistoryMarkers: true,
 };
 
 export const useAdvancedMetricsSettings = () => {

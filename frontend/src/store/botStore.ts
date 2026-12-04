@@ -122,6 +122,32 @@ export interface OibSyncPayload {
     timestamp: number;
 }
 
+export interface TpoSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    pocPrice: number;
+    vahPrice: number;
+    valPrice: number;
+    shape: string;
+    vaMigration: string;
+    levelType: 'poc' | 'vah' | 'val' | 'npoc' | 'single_print' | 'level';
+    bias: 'long' | 'short' | 'auto';
+    timestamp: number;
+}
+
+export interface DeltaDivergenceSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    bias: 'long' | 'short' | 'auto';
+    kind: string;
+    strength: number;
+    pivotLen: number;
+    currentCvd: number;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -150,6 +176,10 @@ interface BotState {
     setPendingAnchoredVwapSync: (payload: AnchoredVwapSyncPayload | null) => void;
     pendingOibSync: OibSyncPayload | null;
     setPendingOibSync: (payload: OibSyncPayload | null) => void;
+    pendingTpoSync: TpoSyncPayload | null;
+    setPendingTpoSync: (payload: TpoSyncPayload | null) => void;
+    pendingDeltaDivergenceSync: DeltaDivergenceSyncPayload | null;
+    setPendingDeltaDivergenceSync: (payload: DeltaDivergenceSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -743,6 +773,10 @@ export const useBotStore = create<BotState>()(
             setPendingAnchoredVwapSync: (payload) => set({ pendingAnchoredVwapSync: payload }),
             pendingOibSync: null,
             setPendingOibSync: (payload) => set({ pendingOibSync: payload }),
+            pendingTpoSync: null,
+            setPendingTpoSync: (payload) => set({ pendingTpoSync: payload }),
+            pendingDeltaDivergenceSync: null,
+            setPendingDeltaDivergenceSync: (payload) => set({ pendingDeltaDivergenceSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,

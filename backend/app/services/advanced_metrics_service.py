@@ -28,12 +28,6 @@ class AdvancedMetricsService:
         if tracker_key not in self._spoof_locks:
             self._spoof_locks[tracker_key] = asyncio.Lock()
         return self._spoof_locks[tracker_key]
-
-    def _get_trade_lock(self, symbol: str, exchange_id: str):
-        key = f"{exchange_id}_{symbol}"
-        if key not in self._trade_locks:
-            self._trade_locks[key] = asyncio.Lock()
-        return self._trade_locks[key]
         
     async def fetch_recent_trades(self, symbol: str, exchange_id: str, limit: int = 1000) -> List[Dict[str, Any]]:
         """Fetches real trades using CCXT, with Redis List caching to prevent rate limits."""
@@ -156,44 +150,69 @@ class AdvancedMetricsService:
         )
         return result.get("rows", [])
 
-    async def calculate_tpo_profile(self, symbol: str, exchange_id: str, interval: str = "5m", limit: int = 200) -> Dict[str, Any]:
+    async def calculate_tpo_profile_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        interval: str = "5m",
+        limit: int = 200,
+        scope: str = "rolling",
+        tick_mult: float = 0.0,
+        mode: str = "composite",
+        session_tz: str = "utc",
+        sessions_count: int = 4,
+        include_sessions: bool = True,
+        include_naked_pocs: bool = True,
+    ) -> Dict[str, Any]:
         """
-        Computes Time Price Opportunity (TPO) Market Profile using real Klines.
+        Computes Time Price Opportunity (TPO) Market Profile with POC, 70% VAH/VAL,
+        Initial Balance, Single Prints, Poor High/Low, Multi-Session Split, and Naked POCs.
         """
-        try:
-            klines = await market_depth_service.fetch_ohlcv(symbol, exchange_id, interval, limit)
-            if not klines:
-                return {}
-                
-            df = pd.DataFrame(klines)
-            if df.empty:
-                return {}
+        from app.services.tpo_profile_service import tpo_profile_service
+        return await tpo_profile_service.calculate_tpo_profile_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            scope=scope,
+            tick_mult=tick_mult,
+            mode=mode,
+            session_tz=session_tz,
+            sessions_count=sessions_count,
+            include_sessions=include_sessions,
+            include_naked_pocs=include_naked_pocs,
+        )
 
-            # Calculate a dynamic tick size based on ATR or standard deviation
-            highs = df['high'].values
-            lows = df['low'].values
-            avg_range = np.mean(highs - lows)
-            tick_size = avg_range / 10 if avg_range > 0 else 0.5
-            tick_size = max(tick_size, 0.01)
-
-            tpo_counts = {}
-            for _, row in df.iterrows():
-                high = row['high']
-                low = row['low']
-                
-                start_level = np.floor(low / tick_size) * tick_size
-                end_level = np.ceil(high / tick_size) * tick_size
-                
-                current = start_level
-                while current <= end_level:
-                    price_key = round(current, 4)
-                    tpo_counts[price_key] = tpo_counts.get(price_key, 0) + 1
-                    current += tick_size
-                    
-            return {'tick_size': tick_size, 'tpo': [{'price': k, 'count': v} for k, v in tpo_counts.items()]}
-        except Exception as e:
-            logger.error(f"Error calculating TPO: {e}")
-            return {}
+    async def calculate_tpo_profile(
+        self,
+        symbol: str,
+        exchange_id: str,
+        interval: str = "5m",
+        limit: int = 200,
+        scope: str = "rolling",
+        tick_mult: float = 0.0,
+        mode: str = "composite",
+        session_tz: str = "utc",
+        sessions_count: int = 4,
+        include_sessions: bool = True,
+        include_naked_pocs: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Computes Time Price Opportunity (TPO) Market Profile using real OHLCV Klines.
+        """
+        return await self.calculate_tpo_profile_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            limit=limit,
+            scope=scope,
+            tick_mult=tick_mult,
+            mode=mode,
+            session_tz=session_tz,
+            sessions_count=sessions_count,
+            include_sessions=include_sessions,
+            include_naked_pocs=include_naked_pocs,
+        )
 
     async def calculate_trade_bubbles_with_meta(
         self,
@@ -833,47 +852,49 @@ class AdvancedMetricsService:
         result = await self.detect_spoofing_with_meta(symbol, exchange_id)
         return result.get("rows", [])
 
-    async def detect_delta_divergence(self, symbol: str, exchange_id: str, interval: str = "5m") -> List[Dict[str, Any]]:
+    async def detect_delta_divergence_with_meta(
+        self,
+        symbol: str,
+        exchange_id: str = "binance",
+        interval: str = "5m",
+        candles: int = 160,
+        mode: str = "both",
+        pivot_len: int = 5,
+        include_hidden: bool = True,
+        min_strength: int = 0,
+        max_signals: int = 24,
+    ) -> Dict[str, Any]:
         """
-        Detect Delta Divergence by comparing Price trend with CVD trend.
+        Detects institutional Price vs Delta/CVD Divergences (Swing Regular/Hidden + Candle Absorption).
         """
-        try:
-            # Request 200 limit to share cache with TPO and VWAP, then slice to 20
-            klines = await market_depth_service.fetch_ohlcv(symbol, exchange_id, interval, limit=200)
-            if klines:
-                klines = klines[-20:]
-            trades = await self.fetch_recent_trades(symbol, exchange_id, limit=1000)
-            
-            if not klines or not trades:
-                return []
-                
-            df_klines = pd.DataFrame(klines)
-            df_trades = pd.DataFrame(trades)
-            
-            df_trades['delta'] = np.where(df_trades['side'] == 'buy', df_trades['amount'], -df_trades['amount'])
-            cvd = df_trades['delta'].sum()
-            
-            price_change = df_klines['close'].iloc[-1] - df_klines['close'].iloc[0]
-            
-            divergences = []
-            
-            if price_change > 0 and cvd < 0:
-                divergences.append({
-                    'time': int(df_klines['time'].iloc[-1]),
-                    'type': 'bearish',
-                    'message': 'Bearish Delta Divergence'
-                })
-            elif price_change < 0 and cvd > 0:
-                divergences.append({
-                    'time': int(df_klines['time'].iloc[-1]),
-                    'type': 'bullish',
-                    'message': 'Bullish Delta Divergence'
-                })
-                
-            return divergences
-        except Exception as e:
-            logger.error(f"Error detecting delta divergence: {e}")
-            return []
+        from app.services.delta_divergence_service import delta_divergence_service
+        return await delta_divergence_service.detect_delta_divergence_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+            candles=candles,
+            mode=mode,
+            pivot_len=pivot_len,
+            include_hidden=include_hidden,
+            min_strength=min_strength,
+            max_signals=max_signals,
+        )
+
+    async def detect_delta_divergence(
+        self,
+        symbol: str,
+        exchange_id: str,
+        interval: str = "5m",
+    ) -> List[Dict[str, Any]]:
+        """
+        Backward-compatible wrapper returning divergence signal list.
+        """
+        result = await self.detect_delta_divergence_with_meta(
+            symbol=symbol,
+            exchange_id=exchange_id,
+            interval=interval,
+        )
+        return result.get("rows", [])
             
     async def calculate_anchored_vwap_with_meta(
         self,

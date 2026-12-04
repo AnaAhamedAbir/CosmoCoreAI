@@ -805,6 +805,33 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingOibSync(null);
                     }
+                    const pendingTpoSync = useBotStore.getState().pendingTpoSync;
+                    if (pendingTpoSync && pendingTpoSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingTpoSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            vpvrEnabled: true,
+                            vpvrTolerance: 0.25,
+                            enableAbsorption: pendingTpoSync.levelType === 'single_print' || pendingTpoSync.levelType === 'val' || pendingTpoSync.levelType === 'vah' ? true : prev.enableAbsorption,
+                            positionDirection: symbol.includes(':') ? pendingTpoSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingTpoSync.bias);
+                        }
+                        useBotStore.getState().setPendingTpoSync(null);
+                    }
+                    const pendingDivSync = useBotStore.getState().pendingDeltaDivergenceSync;
+                    if (pendingDivSync && pendingDivSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingDivSync.timestamp < 60000) {
+                        setForm(prev => ({
+                            ...prev,
+                            enableAbsorption: true,
+                            absorptionWindow: Math.max(5, Math.min(30, Number(pendingDivSync.pivotLen || 5) * 2)),
+                            positionDirection: symbol.includes(':') ? pendingDivSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingDivSync.bias);
+                        }
+                        useBotStore.getState().setPendingDeltaDivergenceSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -918,6 +945,41 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingOibSync(null);
     }, [isOpen, symbol, pendingOibSyncLive]);
+
+    const pendingTpoSyncLive = useBotStore(state => state.pendingTpoSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingTpoSyncLive) return;
+        if (pendingTpoSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingTpoSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            vpvrEnabled: true,
+            vpvrTolerance: 0.25,
+            enableAbsorption: pendingTpoSyncLive.levelType === 'single_print' || pendingTpoSyncLive.levelType === 'val' || pendingTpoSyncLive.levelType === 'vah' ? true : prev.enableAbsorption,
+            positionDirection: symbol.includes(':') ? pendingTpoSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingTpoSyncLive.bias);
+        }
+        useBotStore.getState().setPendingTpoSync(null);
+    }, [isOpen, symbol, pendingTpoSyncLive]);
+
+    const pendingDivSyncLive = useBotStore(state => state.pendingDeltaDivergenceSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingDivSyncLive) return;
+        if (pendingDivSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingDivSyncLive.timestamp >= 60000) return;
+        setForm(prev => ({
+            ...prev,
+            enableAbsorption: true,
+            absorptionWindow: Math.max(5, Math.min(30, Number(pendingDivSyncLive.pivotLen || 5) * 2)),
+            positionDirection: symbol.includes(':') ? pendingDivSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingDivSyncLive.bias);
+        }
+        useBotStore.getState().setPendingDeltaDivergenceSync(null);
+    }, [isOpen, symbol, pendingDivSyncLive]);
 
     useEffect(() => {
         if (isOpen) {

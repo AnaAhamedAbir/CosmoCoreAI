@@ -1,5 +1,3 @@
-import { useState, useEffect } from 'react';
-import api from '../services/api';
 import { AdvancedMetricsSettings } from './useAdvancedMetricsSettings';
 import { useDeltaProfile, UseDeltaProfileOptions } from './useDeltaProfile';
 import { useFootprintImbalances } from './useFootprintImbalances';
@@ -7,6 +5,8 @@ import { useTradeBubbles } from './useTradeBubbles';
 import { useSpoofingDetection } from './useSpoofingDetection';
 import { useAnchoredVwap } from './useAnchoredVwap';
 import { useOibOscillator } from './useOibOscillator';
+import { useTpoProfile } from './useTpoProfile';
+import { useDeltaDivergence } from './useDeltaDivergence';
 
 export const useAdvancedMetrics = (
     symbol: string,
@@ -15,8 +15,31 @@ export const useAdvancedMetrics = (
     settings: AdvancedMetricsSettings,
     deltaProfileOptions?: Omit<UseDeltaProfileOptions, 'scope' | 'tickMult'>
 ) => {
-    const [tpoData, setTpoData] = useState<any>(null);
-    const [divergenceData, setDivergenceData] = useState<any[]>([]);
+    const {
+        tpoData,
+        tpoMeta,
+        tpoLoading,
+        tpoError,
+    } = useTpoProfile(symbol, exchange, interval || '5m', Boolean(settings.showTPOProfile), {
+        scope: settings.tpoScope || 'rolling',
+        mode: settings.tpoDisplayMode || 'composite',
+        sessionTz: settings.tpoSessionTz || 'utc',
+        tickMult: settings.tpoTickMult || 0,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
+
+    const {
+        divergenceData,
+        divergenceMeta,
+        divergenceLoading,
+        divergenceError,
+    } = useDeltaDivergence(symbol, exchange, interval || '5m', Boolean(settings.showDeltaDivergence), {
+        mode: settings.deltaDivMode || 'both',
+        pivotLen: settings.deltaDivPivotLen || 5,
+        includeHidden: settings.deltaDivShowHidden !== false,
+        minStrength: settings.deltaDivMinStrength || 0,
+        proUnlocked: deltaProfileOptions?.proUnlocked,
+    });
 
     const {
         deltaProfile,
@@ -95,70 +118,11 @@ export const useAdvancedMetrics = (
         proUnlocked: deltaProfileOptions?.proUnlocked,
     });
 
-    const {
-        showTPOProfile,
-        showDeltaDivergence,
-    } = settings;
-
-    useEffect(() => {
-        let isMounted = true;
-
-        const fetchData = async () => {
-            try {
-                const promises: Promise<any>[] = [];
-                const keys: string[] = [];
-
-                if (showTPOProfile) {
-                    promises.push(api.get('/advanced-metrics/tpo', { params: { symbol, exchange, interval: interval || '5m', limit: 200 } }));
-                    keys.push('tpo');
-                } else {
-                    setTpoData(null);
-                }
-
-                if (showDeltaDivergence) {
-                    promises.push(api.get('/advanced-metrics/delta-divergence', { params: { symbol, exchange, interval: interval || '5m' } }));
-                    keys.push('divergence');
-                } else {
-                    setDivergenceData([]);
-                }
-
-                if (promises.length === 0) return;
-
-                const results = await Promise.allSettled(promises);
-                if (!isMounted) return;
-
-                results.forEach((res, index) => {
-                    const key = keys[index];
-                    if (res.status === 'fulfilled' && res.value.data?.status === 'success') {
-                        const data = res.value.data.data;
-                        if (key === 'tpo') setTpoData(data);
-                        if (key === 'divergence') setDivergenceData(data);
-                    }
-                });
-            } catch (err) {
-                console.warn('Error fetching Advanced Metrics:', err);
-            }
-        };
-
-        fetchData();
-
-        // Refresh every 60 seconds for dynamic metrics to avoid backend rate limiting
-        const refreshInterval = setInterval(fetchData, 60000);
-
-        return () => {
-            isMounted = false;
-            clearInterval(refreshInterval);
-        };
-    }, [
-        symbol,
-        exchange,
-        interval,
-        showTPOProfile,
-        showDeltaDivergence,
-    ]);
-
     return {
         tpoData,
+        tpoMeta,
+        tpoLoading,
+        tpoError,
         deltaProfile,
         deltaProfileMeta,
         deltaProfileLoading,
@@ -183,6 +147,9 @@ export const useAdvancedMetrics = (
         vwapLoading,
         vwapError,
         divergenceData,
+        divergenceMeta,
+        divergenceLoading,
+        divergenceError,
         footprintData,
         footprintStackedZones,
         footprintMeta,

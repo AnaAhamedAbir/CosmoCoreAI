@@ -116,8 +116,8 @@ import { SpoofingDetectionRenderer, SpoofingBotSyncAction } from '../../componen
 import { AnchoredVWAPRenderer, AnchoredVwapBotSyncAction } from '../../components/features/market/AdvancedMetrics/AnchoredVWAPRenderer';
 import { VWAPSDRenderer } from '../../components/features/market/AdvancedMetrics/VWAPSDRenderer';
 import { OIBOscillatorRenderer, OibBotSyncAction } from '../../components/features/market/AdvancedMetrics/OIBOscillatorRenderer';
-import { TPOProfileRenderer } from '../../components/features/market/AdvancedMetrics/TPOProfileRenderer';
-import { DeltaDivergenceRenderer } from '../../components/features/market/AdvancedMetrics/DeltaDivergenceRenderer';
+import { TPOProfileRenderer, TpoBotSyncAction } from '../../components/features/market/AdvancedMetrics/TPOProfileRenderer';
+import { DeltaDivergenceRenderer, DeltaDivBotSyncAction } from '../../components/features/market/AdvancedMetrics/DeltaDivergenceRenderer';
 import { MLPredictionCloudRenderer } from '../../components/features/market/AdvancedMetrics/MLPredictionCloudRenderer';
 import { botService } from '../../services/botService';
 import { manualTradeService, FastPositionResponse } from '../../services/manualTradeService';
@@ -247,7 +247,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -5738,8 +5738,57 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             onCreatePriceAlert={onCreateDeltaPriceAlert}
                         />
                     )}
-                    {advancedMetrics.showTPOProfile && <TPOProfileRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showTPOProfile} data={advancedMetricsData?.tpoData} />}
-                    {advancedMetrics.showDeltaDivergence && <DeltaDivergenceRenderer chart={chartRef.current} series={candlestickSeriesRef.current} visible={advancedMetrics.showDeltaDivergence} data={advancedMetricsData?.divergenceData} />}
+                    {advancedMetrics.showTPOProfile && (
+                        <TPOProfileRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={advancedMetrics.showTPOProfile}
+                            data={advancedMetricsData?.tpoData}
+                            meta={advancedMetricsData?.tpoMeta}
+                            loading={advancedMetricsData?.tpoLoading}
+                            error={advancedMetricsData?.tpoError}
+                            leftAxisOffset={axisOffsets.left}
+                            vpvrVisible={Boolean(showVPVR)}
+                            deltaProfileDockedLeft={Boolean(
+                                advancedMetrics.showDeltaProfile && (advancedMetrics.deltaProfileDock || 'right') === 'left'
+                            )}
+                            displayMode={advancedMetrics.tpoDisplayMode || 'composite'}
+                            visualStyle={advancedMetrics.tpoVisualStyle || 'bars'}
+                            showValueArea={advancedMetrics.tpoShowValueArea !== false}
+                            showIB={advancedMetrics.tpoShowIB !== false}
+                            showNakedPoc={advancedMetrics.tpoShowNakedPoc !== false}
+                            showSinglePrints={advancedMetrics.tpoShowSinglePrints !== false}
+                            isProUser={isProUser}
+                            candlesReadyTick={candlesReadyTick}
+                            formatPrice={formatDisplayPrice}
+                            onSyncToBot={onSyncTpoToBot}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
+                        />
+                    )}
+                    {advancedMetrics.showDeltaDivergence && (
+                        <DeltaDivergenceRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={advancedMetrics.showDeltaDivergence}
+                            data={advancedMetricsData?.divergenceData}
+                            meta={advancedMetricsData?.divergenceMeta}
+                            loading={advancedMetricsData?.divergenceLoading}
+                            error={advancedMetricsData?.divergenceError}
+                            leftAxisOffset={axisOffsets.left}
+                            showTrendlines={advancedMetrics.deltaDivShowTrendlines !== false}
+                            isProUser={isProUser}
+                            deltaProfileDockedRight={Boolean(
+                                advancedMetrics.showDeltaProfile && (advancedMetrics.deltaProfileDock || 'right') === 'right'
+                            )}
+                            footprintVisible={Boolean(advancedMetrics.showFootprintImbalance)}
+                            tradeBubblesVisible={Boolean(advancedMetrics.showTradeBubbles)}
+                            anchoredVwapVisible={Boolean(advancedMetrics.showAnchoredVWAP)}
+                            candlesReadyTick={candlesReadyTick}
+                            formatPrice={formatDisplayPrice}
+                            onSyncToBot={onSyncDeltaDivToBot}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
+                        />
+                    )}
                     {indicatorSettings.showAetherFlow && <AetherFlowRenderer chart={chartRef.current} series={candlestickSeriesRef.current!} data={aetherFlowData} settings={indicatorSettings} />}
 
                     {indicatorSettings.showEMA && (
@@ -7287,6 +7336,8 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingSpoofingSync = useBotStore(state => state.setPendingSpoofingSync);
     const setPendingAnchoredVwapSync = useBotStore(state => state.setPendingAnchoredVwapSync);
     const setPendingOibSync = useBotStore(state => state.setPendingOibSync);
+    const setPendingTpoSync = useBotStore(state => state.setPendingTpoSync);
+    const setPendingDeltaDivSync = useBotStore(state => state.setPendingDeltaDivergenceSync);
     const { userProfile } = useSettings();
     const isProUser = Boolean(
         userProfile?.is_superuser ||
@@ -7454,6 +7505,48 @@ const OrderFlowChartPanel = React.memo<{
         toast.success(`🌊 Synced OIB Dominance (${Math.round(action.minOibThreshold * 100)}%) to WallHunter`);
     }, [isProUser, config.symbol, config.interval, setPendingOibSync]);
 
+    const handleSyncTpoToBot = useCallback((action: TpoBotSyncAction) => {
+        if (!isProUser) {
+            toast.error('TPO Market Profile Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        setPendingTpoSync({
+            symbol: config.symbol,
+            timeframe: config.interval,
+            targetPrice: action.targetPrice,
+            pocPrice: action.pocPrice,
+            vahPrice: action.vahPrice,
+            valPrice: action.valPrice,
+            shape: action.shape,
+            vaMigration: action.vaMigration,
+            levelType: action.levelType,
+            bias: action.bias,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        toast.success(`⏳ Synced TPO ${action.levelType.toUpperCase()} (${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
+    }, [isProUser, config.symbol, config.interval, setPendingTpoSync]);
+
+    const handleSyncDeltaDivToBot = useCallback((action: DeltaDivBotSyncAction) => {
+        if (!isProUser) {
+            toast.error('Delta Divergence Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        setPendingDeltaDivSync({
+            symbol: config.symbol,
+            timeframe: config.interval,
+            targetPrice: action.targetPrice,
+            bias: action.bias,
+            kind: action.kind,
+            strength: action.strength,
+            pivotLen: action.pivotLen,
+            currentCvd: action.currentCvd,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        toast.success(`⚠️ Synced ${action.kind.replace('_', ' ').toUpperCase()} (${action.strength}% @ ${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
+    }, [isProUser, config.symbol, config.interval, setPendingDeltaDivSync]);
+
     const handleCreateDeltaPriceAlert = useCallback(async (price: number, levelLabel: string) => {
         try {
             const rawSym = config.symbol.split(':')[0].replace('/', '').toUpperCase();
@@ -7474,7 +7567,11 @@ const OrderFlowChartPanel = React.memo<{
                     levelLabel.toLowerCase().includes('whale') ||
                     levelLabel.toLowerCase().includes('spoof') ||
                     levelLabel.toLowerCase().includes('layering') ||
-                    levelLabel.toLowerCase().includes('vwap')
+                    levelLabel.toLowerCase().includes('vwap') ||
+                    levelLabel.toLowerCase().includes('tpo') ||
+                    levelLabel.toLowerCase().includes('div') ||
+                    levelLabel.toLowerCase().includes('bull') ||
+                    levelLabel.toLowerCase().includes('bear')
                         ? `OrderFlow ${levelLabel} (${config.interval})`
                         : `Delta Profile ${levelLabel} (${config.interval})`,
             });
@@ -7696,6 +7793,8 @@ const OrderFlowChartPanel = React.memo<{
                         onSyncSpoofingToBot={handleSyncSpoofingToBot}
                         onSyncAnchoredVwapToBot={handleSyncAnchoredVwapToBot}
                         onSyncOibToBot={handleSyncOibToBot}
+                        onSyncTpoToBot={handleSyncTpoToBot}
+                        onSyncDeltaDivToBot={handleSyncDeltaDivToBot}
                         onPickAnchoredVwapTime={handlePickAnchoredVwapTime}
                         onCreateDeltaPriceAlert={handleCreateDeltaPriceAlert}
                         onToggleDeltaFlipWatch={advancedMetricsData.armDeltaFlipAlert}

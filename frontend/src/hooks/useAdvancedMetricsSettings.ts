@@ -6,6 +6,11 @@ export type DeltaProfileScope = 'rolling' | 'session' | 'visible';
 export type SpoofViewMode = 'all' | 'pulled' | 'active';
 export type AnchoredVwapMode = 'daily' | 'weekly' | 'swing_high' | 'swing_low' | 'volume_spike' | 'custom';
 export type OibDepthBand = 'top10' | 'top25' | 'full';
+export type TpoDisplayMode = 'composite' | 'sessions';
+export type TpoScope = 'rolling' | 'session';
+export type TpoSessionTz = 'utc' | 'ny' | 'london' | 'asia';
+export type TpoVisualStyle = 'bars' | 'letters';
+export type DeltaDivMode = 'swing' | 'candle' | 'both';
 
 export interface AdvancedMetricsSettings {
     showDeltaProfile: boolean;
@@ -47,6 +52,20 @@ export interface AdvancedMetricsSettings {
     oibWeighted?: boolean;
     oibShowEma?: boolean;
     oibThreshold?: number;
+    tpoDisplayMode?: TpoDisplayMode;
+    tpoScope?: TpoScope;
+    tpoSessionTz?: TpoSessionTz;
+    tpoTickMult?: number;
+    tpoVisualStyle?: TpoVisualStyle;
+    tpoShowValueArea?: boolean;
+    tpoShowIB?: boolean;
+    tpoShowNakedPoc?: boolean;
+    tpoShowSinglePrints?: boolean;
+    deltaDivMode?: DeltaDivMode;
+    deltaDivPivotLen?: number;
+    deltaDivShowHidden?: boolean;
+    deltaDivShowTrendlines?: boolean;
+    deltaDivMinStrength?: number;
 }
 
 const defaultSettings: AdvancedMetricsSettings = {
@@ -88,6 +107,20 @@ const defaultSettings: AdvancedMetricsSettings = {
     oibWeighted: true,
     oibShowEma: true,
     oibThreshold: 0.4,
+    tpoDisplayMode: 'composite',
+    tpoScope: 'rolling',
+    tpoSessionTz: 'utc',
+    tpoTickMult: 0,
+    tpoVisualStyle: 'bars',
+    tpoShowValueArea: true,
+    tpoShowIB: true,
+    tpoShowNakedPoc: true,
+    tpoShowSinglePrints: true,
+    deltaDivMode: 'both',
+    deltaDivPivotLen: 5,
+    deltaDivShowHidden: true,
+    deltaDivShowTrendlines: true,
+    deltaDivMinStrength: 0,
 };
 
 export const useAdvancedMetricsSettings = () => {

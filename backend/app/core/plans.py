@@ -38,6 +38,10 @@ class PlanLimits:
     anchored_vwap_pro_enabled: bool = False
     # Institutional OIB Oscillator Pro features (Top-10, Distance-Weighted, EMA Signal & Bot Sync)
     oib_oscillator_pro_enabled: bool = False
+    # Institutional TPO Market Profile Pro features (Multi-Session Split, Letters, nPOC, Custom Tick/Session & Bot Sync)
+    tpo_profile_pro_enabled: bool = False
+    # Institutional Delta Divergence Pro features (Hidden Div, Candle Exhaustion/Absorption, Trendlines & Bot Sync)
+    delta_divergence_pro_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -61,6 +65,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         spoofing_detection_pro_enabled=False,
         anchored_vwap_pro_enabled=False,
         oib_oscillator_pro_enabled=False,
+        tpo_profile_pro_enabled=False,
+        delta_divergence_pro_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -82,6 +88,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         spoofing_detection_pro_enabled=True,
         anchored_vwap_pro_enabled=True,
         oib_oscillator_pro_enabled=True,
+        tpo_profile_pro_enabled=True,
+        delta_divergence_pro_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -103,6 +111,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         spoofing_detection_pro_enabled=True,
         anchored_vwap_pro_enabled=True,
         oib_oscillator_pro_enabled=True,
+        tpo_profile_pro_enabled=True,
+        delta_divergence_pro_enabled=True,
     ),
 }
 

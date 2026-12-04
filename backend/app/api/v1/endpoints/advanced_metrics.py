@@ -13,17 +13,101 @@ from app.services.market_depth_service import market_depth_service
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-@router.get("/tpo", response_model=Dict[str, Any])
+@router.get(
+    "/tpo",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_tpo", max_requests=90, window_seconds=60))],
+)
 async def get_tpo_profile(
-    symbol: str,
-    exchange: str = "binance",
-    interval: str = "5m",
-    limit: int = 200
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    limit: int = Query(200, ge=20, le=1500, description="Candle lookback limit"),
+    scope: str = Query("rolling", description="Profile scope: rolling | session"),
+    tick_mult: float = Query(0.0, ge=0.0, le=25.0, description="Adaptive tick multiplier (0 = auto)"),
+    mode: str = Query("composite", description="Display mode: composite | sessions"),
+    session_tz: str = Query("utc", description="Session anchor: utc | ny | london | asia"),
+    sessions_count: int = Query(4, ge=2, le=5, description="Number of split sessions"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
-    """Get TPO Market Profile for a given symbol and interval using real CCXT Klines."""
+    """Get institutional TPO Market Profile (Split Sessions, nPOC, VA Migration) with SaaS tier enforcement."""
     try:
-        tpo_data = await advanced_metrics_service.calculate_tpo_profile(symbol, exchange, interval, limit)
-        return {"status": "success", "data": tpo_data}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "tpo_profile_pro_enabled", False))
+
+        req_scope = str(scope or "rolling").strip().lower()
+        req_mode = str(mode or "composite").strip().lower()
+        req_tz = str(session_tz or "utc").strip().lower()
+
+        eff_scope = req_scope if (pro_unlocked and req_scope in ("rolling", "session")) else "rolling"
+        eff_mode = req_mode if (pro_unlocked and req_mode in ("composite", "sessions")) else "composite"
+        eff_tz = req_tz if (pro_unlocked and req_tz in ("utc", "ny", "london", "asia")) else "utc"
+        eff_tick_mult = tick_mult if pro_unlocked else 0.0
+        eff_sessions_count = sessions_count if pro_unlocked else 2
+
+        entitlement_notice = None
+        if not pro_unlocked and (
+            req_mode == "sessions"
+            or req_scope == "session"
+            or req_tz != "utc"
+            or tick_mult > 0
+        ):
+            entitlement_notice = (
+                "Pro plan required for Multi-Session Split TPO, Session Anchors, Custom Tick & Naked POCs."
+            )
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+
+        cache_key = (
+            f"adv_tpo:{internal_ex}:{norm_sym}:{interval}:{limit}:"
+            f"{eff_scope}:{eff_mode}:{eff_tz}:{eff_sessions_count}:{eff_tick_mult:.4g}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.calculate_tpo_profile_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            interval=interval,
+            limit=limit,
+            scope=eff_scope,
+            tick_mult=eff_tick_mult,
+            mode=eff_mode,
+            session_tz=eff_tz,
+            sessions_count=eff_sessions_count,
+            include_sessions=pro_unlocked,
+            include_naked_pocs=pro_unlocked,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": {
+                "tick_size": result.get("tick_size", 0.0),
+                "tpo": result.get("tpo", []),
+                "sessions": result.get("sessions", []) if pro_unlocked else [],
+            },
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to calculate TPO for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -450,15 +534,91 @@ async def get_footprint_imbalances(
         logger.error(f"Failed to calculate footprint imbalances for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/delta-divergence", response_model=Dict[str, Any])
+@router.get(
+    "/delta-divergence",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_delta_divergence", max_requests=90, window_seconds=60))],
+)
 async def get_delta_divergence(
-    symbol: str,
-    exchange: str = "binance",
-    interval: str = "5m"
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    interval: str = Query("5m", description="Chart interval"),
+    candles: int = Query(160, ge=20, le=500, description="Candle lookback"),
+    mode: str = Query("both", description="Detection mode: swing | candle | both"),
+    pivot_len: int = Query(5, ge=2, le=12, description="Swing pivot lookback"),
+    include_hidden: bool = Query(True, description="Include hidden continuation divergences"),
+    min_strength: int = Query(0, ge=0, le=95, description="Minimum confidence strength (0-95)"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
+    """Get institutional Price vs Delta/CVD Divergences with SaaS tier enforcement."""
     try:
-        divergence = await advanced_metrics_service.detect_delta_divergence(symbol, exchange, interval=interval)
-        return {"status": "success", "data": divergence}
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "delta_divergence_pro_enabled", False))
+
+        req_mode = str(mode or "both").strip().lower()
+        eff_mode = req_mode if (pro_unlocked and req_mode in ("swing", "candle", "both")) else "swing"
+        eff_pivot = pivot_len if pro_unlocked else 5
+        eff_hidden = bool(include_hidden) if pro_unlocked else False
+        eff_min_strength = min_strength if pro_unlocked else 0
+        eff_candles = candles if pro_unlocked else min(120, candles)
+        eff_max_signals = 28 if pro_unlocked else 6
+
+        entitlement_notice = None
+        if not pro_unlocked and (
+            req_mode in ("candle", "both")
+            or pivot_len != 5
+            or include_hidden
+            or min_strength > 0
+        ):
+            entitlement_notice = (
+                "Pro plan required for Hidden Divergences, Candle Absorption, Custom Pivots & Bot Sync."
+            )
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        cache_key = (
+            f"adv_delta_div:{internal_ex}:{norm_sym}:{interval}:{eff_candles}:"
+            f"{eff_mode}:{eff_pivot}:{int(eff_hidden)}:{eff_min_strength}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await advanced_metrics_service.detect_delta_divergence_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            interval=interval,
+            candles=eff_candles,
+            mode=eff_mode,
+            pivot_len=eff_pivot,
+            include_hidden=eff_hidden,
+            min_strength=eff_min_strength,
+            max_signals=eff_max_signals,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 2, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
     except Exception as e:
         logger.error(f"Failed to detect delta divergence for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

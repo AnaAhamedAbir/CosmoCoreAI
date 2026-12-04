@@ -34,13 +34,17 @@ class BotManager:
         self.is_running = False
         logger.info("🛑 Gracefully suspending active bots for server shutdown/restart...")
         
-        # Stop in-memory bot loops without marking DB status inactive or canceling open exchange orders
-        for bot_id in list(self.active_bots.keys()):
-            await self.stop_bot(bot_id, persist_inactive=False, cancel_exchange_orders=False)
-            
-        # Stop all streams
-        for stream in self.streams.values():
-            await stream.stop()
+        # Stop all in-memory bot loops IN PARALLEL (critical for fast rolling SaaS deploys with 100+ active bots)
+        bot_ids = list(self.active_bots.keys())
+        if bot_ids:
+            await asyncio.gather(
+                *(self.stop_bot(bid, persist_inactive=False, cancel_exchange_orders=False) for bid in bot_ids),
+                return_exceptions=True,
+            )
+
+        # Stop all streams in parallel
+        if self.streams:
+            await asyncio.gather(*(s.stop() for s in list(self.streams.values())), return_exceptions=True)
             
         self.active_bots.clear()
         self.streams.clear()
@@ -94,6 +98,22 @@ class BotManager:
                 if bot_id in self.active_bots and self.active_bots[bot_id] == "STARTING":
                     del self.active_bots[bot_id]
                 return {"status": "error", "message": "Bot not found"}
+
+            # Account-Level Daily Max Loss Kill-Switch Guard (blocks even auto-resume / internal starts!)
+            if getattr(bot, "owner_id", None):
+                try:
+                    from app.services.account_risk_guard import account_risk_guard
+                    can_start, risk_block_reason = account_risk_guard.check_can_start_bot(
+                        bot.owner_id,
+                        is_paper_trading=bool(getattr(bot, "is_paper_trading", False)),
+                        db=local_db,
+                    )
+                    if not can_start:
+                        if bot_id in self.active_bots and self.active_bots[bot_id] == "STARTING":
+                            del self.active_bots[bot_id]
+                        return {"status": "error", "message": risk_block_reason}
+                except Exception as rg_err:
+                    logger.debug(f"AccountRiskGuard check skipped in start_bot: {rg_err}")
 
             config = {
                 "exchange": bot.exchange or "binance",
@@ -570,17 +590,26 @@ class BotManager:
                 
             logger.info("="*50)
             
-            # Send Telegram Notification explicitly for bot startup
+            # Send Telegram Notification explicitly for bot startup using a dedicated short-lived DB session
+            # (never reuse `local_db` in a background task — FastAPI/finally closes `local_db` immediately!)
             if bot.owner_id:
-                in_app_cat = "wallhunter" if bot.strategy == "wall_hunter" else None
-                asyncio.create_task(
-                    NotificationService.send_message(
-                        local_db,
-                        bot.owner_id,
-                        "\n".join(msg_lines),
-                        in_app_category=in_app_cat,
-                    )
-                )
+                _start_uid = bot.owner_id
+                _start_msg = "\n".join(msg_lines)
+                _start_cat = "wallhunter" if bot.strategy == "wall_hunter" else None
+                async def _send_start_notification():
+                    notif_db = SessionLocal()
+                    try:
+                        await NotificationService.send_message(
+                            notif_db,
+                            _start_uid,
+                            _start_msg,
+                            in_app_category=_start_cat,
+                        )
+                    except Exception as notif_err:
+                        logger.debug(f"Startup notification error (non-fatal): {notif_err}")
+                    finally:
+                        notif_db.close()
+                asyncio.create_task(_send_start_notification())
             
             return {"status": "success", "message": f"Bot {bot_id} started"}
 
@@ -631,7 +660,18 @@ class BotManager:
         persist_inactive: bool = True,
         cancel_exchange_orders: bool = True,
     ):
-        """Stop a specific bot."""
+        """Stop a specific bot (Stop-First, Cleanup-Background for <150ms SaaS UX)."""
+        import time as _time
+        _stop_t0 = _time.monotonic()
+        try:
+            bot_id = int(bot_id)
+        except (TypeError, ValueError):
+            pass
+
+        # Guard against non-Session objects mistakenly passed as `db`
+        if db is not None and not hasattr(db, "query"):
+            db = None
+
         # 1. Prepare DB Session
         local_db = db or SessionLocal()
         
@@ -639,55 +679,80 @@ class BotManager:
             # 2. Stop In-Memory Instance if exists
             if bot_id in self.active_bots:
                 logger.info(f"🛑 Stopping Bot {bot_id}...")
-                bot_instance = self.active_bots[bot_id]
+                bot_instance = self.active_bots.pop(bot_id)
                 
                 if bot_instance == "STARTING":
-                    logger.warning(f"⚠️ Bot {bot_id} is currently STARTING. Removing lock to abort future launch phases.")
-                    del self.active_bots[bot_id]
+                    logger.warning(f"⚠️ Bot {bot_id} is currently STARTING. Removed lock to abort launch phases.")
                 else:
-                    from app.services.async_bot_instance import AsyncBotInstance
-                    if isinstance(bot_instance, AsyncBotInstance):
-                        # Unsubscribe from Stream
+                    # Flip running flag immediately so no new orders can fire during teardown
+                    if hasattr(bot_instance, "running"):
+                        bot_instance.running = False
+
+                    # Only touch SharedMarketStream if streams exist and bot is an AsyncBotInstance
+                    # (avoids importing heavy ML/PyTorch deps from async_bot_instance on WallHunter stops!)
+                    if self.streams and type(bot_instance).__name__ == "AsyncBotInstance":
                         stream_key = f"{bot_instance.bot.exchange}_{bot_instance.symbol}_{bot_instance.timeframe}"
                         if stream_key in self.streams:
                             stream = self.streams[stream_key]
                             await stream.unsubscribe(bot_instance)
-                            
-                            # Cleanup unused streams
                             if not stream.subscribers:
                                 await stream.stop()
                                 del self.streams[stream_key]
 
-                    # Stop Bot Internals
-                    if bot_instance != "STARTING":
-                        # PANIC PROTOCOL: Cancel orders and liquidate if requested
-                        target_exchange = getattr(bot_instance, 'exchange', None)
-                        if not target_exchange and hasattr(bot_instance, 'engine'):
-                            target_exchange = getattr(bot_instance.engine, 'exchange', None)
-                        
-                        if cancel_exchange_orders and target_exchange and getattr(target_exchange, "apiKey", None):
-                            try:
-                                target_symbol = getattr(bot_instance, 'symbol', getattr(bot_instance, 'bot', None) and getattr(bot_instance.bot, 'market', None))
-                                if target_symbol:
-                                    await target_exchange.cancel_all_orders(target_symbol)
-                                    logger.info(f"✅ Cancelled all open orders for {target_symbol} before stopping.")
-                            except Exception as e:
-                                logger.error(f"Failed to cancel orders during stop: {e}")
+                    # Smart Order Cancel: skip redundant cancel_all_orders REST round-trip if paper mode
+                    # or if WallHunter bot has no active position & no pending orders!
+                    is_paper = bool(getattr(bot_instance, "is_paper_trading", False))
+                    has_active_pos_attr = hasattr(bot_instance, "active_pos")
+                    active_pos = getattr(bot_instance, "active_pos", None)
+                    should_cancel_orders = (
+                        cancel_exchange_orders
+                        and not is_paper
+                        and (liquidate_positions or bool(active_pos) or not has_active_pos_attr)
+                    )
 
-                        if liquidate_positions and hasattr(bot_instance, "emergency_sell") and callable(bot_instance.emergency_sell):
-                            try:
-                                await bot_instance.emergency_sell('market')
-                                logger.info(f"✅ Executed emergency market sell for {bot_id} during panic.")
-                            except Exception as e:
-                                logger.error(f"Failed to execute emergency sell during stop: {e}")
+                    target_exchange = getattr(bot_instance, 'private_exchange', None) or getattr(bot_instance, 'exchange', None)
+                    if not target_exchange and hasattr(bot_instance, 'engine'):
+                        target_exchange = getattr(bot_instance.engine, 'exchange', None)
 
+                    if should_cancel_orders and target_exchange and getattr(target_exchange, "apiKey", None):
                         try:
+                            target_symbol = getattr(bot_instance, 'symbol', getattr(bot_instance, 'bot', None) and getattr(bot_instance.bot, 'market', None))
+                            if target_symbol:
+                                await asyncio.wait_for(target_exchange.cancel_all_orders(target_symbol), timeout=3.0)
+                                logger.info(f"✅ Cancelled all open orders for {target_symbol} before stopping.")
+                        except Exception as e:
+                            logger.error(f"Failed to cancel orders during stop: {e}")
+
+                    if liquidate_positions and hasattr(bot_instance, "emergency_sell") and callable(bot_instance.emergency_sell):
+                        try:
+                            await bot_instance.emergency_sell('market')
+                            logger.info(f"✅ Executed emergency market sell for {bot_id} during stop.")
+                        except Exception as e:
+                            logger.error(f"❌ Failed to execute emergency market close for bot {bot_id} during stop: {e}")
+                            # CRITICAL SAFETY: Never silently stop monitoring an open position if market-close failed!
+                            if hasattr(bot_instance, "running"):
+                                bot_instance.running = True
+                            self.active_bots[bot_id] = bot_instance
+                            return {
+                                "status": "error",
+                                "message": f"Failed to close open position at market: {e}. Bot remains active to keep monitoring your position.",
+                            }
+
+                    try:
+                        # On normal user Stop (persist_inactive=True), close private exchange sockets
+                        # in the background so API responds in <150ms; on server shutdown, await full close.
+                        import inspect
+                        stop_sig = inspect.signature(bot_instance.stop)
+                        supports_fast_bg = (
+                            "fast_background_cleanup" in stop_sig.parameters
+                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in stop_sig.parameters.values())
+                        )
+                        if supports_fast_bg:
+                            await bot_instance.stop(fast_background_cleanup=persist_inactive)
+                        else:
                             await bot_instance.stop()
-                        except Exception as stop_e:
-                            logger.error(f"Error inside bot_instance.stop() for bot {bot_id}: {stop_e}")
-                        finally:
-                            if bot_id in self.active_bots:
-                                del self.active_bots[bot_id]
+                    except Exception as stop_e:
+                        logger.error(f"Error inside bot_instance.stop() for bot {bot_id}: {stop_e}")
             else:
                 logger.warning(f"⚠️ Bot {bot_id} not found in memory. Checking DB for zombie state...")
 
@@ -700,20 +765,28 @@ class BotManager:
                     bot.status = "inactive"
                     local_db.commit()
                     if bot.strategy == "wall_hunter" and bot.owner_id:
-                        try:
-                            from app.services.system_notification_service import SystemNotificationService
-                            await SystemNotificationService.emit(
-                                user_id=bot.owner_id,
-                                category="wallhunter",
-                                title=f"WallHunter Bot #{bot.id} Stopped",
-                                message=f"Pair: {bot.market}\nExchange: {bot.exchange or 'binance'}\nBot has been stopped.",
-                                event_type="bot_stopped",
-                                severity="warning",
-                                meta={"bot_id": bot.id, "symbol": bot.market, "exchange": bot.exchange},
-                            )
-                        except Exception:
-                            pass
+                        _notif_uid = bot.owner_id
+                        _notif_bid = bot.id
+                        _notif_mkt = bot.market
+                        _notif_ex = bot.exchange or 'binance'
+                        async def _emit_stop_notif():
+                            try:
+                                from app.services.system_notification_service import SystemNotificationService
+                                await SystemNotificationService.emit(
+                                    user_id=_notif_uid,
+                                    category="wallhunter",
+                                    title=f"WallHunter Bot #{_notif_bid} Stopped",
+                                    message=f"Pair: {_notif_mkt}\nExchange: {_notif_ex}\nBot has been stopped.",
+                                    event_type="bot_stopped",
+                                    severity="warning",
+                                    meta={"bot_id": _notif_bid, "symbol": _notif_mkt, "exchange": _notif_ex},
+                                )
+                            except Exception:
+                                pass
+                        asyncio.create_task(_emit_stop_notif())
 
+            _stop_ms = (_time.monotonic() - _stop_t0) * 1000.0
+            logger.info(f"⚡ Bot {bot_id} stopped in {_stop_ms:.0f}ms")
             return {"status": "success", "message": f"Bot {bot_id} stopped (or was already stopped)"}
 
         except Exception as e:

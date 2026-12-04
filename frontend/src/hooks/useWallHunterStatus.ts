@@ -26,6 +26,10 @@ export interface WallHunterStatusData {
     total_shorts?: number;
     trading_mode?: string;
     mode?: string;
+    is_ready?: boolean;
+    decision_state?: 'booting' | 'scanning' | 'blocked' | 'cooldown' | 'in_position' | 'exiting' | 'stopped' | string;
+    decision_reason?: string;
+    decision_updated_at?: number;
 }
 
 export const useWallHunterStatus = (botId: number | string | null, enabled: boolean = true) => {

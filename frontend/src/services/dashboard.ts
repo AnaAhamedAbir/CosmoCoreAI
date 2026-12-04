@@ -174,7 +174,11 @@ export const getDashboardMarketPulse = async (): Promise<DashboardMarketPulse> =
 export const toggleUnifiedBot = async (
     bot: BotSummary,
     action: 'start' | 'stop',
-    options?: { confirmHighLatency?: boolean }
+    options?: {
+        confirmHighLatency?: boolean;
+        liquidatePositions?: boolean;
+        cancelExchangeOrders?: boolean;
+    }
 ): Promise<any> => {
     if (bot.engine === 'grid') {
         const res = await apiClient.post(`/grid-bot/${bot.id}/${action}`);

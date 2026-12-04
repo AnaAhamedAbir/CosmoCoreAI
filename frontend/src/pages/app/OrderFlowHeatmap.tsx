@@ -94,6 +94,8 @@ import { useTheme } from '@/context/ThemeContext';
 import { BotLogsFloatingModal } from '../../components/features/market/BotLogsFloatingModal';
 import { WallHunterModal } from '../../components/features/market/WallHunterModal';
 import { ForexWallHunterModal } from '../../components/features/market/ForexWallHunterModal';
+import SmartStopBotModal from '../../components/features/bots/SmartStopBotModal';
+import type { BotLiveStateSnapshot } from '@/services/botService';
 import { OrderBookFloatingModal } from '../../components/features/market/OrderBookFloatingModal';
 import { TechnicalIndicatorModal } from '../../components/features/market/TechnicalIndicators/TechnicalIndicatorModal';
 import { ManualTradeModal, AvailablePair } from '../../components/features/market/ManualTradeModal';
@@ -6348,6 +6350,33 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             )}
                         </button>
                     )}
+                    {botStatus && botStatus.status === 'active' && botStatus.decision_reason && (
+                        <div
+                            className={`${isThermalGuard ? 'bg-black/85' : 'bg-black/65 backdrop-blur-md'} border ${
+                                botStatus.decision_state === 'in_position'
+                                    ? 'border-cyan-500/40 text-cyan-300'
+                                    : botStatus.decision_state === 'blocked' || botStatus.decision_state === 'cooldown'
+                                        ? 'border-amber-500/40 text-amber-300'
+                                        : botStatus.decision_state === 'booting'
+                                            ? 'border-indigo-500/40 text-indigo-300'
+                                            : 'border-emerald-500/35 text-emerald-300'
+                            } ${deviceProfile.isPhoneMobileUI ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'} rounded-lg font-mono font-semibold shadow-md flex items-center gap-1.5 max-w-[300px]`}
+                            title={`Bot Decision: ${botStatus.decision_reason}`}
+                        >
+                            <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    botStatus.decision_state === 'in_position'
+                                        ? 'bg-cyan-400 animate-pulse'
+                                        : botStatus.decision_state === 'blocked' || botStatus.decision_state === 'cooldown'
+                                            ? 'bg-amber-400'
+                                            : botStatus.decision_state === 'booting'
+                                                ? 'bg-indigo-400 animate-pulse'
+                                                : 'bg-emerald-400 animate-pulse'
+                                }`}
+                            />
+                            <span className="truncate">{botStatus.decision_reason}</span>
+                        </div>
+                    )}
                     {botStatus && botStatus.is_absorbing && (
                         <div className="bg-orange-600 border border-orange-400 text-white text-[16px] font-bold px-3 py-1.5 rounded animate-pulse shadow-lg">
                             🧬 ABSORPTION DETECTED
@@ -7320,6 +7349,8 @@ const OrderFlowChartPanel = React.memo<{
     const [isTradingViewMode, setIsTradingViewMode] = useState(false);
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
     const [isForexWallHunterOpen, setIsForexWallHunterOpen] = useState(false);
+    const [panelSmartStop, setPanelSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
+    const [isPanelSmartStopping, setIsPanelSmartStopping] = useState(false);
     const activeWallHunterId = useBotStore(state => state.activeWallHunterId);
     const setActiveWallHunterId = useBotStore(state => state.setActiveWallHunterId);
     const setBotForChart = useBotStore(state => state.setBotForChart);
@@ -7706,9 +7737,19 @@ const OrderFlowChartPanel = React.memo<{
                     </span>
                     
                     {chartBotId ? (
+                        <>
                         <button 
                             type="button"
                             onClick={async () => {
+                                try {
+                                    const liveState = await botService.getBotLiveState(chartBotId);
+                                    if (liveState?.has_open_position) {
+                                        setPanelSmartStop({ botId: chartBotId, liveState });
+                                        return;
+                                    }
+                                } catch {
+                                    // Fall through to fast stop if live-state check fails
+                                }
                                 try {
                                     await botService.controlBot(chartBotId, 'stop');
                                     removeBotForChart(config.id);
@@ -7725,6 +7766,55 @@ const OrderFlowChartPanel = React.memo<{
                             <X className="w-3 h-3" />
                             <span>Stop Bot #{chartBotId}</span>
                         </button>
+                        <SmartStopBotModal
+                            isOpen={Boolean(panelSmartStop)}
+                            botName={`WallHunter Bot #${panelSmartStop?.botId ?? ''}`}
+                            symbol={panelSmartStop?.liveState.symbol || config.symbol}
+                            isPaperTrading={panelSmartStop?.liveState.is_paper_trading}
+                            tradingMode={panelSmartStop?.liveState.trading_mode}
+                            position={panelSmartStop?.liveState.position}
+                            isSubmitting={isPanelSmartStopping}
+                            onClose={() => !isPanelSmartStopping && setPanelSmartStop(null)}
+                            onConfirmKeepPosition={async () => {
+                                if (!panelSmartStop) return;
+                                setIsPanelSmartStopping(true);
+                                try {
+                                    await botService.controlBot(panelSmartStop.botId, 'stop', {
+                                        liquidatePositions: false,
+                                        cancelExchangeOrders: false,
+                                    });
+                                    removeBotForChart(config.id);
+                                    if (activeWallHunterId === panelSmartStop.botId) {
+                                        setActiveWallHunterId(null);
+                                    }
+                                    setPanelSmartStop(null);
+                                } catch (err) {
+                                    console.error("Failed to stop bot from chart panel (keep position)", err);
+                                } finally {
+                                    setIsPanelSmartStopping(false);
+                                }
+                            }}
+                            onConfirmClosePosition={async () => {
+                                if (!panelSmartStop) return;
+                                setIsPanelSmartStopping(true);
+                                try {
+                                    await botService.controlBot(panelSmartStop.botId, 'stop', {
+                                        liquidatePositions: true,
+                                        cancelExchangeOrders: true,
+                                    });
+                                    removeBotForChart(config.id);
+                                    if (activeWallHunterId === panelSmartStop.botId) {
+                                        setActiveWallHunterId(null);
+                                    }
+                                    setPanelSmartStop(null);
+                                } catch (err) {
+                                    console.error("Failed to stop bot from chart panel (close position)", err);
+                                } finally {
+                                    setIsPanelSmartStopping(false);
+                                }
+                            }}
+                        />
+                        </>
                     ) : (
                         <div className="flex gap-1">
                             <button 
@@ -8204,6 +8294,8 @@ const OrderFlowHeatmap: React.FC = () => {
     const [isBotLogsModalOpen, setIsBotLogsModalOpen] = useState(false);
     const [isIndicatorModalOpen, setIsIndicatorModalOpen] = useState(false);
     const [isAIDeploymentModalOpen, setIsAIDeploymentModalOpen] = useState(false);
+    const [hudSmartStop, setHudSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
+    const [isHudSmartStopping, setIsHudSmartStopping] = useState(false);
     const deviceProfile = useDeviceProfile();
     const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize } = useLevel2MarketData(symbol, exchange);
     const { volumeThreshold, setVolumeThreshold, volumeMode, setVolumeMode } = useVolumeFilter(5000000);
@@ -8613,19 +8705,32 @@ const OrderFlowHeatmap: React.FC = () => {
                                         <button
                                             type="button"
                                             onClick={async () => {
-                                                try {
-                                                    await botService.controlBot(selectedHudBotId, 'stop');
+                                                if (!selectedHudBotId) return;
+                                                const finalizeStop = async (options?: { liquidatePositions?: boolean; cancelExchangeOrders?: boolean }) => {
+                                                    await botService.controlBot(selectedHudBotId, 'stop', options);
                                                     const chartsWithBot = Object.entries(activeBotsByChartId).filter(([, bId]) => bId === selectedHudBotId).map(([cId]) => cId);
                                                     chartsWithBot.forEach(cId => removeBotForChart(cId));
                                                     if (activeWallHunterId === selectedHudBotId) {
                                                         setActiveWallHunterId(null);
                                                     }
+                                                };
+                                                try {
+                                                    const liveState = await botService.getBotLiveState(selectedHudBotId);
+                                                    if (liveState?.has_open_position) {
+                                                        setHudSmartStop({ botId: selectedHudBotId, liveState });
+                                                        return;
+                                                    }
+                                                } catch {
+                                                    // Fallback to direct stop if live-state check fails
+                                                }
+                                                try {
+                                                    await finalizeStop();
                                                 } catch (err) {
                                                     console.error("Failed to stop WallHunter bot", err);
                                                 }
                                             }}
                                             className="group relative w-[42px] h-[42px] shrink-0"
-                                            title="Abort WallHunter"
+                                            title="Stop WallHunter Bot"
                                         >
                                             {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
                                                 <div className="absolute inset-0 bg-red-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
@@ -9412,6 +9517,35 @@ const OrderFlowHeatmap: React.FC = () => {
 
                             {/* Telemetry Metrics Body */}
                             <div className="p-3 space-y-2.5 text-xs font-mono">
+                                {/* Live Decision Status Strip ("Why Bot Is Waiting / Blocked / In Trade") */}
+                                {botStatus.decision_reason && (
+                                    <div
+                                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[10.5px] font-semibold ${
+                                            botStatus.decision_state === 'in_position'
+                                                ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-600 dark:text-cyan-300'
+                                                : botStatus.decision_state === 'blocked' || botStatus.decision_state === 'cooldown'
+                                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                                                    : botStatus.decision_state === 'booting'
+                                                        ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300'
+                                                        : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                                        }`}
+                                        title={botStatus.decision_reason}
+                                    >
+                                        <span
+                                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                                botStatus.decision_state === 'in_position'
+                                                    ? 'bg-cyan-400 animate-pulse'
+                                                    : botStatus.decision_state === 'blocked' || botStatus.decision_state === 'cooldown'
+                                                        ? 'bg-amber-400'
+                                                        : botStatus.decision_state === 'booting'
+                                                            ? 'bg-indigo-400 animate-pulse'
+                                                            : 'bg-emerald-400 animate-pulse'
+                                            }`}
+                                        />
+                                        <span className="truncate">{botStatus.decision_reason}</span>
+                                    </div>
+                                )}
+
                                 {/* Unrealized PnL Strip */}
                                 <div className="flex justify-between items-center bg-slate-50 dark:bg-[#050811] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/10">
                                     <span className="text-[10.5px] text-slate-500 dark:text-gray-400 font-bold uppercase">
@@ -9645,6 +9779,57 @@ const OrderFlowHeatmap: React.FC = () => {
                             symbol={symbol}
                         />
                     )}
+
+                    <SmartStopBotModal
+                        isOpen={Boolean(hudSmartStop)}
+                        botName={`WallHunter Bot #${hudSmartStop?.botId ?? ''}`}
+                        symbol={hudSmartStop?.liveState.symbol || symbol}
+                        isPaperTrading={hudSmartStop?.liveState.is_paper_trading}
+                        tradingMode={hudSmartStop?.liveState.trading_mode}
+                        position={hudSmartStop?.liveState.position}
+                        isSubmitting={isHudSmartStopping}
+                        onClose={() => !isHudSmartStopping && setHudSmartStop(null)}
+                        onConfirmKeepPosition={async () => {
+                            if (!hudSmartStop) return;
+                            setIsHudSmartStopping(true);
+                            try {
+                                await botService.controlBot(hudSmartStop.botId, 'stop', {
+                                    liquidatePositions: false,
+                                    cancelExchangeOrders: false,
+                                });
+                                const chartsWithBot = Object.entries(activeBotsByChartId).filter(([, bId]) => bId === hudSmartStop.botId).map(([cId]) => cId);
+                                chartsWithBot.forEach(cId => removeBotForChart(cId));
+                                if (activeWallHunterId === hudSmartStop.botId) {
+                                    setActiveWallHunterId(null);
+                                }
+                                setHudSmartStop(null);
+                            } catch (err) {
+                                console.error("Failed to stop WallHunter bot (keep position)", err);
+                            } finally {
+                                setIsHudSmartStopping(false);
+                            }
+                        }}
+                        onConfirmClosePosition={async () => {
+                            if (!hudSmartStop) return;
+                            setIsHudSmartStopping(true);
+                            try {
+                                await botService.controlBot(hudSmartStop.botId, 'stop', {
+                                    liquidatePositions: true,
+                                    cancelExchangeOrders: true,
+                                });
+                                const chartsWithBot = Object.entries(activeBotsByChartId).filter(([, bId]) => bId === hudSmartStop.botId).map(([cId]) => cId);
+                                chartsWithBot.forEach(cId => removeBotForChart(cId));
+                                if (activeWallHunterId === hudSmartStop.botId) {
+                                    setActiveWallHunterId(null);
+                                }
+                                setHudSmartStop(null);
+                            } catch (err) {
+                                console.error("Failed to stop WallHunter bot (close position)", err);
+                            } finally {
+                                setIsHudSmartStopping(false);
+                            }
+                        }}
+                    />
                     </div>,
                 document.body
             )}

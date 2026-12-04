@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Lock, ShieldCheck, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, ShieldCheck, X, Loader2, Activity } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import { marketDataService } from '@/services/marketData';
+import { testApiKeyCredentials, type ApiKeyHealthResult } from '@/services/settings';
 import { SETTINGS_INPUT_CLASS } from './SettingsPrimitives';
+import ApiKeyHealthBadges from './ApiKeyHealthBadges';
 
 interface AddExchangeKeyModalProps {
     isOpen: boolean;
@@ -24,6 +26,8 @@ const AddExchangeKeyModal: React.FC<AddExchangeKeyModalProps> = ({ isOpen, onClo
     const [connectionName, setConnectionName] = useState('');
     const [newKeyFields, setNewKeyFields] = useState<Record<string, string>>({});
     const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
+    const [isTestingConnection, setIsTestingConnection] = useState(false);
+    const [healthResult, setHealthResult] = useState<ApiKeyHealthResult | null>(null);
 
     useEffect(() => {
         if (isOpen && Object.keys(exchangeCredentials).length === 0) {
@@ -43,6 +47,55 @@ const AddExchangeKeyModal: React.FC<AddExchangeKeyModalProps> = ({ isOpen, onClo
         setConnectionName('');
         setNewKeyFields({});
         setRevealedFields({});
+        setHealthResult(null);
+    };
+
+    const handleTestConnection = async () => {
+        if (!selectedExchange) {
+            showToast('Select an exchange first.', 'warning');
+            return;
+        }
+        const requiredFields = exchangeCredentials[selectedExchange]?.fields || [];
+        for (const field of requiredFields) {
+            if (!newKeyFields[field]?.trim()) {
+                showToast(`Please enter your ${field} before testing.`, 'warning');
+                return;
+            }
+        }
+        const apiKey = (newKeyFields['apiKey'] || '').trim();
+        const secretKey = (newKeyFields['secret'] || '').trim();
+        const passphrase = (newKeyFields['password'] || newKeyFields['passphrase'] || '').trim();
+
+        if (!apiKey || !secretKey) {
+            showToast('Enter API Key and Secret before testing.', 'warning');
+            return;
+        }
+
+        setIsTestingConnection(true);
+        setHealthResult(null);
+        try {
+            const res = await testApiKeyCredentials({
+                exchange: selectedExchange,
+                api_key: apiKey,
+                secret_key: secretKey,
+                passphrase: passphrase || undefined,
+            });
+            setHealthResult(res);
+            if (res.ok) {
+                showToast(
+                    res.security_status === 'warning'
+                        ? 'Connected — review security warning below.'
+                        : `Connection verified (${res.latency_ms ?? 0}ms)`,
+                    res.security_status === 'warning' ? 'warning' : 'success'
+                );
+            } else {
+                showToast(res.error || 'Connection test failed', 'error');
+            }
+        } catch (err: any) {
+            showToast(err?.response?.data?.detail || 'Connection test failed', 'error');
+        } finally {
+            setIsTestingConnection(false);
+        }
     };
 
     const handleClose = () => {
@@ -124,6 +177,7 @@ const AddExchangeKeyModal: React.FC<AddExchangeKeyModalProps> = ({ isOpen, onClo
                             onChange={(e) => {
                                 setSelectedExchange(e.target.value);
                                 setNewKeyFields({});
+                                setHealthResult(null);
                             }}
                             className={SETTINGS_INPUT_CLASS}
                             disabled={isLoadingExchanges}
@@ -171,12 +225,13 @@ const AddExchangeKeyModal: React.FC<AddExchangeKeyModalProps> = ({ isOpen, onClo
                                             <input
                                                 type={isVisible ? 'text' : 'password'}
                                                 value={newKeyFields[field] || ''}
-                                                onChange={(e) =>
+                                                onChange={(e) => {
                                                     setNewKeyFields((prev) => ({
                                                         ...prev,
                                                         [field]: e.target.value,
-                                                    }))
-                                                }
+                                                    }));
+                                                    setHealthResult(null);
+                                                }}
                                                 className={`${SETTINGS_INPUT_CLASS} font-mono pr-10`}
                                             />
                                             <button
@@ -199,16 +254,35 @@ const AddExchangeKeyModal: React.FC<AddExchangeKeyModalProps> = ({ isOpen, onClo
                         </div>
                     )}
 
-                    <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-white/10">
-                        <Button type="button" variant="secondary" onClick={handleClose}>
-                            Cancel
-                        </Button>
-                        <Button type="submit" disabled={isLoading || !selectedExchange}>
+                    {healthResult && <ApiKeyHealthBadges result={healthResult} compact />}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-white/10">
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={handleTestConnection}
+                            disabled={isTestingConnection || isLoading || !selectedExchange}
+                        >
                             <span className="flex items-center gap-1.5 text-xs">
-                                <Lock className="w-3.5 h-3.5" />
-                                {isLoading ? 'Encrypting & Connecting...' : 'Connect Exchange'}
+                                {isTestingConnection ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
+                                ) : (
+                                    <Activity className="w-3.5 h-3.5 text-cyan-500" />
+                                )}
+                                {isTestingConnection ? 'Checking...' : 'Test Connection'}
                             </span>
                         </Button>
+                        <div className="flex items-center gap-2.5">
+                            <Button type="button" variant="secondary" onClick={handleClose}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={isLoading || !selectedExchange}>
+                                <span className="flex items-center gap-1.5 text-xs">
+                                    <Lock className="w-3.5 h-3.5" />
+                                    {isLoading ? 'Encrypting & Connecting...' : 'Connect Exchange'}
+                                </span>
+                            </Button>
+                        </div>
                     </div>
                 </form>
             </div>

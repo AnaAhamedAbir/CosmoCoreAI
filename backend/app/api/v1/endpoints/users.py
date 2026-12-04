@@ -1,16 +1,39 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app import crud, models, schemas
 from app.api import deps
 import shutil
 import os
 from app.services.exchange_balance_service import fetch_all_exchange_balances, sync_user_balance
+from app.services.api_key_health_service import run_api_key_health_check
+from app.services.account_risk_guard import account_risk_guard
+from app.core.security import decrypt_key
 from app.core.redis import redis_manager
 from app.core.quotas import check_exchange_quota, get_user_quota_summary
 from app.services.exchange_pool import invalidate as invalidate_exchange_pool
 
 router = APIRouter()
+
+
+class ApiKeyTestRequest(BaseModel):
+    exchange: str
+    api_key: str
+    secret_key: str
+    passphrase: Optional[str] = None
+
+
+class RiskGuardUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    daily_max_loss_usd: Optional[float] = None
+    action_on_breach: Optional[str] = None
+    block_new_starts: Optional[bool] = None
+    include_paper_trades: Optional[bool] = None
+
+
+class RiskGuardResetRequest(BaseModel):
+    reset_daily_pnl: bool = True
 
 _ALLOWED_AVATAR_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 _MAX_AVATAR_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -94,6 +117,66 @@ def read_api_keys(
 ):
     return crud.get_user_api_keys(db=db, user_id=current_user.id)
 
+@router.post("/api-keys/test")
+async def test_api_key_credentials(
+    payload: ApiKeyTestRequest,
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """
+    1-Click pre-save API key health & permission check (Read, Spot, Futures,
+    Withdraw-OFF safety, Hedge/One-Way mode, latency).
+    """
+    return await run_api_key_health_check(
+        exchange_id=payload.exchange,
+        api_key=payload.api_key,
+        secret=payload.secret_key,
+        passphrase=payload.passphrase,
+    )
+
+
+@router.post("/api-keys/{key_id}/health")
+async def check_saved_api_key_health(
+    key_id: int,
+    current_user: models.User = Depends(deps.get_current_user),
+    db: Session = Depends(deps.get_db),
+):
+    """
+    1-Click live health & permission verification for an existing saved exchange key.
+    """
+    key_row = (
+        db.query(models.ApiKey)
+        .filter(models.ApiKey.id == key_id, models.ApiKey.user_id == current_user.id)
+        .first()
+    )
+    if not key_row:
+        raise HTTPException(status_code=404, detail="API Key not found")
+
+    try:
+        plain_api_key = decrypt_key(key_row.api_key)
+        plain_secret = decrypt_key(key_row.secret_key)
+        plain_passphrase = decrypt_key(key_row.passphrase) if getattr(key_row, "passphrase", None) else None
+    except Exception:
+        return {
+            "ok": False,
+            "exchange": (key_row.exchange or "").lower(),
+            "latency_ms": 0,
+            "usdt_balance": None,
+            "position_mode": None,
+            "permissions": {},
+            "security_status": "error",
+            "warnings": [],
+            "error_code": "decryption_failed",
+            "error": "Could not decrypt stored credentials. Delete and reconnect this API key.",
+        }
+
+    return await run_api_key_health_check(
+        exchange_id=key_row.exchange,
+        api_key=plain_api_key,
+        secret=plain_secret,
+        passphrase=plain_passphrase,
+    )
+
+
 @router.delete("/api-keys/{key_id}")
 async def delete_api_key(
     key_id: int,
@@ -150,6 +233,42 @@ async def sync_balance(
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Sync failed: {str(e)}")
+
+@router.get("/risk-guard")
+def get_account_risk_guard(
+    current_user: models.User = Depends(deps.get_current_user),
+    db: Session = Depends(deps.get_db),
+):
+    """Return Account-Level Daily Max Loss Kill-Switch config + live UTC daily PnL & breach status."""
+    return account_risk_guard.get_status(current_user.id, db=db)
+
+
+@router.put("/risk-guard")
+def update_account_risk_guard(
+    payload: RiskGuardUpdateRequest,
+    current_user: models.User = Depends(deps.get_current_user),
+    db: Session = Depends(deps.get_db),
+):
+    """Update Account-Level Daily Max Loss Kill-Switch configuration."""
+    updates = payload.model_dump(exclude_unset=True) if hasattr(payload, "model_dump") else payload.dict(exclude_unset=True)
+    account_risk_guard.update_config(current_user.id, updates, db=db)
+    return account_risk_guard.get_status(current_user.id, db=db)
+
+
+@router.post("/risk-guard/reset")
+def reset_account_risk_guard(
+    payload: Optional[RiskGuardResetRequest] = None,
+    current_user: models.User = Depends(deps.get_current_user),
+    db: Session = Depends(deps.get_db),
+):
+    """Manually reset a tripped Account Kill-Switch so the user can intentionally resume trading."""
+    reset_daily = payload.reset_daily_pnl if payload is not None else True
+    return account_risk_guard.reset_kill_switch(
+        current_user.id,
+        reset_daily_pnl=reset_daily,
+        db=db,
+    )
+
 
 @router.get("/me", response_model=schemas.UserResponse)
 def read_users_me(current_user: models.User = Depends(deps.get_current_user)):

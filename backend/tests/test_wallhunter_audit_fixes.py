@@ -406,7 +406,7 @@ class TestExecutionEngineAndHelpers(unittest.IsolatedAsyncioTestCase):
             triggered = await asm.check_conditions(current_net_pnl=60.0, bot_instance=bot_stub)
             await asyncio.sleep(0.01)
         self.assertTrue(triggered)
-        fake_bm.stop_bot.assert_awaited_once_with("42", "7")
+        fake_bm.stop_bot.assert_awaited_once_with(42)
 
     async def test_standalone_listeners_no_exchange_attr_crash_and_ccxt_sides(self):
         from app.strategies.helpers.dual_engine_standalone_listener import DualEngineStandaloneListener
@@ -1034,7 +1034,7 @@ class TestWallHunterFuturesFixes(unittest.IsolatedAsyncioTestCase):
             await bot.manage_risk(110.0)
             await asyncio.sleep(0.01)
             self.assertIsNone(bot.active_pos)
-            fake_bm.stop_bot.assert_awaited_once_with(str(bot.bot_id), str(bot.owner_id))
+            fake_bm.stop_bot.assert_awaited_once_with(int(bot.bot_id))
 
     async def test_futures_emergency_limit_exit_is_monitored_even_in_market_exit_mode(self):
         bot = self._make_futures_bot({"sell_order_type": "market", "is_paper_trading": False})

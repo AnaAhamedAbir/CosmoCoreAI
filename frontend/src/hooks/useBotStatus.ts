@@ -12,8 +12,18 @@ interface BotStatusUpdate {
     position: boolean;
 }
 
+export interface LiveDecisionTelemetry {
+    state?: string;
+    reason?: string;
+    isReady?: boolean;
+    hasPosition?: boolean;
+    positionSide?: string | null;
+    entryPrice?: number;
+}
+
 export const useBotStatus = (bot: ActiveBot) => {
     const [liveBot, setLiveBot] = useState<ActiveBot>(bot);
+    const [decision, setDecision] = useState<LiveDecisionTelemetry>({});
     const [isConnected, setIsConnected] = useState(false);
     const wsRef = useRef<WebSocket | null>(null);
 
@@ -54,11 +64,7 @@ export const useBotStatus = (bot: ActiveBot) => {
 
         // Let's connect always for now, but gracefully handle errors.
         if (bot.status !== 'active') {
-            // If bot is inactive, maybe we don't need a socket?
-            // But if we start it, we want to see it become active immediately.
-            // The control action returns a response, but the stream is consistent.
-            // Let's rely on the list refresh for status changes from inactive->active,
-            // and use WS for active bots.
+            setDecision({});
             if (wsRef.current) {
                 wsRef.current.close();
                 wsRef.current = null;
@@ -99,9 +105,19 @@ export const useBotStatus = (bot: ActiveBot) => {
                         pnl: data.pnl,
                         pnlPercent: data.pnl_percent,
                         totalPnl: data.total_pnl !== undefined ? data.total_pnl : prev.totalPnl,
-                        // Update market price if available in bot object (optional)
-                        // Market price is usually global, but pnl is specific
                     }));
+                    if (data.status === 'inactive') {
+                        setDecision({ state: 'stopped', reason: 'Bot stopped', isReady: false, hasPosition: false });
+                    } else if (data.decision_state || data.decision_reason || data.position !== undefined) {
+                        setDecision({
+                            state: data.decision_state,
+                            reason: data.decision_reason,
+                            isReady: data.is_ready,
+                            hasPosition: Boolean(data.position),
+                            positionSide: data.position_side ?? data.side ?? null,
+                            entryPrice: typeof data.entry_price === 'number' ? data.entry_price : undefined,
+                        });
+                    }
                 } catch (e) {
                     console.error("Bot Status WS Parse Error", e);
                 }
@@ -118,5 +134,5 @@ export const useBotStatus = (bot: ActiveBot) => {
         };
     }, [bot.id, bot.status]);
 
-    return { liveBot, isConnected };
+    return { liveBot, isConnected, decision };
 };

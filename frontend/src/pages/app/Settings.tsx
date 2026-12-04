@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bell, CreditCard, Database, Key, Palette, Shield, User } from 'lucide-react';
+import { Bell, CreditCard, Database, Key, Palette, Shield, ShieldAlert, User } from 'lucide-react';
 import { useSettings } from '@/context/SettingsContext';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { fetchExchangeBalance, type ExchangeBalanceResult } from '@/services/settings';
@@ -13,6 +13,7 @@ import SettingsHeader from '@/components/features/settings/SettingsHeader';
 import ProfileTab from '@/components/features/settings/ProfileTab';
 import PlanUsagePanel from '@/components/features/settings/PlanUsagePanel';
 import SecurityTab from '@/components/features/settings/SecurityTab';
+import AccountRiskGuardPanel from '@/components/features/settings/AccountRiskGuardPanel';
 import ApiKeysTab from '@/components/features/settings/ApiKeysTab';
 import NotificationsTab from '@/components/features/settings/NotificationsTab';
 import AppearanceTab from '@/components/features/settings/AppearanceTab';
@@ -77,6 +78,12 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
             label: 'Security',
             hint: '2FA & IP firewall',
             icon: <Shield className="w-4 h-4" />,
+        },
+        {
+            id: 'risk-guard',
+            label: 'Risk Guard',
+            hint: 'Daily max-loss kill-switch',
+            icon: <ShieldAlert className="w-4 h-4" />,
         },
         {
             id: 'api-keys',
@@ -262,6 +269,7 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
                             {activeTab === 'profile' && <ProfileTab />}
                             {activeTab === 'billing' && <PlanUsagePanel />}
                             {activeTab === 'security' && <SecurityTab />}
+                            {activeTab === 'risk-guard' && <AccountRiskGuardPanel mode="full" />}
                             {activeTab === 'api-keys' && (
                                 <ApiKeysTab
                                     exchangeBalances={exchangeBalances}

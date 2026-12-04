@@ -15,15 +15,20 @@ class VWAPSDStandaloneListener:
         
         exchange_id = self.bot.exchange_id
         is_futures = hasattr(self.bot, 'leverage') or getattr(self.bot, 'trading_mode', 'spot') == 'futures'
+        market_type = 'swap' if is_futures else 'spot'
         if exchange_id == 'kucoin' and is_futures:
             exchange_id = 'kucoinfutures'
-            
-        exchange_class = getattr(ccxt_pro, exchange_id, getattr(ccxt, exchange_id, None))
-        if not exchange_class:
-            self.bot.logger.error(f"[VWAP SD Snipe] Unsupported exchange: {exchange_id}")
-            return
-            
-        exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True})
+
+        exchange = None
+        try:
+            from app.services import shared_public_exchange_pool
+            exchange = await shared_public_exchange_pool.get_public_exchange(exchange_id, market_type, ensure_markets=True)
+        except Exception:
+            exchange_class = getattr(ccxt_pro, exchange_id, getattr(ccxt, exchange_id, None))
+            if not exchange_class:
+                self.bot.logger.error(f"[VWAP SD Snipe] Unsupported exchange: {exchange_id}")
+                return
+            exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True})
         
         try:
             # First, fetch historical data for the current day to seed the VWAP correctly
@@ -69,7 +74,12 @@ class VWAPSDStandaloneListener:
             self.bot.logger.error(f"[VWAP SD Snipe] Main loop error: {e}")
         finally:
             self.running = False
-            await exchange.close()
+            try:
+                from app.services.shared_public_exchange_pool import is_shared_exchange
+                if exchange and not is_shared_exchange(exchange) and hasattr(exchange, 'close'):
+                    await exchange.close()
+            except Exception:
+                pass
             
     async def _check_confluence(self, current_price):
         tracker = self.bot.vwap_sd_tracker

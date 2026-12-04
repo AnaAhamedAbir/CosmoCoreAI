@@ -50,13 +50,15 @@ import {
     BotEngineType,
 } from '@/services/dashboard';
 import { getPerformanceMetrics, PerformanceMetrics } from '@/services/analytics';
-import { botService } from '@/services/botService';
+import { botService, type BotLiveStateSnapshot } from '@/services/botService';
+import SmartStopBotModal from '@/components/features/bots/SmartStopBotModal';
 import WhaleMovementWidget from './WhaleMovementWidget';
 import SystemHealthWidget from '@/components/features/system/SystemHealthWidget';
 import MarketStatusWidget from '@/components/features/market/MarketStatusWidget';
 import EconomicCalendarWidget from '@/components/features/market/EconomicCalendarWidget';
 import LiveMarketPulseBar from '@/components/features/dashboard/LiveMarketPulseBar';
 import SaasQuotaAndActivityPanel from '@/components/features/dashboard/SaasQuotaAndActivityPanel';
+import AccountRiskGuardPanel from '@/components/features/settings/AccountRiskGuardPanel';
 import { useMarketStore } from '@/store/marketStore';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
@@ -376,6 +378,8 @@ const Dashboard: React.FC = () => {
     const [activeTimeframe, setActiveTimeframe] = useState<'1W' | '1M' | '1Y' | 'ALL'>('1M');
     const [botFilter, setBotFilter] = useState<'all' | 'active' | BotEngineType>('all');
     const [togglingBotKey, setTogglingBotKey] = useState<string | null>(null);
+    const [smartStopTarget, setSmartStopTarget] = useState<{ bot: BotSummary; liveState: BotLiveStateSnapshot } | null>(null);
+    const [isSmartStopping, setIsSmartStopping] = useState(false);
     const [isStoppingAll, setIsStoppingAll] = useState(false);
     const [activityTab, setActivityTab] = useState<'trades' | 'monitors'>('trades');
 
@@ -481,6 +485,33 @@ const Dashboard: React.FC = () => {
         [navigate]
     );
 
+    const executeUnifiedBotAction = async (
+        bot: BotSummary,
+        nextAction: 'start' | 'stop',
+        options?: { confirmHighLatency?: boolean; liquidatePositions?: boolean; cancelExchangeOrders?: boolean }
+    ) => {
+        const key = `${bot.engine}-${bot.id}`;
+        setTogglingBotKey(key);
+        try {
+            await toggleUnifiedBot(bot, nextAction, options);
+            const suffix =
+                nextAction === 'start'
+                    ? 'started successfully.'
+                    : options?.liquidatePositions
+                        ? 'stopped (position closed at market).'
+                        : options?.cancelExchangeOrders === false
+                            ? 'stopped (open position kept intact).'
+                            : 'stopped successfully.';
+            showToast(`${bot.name} ${suffix}`, nextAction === 'start' ? 'success' : 'info');
+            await fetchDashboard(false, false);
+        } catch (err: any) {
+            const detail = err?.response?.data?.detail || err?.message || `Failed to ${nextAction} bot`;
+            showToast(String(detail), 'error');
+        } finally {
+            setTogglingBotKey(null);
+        }
+    };
+
     const handleToggleBot = async (e: React.MouseEvent, bot: BotSummary) => {
         e.stopPropagation();
         const isRunning = bot.status === 'active';
@@ -488,6 +519,20 @@ const Dashboard: React.FC = () => {
 
         if (bot.engine === 'arbitrage' && nextAction === 'start') {
             goToView(AppView.ARBITRAGE_BOT);
+            return;
+        }
+
+        if (nextAction === 'stop' && (bot.engine === 'standard' || bot.engine === 'wall_hunter')) {
+            try {
+                const liveState = await botService.getBotLiveState(bot.id);
+                if (liveState?.has_open_position) {
+                    setSmartStopTarget({ bot, liveState });
+                    return;
+                }
+            } catch {
+                // Fall through to standard stop if live-state lookup fails
+            }
+            await executeUnifiedBotAction(bot, 'stop');
             return;
         }
 
@@ -501,21 +546,7 @@ const Dashboard: React.FC = () => {
             overriddenHighLatency = verdict.overriddenHighLatency;
         }
 
-        const key = `${bot.engine}-${bot.id}`;
-        setTogglingBotKey(key);
-        try {
-            await toggleUnifiedBot(bot, nextAction, { confirmHighLatency: overriddenHighLatency });
-            showToast(
-                `${bot.name} ${nextAction === 'start' ? 'started' : 'stopped'} successfully.`,
-                nextAction === 'start' ? 'success' : 'info'
-            );
-            await fetchDashboard(false, false);
-        } catch (err: any) {
-            const detail = err?.response?.data?.detail || err?.message || `Failed to ${nextAction} bot`;
-            showToast(String(detail), 'error');
-        } finally {
-            setTogglingBotKey(null);
-        }
+        await executeUnifiedBotAction(bot, nextAction, { confirmHighLatency: overriddenHighLatency });
     };
 
     const handleStopAllBots = async () => {
@@ -902,6 +933,12 @@ const Dashboard: React.FC = () => {
                     compact={isPhoneMobileUI}
                 />
             </div>
+
+            {/* ── Account-Level Daily Max Loss Kill-Switch Live Banner ─────────── */}
+            <AccountRiskGuardPanel
+                mode="banner"
+                onOpenSettings={() => goToView(AppView.SETTINGS, 'risk-guard')}
+            />
 
             {/* ── Row 2: Live Market Intelligence Pulse (F&G, Funding/OI, Latency, Top Tape) ── */}
             <LiveMarketPulseBar />
@@ -1683,6 +1720,43 @@ const Dashboard: React.FC = () => {
                 <EconomicCalendarWidget limit={4} />
                 {activeMarket === 'crypto' && <WhaleMovementWidget limit={4} />}
             </div>
+
+            <SmartStopBotModal
+                isOpen={Boolean(smartStopTarget)}
+                botName={smartStopTarget?.bot.name || 'Trading Bot'}
+                symbol={smartStopTarget?.liveState.symbol || smartStopTarget?.bot.market}
+                isPaperTrading={smartStopTarget?.liveState.is_paper_trading ?? smartStopTarget?.bot.is_paper_trading}
+                tradingMode={smartStopTarget?.liveState.trading_mode}
+                position={smartStopTarget?.liveState.position}
+                isSubmitting={isSmartStopping}
+                onClose={() => !isSmartStopping && setSmartStopTarget(null)}
+                onConfirmKeepPosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeUnifiedBotAction(smartStopTarget.bot, 'stop', {
+                            liquidatePositions: false,
+                            cancelExchangeOrders: false,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+                onConfirmClosePosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeUnifiedBotAction(smartStopTarget.bot, 'stop', {
+                            liquidatePositions: true,
+                            cancelExchangeOrders: true,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+            />
         </div>
     );
 };

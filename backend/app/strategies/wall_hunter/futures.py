@@ -445,8 +445,10 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             self.logger.info(f"⚡ [FuturesHunter {self.bot_id}] Config update received, but no changes detected.")
 
     async def _initialize_async(self, api_key_record=None):
-        """বট স্টার্ট করার মেইন এন্ট্রি পয়েন্ট"""
+        """বট স্টার্ট করার মেইন এন্ট্রি পয়েন্ট (Ultra-Fast Pooled + Parallel SaaS Startup)"""
+        _init_t0 = time.monotonic()
         self.running = True
+        self._set_decision_status("booting", f"Connecting to {self.exchange_id.upper()} Futures & syncing settings...")
         logger.info(f"🚀 [FuturesHunter {self.bot_id}] Starting on {self.symbol}")
         
         try:
@@ -459,105 +461,112 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             
             # Format Symbol for Futures and sync formatted symbol to pre-initialized trackers/listeners!
             from app.services.ccxt_service import ccxt_service
+            from app.services import shared_public_exchange_pool
+            from app.services.exchange_pool import apply_prewarmed_markets_off_loop, _get_shared_http_session
+
             self.symbol = ccxt_service.format_futures_symbol(self.symbol, self.exchange_id)
             for _trk_attr in ('ut_bot_tracker', 'supertrend_tracker', 'dual_engine_tracker', 'wick_sr_listener'):
                 _trk = getattr(self, _trk_attr, None)
                 if _trk is not None and hasattr(_trk, 'symbol'):
                     _trk.symbol = self.symbol
             
-            # Public instance for data
-            self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
-            
-            # Proxy Exchange Initialization (Cross-Exchange Routing, map kucoin -> kucoinfutures & format proxy_symbol)
+            # Proxy Exchange ID & Symbol normalization
             proxy_ex_id = getattr(self, 'proxy_exchange', self.exchange_id)
             if proxy_ex_id == 'kucoin':
                 proxy_ex_id = 'kucoinfutures'
             if getattr(self, 'enable_proxy_wall', False) and getattr(self, 'proxy_symbol', ''):
                 self.proxy_symbol = ccxt_service.format_futures_symbol(self.proxy_symbol, getattr(self, 'proxy_exchange', self.exchange_id))
 
-            if self.enable_proxy_wall and hasattr(self, 'proxy_exchange') and self.proxy_exchange != self.exchange_id:
-                try:
-                    proxy_class = getattr(ccxt_pro, proxy_ex_id, getattr(ccxt, proxy_ex_id, None))
-                    if proxy_class:
-                        self.proxy_public_exchange = proxy_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
-                        self.logger.info(f"🔄 Dual-Exchange Initialized: Native ({self.exchange_id}) | Proxy ({proxy_ex_id})")
+            has_distinct_proxy = bool(self.enable_proxy_wall and hasattr(self, 'proxy_exchange') and self.proxy_exchange != self.exchange_id)
+
+            # Acquire Shared Pre-Warmed Public Exchange(s) (0ms when warm; shared WS across all SaaS users)
+            try:
+                if has_distinct_proxy:
+                    pub_res, proxy_res = await asyncio.gather(
+                        shared_public_exchange_pool.get_public_exchange(exchange_id, 'swap', ensure_markets=True),
+                        shared_public_exchange_pool.get_public_exchange(proxy_ex_id, 'swap', ensure_markets=True),
+                        return_exceptions=True,
+                    )
+                    if not isinstance(pub_res, Exception) and pub_res is not None:
+                        self.public_exchange = pub_res
                     else:
-                        raise Exception("Exchange class not found")
-                except Exception as e:
-                    self.logger.error(f"Failed to load proxy exchange {proxy_ex_id}: {e}. Falling back to native.")
+                        self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
+                    if not isinstance(proxy_res, Exception) and proxy_res is not None:
+                        self.proxy_public_exchange = proxy_res
+                        self.logger.info(f"🔄 Dual-Exchange Connected (Pooled): Native ({self.exchange_id}) | Proxy ({proxy_ex_id})")
+                    else:
+                        self.logger.error(f"Failed to load proxy exchange {proxy_ex_id}: {proxy_res}. Falling back to native.")
+                        self.proxy_public_exchange = self.public_exchange
+                else:
+                    self.public_exchange = await shared_public_exchange_pool.get_public_exchange(exchange_id, 'swap', ensure_markets=True)
                     self.proxy_public_exchange = self.public_exchange
-            else:
+            except Exception as pool_err:
+                logger.warning(f"[SharedPublicPool] Fallback to dedicated futures public exchange: {pool_err}")
+                self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
                 self.proxy_public_exchange = self.public_exchange
             
-            # Private instance for trading
-            exchange_params = {
-                'enableRateLimit': True,
-                'options': {
-                    'defaultType': 'swap',
-                    'adjustForTimeDifference': True,
-                    'recvWindow': 60000 if self.exchange_id == 'mexc' else 30000,
-                    'new_updates': True if self.exchange_id == 'mexc' else False
-                }
-            }
-            
-            try:
-                from app.services.ccxt_service import ccxt_service
-                # Pass remapped exchange_id (e.g. 'kucoinfutures') and use set_markets() so markets_by_id is populated!
-                cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
-                if cached_markets:
-                    if hasattr(self.public_exchange, 'set_markets'):
-                        self.public_exchange.set_markets(cached_markets)
-                    else:
-                        self.public_exchange.markets = cached_markets
-                        self.public_exchange.symbols = list(cached_markets.keys())
-                else:
-                    await self.public_exchange.load_markets()
-                
-                # Load markets for proxy exchange if it exists and is different
-                if getattr(self, 'proxy_public_exchange', None) and self.proxy_public_exchange != self.public_exchange:
+            # Paper Mode Fast-Path: reuse shared public_exchange directly (0 extra RAM, 0ms market copy!)
+            if self.is_paper_trading:
+                self.private_exchange = self.public_exchange
+                if not getattr(self.public_exchange, 'markets', None):
                     try:
-                        proxy_markets = await ccxt_service.get_full_markets(proxy_ex_id, 'swap')
-                        if proxy_markets:
-                            if hasattr(self.proxy_public_exchange, 'set_markets'):
-                                self.proxy_public_exchange.set_markets(proxy_markets)
-                            else:
-                                self.proxy_public_exchange.markets = proxy_markets
-                                self.proxy_public_exchange.symbols = list(proxy_markets.keys())
+                        cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
+                        if cached_markets:
+                            await apply_prewarmed_markets_off_loop(self.public_exchange, cached_markets, is_futures=True)
                         else:
-                            await self.proxy_public_exchange.load_markets()
-                        self.logger.info(f"✅ Connected to Proxy Exchange: {proxy_ex_id.upper()}")
+                            await self.public_exchange.load_markets()
                     except Exception as e:
-                        self.logger.warning(f"Could not load markets for proxy exchange {proxy_ex_id}: {e}")
-            except Exception as e:
-                logger.warning(f"Could not load public markets: {e}")
+                        logger.warning(f"Could not load public swap markets during paper startup: {e}")
+            else:
+                # Private instance for trading (shares warm multi-tenant TCP/TLS HTTP session)
+                exchange_params = {
+                    'enableRateLimit': True,
+                    'options': {
+                        'defaultType': 'swap',
+                        'adjustForTimeDifference': True,
+                        'recvWindow': 60000 if self.exchange_id == 'mexc' else 30000,
+                        'new_updates': True if self.exchange_id == 'mexc' else False
+                    }
+                }
+                shared_sess = _get_shared_http_session()
+                if shared_sess is not None:
+                    exchange_params['session'] = shared_sess
 
-            if not self.is_paper_trading and api_key_record:
-                from app.core.security import decrypt_key
-                exchange_params.update({
-                    'apiKey': decrypt_key(api_key_record.api_key),
-                    'secret': decrypt_key(api_key_record.secret_key)
-                })
-                if hasattr(api_key_record, 'passphrase') and api_key_record.passphrase:
-                    exchange_params['password'] = decrypt_key(api_key_record.passphrase)
-            
-            self.private_exchange = exchange_class(exchange_params)
-            
-            try:
-                from app.services.ccxt_service import ccxt_service
-                cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
-                if cached_markets:
-                    if hasattr(self.private_exchange, 'set_markets'):
-                        self.private_exchange.set_markets(cached_markets)
-                    else:
-                        self.private_exchange.markets = cached_markets
-                        self.private_exchange.symbols = list(cached_markets.keys())
-                else:
-                    await self.private_exchange.load_markets()
-            except Exception as e:
-                logger.warning(f"Could not load private markets: {e}")
+                if api_key_record:
+                    from app.core.security import decrypt_key
+                    exchange_params.update({
+                        'apiKey': decrypt_key(api_key_record.api_key),
+                        'secret': decrypt_key(api_key_record.secret_key)
+                    })
+                    if hasattr(api_key_record, 'passphrase') and api_key_record.passphrase:
+                        exchange_params['password'] = decrypt_key(api_key_record.passphrase)
+                
+                self.private_exchange = exchange_class(exchange_params)
+                if shared_sess is not None:
+                    self.private_exchange.own_session = False
+                shared_public_exchange_pool.apply_cached_time_difference(self.private_exchange, exchange_id)
+                
+                # Populate private markets OFF the event loop from public_exchange / ccxt_service cache
+                try:
+                    pub_mkts = getattr(self.public_exchange, 'markets', None)
+                    if not pub_mkts:
+                        cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
+                        if cached_markets:
+                            await apply_prewarmed_markets_off_loop(self.public_exchange, cached_markets, is_futures=True)
+                            pub_mkts = getattr(self.public_exchange, 'markets', None)
+                    if pub_mkts:
+                        await apply_prewarmed_markets_off_loop(
+                            self.private_exchange,
+                            pub_mkts,
+                            currencies=getattr(self.public_exchange, 'currencies', None),
+                            is_futures=True,
+                        )
+                    if not getattr(self.private_exchange, 'markets', None):
+                        await self.private_exchange.load_markets()
+                except Exception as e:
+                    logger.warning(f"Could not load private markets: {e}")
 
-            # --- ১.৫ ফিউচার সেটিংস সেটআপ (লেভারেজ, মার্জিন মোড) ---
-            # MUST happen before Recovery to ensure correct environment (Sandbox vs Live)
+            # --- ১.৫ ফিউচার সেটিংস সেটআপ (লেভারেজ, মার্জিন মোড, Hedge Mode — প্যারালাল / Paper-এ 0ms) ---
             await self.initialize_futures_settings()
 
             # --- Smart State Recovery & Safe Startup Cleanup ---
@@ -766,7 +775,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             if self.enable_ml_filter:
                 self._ml_standalone_task = asyncio.create_task(self.ml_standalone_listener.start())
                 if hasattr(self, 'ml_predictor') and self.ml_predictor:
-                    await self.ml_predictor.start_background_engine(self.symbol)
+                    asyncio.create_task(self.ml_predictor.start_background_engine(self.symbol))
             else:
                 self._ml_standalone_task = None
 
@@ -855,9 +864,11 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 f"{risk_summary_str}"
             )
 
-            await self._send_telegram(startup_msg)
             self.is_ready = True
-            logger.info(f"\u2705 [FuturesHunter {self.bot_id}] Initialization Complete. Ready to trade.")
+            self._set_decision_status("scanning", "Scanning live Futures orderbook & signals")
+            _init_ms = (time.monotonic() - _init_t0) * 1000.0
+            logger.info(f"⚡ [FuturesHunter {self.bot_id}] Ready to trade in {_init_ms:.0f}ms.")
+            asyncio.create_task(self._send_telegram(startup_msg))
 
 
             
@@ -868,60 +879,51 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             raise e
 
     async def initialize_futures_settings(self):
-        """এক্সচেঞ্জে লেভারেজ এবং মার্জিন মোড সেট করবে"""
+        """এক্সচেঞ্জে লেভারেজ, মার্জিন মোড ও Hedge Mode প্যারালালি সেট করবে (Paper mode = 0ms fast-path)"""
         try:
             logger.info(f"[{self.bot_id}] Setting up Futures Market: {self.symbol}, Leverage {self.leverage}x, Mode: {self.margin_mode}")
-            
-            if self.is_paper_trading:
-                self.private_exchange.set_sandbox_mode(True)
-                
-            # সেট লেভারেজ
-            try:
-                if self.exchange_id == 'mexc':
-                    # MEXC requires both long and short leverage to be set separately
-                    open_type = 1 if self.margin_mode == 'isolated' else 2
-                    await self.private_exchange.set_leverage(self.leverage, self.symbol, {'openType': open_type, 'positionType': 1}) # Long
-                    await self.private_exchange.set_leverage(self.leverage, self.symbol, {'openType': open_type, 'positionType': 2}) # Short
-                elif self.exchange_id == 'kucoin':
-                    if self.margin_mode.lower() == 'cross':
-                        await self.private_exchange.set_leverage(self.leverage, self.symbol, {'marginMode': 'cross'})
-                    else:
-                        # CCXT Kucoin only supports setting Cross leverage. Isolated is default or unsupported.
-                        pass
-                else:
-                    await self.private_exchange.set_leverage(self.leverage, self.symbol)
-            except Exception as e:
-                logger.warning(f"Could not set leverage (might already be set): {e}")
-                
-            try:
-                if self.exchange_id == 'mexc':
-                    # MEXC setMarginMode requires leverage as well, and symbol must be in params for some versions
-                    await self.private_exchange.set_margin_mode(self.margin_mode.lower(), self.symbol, {'leverage': self.leverage, 'symbol': self.symbol})
-                elif self.exchange_id == 'kucoin':
-                    # CCXT handles marginMode casing natively for Kucoin, passing it in params overrides it and breaks it
-                    await self.private_exchange.set_margin_mode(self.margin_mode.lower(), self.symbol)
-                else:
-                    await self.private_exchange.set_margin_mode(self.margin_mode.lower(), self.symbol)
-            except Exception as e:
-                logger.warning(f"Could not set margin mode (might already be set): {e}")
 
-            # ৩. ডাইনামিক পজিশন মোড ডিটেকশন (Binance Hedge vs One-Way)
-            if self.exchange_id in ['binance', 'binanceusdm']:
-                # Paper trading-এ API key নেই, private call skip করো
-                if self.is_paper_trading:
-                    self.is_hedge_mode = False
-                    self.logger.info(f"ℹ️ [{self.bot_id}] Paper Trading — skipping position mode detection (defaulting to One-Way).")
-                else:
+            # Paper Trading Fast-Path: no API key -> skip private REST calls completely (saves 1-2s!)
+            if self.is_paper_trading:
+                self.is_hedge_mode = False
+                self.logger.info(f"⚡ [{self.bot_id}] Paper Trading — fast-path Futures setup (0ms, One-Way).")
+                return
+
+            async def _setup_leverage():
+                try:
+                    if self.exchange_id == 'mexc':
+                        open_type = 1 if self.margin_mode == 'isolated' else 2
+                        await asyncio.gather(
+                            self.private_exchange.set_leverage(self.leverage, self.symbol, {'openType': open_type, 'positionType': 1}),
+                            self.private_exchange.set_leverage(self.leverage, self.symbol, {'openType': open_type, 'positionType': 2}),
+                            return_exceptions=True,
+                        )
+                    elif self.exchange_id == 'kucoin':
+                        if self.margin_mode.lower() == 'cross':
+                            await self.private_exchange.set_leverage(self.leverage, self.symbol, {'marginMode': 'cross'})
+                    else:
+                        await self.private_exchange.set_leverage(self.leverage, self.symbol)
+                except Exception as e:
+                    logger.warning(f"Could not set leverage (might already be set): {e}")
+
+            async def _setup_margin():
+                try:
+                    if self.exchange_id == 'mexc':
+                        await self.private_exchange.set_margin_mode(self.margin_mode.lower(), self.symbol, {'leverage': self.leverage, 'symbol': self.symbol})
+                    else:
+                        await self.private_exchange.set_margin_mode(self.margin_mode.lower(), self.symbol)
+                except Exception as e:
+                    logger.warning(f"Could not set margin mode (might already be set): {e}")
+
+            async def _detect_position_mode():
+                if self.exchange_id in ['binance', 'binanceusdm']:
                     try:
-                        self.logger.info(f"🔍 [{self.bot_id}] Fetching Binance Position Mode...")
-                        # CCXT CamelCase method is the primary (confirmed working)
-                        # Fallback chain: CamelCase → snake_case → fapiprivate variant
                         response = None
-                        for method_name in [
+                        for method_name in (
                             'fapiPrivateGetPositionSideDual',
                             'fapiprivateGetPositionsideDual',
                             'fapiprivate_get_positionside_dual',
-                        ]:
+                        ):
                             method = getattr(self.private_exchange, method_name, None)
                             if method and callable(method):
                                 try:
@@ -929,29 +931,23 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                     break
                                 except Exception:
                                     continue
-
                         if response is not None:
                             self.is_hedge_mode = response.get('dualSidePosition', False)
                             mode_name = "Hedge Mode" if self.is_hedge_mode else "One-Way Mode"
                             self.logger.info(f"✅ [{self.bot_id}] [Binance] Detected Position Mode: {mode_name}")
                         else:
-                            raise RuntimeError("All FAPI position mode methods failed or unavailable.")
+                            self.is_hedge_mode = False
                     except Exception as e:
                         logger.warning(f"⚠️ [{self.bot_id}] Could not detect Binance position mode (defaulting to One-Way): {e}")
                         self.is_hedge_mode = False
-            elif self.exchange_id == 'binancecoinm':
-                if self.is_paper_trading:
-                    self.is_hedge_mode = False
-                    self.logger.info(f"ℹ️ [{self.bot_id}] Paper Trading — skipping COIN-M position mode detection (defaulting to One-Way).")
-                else:
+                elif self.exchange_id == 'binancecoinm':
                     try:
-                        # Inverse Futures (COIN-M) — same fallback chain pattern
                         response = None
-                        for method_name in [
+                        for method_name in (
                             'dapiPrivateGetPositionSideDual',
                             'dapiprivateGetPositionsideDual',
                             'dapiprivate_get_positionside_dual',
-                        ]:
+                        ):
                             method = getattr(self.private_exchange, method_name, None)
                             if method and callable(method):
                                 try:
@@ -959,16 +955,23 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                     break
                                 except Exception:
                                     continue
-
                         if response is not None:
                             self.is_hedge_mode = response.get('dualSidePosition', False)
                             mode_name = "Hedge Mode" if self.is_hedge_mode else "One-Way Mode"
                             logger.info(f"✅ [{self.bot_id}] [Binance COIN-M] Detected Position Mode: {mode_name}")
                         else:
-                            raise RuntimeError("All DAPI position mode methods failed or unavailable.")
+                            self.is_hedge_mode = False
                     except Exception as e:
                         logger.warning(f"⚠️ [{self.bot_id}] Could not detect Binance COIN-M position mode: {e}")
                         self.is_hedge_mode = False
+
+            # Execute leverage, margin mode, and position mode detection IN PARALLEL (1 RTT instead of 3-4!)
+            await asyncio.gather(
+                _setup_leverage(),
+                _setup_margin(),
+                _detect_position_mode(),
+                return_exceptions=True,
+            )
                 
         except Exception as e:
             logger.error(f"Futures Settings initialization error: {e}")
@@ -1037,6 +1040,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
 
                     # --- Session Checks ---
                     if not TradingSessionTracker.is_session_active(self.trading_sessions):
+                        self._set_decision_status("blocked", "Outside configured trading session")
+                        self._publish_status(native_ref_price)
                         await asyncio.sleep(1)
                         continue # Skip entry searches outside of session
                     if getattr(self, 'supertrend_trend_unlock_mode', False) and getattr(self, 'supertrend_tracker', None):
@@ -1329,12 +1334,14 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             # CVD Absorption Check
                             if self.enable_absorption:
                                 if not self.absorption_tracker.is_absorption_detected(wall_type):
+                                    self._set_decision_status("blocked", f"Wall detected — awaiting CVD absorption ({target_side.upper()})")
                                     continue
                                 self.logger.info(f"🧬 [ABSORPTION] Confirmed {wall_type.upper()} absorption at {best_wall['price']}!")
                             
                             # BTC Correlation Anti-Fakeout Check
                             if self.enable_btc_correlation and self.btc_correlation_tracker:
                                 if not self.btc_correlation_tracker.is_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Blocked by BTC Correlation ({target_side.upper()})")
                                     if should_log_alert:
                                         metrics = self.btc_correlation_tracker.get_metrics_string()
                                         self.logger.info(f"🚫 [BTC Divergence] Wall at {best_wall['price']} rejected! {metrics}")
@@ -1360,6 +1367,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                                 tb_reason += f" | {vol_msg}"
 
                                         if not is_acceptable:
+                                            self._set_decision_status("blocked", f"Blocked by Trend Filter: {tb_reason}")
                                             if should_log_alert:
                                                 self.logger.info(f"🚫 [Trend Filter] Wall at {best_wall['price']} rejected! {tb_reason}")
                                             continue
@@ -1373,6 +1381,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             if self.enable_ut_entry_trigger and self.ut_bot_tracker:
                                 if getattr(self, 'ut_trend_unlock_mode', False):
                                     if self.unlocked_ut_dir != target_side:
+                                        self._set_decision_status("blocked", f"Waiting for UT Bot {target_side.upper()} unlock")
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [UT Unlock Filter] Wall at {best_wall['price']} rejected! Waiting for initial {target_side.upper()} crossover.")
                                         continue
@@ -1381,6 +1390,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 else:
                                     ut_closed = getattr(self, 'ut_bot_candle_close', False)
                                     if not self.ut_bot_tracker.is_entry_signal(target_side, closed_candle_only=ut_closed):
+                                        self._set_decision_status("blocked", f"Blocked by UT Bot Entry ({target_side.upper()})")
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [UT Entry Filter] Wall at {best_wall['price']} rejected! No exact crossover entry signal.")
                                         continue
@@ -1389,6 +1399,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
 
                             if self.enable_ut_trend_filter and self.ut_bot_tracker:
                                 if not self.ut_bot_tracker.is_trend_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Blocked by UT Trend Filter ({target_side.upper()})")
                                     if should_log_alert:
                                         self.logger.info(f"🚫 [UT Trend Filter] Wall at {best_wall['price']} rejected! Trend direction misaligned.")
                                     continue
@@ -1399,6 +1410,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             if self.enable_supertrend_entry_trigger and self.supertrend_tracker:
                                 if getattr(self, 'supertrend_trend_unlock_mode', False):
                                     if self.unlocked_supertrend_dir != target_side:
+                                        self._set_decision_status("blocked", f"Waiting for Supertrend {target_side.upper()} unlock")
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [Supertrend Unlock] Wall at {best_wall['price']} rejected! Waiting for initial {target_side.upper()} crossover.")
                                         continue
@@ -1407,6 +1419,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 else:
                                     st_closed = getattr(self, 'supertrend_candle_close', False)
                                     if not self.supertrend_tracker.is_entry_signal(target_side, closed_candle_only=st_closed):
+                                        self._set_decision_status("blocked", f"Blocked by Supertrend Entry ({target_side.upper()})")
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [Supertrend Entry Filter] Wall at {best_wall['price']} rejected! No crossover entry signal.")
                                         continue
@@ -1415,6 +1428,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
 
                             if self.enable_supertrend_trend_filter and self.supertrend_tracker:
                                 if not self.supertrend_tracker.is_trend_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Blocked by Supertrend Trend ({target_side.upper()})")
                                     if should_log_alert:
                                         self.logger.info(f"🚫 [Supertrend Trend Filter] Wall at {best_wall['price']} rejected! Trend direction misaligned.")
                                     continue
@@ -1423,6 +1437,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             
                             if getattr(self.dual_engine_tracker, "is_enabled", False):
                                 if not self.dual_engine_tracker.is_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Blocked by Dual Engine ({target_side.upper()})")
                                     if should_log_alert:
                                         self.logger.info(f"🚫 [Dual Engine] Wall at {best_wall['price']} rejected! {self.dual_engine_tracker.get_metrics_string()}")
                                     continue

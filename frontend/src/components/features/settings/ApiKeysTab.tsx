@@ -4,6 +4,7 @@ import {
     ChevronDown,
     ChevronUp,
     Key,
+    Loader2,
     Lock,
     Plus,
     RefreshCw,
@@ -13,8 +14,14 @@ import {
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
 import { useSettings, type ApiKeyConfig } from '@/context/SettingsContext';
-import { syncExchangeBalance, type ExchangeBalanceResult } from '@/services/settings';
+import {
+    checkApiKeyHealth,
+    syncExchangeBalance,
+    type ApiKeyHealthResult,
+    type ExchangeBalanceResult,
+} from '@/services/settings';
 import AddExchangeKeyModal from './AddExchangeKeyModal';
+import ApiKeyHealthBadges from './ApiKeyHealthBadges';
 import { SettingsConfirmModal, SettingsSectionCard } from './SettingsPrimitives';
 
 interface ApiKeysTabProps {
@@ -43,6 +50,8 @@ const ApiKeysTab: React.FC<ApiKeysTabProps> = ({
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isSyncingAll, setIsSyncingAll] = useState(false);
     const [syncingKeyId, setSyncingKeyId] = useState<number | null>(null);
+    const [checkingHealthId, setCheckingHealthId] = useState<number | null>(null);
+    const [healthResults, setHealthResults] = useState<Record<number, ApiKeyHealthResult>>({});
     const [expandedKeyId, setExpandedKeyId] = useState<number | null>(null);
     const [pendingDeleteKey, setPendingDeleteKey] = useState<ApiKeyConfig | null>(null);
     const [isDeleting, setIsDeleting] = useState(false);
@@ -73,11 +82,39 @@ const ApiKeysTab: React.FC<ApiKeysTabProps> = ({
         }
     };
 
+    const handleHealthCheck = async (keyId: number) => {
+        setCheckingHealthId(keyId);
+        try {
+            const res = await checkApiKeyHealth(keyId);
+            setHealthResults((prev) => ({ ...prev, [keyId]: res }));
+            if (res.ok) {
+                showToast(
+                    res.security_status === 'warning'
+                        ? 'API key reachable — check security warning!'
+                        : `API key healthy (${res.latency_ms ?? 0}ms)`,
+                    res.security_status === 'warning' ? 'warning' : 'success'
+                );
+            } else {
+                showToast(res.error || 'Health check failed', 'error');
+            }
+        } catch (err: any) {
+            showToast(err?.response?.data?.detail || 'Health check failed', 'error');
+        } finally {
+            setCheckingHealthId(null);
+        }
+    };
+
     const handleConfirmDelete = async () => {
         if (!pendingDeleteKey?.id) return;
+        const deletedId = pendingDeleteKey.id;
         setIsDeleting(true);
         try {
-            await deleteApiKey(pendingDeleteKey.id);
+            await deleteApiKey(deletedId);
+            setHealthResults((prev) => {
+                const next = { ...prev };
+                delete next[deletedId];
+                return next;
+            });
             setPendingDeleteKey(null);
         } finally {
             setIsDeleting(false);
@@ -153,6 +190,8 @@ const ApiKeysTab: React.FC<ApiKeysTabProps> = ({
                                 const balData = exchangeBalances.find((b) => b.id === key.id);
                                 const hasError = balData?.error;
                                 const isSyncing = syncingKeyId === key.id;
+                                const isCheckingHealth = checkingHealthId === key.id;
+                                const healthData = key.id ? healthResults[key.id] : undefined;
                                 const isExpanded = expandedKeyId === key.id;
                                 const coinEntries = Object.entries(balData?.balances || {}).filter(
                                     ([, amount]) => Number(amount) > 0
@@ -246,6 +285,23 @@ const ApiKeysTab: React.FC<ApiKeysTabProps> = ({
 
                                                     <button
                                                         type="button"
+                                                        onClick={() => key.id && handleHealthCheck(key.id)}
+                                                        disabled={isCheckingHealth || !key.id}
+                                                        className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 text-emerald-600 dark:text-emerald-400 hover:border-emerald-500/40 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                                        title="1-Click Health & Permission Check"
+                                                    >
+                                                        {isCheckingHealth ? (
+                                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                        ) : (
+                                                            <ShieldCheck className="w-3.5 h-3.5" />
+                                                        )}
+                                                        <span className="hidden sm:inline">
+                                                            {isCheckingHealth ? 'Checking...' : 'Health Check'}
+                                                        </span>
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
                                                         onClick={() => key.id && handleSyncSingle(key.id)}
                                                         disabled={isSyncing || !key.id}
                                                         className="p-2 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 text-cyan-600 dark:text-cyan-400 hover:border-cyan-500/40 transition-colors cursor-pointer disabled:opacity-50"
@@ -267,6 +323,13 @@ const ApiKeysTab: React.FC<ApiKeysTabProps> = ({
                                                 </div>
                                             </div>
                                         </div>
+
+                                        {/* Inline 1-Click Health & Permission Report */}
+                                        {healthData && (
+                                            <div className="px-4 pb-3.5 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                                <ApiKeyHealthBadges result={healthData} compact />
+                                            </div>
+                                        )}
 
                                         {/* Expandable Per-Coin Breakdown */}
                                         {isExpanded && coinEntries.length > 0 && (

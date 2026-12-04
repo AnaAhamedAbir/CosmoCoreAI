@@ -67,7 +67,7 @@ const BotCard: React.FC<BotCardProps> = ({
     onClone,
     onEmergencySell,
 }) => {
-    const { liveBot: bot, isConnected } = useBotStatus(initialBot);
+    const { liveBot: bot, isConnected, decision } = useBotStatus(initialBot);
     const isPositive = (bot.pnl ?? 0) >= 0;
     const roiPct = Number(bot.pnlPercent ?? bot.pnl_percent ?? 0);
     const isRoiPositive = roiPct >= 0;
@@ -172,6 +172,37 @@ const BotCard: React.FC<BotCardProps> = ({
                         </div>
                     </div>
                 </div>
+
+                {/* Live Decision Status Strip (Real-Time Transparency) */}
+                {bot.status === 'active' && (
+                    <div
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium truncate ${
+                            decision.state === 'in_position'
+                                ? 'bg-cyan-500/10 border-cyan-500/25 text-cyan-600 dark:text-cyan-300'
+                                : decision.state === 'blocked' || decision.state === 'cooldown'
+                                ? 'bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-300'
+                                : decision.state === 'booting'
+                                ? 'bg-indigo-500/10 border-indigo-500/25 text-indigo-600 dark:text-indigo-300'
+                                : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                        }`}
+                        title={decision.reason || (isConnected ? 'Scanning live orderbook & signals' : 'Connecting to live stream...')}
+                    >
+                        <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                decision.state === 'in_position'
+                                    ? 'bg-cyan-400 animate-pulse'
+                                    : decision.state === 'blocked' || decision.state === 'cooldown'
+                                    ? 'bg-amber-400'
+                                    : decision.state === 'booting'
+                                    ? 'bg-indigo-400 animate-ping'
+                                    : 'bg-emerald-400 animate-pulse'
+                            }`}
+                        />
+                        <span className="truncate font-mono text-[10px]">
+                            {decision.reason || (isConnected ? 'Scanning live orderbook & signals' : 'Connecting to live stream...')}
+                        </span>
+                    </div>
+                )}
 
                 {/* Strategy & Risk Telemetry */}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 px-0.5">

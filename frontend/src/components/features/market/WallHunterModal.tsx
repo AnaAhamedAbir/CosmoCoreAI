@@ -12,6 +12,8 @@ import { mlModelsService } from '../../../services/mlModelsService';
 import { CustomMLModel } from '../../../types';
 import { AdvancedRiskManager } from './AdvancedRiskManager';
 import { GodModeBotTriggerSettings } from './GodModeBotTriggerSettings';
+import { WallHunterPresetBar } from './WallHunterPresetBar';
+import { applyWallHunterPreset, WALLHUNTER_PRESETS, type WallHunterPreset, type WallHunterPresetId } from './wallHunterPresets';
 import { useDeviceProfile } from '../../../hooks/useDeviceProfile';
 import { useLatencyGuard } from '../../../context/LatencyGuardContext';
 import { beginFloatingModalDrag, endFloatingModalDrag } from '../../../hooks/useFloatingModalDrag';
@@ -53,6 +55,15 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
     const [isLoading, setIsLoading] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
     const [activeTab, setActiveTab] = useState('basic');
+    const [uiMode, setUiMode] = useState<'basic' | 'pro'>(() => {
+        if (typeof window === 'undefined') return 'basic';
+        try {
+            const saved = localStorage.getItem('cosmo_wallhunter_ui_mode');
+            if (saved === 'basic' || saved === 'pro') return saved;
+        } catch {}
+        return 'basic';
+    });
+    const [activePresetId, setActivePresetId] = useState<WallHunterPresetId | null>(null);
     const [useNativeTokenFee, setUseNativeTokenFee] = useState(false);
     const [liveFeeRate, setLiveFeeRate] = useState<number | null>(null);
     const [mlModels, setMlModels] = useState<CustomMLModel[]>([]);
@@ -1664,6 +1675,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
     };
 
     const handleFormChange = (field: string, value: any) => {
+        if (activePresetId) setActivePresetId(null);
         if (field === 'enableUtBot' && value === true) {
             // Auto-enable Entry Trigger if no other triggers are active to improve UX
             if (!form.enableWallTrigger && !form.enableLiqTrigger && !form.enableSupertrendBot) {
@@ -1790,6 +1802,21 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
     const baseCurrency = form.symbol ? form.symbol.split('/')[0] : '';
     const currencyPrefix = isShortMode ? '' : '$';
     const currencySuffix = isShortMode ? ` ${baseCurrency}` : '';
+
+    const handleChangeUiMode = useCallback((nextMode: 'basic' | 'pro') => {
+        setUiMode(nextMode);
+        if (nextMode === 'basic') {
+            setActiveTab('basic');
+        }
+        try {
+            localStorage.setItem('cosmo_wallhunter_ui_mode', nextMode);
+        } catch {}
+    }, []);
+
+    const handleApplyPreset = useCallback((preset: WallHunterPreset) => {
+        setActivePresetId(preset.id);
+        setForm((prev) => applyWallHunterPreset(prev, preset, tradingMode));
+    }, [tradingMode]);
 
     // --- ACTIVE ARMED MODULE COUNTERS FOR SAAS TELEMETRY ---
     const triggersArmedCount = [
@@ -1966,7 +1993,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             <span className="text-gray-600">•</span>
                             <button
                                 type="button"
-                                onClick={() => { setActiveTab('triggers'); setIsMinimized(false); }}
+                                onClick={() => { handleChangeUiMode('pro'); setActiveTab('triggers'); setIsMinimized(false); }}
                                 className="text-emerald-300 hover:text-emerald-200 font-bold cursor-pointer"
                                 title="Edit Entry Triggers"
                             >
@@ -1974,7 +2001,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             </button>
                             <button
                                 type="button"
-                                onClick={() => { setActiveTab('risk'); setIsMinimized(false); }}
+                                onClick={() => { handleChangeUiMode('pro'); setActiveTab('risk'); setIsMinimized(false); }}
                                 className="text-blue-300 hover:text-blue-200 font-bold cursor-pointer"
                                 title="Edit Risk Guards"
                             >
@@ -1982,7 +2009,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             </button>
                             <button
                                 type="button"
-                                onClick={() => { setActiveTab('advanced'); setIsMinimized(false); }}
+                                onClick={() => { handleChangeUiMode('pro'); setActiveTab('advanced'); setIsMinimized(false); }}
                                 className="text-purple-300 hover:text-purple-200 font-bold cursor-pointer"
                                 title="Edit Quant Modules"
                             >
@@ -2098,7 +2125,12 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                     <div className="flex bg-[#0a101d] p-0.5 rounded-lg border border-white/10">
                         <button
                             type="button"
-                            onClick={() => setTradingMode('spot')}
+                            onClick={() => {
+                                setTradingMode('spot');
+                                if (activePresetId) {
+                                    setForm((prev) => ({ ...prev, leverage: 1 }));
+                                }
+                            }}
                             className={`px-2.5 py-1 text-[10px] font-mono font-black uppercase rounded-md transition-all cursor-pointer ${
                                 tradingMode === 'spot'
                                     ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 shadow-[0_0_10px_rgba(245,158,11,0.35)]'
@@ -2109,7 +2141,15 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         </button>
                         <button
                             type="button"
-                            onClick={() => setTradingMode('futures')}
+                            onClick={() => {
+                                setTradingMode('futures');
+                                if (activePresetId) {
+                                    const preset = WALLHUNTER_PRESETS.find((p) => p.id === activePresetId);
+                                    if (preset) {
+                                        setForm((prev) => ({ ...prev, leverage: preset.recommendedLeverage }));
+                                    }
+                                }
+                            }}
                             className={`px-2.5 py-1 text-[10px] font-mono font-black uppercase rounded-md transition-all flex items-center gap-1 cursor-pointer ${
                                 tradingMode === 'futures'
                                     ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-[0_0_10px_rgba(249,115,22,0.35)]'
@@ -2172,7 +2212,17 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                 </div>
             </div>
 
-            {/* 4-Tab SaaS Navigation Bar with Armed Counts */}
+            {/* 1-Click SaaS Strategy Presets + Basic/Pro Mode Switch */}
+            <WallHunterPresetBar
+                activePresetId={activePresetId}
+                uiMode={uiMode}
+                tradingMode={tradingMode}
+                onSelectPreset={handleApplyPreset}
+                onChangeUiMode={handleChangeUiMode}
+            />
+
+            {/* 4-Tab SaaS Navigation Bar (Pro Mode) or Compact Summary Bar (Basic Mode) */}
+            {uiMode === 'pro' ? (
             <div className="flex gap-1 px-3 py-1.5 border-b border-white/10 bg-[#050811]/85 overflow-x-auto shrink-0 hide-scrollbar">
                 <button
                     type="button"
@@ -2238,6 +2288,24 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                     )}
                 </button>
             </div>
+            ) : (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/10 bg-[#050811]/75 shrink-0 text-[10px] font-mono">
+                <div className="flex items-center gap-2 text-gray-400 flex-wrap">
+                    <span className="text-emerald-300 font-bold">🎯 {triggersArmedCount} Triggers</span>
+                    <span>•</span>
+                    <span className="text-blue-300 font-bold">🛡️ {riskArmedCount} Risk Guards</span>
+                    <span>•</span>
+                    <span className="text-purple-300 font-bold">🔬 {advArmedCount} Quant</span>
+                </div>
+                <button
+                    type="button"
+                    onClick={() => handleChangeUiMode('pro')}
+                    className="text-amber-300 hover:text-amber-200 font-bold underline underline-offset-2 cursor-pointer shrink-0"
+                >
+                    Customize in Pro →
+                </button>
+            </div>
+            )}
 
             {/* --- TABS CONTENT --- */}
             <div

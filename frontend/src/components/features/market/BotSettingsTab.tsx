@@ -4,7 +4,8 @@ import { Search, ChevronDown, Check } from 'lucide-react';
 import { useSettings } from '../../../context/SettingsContext';
 import { useLatencyGuard } from '../../../context/LatencyGuardContext';
 import { useCCXTMarkets } from '../../../hooks/useCCXTMarkets';
-import { botService } from '../../../services/botService';
+import { botService, type BotLiveStateSnapshot } from '../../../services/botService';
+import SmartStopBotModal from '../bots/SmartStopBotModal';
 
 export const BotSettingsTab: React.FC = () => {
     const { apiKeys } = useSettings();
@@ -17,6 +18,8 @@ export const BotSettingsTab: React.FC = () => {
     } = useCCXTMarkets();
 
     const [isEnabled, setIsEnabled] = useState(false);
+    const [smartStopLiveState, setSmartStopLiveState] = useState<BotLiveStateSnapshot | null>(null);
+    const [isSmartStopping, setIsSmartStopping] = useState(false);
     const [isRealTrading, setIsRealTrading] = useState(false);
     const [tradeSize, setTradeSize] = useState('0.1');
     const [strategy, setStrategy] = useState('imbalance_breakout');
@@ -158,10 +161,20 @@ export const BotSettingsTab: React.FC = () => {
             if (targetBotId) {
                 if (newState) {
                     await botService.controlBot(targetBotId, 'start', overriddenHighLatency ? { confirmHighLatency: true } : undefined);
+                    setIsEnabled(true);
                 } else {
+                    try {
+                        const liveState = await botService.getBotLiveState(targetBotId);
+                        if (liveState?.has_open_position) {
+                            setSmartStopLiveState(liveState);
+                            return;
+                        }
+                    } catch {
+                        // Fall through to immediate stop if live-state fails
+                    }
                     await botService.controlBot(targetBotId, 'stop');
+                    setIsEnabled(false);
                 }
-                setIsEnabled(newState);
             }
 
         } catch (err) {
@@ -527,6 +540,51 @@ export const BotSettingsTab: React.FC = () => {
                     </div>
                 </div>
             </div>
+
+            <SmartStopBotModal
+                isOpen={Boolean(smartStopLiveState && currentBotId)}
+                botName={`Level2_Wallhunter_Bot - ${selectedPair}`}
+                symbol={smartStopLiveState?.symbol || selectedPair}
+                isPaperTrading={smartStopLiveState?.is_paper_trading ?? !isRealTrading}
+                tradingMode={smartStopLiveState?.trading_mode}
+                position={smartStopLiveState?.position}
+                isSubmitting={isSmartStopping}
+                onClose={() => !isSmartStopping && setSmartStopLiveState(null)}
+                onConfirmKeepPosition={async () => {
+                    if (!currentBotId) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await botService.controlBot(currentBotId, 'stop', {
+                            liquidatePositions: false,
+                            cancelExchangeOrders: false,
+                        });
+                        setIsEnabled(false);
+                        setSmartStopLiveState(null);
+                    } catch (err) {
+                        console.error("Failed to stop bot (keep position):", err);
+                        alert("Failed to stop bot. Check logs.");
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+                onConfirmClosePosition={async () => {
+                    if (!currentBotId) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await botService.controlBot(currentBotId, 'stop', {
+                            liquidatePositions: true,
+                            cancelExchangeOrders: true,
+                        });
+                        setIsEnabled(false);
+                        setSmartStopLiveState(null);
+                    } catch (err: any) {
+                        console.error("Failed to stop bot (close position):", err);
+                        alert(err?.response?.data?.detail || "Failed to close position at market. Bot remains active.");
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+            />
         </div>
     );
 };

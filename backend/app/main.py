@@ -775,7 +775,16 @@ async def startup_event():
             spot_mkts = await ccxt_service.get_full_markets('binance', 'spot')
             logger.info("🔥 Pre-warming Binance futures markets into memory cache...")
             swap_mkts = await ccxt_service.get_full_markets('binance', 'swap')
-            logger.info("✅ Pre-warming complete! First bot start will now take 0ms.")
+
+            # Pre-warm Shared Public CCXT Pro Exchange Pool (Spot + Swap) + server time offset for <300ms bot startup
+            try:
+                from app.services import shared_public_exchange_pool
+                await shared_public_exchange_pool.prewarm_public_exchanges(
+                    (("binance", "spot"), ("binance", "swap"))
+                )
+            except Exception as pool_err:
+                logger.warning(f"Could not pre-warm SharedPublicExchangePool: {pool_err}")
+            logger.info("✅ Pre-warming complete! First bot start will now take <300ms.")
 
             # Also seed Redis cache for market_depth_service to ensure instant Order Flow chart loads
             try:
@@ -1103,6 +1112,13 @@ async def shutdown_event():
 
     # Stop Portfolio Price Service
     await portfolio_price_service.stop()
+
+    # Close all Shared Public CCXT Pro Exchange Pool instances before closing shared HTTP session
+    try:
+        from app.services import shared_public_exchange_pool
+        await shared_public_exchange_pool.close_all()
+    except Exception as e:
+        logger.warning(f"[Shutdown] shared_public_exchange_pool.close_all() failed (non-fatal): {e}")
 
     # Close all cached Exchange Connections (ManualTradeModal pool)
     await exchange_pool.close_all()

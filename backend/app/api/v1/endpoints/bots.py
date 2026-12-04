@@ -243,6 +243,64 @@ async def delete_bot(
     db.commit()
     return bot
 
+@router.get("/{bot_id}/live-state", response_model=Dict[str, Any])
+async def get_bot_live_state(
+    *,
+    request: Request,
+    db: Session = Depends(deps.get_db),
+    bot_id: int,
+    current_user: models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    0ms RAM snapshot of a bot's live runtime state (open position, decision status,
+    readiness). Used by the SaaS Smart Stop flow and Live Decision Status UI.
+    """
+    bot = db.query(models.Bot).filter(models.Bot.id == bot_id, models.Bot.owner_id == current_user.id).first()
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not found")
+
+    manager = getattr(request.app.state, "bot_manager", None)
+    bot_instance = manager.active_bots.get(int(bot_id)) if manager else None
+
+    if bot_instance == "STARTING":
+        return {
+            "bot_id": bot.id,
+            "symbol": bot.market,
+            "exchange": bot.exchange,
+            "is_running": True,
+            "is_ready": False,
+            "is_paper_trading": bool(bot.is_paper_trading),
+            "trading_mode": (bot.config or {}).get("trading_mode", "SPOT"),
+            "has_open_position": False,
+            "position": None,
+            "decision_state": "booting",
+            "decision_reason": "Connecting to exchange feeds...",
+        }
+
+    if bot_instance and hasattr(bot_instance, "get_live_state_snapshot") and callable(bot_instance.get_live_state_snapshot):
+        try:
+            return bot_instance.get_live_state_snapshot()
+        except Exception as e:
+            logger.warning(f"Failed to read live state snapshot for bot {bot_id}: {e}")
+
+    # Fallback for non-WallHunter or inactive bots
+    raw_pos = getattr(bot_instance, "active_pos", None) if bot_instance else None
+    has_pos = isinstance(raw_pos, dict) and bool(raw_pos)
+    return {
+        "bot_id": bot.id,
+        "symbol": bot.market,
+        "exchange": bot.exchange,
+        "is_running": bool(bot_instance is not None or bot.status == "active"),
+        "is_ready": bool(bot_instance is not None),
+        "is_paper_trading": bool(bot.is_paper_trading),
+        "trading_mode": (bot.config or {}).get("trading_mode", "SPOT"),
+        "has_open_position": has_pos,
+        "position": raw_pos if has_pos else None,
+        "decision_state": "in_position" if has_pos else ("scanning" if bot.status == "active" else "stopped"),
+        "decision_reason": "Managing open trade" if has_pos else ("Active" if bot.status == "active" else "Bot stopped"),
+    }
+
+
 @router.post("/{bot_id}/action", response_model=schemas.Bot)
 async def control_bot(
     *,
@@ -251,10 +309,15 @@ async def control_bot(
     bot_id: int,
     action: str, # "start", "stop"
     confirm_high_latency: bool = False,
+    liquidate_positions: bool = False,
+    cancel_exchange_orders: bool = True,
     current_user: models.User = Depends(deps.get_current_user),
 ) -> Any:
     """
-    Start or Stop a bot instance using Celery & Redis.
+    Start or Stop a bot instance.
+    On stop, supports Smart Stop options:
+    - liquidate_positions=True: market-closes any active position before stopping.
+    - cancel_exchange_orders=False: keeps open exchange orders (e.g. SL/TP) intact.
     """
     bot = db.query(models.Bot).filter(models.Bot.id == bot_id, models.Bot.owner_id == current_user.id).first()
     if not bot:
@@ -266,6 +329,14 @@ async def control_bot(
     if action == "start":
         if bot.status == "active":
             raise HTTPException(status_code=400, detail="Bot is already running")
+        from app.services.account_risk_guard import account_risk_guard
+        can_start, risk_block_reason = account_risk_guard.check_can_start_bot(
+            current_user.id,
+            is_paper_trading=bool(bot.is_paper_trading),
+            db=db,
+        )
+        if not can_start:
+            raise HTTPException(status_code=403, detail=risk_block_reason)
         from app.core.quotas import check_bot_quota
         check_bot_quota(db, current_user)
 
@@ -274,7 +345,7 @@ async def control_bot(
             confirm_high_latency=confirm_high_latency,
             header_confirm=request.headers.get("X-Confirm-High-Latency"),
             is_exit_or_reduce=False,
-            allow_probe=True,
+            allow_probe=False,
             action_label=f"starting bot '{bot.name}'",
         )
             
@@ -284,10 +355,15 @@ async def control_bot(
              raise HTTPException(status_code=500, detail=result['message'])
         
     elif action == "stop":
-        # ✅ BotManager Call
-        result = await request.app.state.bot_manager.stop_bot(bot_id, db)
-        # Even if error, we might want to force status update?
-        # But Manager updates DB.
+        # ✅ BotManager Call (forwards Smart Stop options)
+        result = await request.app.state.bot_manager.stop_bot(
+            bot_id,
+            db,
+            liquidate_positions=liquidate_positions,
+            cancel_exchange_orders=cancel_exchange_orders,
+        )
+        if result and result.get("status") == "error":
+            raise HTTPException(status_code=500, detail=result.get("message") or "Failed to stop bot")
         
     db.refresh(bot)
     return bot

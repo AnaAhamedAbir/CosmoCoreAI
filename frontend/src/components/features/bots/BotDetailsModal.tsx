@@ -16,7 +16,7 @@ interface BotDetailsModalProps {
 
 const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onClose, onEmergencySell }) => {
     const { showToast } = useToast();
-    const { liveBot: bot } = useBotStatus(initialBot);
+    const { liveBot: bot, decision } = useBotStatus(initialBot);
     const [activeTab, setActiveTab] = useState<'overview' | 'trades' | 'config' | 'logs'>('overview');
     const [trades, setTrades] = useState<BotTradeRecord[]>([]);
     const [loadingTrades, setLoadingTrades] = useState(false);
@@ -93,6 +93,23 @@ const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onCl
                                 <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded uppercase ${bot.status === 'active' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-500/15 text-slate-400'}`}>
                                     {bot.status}
                                 </span>
+                                {bot.status === 'active' && decision.reason && (
+                                    <span
+                                        className={`inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold px-2 py-0.5 rounded border max-w-[280px] ${
+                                            decision.state === 'in_position'
+                                                ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                                                : decision.state === 'blocked' || decision.state === 'cooldown'
+                                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                                    : decision.state === 'booting'
+                                                        ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30'
+                                                        : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                                        }`}
+                                        title={decision.reason}
+                                    >
+                                        <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0 animate-pulse" />
+                                        <span className="truncate">{decision.reason}</span>
+                                    </span>
+                                )}
                             </div>
                             <p className="text-xs text-slate-500 font-mono mt-0.5">
                                 ID #{bot.id} • {bot.exchange?.toUpperCase()} • {bot.market} • {bot.timeframe} • {bot.strategy}

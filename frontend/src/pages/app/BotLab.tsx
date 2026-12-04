@@ -1,16 +1,19 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMarketStore } from '@/store/marketStore';
 import { useBotStore } from '@/store/botStore';
 import Button from '@/components/common/Button';
 import type { ActiveBot, BacktestResult } from '@/types';
 import { useToast } from '@/context/ToastContext';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
-import { botService } from '@/services/botService';
+import { botService, type BotLiveStateSnapshot } from '@/services/botService';
 import BotSettingsModal from './BotSettingsModal';
 import BotLabModal from './BotLabModal';
 import { runBacktestApi, getBacktestStatus } from '@/services/backtester';
 import BotCard from '@/components/features/bots/BotCard';
 import BotDetailsModal from '@/components/features/bots/BotDetailsModal';
+import SmartStopBotModal from '@/components/features/bots/SmartStopBotModal';
+import AccountRiskGuardPanel from '@/components/features/settings/AccountRiskGuardPanel';
 import BacktestResultModal from '@/components/features/backtest/BacktestResultModal';
 import BotLabHeader from '@/components/features/bots/BotLabHeader';
 import {
@@ -21,6 +24,7 @@ import VisualStrategyBuilderModal from './VisualStrategyBuilderModal';
 import DEXExecutionWidget from '@/components/features/bots/DEXExecutionWidget';
 
 const BotLab: React.FC = () => {
+    const navigate = useNavigate();
     const [isCreating, setIsCreating] = useState(false);
     const { globalSymbol, setGlobalSymbol, setGlobalExchange } = useMarketStore();
     const { setActiveWallHunterId } = useBotStore();
@@ -34,6 +38,8 @@ const BotLab: React.FC = () => {
     const [selectedDetailBot, setSelectedDetailBot] = useState<ActiveBot | null>(null);
     const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
     const [settingsBot, setSettingsBot] = useState<ActiveBot | null>(null);
+    const [smartStopTarget, setSmartStopTarget] = useState<{ bot: ActiveBot; liveState: BotLiveStateSnapshot } | null>(null);
+    const [isSmartStopping, setIsSmartStopping] = useState(false);
     const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
     const [offset, setOffset] = useState(0);
     const [hasMore, setHasMore] = useState(true);
@@ -209,6 +215,31 @@ const BotLab: React.FC = () => {
         }
     };
 
+    const executeStopBot = async (
+        bot: ActiveBot,
+        options?: { liquidatePositions?: boolean; cancelExchangeOrders?: boolean }
+    ) => {
+        try {
+            setBots((prev) => prev.map((b) => (b.id === bot.id ? { ...b, status: 'inactive' } : b)));
+            await botService.controlBot(bot.id, 'stop', options);
+
+            const currentActive = useBotStore.getState().activeWallHunterId;
+            if (Number(currentActive) === Number(bot.id)) setActiveWallHunterId(null);
+
+            const suffix = options?.liquidatePositions
+                ? 'Offline (Position Closed at Market)'
+                : options?.cancelExchangeOrders === false
+                    ? 'Offline (Position Kept Open)'
+                    : 'Offline';
+            showToast(`${bot.name} ${suffix}`, 'success');
+            botService.getBotStats().then(setStats).catch(() => {});
+        } catch (error) {
+            console.error('Stop Error:', error);
+            loadBots(false);
+            showToast('Failed to stop bot', 'error');
+        }
+    };
+
     const handleToggleStatus = async (id: string, currentStatus?: string) => {
         const bot = bots.find((b) => b.id === id);
         if (!bot) return;
@@ -216,35 +247,42 @@ const BotLab: React.FC = () => {
         const statusToUse = currentStatus || bot.status;
         const action = statusToUse === 'active' ? 'stop' : 'start';
 
-        let overriddenHighLatency = false;
-        if (action === 'start') {
-            const latGate = await confirmIfHighLatency({
-                actionLabel: `Start Bot: ${bot.name}`,
-                details: `${bot.market || ''} • ${bot.strategy || ''}`,
-                isExitOrReduce: false,
-            });
-            if (!latGate.proceed) return;
-            overriddenHighLatency = latGate.overriddenHighLatency;
+        if (action === 'stop') {
+            try {
+                const liveState = await botService.getBotLiveState(id);
+                if (liveState?.has_open_position) {
+                    setSmartStopTarget({ bot, liveState });
+                    return;
+                }
+            } catch {
+                // Fall through to fast stop if live-state check fails
+            }
+            await executeStopBot(bot);
+            return;
         }
 
-        try {
-            setBots((prev) => prev.map((b) => (b.id === id ? { ...b, status: action === 'start' ? 'active' : 'inactive' } : b)));
-            await botService.controlBot(id, action, overriddenHighLatency ? { confirmHighLatency: true } : undefined);
+        let overriddenHighLatency = false;
+        const latGate = await confirmIfHighLatency({
+            actionLabel: `Start Bot: ${bot.name}`,
+            details: `${bot.market || ''} • ${bot.strategy || ''}`,
+            isExitOrReduce: false,
+        });
+        if (!latGate.proceed) return;
+        overriddenHighLatency = latGate.overriddenHighLatency;
 
-            if (action === 'start') {
-                setActiveWallHunterId(Number(id));
-                if (bot.market) setGlobalSymbol(bot.market);
-                if (bot.exchange) setGlobalExchange(bot.exchange);
-            } else {
-                const currentActive = useBotStore.getState().activeWallHunterId;
-                if (Number(currentActive) === Number(id)) setActiveWallHunterId(null);
-            }
-            showToast(`${bot.name} ${action === 'start' ? 'Online' : 'Offline'}`, 'success');
+        try {
+            setBots((prev) => prev.map((b) => (b.id === id ? { ...b, status: 'active' } : b)));
+            await botService.controlBot(id, 'start', overriddenHighLatency ? { confirmHighLatency: true } : undefined);
+
+            setActiveWallHunterId(Number(id));
+            if (bot.market) setGlobalSymbol(bot.market);
+            if (bot.exchange) setGlobalExchange(bot.exchange);
+            showToast(`${bot.name} Online`, 'success');
             botService.getBotStats().then(setStats).catch(() => {});
-        } catch (error) {
+        } catch (error: any) {
             console.error('Toggle Error:', error);
             loadBots(false);
-            showToast('Command failed', 'error');
+            showToast(error?.response?.data?.detail || 'Command failed', 'error');
         }
     };
 
@@ -383,6 +421,11 @@ const BotLab: React.FC = () => {
                     stats={stats}
                     onOpenCreate={() => setIsCreating(true)}
                     onFleetChanged={() => loadBots(false)}
+                />
+
+                <AccountRiskGuardPanel
+                    mode="banner"
+                    onOpenSettings={() => navigate('/settings/risk-guard')}
                 />
 
                 {/* Fleet Filter, Sort & View Toolbar */}
@@ -590,6 +633,43 @@ const BotLab: React.FC = () => {
                 onUpdate={(bot) => {
                     setBots((prev) => prev.map((b) => (b.id === bot.id ? bot : b)));
                     if (selectedBot?.id === bot.id) setSelectedBot(bot);
+                }}
+            />
+
+            <SmartStopBotModal
+                isOpen={Boolean(smartStopTarget)}
+                botName={smartStopTarget?.bot.name || 'Trading Bot'}
+                symbol={smartStopTarget?.liveState.symbol || smartStopTarget?.bot.market}
+                isPaperTrading={smartStopTarget?.liveState.is_paper_trading ?? smartStopTarget?.bot.is_paper_trading !== false}
+                tradingMode={smartStopTarget?.liveState.trading_mode}
+                position={smartStopTarget?.liveState.position}
+                isSubmitting={isSmartStopping}
+                onClose={() => !isSmartStopping && setSmartStopTarget(null)}
+                onConfirmKeepPosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeStopBot(smartStopTarget.bot, {
+                            liquidatePositions: false,
+                            cancelExchangeOrders: false,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+                onConfirmClosePosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeStopBot(smartStopTarget.bot, {
+                            liquidatePositions: true,
+                            cancelExchangeOrders: true,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
                 }}
             />
         </div>

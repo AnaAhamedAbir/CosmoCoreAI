@@ -392,7 +392,9 @@ class WallHunterBot(BaseWallHunterBot):
         return getattr(self, 'strategy_mode', 'long') == 'short'
 
     async def _initialize_async(self, api_key_record=None):
+        _init_t0 = time.monotonic()
         self.running = True
+        self._set_decision_status("booting", f"Connecting to {self.exchange_id.upper()} & syncing markets...")
         # Dynamic Exchange Initialization
         exchange_class = getattr(ccxt, self.exchange_id)
         exchange_params = {
@@ -403,103 +405,135 @@ class WallHunterBot(BaseWallHunterBot):
                 'new_updates': True if self.exchange_id == 'mexc' else False
             }
         }
-        
-        # Public instance for fetching market data without triggering auth checks (MEXC /api/v3/capital/config/getall)
-        self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True})
-        
-        # Proxy Exchange Initialization (Cross-Exchange Routing)
-        if self.enable_proxy_wall and hasattr(self, 'proxy_exchange') and self.proxy_exchange != self.exchange_id:
-            try:
-                proxy_class = getattr(ccxt, self.proxy_exchange)
-                self.proxy_public_exchange = proxy_class({'enableRateLimit': True, 'newUpdates': True})
-                self.logger.info(f"🔄 Dual-Exchange Initialized: Native ({self.exchange_id}) | Proxy ({self.proxy_exchange})")
-            except Exception as e:
-                self.logger.error(f"Failed to load proxy exchange {self.proxy_exchange}: {e}. Falling back to native.")
-                self.proxy_public_exchange = self.public_exchange
-        else:
-            self.proxy_public_exchange = self.public_exchange
-        
-        # Live Mode-e API select kora
-        if not self.is_paper_trading and api_key_record:
-            exchange_params.update({
-                'apiKey': decrypt_key(api_key_record.api_key),
-                'secret': decrypt_key(api_key_record.secret_key)
-            })
-            
-            # Optional Passphrase for KuCoin/OKX/MEXC
-            if hasattr(api_key_record, 'passphrase') and api_key_record.passphrase:
-                try:
-                    exchange_params['password'] = decrypt_key(api_key_record.passphrase)
-                except Exception:
-                     # Fallback if not encrypted or error
-                    exchange_params['password'] = api_key_record.passphrase
-            
-        self.exchange = exchange_class(exchange_params)
-        
-        # Initialize execution engine with the correct exchange instance
-        self.engine = OrderBlockExecutionEngine(self.config, exchange=self.exchange, logger=self.logger, bot_id=self.bot_id)
-        
-        try:
-            from app.services.ccxt_service import ccxt_service
-            cached_markets = await ccxt_service.get_full_markets(self.exchange_id, 'spot')
-            if cached_markets:
-                if hasattr(self.public_exchange, 'set_markets'):
-                    self.public_exchange.set_markets(cached_markets)
-                else:
-                    self.public_exchange.markets = cached_markets
-                    self.public_exchange.symbols = list(cached_markets.keys())
-            else:
-                await self.public_exchange.load_markets()
-                
-            # If public load succeeds, we can share the markets with the private exchange
-            # to avoid MEXC hitting the failing /api/v3/capital/config/getall endpoint
-            if self.exchange:
-                if hasattr(self.exchange, 'set_markets') and self.public_exchange.markets:
-                    self.exchange.set_markets(self.public_exchange.markets, getattr(self.public_exchange, 'currencies', None))
-                else:
-                    self.exchange.markets = self.public_exchange.markets
-                    self.exchange.symbols = self.public_exchange.symbols
-                    self.exchange.currencies = self.public_exchange.currencies
-                try:
-                    await self.exchange.load_markets()
-                except Exception as inner_e:
-                    self.logger.warning(f"Private exchange load_markets skipped/failed (expected on MEXC): {inner_e}")
-                    
-            self.logger.info(f"✅ [WallHunter {self.bot_id}] Markets loaded successfully for {self.symbol}")
-            
-            # Load markets for proxy exchange if it exists and is different
-            if getattr(self, 'proxy_public_exchange', None) and self.proxy_public_exchange != self.public_exchange:
-                try:
-                    proxy_markets = await ccxt_service.get_full_markets(self.proxy_exchange, 'spot')
-                    if proxy_markets:
-                        if hasattr(self.proxy_public_exchange, 'set_markets'):
-                            self.proxy_public_exchange.set_markets(proxy_markets)
-                        else:
-                            self.proxy_public_exchange.markets = proxy_markets
-                            self.proxy_public_exchange.symbols = list(proxy_markets.keys())
-                    else:
-                        await self.proxy_public_exchange.load_markets()
-                    self.logger.info(f"✅ [WallHunter {self.bot_id}] Connected to Proxy Exchange: {self.proxy_exchange.upper()}")
-                except Exception as e:
-                    self.logger.warning(f"Could not load markets for proxy exchange {self.proxy_exchange}: {e}")
-        except Exception as e:
-            self.logger.warning(f"Could not load markets during startup: {e}")
 
-        # --- Fetch Trading Fees (after markets loaded, guard None values) ---
-        if not self.is_paper_trading and self.exchange:
+        # Share warm multi-tenant TCP/TLS HTTP session (0ms TLS handshake on live requests)
+        try:
+            from app.services.exchange_pool import _get_shared_http_session
+            _shared_sess = _get_shared_http_session()
+            if _shared_sess is not None:
+                exchange_params['session'] = _shared_sess
+        except Exception:
+            pass
+
+        # 1. Acquire Shared Pre-Warmed Public Exchange(s) (0ms when warm; 1 WS shared across all SaaS users)
+        from app.services import shared_public_exchange_pool
+        has_distinct_proxy = bool(self.enable_proxy_wall and hasattr(self, 'proxy_exchange') and self.proxy_exchange != self.exchange_id)
+        try:
+            if has_distinct_proxy:
+                pub_res, proxy_res = await asyncio.gather(
+                    shared_public_exchange_pool.get_public_exchange(self.exchange_id, 'spot', ensure_markets=True),
+                    shared_public_exchange_pool.get_public_exchange(self.proxy_exchange, 'spot', ensure_markets=True),
+                    return_exceptions=True,
+                )
+                if not isinstance(pub_res, Exception) and pub_res is not None:
+                    self.public_exchange = pub_res
+                else:
+                    self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True})
+                if not isinstance(proxy_res, Exception) and proxy_res is not None:
+                    self.proxy_public_exchange = proxy_res
+                    self.logger.info(f"🔄 Dual-Exchange Connected (Pooled): Native ({self.exchange_id}) | Proxy ({self.proxy_exchange})")
+                else:
+                    self.logger.error(f"Failed to load proxy exchange {self.proxy_exchange}: {proxy_res}. Falling back to native.")
+                    self.proxy_public_exchange = self.public_exchange
+            else:
+                self.public_exchange = await shared_public_exchange_pool.get_public_exchange(self.exchange_id, 'spot', ensure_markets=True)
+                self.proxy_public_exchange = self.public_exchange
+        except Exception as pool_err:
+            self.logger.warning(f"[SharedPublicPool] Fallback to dedicated public exchange: {pool_err}")
+            self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True})
+            self.proxy_public_exchange = self.public_exchange
+
+        # Paper Mode Fast-Path: reuse shared public_exchange directly (0 extra RAM, 0ms market copy!)
+        if self.is_paper_trading:
+            self.exchange = self.public_exchange
+            self.engine = OrderBlockExecutionEngine(self.config, exchange=self.exchange, logger=self.logger, bot_id=self.bot_id)
+            if not getattr(self.public_exchange, 'markets', None):
+                try:
+                    from app.services.ccxt_service import ccxt_service
+                    from app.services.exchange_pool import apply_prewarmed_markets_off_loop
+                    cached_markets = await ccxt_service.get_full_markets(self.exchange_id, 'spot')
+                    if cached_markets:
+                        await apply_prewarmed_markets_off_loop(self.public_exchange, cached_markets, is_futures=False)
+                    else:
+                        await self.public_exchange.load_markets()
+                except Exception as e:
+                    self.logger.warning(f"Could not load markets during paper startup: {e}")
+            self.logger.info(f"⚡ [WallHunter {self.bot_id}] Paper mode bound to shared public exchange (0ms)")
+        else:
+            # Live Mode-e API select kora
+            if api_key_record:
+                exchange_params.update({
+                    'apiKey': decrypt_key(api_key_record.api_key),
+                    'secret': decrypt_key(api_key_record.secret_key)
+                })
+                
+                # Optional Passphrase for KuCoin/OKX/MEXC
+                if hasattr(api_key_record, 'passphrase') and api_key_record.passphrase:
+                    try:
+                        exchange_params['password'] = decrypt_key(api_key_record.passphrase)
+                    except Exception:
+                        exchange_params['password'] = api_key_record.passphrase
+                
+            self.exchange = exchange_class(exchange_params)
+            if 'session' in exchange_params:
+                self.exchange.own_session = False
+            shared_public_exchange_pool.apply_cached_time_difference(self.exchange, self.exchange_id)
+            
+            # Initialize execution engine with the correct exchange instance
+            self.engine = OrderBlockExecutionEngine(self.config, exchange=self.exchange, logger=self.logger, bot_id=self.bot_id)
+            
             try:
-                if self.exchange.has.get('fetchTradingFee'):
-                    fee_data = await self.exchange.fetch_trading_fee(self.symbol)
-                    if fee_data:
-                        raw_maker = fee_data.get('maker')
-                        raw_taker = fee_data.get('taker')
-                        if raw_maker is not None:
-                            self.maker_fee = float(raw_maker)
-                        if raw_taker is not None:
-                            self.taker_fee = float(raw_taker)
-                        self.logger.info(f"📊 Real Trading Fees Fetched: Maker={self.maker_fee:.4f}, Taker={self.taker_fee:.4f}")
+                from app.services.ccxt_service import ccxt_service
+                from app.services.exchange_pool import apply_prewarmed_markets_off_loop
+
+                if not getattr(self.public_exchange, 'markets', None):
+                    cached_markets = await ccxt_service.get_full_markets(self.exchange_id, 'spot')
+                    if cached_markets:
+                        await apply_prewarmed_markets_off_loop(self.public_exchange, cached_markets, is_futures=False)
+                    else:
+                        await self.public_exchange.load_markets()
+                    
+                # Populate private exchange markets OFF the event loop — skip redundant 2-5s load_markets()!
+                if self.exchange:
+                    pub_mkts = getattr(self.public_exchange, 'markets', None)
+                    if pub_mkts:
+                        await apply_prewarmed_markets_off_loop(
+                            self.exchange,
+                            pub_mkts,
+                            currencies=getattr(self.public_exchange, 'currencies', None),
+                            is_futures=False,
+                        )
+                    if not getattr(self.exchange, 'markets', None):
+                        try:
+                            await self.exchange.load_markets()
+                        except Exception as inner_e:
+                            self.logger.warning(f"Private exchange load_markets skipped/failed (expected on MEXC): {inner_e}")
+                        
+                self.logger.info(f"✅ [WallHunter {self.bot_id}] Markets ready for {self.symbol}")
             except Exception as e:
-                self.logger.warning(f"Could not fetch trading fee, using defaults: {e}")
+                self.logger.warning(f"Could not load markets during startup: {e}")
+
+            # --- Fetch Trading Fees in Background (Non-Blocking, tracked for clean stop cancellation) ---
+            if self.exchange:
+                async def _fetch_fees_bg():
+                    try:
+                        if not self.running or not self.exchange:
+                            return
+                        if self.exchange.has.get('fetchTradingFee'):
+                            fee_data = await self.exchange.fetch_trading_fee(self.symbol)
+                            if fee_data and self.running:
+                                raw_maker = fee_data.get('maker')
+                                raw_taker = fee_data.get('taker')
+                                if raw_maker is not None:
+                                    self.maker_fee = float(raw_maker)
+                                if raw_taker is not None:
+                                    self.taker_fee = float(raw_taker)
+                                self.logger.info(f"📊 Real Trading Fees Fetched: Maker={self.maker_fee:.4f}, Taker={self.taker_fee:.4f}")
+                    except asyncio.CancelledError:
+                        return
+                    except Exception as e:
+                        self.logger.warning(f"Could not fetch trading fee, using defaults: {e}")
+                self._fee_task = asyncio.create_task(_fetch_fees_bg())
 
         # --- Smart State Recovery & Safe Startup Cleanup ---
         if not self.is_paper_trading and self.exchange:
@@ -733,7 +767,7 @@ class WallHunterBot(BaseWallHunterBot):
         if self.enable_ml_filter:
             self._ml_standalone_task = asyncio.create_task(self.ml_standalone_listener.start())
             if hasattr(self, 'ml_predictor') and self.ml_predictor:
-                await self.ml_predictor.start_background_engine(self.symbol)
+                asyncio.create_task(self.ml_predictor.start_background_engine(self.symbol))
         else:
             self._ml_standalone_task = None
 
@@ -837,7 +871,11 @@ class WallHunterBot(BaseWallHunterBot):
                     f"- Limit Buffer: {self.limit_buffer}%\n"
                     f"{trigger_console_str}")
 
-        await self._send_telegram(startup_msg)
+        self.is_ready = True
+        self._set_decision_status("scanning", "Scanning live orderbook & signals")
+        _init_ms = (time.monotonic() - _init_t0) * 1000.0
+        self.logger.info(f"⚡ [WallHunter {self.bot_id}] Ready to trade in {_init_ms:.0f}ms ({self.symbol} | {mode})")
+        asyncio.create_task(self._send_telegram(startup_msg))
 
 
     async def _run_loop(self):
@@ -908,6 +946,8 @@ class WallHunterBot(BaseWallHunterBot):
                         continue
 
                     if not TradingSessionTracker.is_session_active(self.trading_sessions):
+                        self._set_decision_status("blocked", "Outside configured trading session")
+                        self._publish_status(self.current_native_price if (self.enable_proxy_wall and getattr(self, 'current_native_price', 0)) else mid_price)
                         await asyncio.sleep(1)
                         continue
                         
@@ -1172,18 +1212,21 @@ class WallHunterBot(BaseWallHunterBot):
                             if self.vpvr_enabled and self.top_hvns:
                                 is_hvn_aligned = any(abs(price - hvn) / hvn <= (self.vpvr_tolerance / 100.0) for hvn in self.top_hvns)
                                 if not is_hvn_aligned:
+                                    self._set_decision_status("blocked", "Wall not aligned with VPVR HVN")
                                     self.logger.info(f"🚫 Instant Snipe at {price} rejected: Not near any HVN.")
                                     continue
                             
                             # CVD Absorption Check
                             if self.enable_absorption:
                                 if not self.absorption_tracker.is_absorption_detected(side):
+                                    self._set_decision_status("blocked", "Waiting for CVD absorption confirmation")
                                     continue
                                 self.logger.info(f"🔥 [ABSORPTION] Confirmed at {price} for {side.upper()} wall. Delta: {self.absorption_tracker.get_current_delta():.2f}")
 
                             # BTC Correlation Anti-Fakeout Check
                             if self.enable_btc_correlation and self.btc_correlation_tracker:
                                 if not self.btc_correlation_tracker.is_aligned(side):
+                                    self._set_decision_status("blocked", "Blocked by BTC correlation divergence")
                                     metrics = self.btc_correlation_tracker.get_metrics_string()
                                     self.logger.info(f"🚫 [BTC Divergence] Snipe at {price} rejected! {metrics}")
                                     continue
@@ -1211,6 +1254,7 @@ class WallHunterBot(BaseWallHunterBot):
                                                 tb_reason += f" | {vol_msg}"
 
                                         if not is_acceptable:
+                                            self._set_decision_status("blocked", f"Blocked by Trend Filter: {str(tb_reason)[:60]}")
                                             self.logger.info(f"🚫 [Trend Filter] Instant Snipe at {price} rejected! {tb_reason}")
                                             continue
                                         else:
@@ -1223,6 +1267,7 @@ class WallHunterBot(BaseWallHunterBot):
                             if self.enable_ut_entry_trigger and self.ut_bot_tracker:
                                 if getattr(self, 'ut_trend_unlock_mode', False):
                                     if self.unlocked_ut_dir != side:
+                                        self._set_decision_status("blocked", f"Waiting for UT Bot {side.upper()} unlock")
                                         self.logger.info(f"🚫 [UT Unlock Filter] Instant Snipe at {price} rejected! Waiting for initial {side.upper()} crossover.")
                                         continue
                                     else:
@@ -1230,6 +1275,7 @@ class WallHunterBot(BaseWallHunterBot):
                                 else:
                                     ut_closed = getattr(self, 'ut_bot_candle_close', False)
                                     if not self.ut_bot_tracker.is_entry_signal(side, closed_candle_only=ut_closed):
+                                        self._set_decision_status("blocked", "Waiting for UT Bot crossover signal")
                                         self.logger.info(f"🚫 [UT Entry Filter] Instant Snipe at {price} rejected! No exact crossover entry signal.")
                                         continue
                                     else:
@@ -1237,6 +1283,7 @@ class WallHunterBot(BaseWallHunterBot):
 
                             if self.enable_ut_trend_filter and self.ut_bot_tracker:
                                 if not self.ut_bot_tracker.is_trend_aligned(side):
+                                    self._set_decision_status("blocked", "Blocked by UT Bot Trend alignment")
                                     self.logger.info(f"🚫 [UT Trend Filter] Instant Snipe at {price} rejected! Trend direction misaligned.")
                                     continue
                                 else:
@@ -1246,6 +1293,7 @@ class WallHunterBot(BaseWallHunterBot):
                             if self.enable_supertrend_entry_trigger and self.supertrend_tracker:
                                 if getattr(self, 'supertrend_trend_unlock_mode', False):
                                     if self.unlocked_supertrend_dir != side:
+                                        self._set_decision_status("blocked", f"Waiting for Supertrend {side.upper()} unlock")
                                         self.logger.info(f"🚫 [Supertrend Unlock Filter] Instant Snipe at {price} rejected! Waiting for initial {side.upper()} crossover.")
                                         continue
                                     else:
@@ -1253,6 +1301,7 @@ class WallHunterBot(BaseWallHunterBot):
                                 else:
                                     st_closed = getattr(self, 'supertrend_candle_close', False)
                                     if not self.supertrend_tracker.is_entry_signal(side, closed_candle_only=st_closed):
+                                        self._set_decision_status("blocked", "Waiting for Supertrend crossover signal")
                                         self.logger.info(f"🚫 [Supertrend Entry Filter] Instant Snipe at {price} rejected! No crossover entry signal.")
                                         continue
                                     else:
@@ -1260,6 +1309,7 @@ class WallHunterBot(BaseWallHunterBot):
 
                             if self.enable_supertrend_trend_filter and self.supertrend_tracker:
                                 if not self.supertrend_tracker.is_trend_aligned(side):
+                                    self._set_decision_status("blocked", "Blocked by Supertrend Trend alignment")
                                     self.logger.info(f"🚫 [Supertrend Trend Filter] Instant Snipe at {price} rejected! Trend direction misaligned.")
                                     continue
                                 else:
@@ -1412,6 +1462,7 @@ class WallHunterBot(BaseWallHunterBot):
                                         continue
                                     if getattr(self, 'ut_trend_unlock_mode', False):
                                         if self.unlocked_ut_dir != side:
+                                            self._set_decision_status("blocked", f"Waiting for UT Bot {side.upper()} unlock")
                                             self.logger.info(f"🚫 [UT Unlock Filter] Confirmed Snipe at {price} rejected! Waiting for initial {side.upper()} crossover.")
                                             self.tracked_walls[price]['ut_entry_rejected'] = True
                                             continue
@@ -1420,6 +1471,7 @@ class WallHunterBot(BaseWallHunterBot):
                                     else:
                                         ut_closed = getattr(self, 'ut_bot_candle_close', False)
                                         if not self.ut_bot_tracker.is_entry_signal(side, closed_candle_only=ut_closed):
+                                            self._set_decision_status("blocked", "Waiting for UT Bot crossover signal")
                                             self.logger.info(f"🚫 [UT Entry Filter] Confirmed Snipe at {price} rejected! No exact crossover entry signal.")
                                             self.tracked_walls[price]['ut_entry_rejected'] = True
                                             continue
@@ -1430,6 +1482,7 @@ class WallHunterBot(BaseWallHunterBot):
                                     if self.tracked_walls[price].get('ut_trend_rejected'):
                                         continue
                                     if not self.ut_bot_tracker.is_trend_aligned(side):
+                                        self._set_decision_status("blocked", "Blocked by UT Bot Trend alignment")
                                         self.logger.info(f"🚫 [UT Trend Filter] Confirmed Snipe at {price} rejected! Trend direction misaligned.")
                                         self.tracked_walls[price]['ut_trend_rejected'] = True
                                         continue
@@ -1442,6 +1495,7 @@ class WallHunterBot(BaseWallHunterBot):
                                         continue
                                     if getattr(self, 'supertrend_trend_unlock_mode', False):
                                         if self.unlocked_supertrend_dir != side:
+                                            self._set_decision_status("blocked", f"Waiting for Supertrend {side.upper()} unlock")
                                             self.logger.info(f"🚫 [Supertrend Unlock Filter] Confirmed Snipe at {price} rejected! Waiting for initial {side.upper()} crossover.")
                                             self.tracked_walls[price]['supertrend_entry_rejected'] = True
                                             continue
@@ -1450,6 +1504,7 @@ class WallHunterBot(BaseWallHunterBot):
                                     else:
                                         st_closed = getattr(self, 'supertrend_candle_close', False)
                                         if not self.supertrend_tracker.is_entry_signal(side, closed_candle_only=st_closed):
+                                            self._set_decision_status("blocked", "Waiting for Supertrend crossover signal")
                                             self.logger.info(f"🚫 [Supertrend Entry Filter] Confirmed Snipe at {price} rejected! No exact crossover entry signal.")
                                             self.tracked_walls[price]['supertrend_entry_rejected'] = True
                                             continue
@@ -1460,6 +1515,7 @@ class WallHunterBot(BaseWallHunterBot):
                                     if self.tracked_walls[price].get('supertrend_trend_rejected'):
                                         continue
                                     if not self.supertrend_tracker.is_trend_aligned(side):
+                                        self._set_decision_status("blocked", "Blocked by Supertrend Trend alignment")
                                         self.logger.info(f"🚫 [Supertrend Trend Filter] Confirmed Snipe at {price} rejected! Trend direction misaligned.")
                                         self.tracked_walls[price]['supertrend_trend_rejected'] = True
                                         continue

@@ -47,5 +47,9 @@ class ZeroToleranceTracker:
         self.enable_zero_tolerance = enable_zero_tolerance
         self.zero_tolerance_ticks = max(0, zero_tolerance_ticks)
         if not self.enable_zero_tolerance:
-            self.is_active = False
-            self.trigger_price = None
+            self.reset()
+
+    def reset(self):
+        """Clears active state when a trade closes so stale trigger_price never fires on future trades."""
+        self.is_active = False
+        self.trigger_price = None

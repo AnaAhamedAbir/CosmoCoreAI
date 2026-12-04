@@ -19,8 +19,9 @@ class WickSRStandaloneListener:
 
         while self.running:
             try:
+                active_symbol = getattr(self.bot, 'symbol', self.symbol) or self.symbol
                 klines = await market_depth_service.fetch_ohlcv(
-                    symbol=self.symbol,
+                    symbol=active_symbol,
                     exchange_id=self.exchange_id,
                     timeframe=self.tracker.timeframe,
                     limit=getattr(self.bot, 'wick_sr_lookback', 300)

@@ -1,7 +1,9 @@
 import logging
 import asyncio
+import math
 import time
 import json
+from typing import Optional
 import ccxt
 import ccxt.pro as ccxt_pro
 from app.strategies.helpers.auto_stop_manager import AutoStopManager
@@ -333,13 +335,49 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         self.is_hedge_mode = False # Default to One-Way
 
 
-    async def _safe_set_leverage(self):
-        """Apply leverage to exchange live safely."""
+    async def _safe_set_leverage(self, new_leverage: int = None):
+        """Apply leverage to exchange live safely (handles MEXC/KuCoin params, only mutates on success)."""
+        target_lev = int(new_leverage if new_leverage is not None else self.leverage)
+        if getattr(self, 'is_paper_trading', False):
+            self.leverage = target_lev
+            if getattr(self, 'engine', None):
+                self.engine.leverage = target_lev
+            return
+        if not getattr(self, 'private_exchange', None):
+            return
         try:
-            if not getattr(self, 'is_paper_trading', False) and getattr(self, 'private_exchange', None):
-                await self.private_exchange.set_leverage(self.leverage, self.symbol)
+            if self.exchange_id == 'mexc':
+                open_type = 1 if self.margin_mode == 'isolated' else 2
+                for pos_type in (1, 2):
+                    await self.private_exchange.set_leverage(target_lev, self.symbol, params={'openType': open_type, 'positionType': pos_type})
+            elif self.exchange_id in ('kucoin', 'kucoinfutures'):
+                await self.private_exchange.set_leverage(target_lev, self.symbol, params={'marginMode': self.margin_mode})
+            else:
+                await self.private_exchange.set_leverage(target_lev, self.symbol)
+            self.leverage = target_lev
+            if getattr(self, 'engine', None):
+                self.engine.leverage = target_lev
         except Exception as e:
-            self.logger.warning(f"Could not update leverage on exchange: {e}")
+            self.logger.warning(f"Could not update leverage to {target_lev}x on exchange (keeping {self.leverage}x): {e}")
+
+    async def _safe_set_margin_mode(self, new_margin_mode: str):
+        """Apply margin_mode to exchange live safely."""
+        target_mode = str(new_margin_mode).lower()
+        if getattr(self, 'is_paper_trading', False):
+            self.margin_mode = target_mode
+            if getattr(self, 'engine', None):
+                self.engine.margin_mode = target_mode
+            return
+        if not getattr(self, 'private_exchange', None):
+            return
+        try:
+            if hasattr(self.private_exchange, 'set_margin_mode'):
+                await self.private_exchange.set_margin_mode(target_mode, self.symbol)
+            self.margin_mode = target_mode
+            if getattr(self, 'engine', None):
+                self.engine.margin_mode = target_mode
+        except Exception as e:
+            self.logger.warning(f"Could not update margin mode to {target_mode} on exchange (keeping {self.margin_mode}): {e}")
 
     def update_config(self, new_config: dict):
         """Update strategy parameters dynamically."""
@@ -350,22 +388,44 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             self.advanced_risk_manager.update_config(new_config)
             updates.append("Advanced Risk Manager config updated")
 
-        if "strategy_mode" in new_config and new_config["strategy_mode"].lower() != getattr(self, "strategy_mode", "long"):
-            updates.append(f"Strategy Mode: {getattr(self, 'strategy_mode', 'long').upper()} -> {new_config['strategy_mode'].upper()}")
-            self.strategy_mode = new_config["strategy_mode"].lower()
+        if "position_direction" in new_config and str(new_config["position_direction"]).lower() != getattr(self, "direction", "auto"):
+            old_dir = getattr(self, "direction", "auto")
+            self.direction = str(new_config["position_direction"]).lower()
+            updates.append(f"Direction: {old_dir.upper()} -> {self.direction.upper()}")
+
+        if "strategy_mode" in new_config and str(new_config["strategy_mode"]).lower() != getattr(self, "strategy_mode", getattr(self, "direction", "auto")):
+            updates.append(f"Strategy Mode: {getattr(self, 'strategy_mode', getattr(self, 'direction', 'auto')).upper()} -> {str(new_config['strategy_mode']).upper()}")
+            self.strategy_mode = str(new_config["strategy_mode"]).lower()
+            if "position_direction" not in new_config and self.strategy_mode in ("long", "short", "auto"):
+                self.direction = self.strategy_mode
 
         if "leverage" in new_config and new_config["leverage"] != getattr(self, "leverage", 10):
-            updates.append(f"Leverage: {self.leverage}x -> {new_config['leverage']}x")
-            self.leverage = new_config["leverage"]
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(self._safe_set_leverage())
-            except RuntimeError:
-                pass
+            new_lev = new_config["leverage"]
+            updates.append(f"Leverage: {self.leverage}x -> {new_lev}x")
+            if getattr(self, 'is_paper_trading', False):
+                self.leverage = new_lev
+                if getattr(self, 'engine', None):
+                    self.engine.leverage = new_lev
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(self._safe_set_leverage(new_lev))
+                except RuntimeError:
+                    self.leverage = new_lev
 
-        if "margin_mode" in new_config and new_config["margin_mode"] != getattr(self, "margin_mode", "cross"):
-            updates.append(f"Margin Mode: {self.margin_mode} -> {new_config['margin_mode']}")
-            self.margin_mode = new_config["margin_mode"]
+        if "margin_mode" in new_config and str(new_config["margin_mode"]).lower() != getattr(self, "margin_mode", "cross"):
+            new_mm = str(new_config["margin_mode"]).lower()
+            updates.append(f"Margin Mode: {self.margin_mode} -> {new_mm}")
+            if getattr(self, 'is_paper_trading', False):
+                self.margin_mode = new_mm
+                if getattr(self, 'engine', None):
+                    self.engine.margin_mode = new_mm
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(self._safe_set_margin_mode(new_mm))
+                except RuntimeError:
+                    self.margin_mode = new_mm
 
         if "partial_tp_trigger_pct" in new_config:
             self.partial_tp_trigger_pct = float(new_config["partial_tp_trigger_pct"])
@@ -397,24 +457,34 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 
             exchange_class = getattr(ccxt_pro, exchange_id)
             
-            # Format Symbol for Futures
+            # Format Symbol for Futures and sync formatted symbol to pre-initialized trackers/listeners!
             from app.services.ccxt_service import ccxt_service
             self.symbol = ccxt_service.format_futures_symbol(self.symbol, self.exchange_id)
+            for _trk_attr in ('ut_bot_tracker', 'supertrend_tracker', 'dual_engine_tracker', 'wick_sr_listener'):
+                _trk = getattr(self, _trk_attr, None)
+                if _trk is not None and hasattr(_trk, 'symbol'):
+                    _trk.symbol = self.symbol
             
             # Public instance for data
             self.public_exchange = exchange_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
             
-            # Proxy Exchange Initialization (Cross-Exchange Routing)
+            # Proxy Exchange Initialization (Cross-Exchange Routing, map kucoin -> kucoinfutures & format proxy_symbol)
+            proxy_ex_id = getattr(self, 'proxy_exchange', self.exchange_id)
+            if proxy_ex_id == 'kucoin':
+                proxy_ex_id = 'kucoinfutures'
+            if getattr(self, 'enable_proxy_wall', False) and getattr(self, 'proxy_symbol', ''):
+                self.proxy_symbol = ccxt_service.format_futures_symbol(self.proxy_symbol, getattr(self, 'proxy_exchange', self.exchange_id))
+
             if self.enable_proxy_wall and hasattr(self, 'proxy_exchange') and self.proxy_exchange != self.exchange_id:
                 try:
-                    proxy_class = getattr(ccxt_pro, self.proxy_exchange, getattr(ccxt, self.proxy_exchange, None))
+                    proxy_class = getattr(ccxt_pro, proxy_ex_id, getattr(ccxt, proxy_ex_id, None))
                     if proxy_class:
                         self.proxy_public_exchange = proxy_class({'enableRateLimit': True, 'newUpdates': True, 'options': {'defaultType': 'swap'}})
-                        self.logger.info(f"🔄 Dual-Exchange Initialized: Native ({self.exchange_id}) | Proxy ({self.proxy_exchange})")
+                        self.logger.info(f"🔄 Dual-Exchange Initialized: Native ({self.exchange_id}) | Proxy ({proxy_ex_id})")
                     else:
                         raise Exception("Exchange class not found")
                 except Exception as e:
-                    self.logger.error(f"Failed to load proxy exchange {self.proxy_exchange}: {e}. Falling back to native.")
+                    self.logger.error(f"Failed to load proxy exchange {proxy_ex_id}: {e}. Falling back to native.")
                     self.proxy_public_exchange = self.public_exchange
             else:
                 self.proxy_public_exchange = self.public_exchange
@@ -432,25 +502,32 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             
             try:
                 from app.services.ccxt_service import ccxt_service
-                cached_markets = await ccxt_service.get_full_markets(self.exchange_id, 'swap')
+                # Pass remapped exchange_id (e.g. 'kucoinfutures') and use set_markets() so markets_by_id is populated!
+                cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
                 if cached_markets:
-                    self.public_exchange.markets = cached_markets
-                    self.public_exchange.symbols = list(cached_markets.keys())
+                    if hasattr(self.public_exchange, 'set_markets'):
+                        self.public_exchange.set_markets(cached_markets)
+                    else:
+                        self.public_exchange.markets = cached_markets
+                        self.public_exchange.symbols = list(cached_markets.keys())
                 else:
                     await self.public_exchange.load_markets()
                 
                 # Load markets for proxy exchange if it exists and is different
                 if getattr(self, 'proxy_public_exchange', None) and self.proxy_public_exchange != self.public_exchange:
                     try:
-                        proxy_markets = await ccxt_service.get_full_markets(self.proxy_exchange, 'swap')
+                        proxy_markets = await ccxt_service.get_full_markets(proxy_ex_id, 'swap')
                         if proxy_markets:
-                            self.proxy_public_exchange.markets = proxy_markets
-                            self.proxy_public_exchange.symbols = list(proxy_markets.keys())
+                            if hasattr(self.proxy_public_exchange, 'set_markets'):
+                                self.proxy_public_exchange.set_markets(proxy_markets)
+                            else:
+                                self.proxy_public_exchange.markets = proxy_markets
+                                self.proxy_public_exchange.symbols = list(proxy_markets.keys())
                         else:
                             await self.proxy_public_exchange.load_markets()
-                        self.logger.info(f"✅ Connected to Proxy Exchange: {self.proxy_exchange.upper()}")
+                        self.logger.info(f"✅ Connected to Proxy Exchange: {proxy_ex_id.upper()}")
                     except Exception as e:
-                        self.logger.warning(f"Could not load markets for proxy exchange {self.proxy_exchange}: {e}")
+                        self.logger.warning(f"Could not load markets for proxy exchange {proxy_ex_id}: {e}")
             except Exception as e:
                 logger.warning(f"Could not load public markets: {e}")
 
@@ -467,10 +544,13 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             
             try:
                 from app.services.ccxt_service import ccxt_service
-                cached_markets = await ccxt_service.get_full_markets(self.exchange_id, 'swap')
+                cached_markets = await ccxt_service.get_full_markets(exchange_id, 'swap')
                 if cached_markets:
-                    self.private_exchange.markets = cached_markets
-                    self.private_exchange.symbols = list(cached_markets.keys())
+                    if hasattr(self.private_exchange, 'set_markets'):
+                        self.private_exchange.set_markets(cached_markets)
+                    else:
+                        self.private_exchange.markets = cached_markets
+                        self.private_exchange.symbols = list(cached_markets.keys())
                 else:
                     await self.private_exchange.load_markets()
             except Exception as e:
@@ -489,57 +569,56 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     if saved_state_str:
                         saved_state = json.loads(saved_state_str.decode('utf-8')) if isinstance(saved_state_str, bytes) else json.loads(saved_state_str)
                         
-                        # For Futures, check if we actually have an open position natively
+                        # For Futures, check if we actually have an open position natively (matching Hedge Mode side!)
                         positions = await self.private_exchange.fetch_positions([self.symbol])
                         has_pos = False
                         norm_target = self._normalize_symbol(self.symbol)
+                        saved_side = str(saved_state.get('side') or '').lower()
                         
                         found_symbols = []
-                        for p in positions:
+                        for p in (positions or []):
                             p_symbol = p.get('symbol', 'UNKNOWN')
                             norm_p = self._normalize_symbol(p_symbol)
-                            contracts = float(p.get('contracts', 0) or 0)
-                            found_symbols.append(f"{p_symbol}({contracts})")
+                            contracts = abs(float(p.get('contracts') or p.get('info', {}).get('positionAmt') or 0.0))
+                            p_side = str(p.get('side') or '').lower()
+                            found_symbols.append(f"{p_symbol}({p_side}:{contracts})")
                             
-                            # Log every position found during recovery debug
                             if p_symbol == self.symbol or norm_p == norm_target:
+                                if saved_side and p_side and p_side != saved_side:
+                                    continue
                                 if contracts > 0:
                                     has_pos = True
-                                    logger.info(f"✅ Found matching active position for {p_symbol} ({contracts} contracts)")
+                                    logger.info(f"✅ Found matching active position for {p_symbol} ({p_side}, {contracts} contracts)")
                                     break
                         
                         if has_pos:
                             recovered_pos = saved_state
                             self.active_pos = recovered_pos
+                            self.extreme_price = float(recovered_pos.get('entry') or 0.0)
                             logger.info(f"🌟 [STATE RECOVERY] Successfully recovered active Futures position!")
                             asyncio.create_task(self._send_telegram(f"🌟 *Futures Sequence Recovered*\nBot successfully reattached to live position on restart!\nEntry: {recovered_pos.get('entry')}"))
                         elif saved_state.get('entry_order_id'):
-                            # Recovery for pending entry (order placed but not yet found in positional data)
+                            # Recovery for STILL-OPEN pending entry ONLY (never resurrect an already-closed position!)
                             entry_id = saved_state.get('entry_order_id')
                             logger.info(f"🔍 [STATE RECOVERY] Found pending Futures entry order {entry_id}. Checking status...")
                             try:
                                 status = await self.private_exchange.fetch_order(entry_id, self.symbol)
-                                if status and status.get('status') in ['open', 'new']:
-                                    logger.info(f"⏳ Pending entry order {entry_id} is still {status.get('status')}. Attaching bot.")
+                                st_rec = str((status or {}).get('status') or '').lower()
+                                if status and st_rec in ['open', 'new']:
+                                    logger.info(f"⏳ Pending entry order {entry_id} is still {st_rec}. Attaching bot.")
                                     recovered_pos = saved_state
                                     self.active_pos = recovered_pos
-                                elif status and status.get('status') in ['closed', 'filled']:
-                                    logger.info(f"🌟 [STATE RECOVERY] Entry order {entry_id} filled while offline! Recovering state.")
-                                    recovered_pos = saved_state
-                                    recovered_pos['entry'] = status.get('average') or status.get('price') or saved_state.get('entry')
-                                    recovered_pos['amount'] = status.get('filled') or saved_state.get('amount')
-                                    recovered_pos.pop('entry_order_id', None)
-                                    self.active_pos = recovered_pos
-                                    self._save_state()
+                                elif status and st_rec in ['closed', 'filled']:
+                                    # fetch_positions already proved 0 contracts exist -> position closed while offline!
+                                    logger.info(f"ℹ️ Entry order {entry_id} filled & position already closed offline (0 contracts on exchange). Clearing stale Redis state.")
+                                    self.redis.delete(state_key)
                                 else:
-                                    logger.info(f"⚠️ Pending entry order {entry_id} was {status.get('status') if status else 'lost'}. Keeping state for safety (User check required).")
-                                    # We don't clear state here anymore, letting the loop handle it or user intervene
+                                    logger.info(f"ℹ️ Pending entry order {entry_id} has status '{st_rec}' and 0 contracts. Clearing stale Redis state.")
+                                    self.redis.delete(state_key)
                             except Exception as e:
                                 logger.warning(f"Could not verify pending entry order {entry_id}: {e}")
                         else:
                             logger.info(f"ℹ️ Saved state exists but no native position found. Symbols checked: {found_symbols}")
-                            # Conservative: We don't auto-clear Redis here unless we are absolutely sure.
-                            # Standard loop will handle it if it needs to open new trades.
                 except Exception as e:
                     logger.warning(f"⚠️ Failed to attempt state recovery: {e}")
                     
@@ -555,18 +634,22 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                         
                         if to_cancel:
                             self.logger.info(f"🧹 Found {len(to_cancel)} dangling orders for Bot {self.bot_id}. Analyzing...")
-                            expected_entry_side = "sell" if getattr(self, 'strategy_mode', 'long') == "short" else "buy"
+                            expected_entry_side = "sell" if getattr(self, 'direction', 'auto') == "short" else "buy"
                             
                             orders_to_clear = []
                             adopted = False
                             
                             for order in to_cancel:
-                                order_side = order.get('side', '').lower()
+                                order_side = str(order.get('side', '') or '').lower()
+                                is_reduce_only = bool(order.get('reduceOnly') or order.get('info', {}).get('reduceOnly'))
                                 
                                 if not recovered_pos and not adopted:
-                                    fallback_price = order.get('average') or order.get('price') or self.highest_price
+                                    fallback_price = float(order.get('average') or order.get('price') or order.get('stopPrice') or getattr(self, 'extreme_price', 0.0) or 0.0)
+                                    if fallback_price <= 0:
+                                        orders_to_clear.append(order)
+                                        continue
                                     
-                                    if order_side == expected_entry_side:
+                                    if not is_reduce_only and (getattr(self, 'direction', 'auto') == 'auto' or order_side == expected_entry_side):
                                         self.logger.info(f"🌟 Adopting dangling {order_side.upper()} order {order['id']} as pending ENTRY!")
                                         self.active_pos = {
                                             "entry": fallback_price,
@@ -580,15 +663,17 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                             "entry_order_id": order['id'],
                                             "limit_order_id": None,
                                             "micro_scalp": getattr(self, 'enable_micro_scalp', False),
-                                            "side": "long" if order_side == "buy" else "short"
+                                            "side": "long" if order_side == "buy" else "short",
+                                            "contract_size": self._get_contract_size(),
                                         }
                                     else:
                                         self.logger.info(f"🌟 Adopting dangling {order_side.upper()} order {order['id']} as pending EXIT (Take Profit)!")
-                                        assumed_entry = fallback_price * 1.05 if order_side == "buy" else fallback_price * 0.95
+                                        adopted_is_short = (order_side == "buy")
+                                        assumed_entry = fallback_price * 1.05 if adopted_is_short else fallback_price * 0.95
                                         self.active_pos = {
                                             "entry": assumed_entry,
                                             "amount": order.get('amount') or self.config.get("amount_per_trade", 0.0),
-                                            "sl": assumed_entry * 1.5 if getattr(self, 'strategy_mode', 'long') == "short" else assumed_entry * 0.5, # Safe fallback SL
+                                            "sl": assumed_entry * 1.5 if adopted_is_short else assumed_entry * 0.5,
                                             "tp": fallback_price,
                                             "tp1": fallback_price,
                                             "tp1_hit": False,
@@ -597,7 +682,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                             "entry_order_id": None,
                                             "limit_order_id": order['id'],
                                             "micro_scalp": getattr(self, 'enable_micro_scalp', False),
-                                            "side": "short" if order_side == "buy" else "long"
+                                            "side": "short" if adopted_is_short else "long",
+                                            "contract_size": self._get_contract_size(),
                                         }
                                         
                                     recovered_pos = self.active_pos
@@ -894,7 +980,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 # WebSocket এর মাধ্যমে অর্ডারবুক ওয়াচ করা
                 limit = market_depth_service._normalize_order_book_limit(self.proxy_exchange if self.enable_proxy_wall else self.exchange_id, 20)
                 watch_sym = self.proxy_symbol if self.enable_proxy_wall and self.proxy_symbol else self.symbol
-                target_exchange = getattr(self, 'proxy_public_exchange', self.public_exchange)
+                target_exchange = (getattr(self, 'proxy_public_exchange', None) if self.enable_proxy_wall else None) or self.public_exchange
                 
                 try:
                     orderbook = await target_exchange.watch_order_book(watch_sym, limit=limit)
@@ -942,11 +1028,23 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             # Bot was stopped by auto_stop_manager
                             continue
 
+                    # --- Risk Manager Cooldown Check (prevents open/close churn loop) ---
+                    native_ref_price = self.current_native_price if (self.enable_proxy_wall and getattr(self, 'current_native_price', 0)) else mid_price
+                    if hasattr(self, 'advanced_risk_manager') and self.advanced_risk_manager and self.advanced_risk_manager.is_in_cooldown():
+                        self._publish_status(native_ref_price)
+                        await asyncio.sleep(1)
+                        continue
+
                     # --- Session Checks ---
                     if not TradingSessionTracker.is_session_active(self.trading_sessions):
                         await asyncio.sleep(1)
                         continue # Skip entry searches outside of session
                     if getattr(self, 'supertrend_trend_unlock_mode', False) and getattr(self, 'supertrend_tracker', None):
+                        st_dir = getattr(self.supertrend_tracker, 'latest_trend_dir', 0)
+                        if self.unlocked_supertrend_dir == "buy" and st_dir == -1:
+                            self.unlocked_supertrend_dir = None
+                        elif self.unlocked_supertrend_dir == "sell" and st_dir == 1:
+                            self.unlocked_supertrend_dir = None
                         closed_only = getattr(self, 'supertrend_candle_close', False)
                         if self.supertrend_tracker.is_entry_signal("buy", closed_only):
                             if self.unlocked_supertrend_dir != "buy":
@@ -958,6 +1056,11 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 self.logger.info("🔓 [Supertrend] Trend Unlocked for SELL (Short) trades!")
                                 
                     if getattr(self, 'ut_trend_unlock_mode', False) and getattr(self, 'ut_bot_tracker', None):
+                        ut_dir = getattr(self.ut_bot_tracker, 'latest_trend_dir', 0)
+                        if self.unlocked_ut_dir == "buy" and ut_dir == -1:
+                            self.unlocked_ut_dir = None
+                        elif self.unlocked_ut_dir == "sell" and ut_dir == 1:
+                            self.unlocked_ut_dir = None
                         closed_only = getattr(self, 'ut_bot_candle_close', False)
                         if self.ut_bot_tracker.is_entry_signal("buy", closed_only):
                             if self.unlocked_ut_dir != "buy":
@@ -970,41 +1073,44 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     
                     if self.enable_iceberg_trigger:
                         self.iceberg_tracker.update_orderbook(orderbook['bids'], orderbook['asks'])
-                        
-                        target_side = "buy" if self.direction in ['long', 'auto'] else "sell"
-                        
-                        ice_res = self.iceberg_tracker.check_for_iceberg(target_side, mid_price)
-                        if ice_res and ice_res.get('iceberg_detected'):
-                            price = ice_res['price']
-                            self.logger.info(f"💎 ICEBERG TRIGGER! Massive absorption detected defending {price}. Executing high-priority Snipe!")
-                            
-                            try:
-                                event_payload = {
-                                    "type": "ICEBERG_DETECTED",
-                                    "symbol": self.symbol,
-                                    "side": target_side,
-                                    "price": price,
-                                    "absorbed_vol": ice_res.get("absorbed_vol", 0),
-                                    "limit_vol_remaining": ice_res.get("limit_vol_remaining", 0)
-                                }
-                                self.redis.publish("heatmap_events", json.dumps(event_payload))
-                            except Exception as e:
-                                self.logger.error(f"Failed to publish Heatmap event: {e}")
-
-                            if self.enable_proxy_wall:
-                                try:
-                                    native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
-                                    native_best_bid = native_book['bids'][0][0]
-                                    native_best_ask = native_book['asks'][0][0]
-                                    native_mid = (native_best_bid + native_best_ask) / 2
-                                    await self.execute_snipe(price, target_side, native_mid, native_best_bid, native_best_ask)
-                                except Exception as e:
-                                    self.logger.warning(f"Error fetching native execution book for proxy snipe: {e}. Falling back to proxy price.")
-                                    await self.execute_snipe(price, target_side, mid_price, best_bid, best_ask)
-                            else:
-                                await self.execute_snipe(price, target_side, mid_price, best_bid, best_ask)
+                        ice_sides = ["buy", "sell"] if self.direction == "auto" else (["sell"] if self.direction == "short" else ["buy"])
+                        ice_triggered = False
+                        for target_side in ice_sides:
+                            ice_res = self.iceberg_tracker.check_for_iceberg(target_side, native_ref_price)
+                            if ice_res and ice_res.get('iceberg_detected'):
+                                price = ice_res['price']
+                                self.logger.info(f"💎 ICEBERG TRIGGER! Massive absorption detected defending {price} ({target_side.upper()}). Executing high-priority Snipe!")
                                 
-                            self.tracked_walls.clear()
+                                try:
+                                    event_payload = {
+                                        "type": "ICEBERG_DETECTED",
+                                        "symbol": self.symbol,
+                                        "side": target_side,
+                                        "price": price,
+                                        "absorbed_vol": ice_res.get("absorbed_vol", 0),
+                                        "limit_vol_remaining": ice_res.get("limit_vol_remaining", 0)
+                                    }
+                                    self.redis.publish("heatmap_events", json.dumps(event_payload))
+                                except Exception as e:
+                                    self.logger.error(f"Failed to publish Heatmap event: {e}")
+
+                                if self.enable_proxy_wall:
+                                    try:
+                                        native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
+                                        native_best_bid = native_book['bids'][0][0]
+                                        native_best_ask = native_book['asks'][0][0]
+                                        native_mid = (native_best_bid + native_best_ask) / 2
+                                        await self.execute_snipe(native_mid, target_side, native_mid, native_best_bid, native_best_ask)
+                                    except Exception as e:
+                                        self.logger.warning(f"Aborting Iceberg proxy snipe: failed to fetch native orderbook ({e}).")
+                                        continue
+                                else:
+                                    await self.execute_snipe(price, target_side, mid_price, best_bid, best_ask)
+                                    
+                                self.tracked_walls.clear()
+                                ice_triggered = True
+                                break
+                        if ice_triggered:
                             continue
 
                     # === NEW: GOD MODE ML TRIGGER SEC ===
@@ -1021,15 +1127,15 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             g_score = god_mode_res['score']
                             target_side = "buy" if g_signal == "LONG" else "sell"
                             
-                            # Check strategy direction constraints
                             allowed = True
                             if self.direction == 'long' and target_side != 'buy':
                                 allowed = False
                             if self.direction == 'short' and target_side != 'sell':
                                 allowed = False
                                 
+                            gm_override_sl = None
+                            gm_override_tp = None
                             if allowed:
-                                # Confluence Check: L2 Machine Learning Filter
                                 if getattr(self, 'enable_ml_filter', False) and getattr(self, 'ml_predictor', None):
                                     ml_mode = getattr(self, 'ml_execution_mode', 'basic')
                                     is_ai_valid = False
@@ -1037,6 +1143,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                         advanced_setup = await self.ml_predictor.predict_advanced(orderbook, mid_price, target_side, self)
                                         if advanced_setup and advanced_setup.get("is_valid", False):
                                             is_ai_valid = True
+                                            gm_override_sl = advanced_setup.get("sl_price")
+                                            gm_override_tp = advanced_setup.get("tp_price")
                                     else:
                                         is_ai_valid = await self.ml_predictor.predict(orderbook, mid_price, target_side)
                                         
@@ -1044,7 +1152,6 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                         self.logger.info(f"🚫 [God Mode ML] Snipe at {mid_price} rejected by L2 ML Predictor Confluence!")
                                         allowed = False
 
-                                # Confluence Check: Dual Engine
                                 if allowed and getattr(self, "dual_engine_tracker", None) and self.dual_engine_tracker.is_enabled:
                                     if not self.dual_engine_tracker.is_aligned(target_side):
                                         self.logger.info(f"🚫 [God Mode ML] Snipe at {mid_price} rejected by Dual Engine Confluence!")
@@ -1053,7 +1160,6 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             if allowed:
                                 self.logger.info(f"🤖 [God Mode ML] TRIGGER FIRED! Score: {g_score} | Executing {target_side.upper()} Snipe!")
                                 
-                                # Publish WebSocket Event
                                 try:
                                     event_payload = {
                                         "type": "GOD_MODE_TRIGGER",
@@ -1073,32 +1179,29 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                         native_best_bid = native_book['bids'][0][0]
                                         native_best_ask = native_book['asks'][0][0]
                                         native_mid = (native_best_bid + native_best_ask) / 2
-                                        await self.execute_snipe(mid_price, target_side, native_mid, native_best_bid, native_best_ask)
+                                        await self.execute_snipe(native_mid, target_side, native_mid, native_best_bid, native_best_ask, override_sl_price=gm_override_sl, override_tp_price=gm_override_tp)
                                     except Exception as e:
-                                        self.logger.warning(f"Error fetching native execution book for proxy snipe: {e}. Falling back to proxy price.")
-                                        await self.execute_snipe(mid_price, target_side, mid_price, best_bid, best_ask)
+                                        self.logger.warning(f"Aborting God Mode proxy snipe: failed to fetch native orderbook ({e}).")
+                                        continue
                                 else:
-                                    await self.execute_snipe(mid_price, target_side, mid_price, best_bid, best_ask)
+                                    await self.execute_snipe(mid_price, target_side, mid_price, best_bid, best_ask, override_sl_price=gm_override_sl, override_tp_price=gm_override_tp)
                                     
                                 self.tracked_walls.clear()
-                                continue # Skip the rest of the loop for this tick
+                                continue
                     # === END GOD MODE SEC ===
 
                     if getattr(self, 'enable_wick_sr', False) and getattr(self, 'wick_sr_tracker', None):
-                        wick_signals = self.wick_sr_tracker.get_signals(mid_price)
+                        wick_signals = self.wick_sr_tracker.get_signals(native_ref_price)
                         for w_sig in wick_signals:
-                            # Check if the triggered mode is enabled
                             if w_sig['mode'] in self.wick_sr_modes:
                                 raw_side = w_sig['side']
                                 target_side = 'buy' if raw_side == 'long' else 'sell'
                                 
-                                # Option: Futures check direction restrictions
                                 if target_side == "sell" and self.direction == "long":
-                                    continue # Bot restricted to long only
+                                    continue
                                 elif target_side == "buy" and self.direction == "short":
-                                    continue # Bot restricted to short only
+                                    continue
                                 
-                                # Evaluate Wick SR OIB Confluence
                                 is_confluence_valid = True
                                 oib_ratio = 0.5
                                 oib_log_str = "(OIB Filter: OFF)"
@@ -1121,18 +1224,18 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                             native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
                                             await self.execute_snipe(w_sig['price'], target_side, native_mid, native_book['bids'][0][0], native_book['asks'][0][0])
                                         except Exception as e:
-                                            await self.execute_snipe(w_sig['price'], target_side, mid_price, best_bid, best_ask)
+                                            self.logger.warning(f"Aborting Wick S/R proxy snipe: failed to fetch native orderbook ({e}).")
+                                            continue
                                     else:
                                         await self.execute_snipe(w_sig['price'], target_side, mid_price, best_bid, best_ask)
                                     self.tracked_walls.clear()
-                                    break # Exit the wick sig loop to avoid double entries
+                                    break
                             
-                        # If a wick signal just executed and opened a position, move to the next tick safely
                         if self.active_pos:
                             continue
 
                     if not self.enable_wall_trigger:
-                        self._publish_status(mid_price)
+                        self._publish_status(native_ref_price)
                         continue
 
                     current_walls = {}
@@ -1166,14 +1269,14 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             if current_time - self.last_debug_log_time >= 10:
                                 logger.debug(f"ℹ️ Found sell wall at {price} with vol {vol:,.0f} (Too small, threshold: {self.vol_threshold:,.0f})")
 
-                    # ২. ট্র্যাকিং এবং স্পুফিং ডিটেকশন (Collect all confirmed walls)
+                    # ২. ট্র্যাকিং এবং স্পুফিং ডিটেকশন (Collect all confirmed walls; reset if wall flipped side!)
                     for price, info in current_walls.items():
-                        if price in self.tracked_walls:
+                        if price in self.tracked_walls and self.tracked_walls[price].get('type') == info['type']:
                             self.tracked_walls[price]['last_seen'] = current_time
                             alive_time = current_time - self.tracked_walls[price]['first_seen']
                             
                             if alive_time >= self.min_wall_lifetime:
-                                wall_type = self.tracked_walls[price]['type']
+                                wall_type = info['type']
                                 
                                 # VPVR Confirmation
                                 if self.vpvr_enabled and self.top_hvns:
@@ -1197,76 +1300,55 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 "last_seen": current_time
                             }
                     
-                    # ৩. সেরা ওয়াল নির্বাচন (Highest Volume Wall)
+                    # ৩. সেরা ওয়াল নির্বাচন (Iterate candidates so filter rejections never starve secondary walls, skip cleanup, or freeze UI!)
                     if potential_triggers:
-                        # Sort by volume descending
                         potential_triggers.sort(key=lambda x: x['vol'], reverse=True)
                         
-                        # Apply Imbalance check if enabled
                         if ask_vol_total == 0 and bid_vol_total == 0:
-                            imbalance_ratio = 1.0 # Neutral (prevents fakeout)
+                            imbalance_ratio = 1.0
                         elif ask_vol_total == 0:
                             imbalance_ratio = 10.0
                         else:
                             imbalance_ratio = bid_vol_total / ask_vol_total
-                        
-                        best_wall = None
-                        for wall in potential_triggers:
-                            # If AUTO mode, check imbalance
+
+                        should_log_alert = current_time - self.last_wall_alert_time >= 2.0
+                        for best_wall in potential_triggers:
                             if self.direction == 'auto' and self.enable_ob_imbalance:
                                 safe_ratio = self.ob_imbalance_ratio if getattr(self, 'ob_imbalance_ratio', 1.5) > 0 else 1.5
-                                if wall['type'] == 'buy' and imbalance_ratio < safe_ratio:
-                                    continue # Not enough buy pressure
-                                if wall['type'] == 'sell' and imbalance_ratio > (1 / safe_ratio):
-                                    continue # Not enough sell pressure
-                            
-                            best_wall = wall
-                            break
-                        
-                        if best_wall:
+                                if best_wall['type'] == 'buy' and imbalance_ratio < safe_ratio:
+                                    continue
+                                if best_wall['type'] == 'sell' and imbalance_ratio > (1 / safe_ratio):
+                                    continue
+
                             target_side = "buy" if best_wall['type'] == 'buy' else "sell"
-                            should_log_alert = current_time - self.last_wall_alert_time >= 2.0
-                            
-                            if should_log_alert:
-                                self.logger.info(f"🟢 [BEST WALL] {best_wall['type'].upper()} Confirmed at {best_wall['price']} (Vol: {best_wall['vol']}). Snipping!")
-                                if self.enable_ob_imbalance:
-                                    self.logger.info(f"📊 Market Imbalance: {imbalance_ratio:.2f}x (Threshold: {self.ob_imbalance_ratio}x)")
-                                self.last_wall_alert_time = current_time
-                            
+                            wall_type = best_wall['type']
                             reason = f"Wall confirmed at {best_wall['price']}"
                             if self.enable_ob_imbalance:
                                 reason += f" (Imbalance: {imbalance_ratio:.2f}x)"
                             
                             # CVD Absorption Check
                             if self.enable_absorption:
-                                wall_type = best_wall['type'] # 'buy' or 'sell'
-                                # In Futures, 'buy' wall means we want to go LONG (reversal from shorts hitting the wall)
-                                # AbsorptionTracker.is_absorption_detected(side) expects the side of the WALL
                                 if not self.absorption_tracker.is_absorption_detected(wall_type):
                                     continue
                                 self.logger.info(f"🧬 [ABSORPTION] Confirmed {wall_type.upper()} absorption at {best_wall['price']}!")
                             
                             # BTC Correlation Anti-Fakeout Check
                             if self.enable_btc_correlation and self.btc_correlation_tracker:
-                                target_side = "buy" if best_wall['type'] == 'buy' else "sell"
                                 if not self.btc_correlation_tracker.is_aligned(target_side):
                                     if should_log_alert:
                                         metrics = self.btc_correlation_tracker.get_metrics_string()
                                         self.logger.info(f"🚫 [BTC Divergence] Wall at {best_wall['price']} rejected! {metrics}")
                                     continue
                                     
-                            # Adaptive Trend Filter Check
+                            # Adaptive Trend Filter Check (offloaded to thread to avoid blocking asyncio loop)
                             if self.enable_trend_filter and self.trend_finder:
-                                target_side = "buy" if best_wall['type'] == 'buy' else "sell"
-                                
-                                # Fetch recent klines to evaluate trend instantly before snipe
                                 try:
                                     fetch_limit = max(1200, min(2000, int(getattr(self, 'trend_filter_lookback', 200) or 200) + 50))
                                     klines = await market_depth_service.fetch_ohlcv(self.symbol, self.exchange_id, '1m', fetch_limit)
                                     if klines:
                                         close_prices = [float(k['close']) for k in klines]
                                         volumes = [float(k.get('volume', 0)) for k in klines]
-                                        trend_analysis = self.trend_finder.analyze_trend(close_prices)
+                                        trend_analysis = await asyncio.to_thread(self.trend_finder.analyze_trend, close_prices)
                                         is_acceptable, tb_reason = self.trend_finder.is_trend_acceptable(trend_analysis, target_side)
 
                                         if is_acceptable and getattr(self, 'enable_trend_volume', False):
@@ -1286,10 +1368,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                             reason += f" ({tb_reason})"
                                 except Exception as e:
                                     self.logger.warning(f"⚠️ [Trend Filter] Could not fetch OHLCV for trend check: {e}. Allowing trade (pass-through).")
-                                    # Pass-through on fetch failure — don't block entries due to transient network errors
 
-                            # --- Modular UT Bot Alerts Filter ---
-                            target_side = "buy" if best_wall['type'] == 'buy' else "sell"
+                            # --- Modular UT Bot Alerts Filter (respects ut_bot_candle_close) ---
                             if self.enable_ut_entry_trigger and self.ut_bot_tracker:
                                 if getattr(self, 'ut_trend_unlock_mode', False):
                                     if self.unlocked_ut_dir != target_side:
@@ -1299,7 +1379,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                     else:
                                         self.logger.info(f"🔓 [UT Unlock] Path is clear for {target_side.upper()}!")
                                 else:
-                                    if not self.ut_bot_tracker.is_entry_signal(target_side):
+                                    ut_closed = getattr(self, 'ut_bot_candle_close', False)
+                                    if not self.ut_bot_tracker.is_entry_signal(target_side, closed_candle_only=ut_closed):
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [UT Entry Filter] Wall at {best_wall['price']} rejected! No exact crossover entry signal.")
                                         continue
@@ -1314,7 +1395,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 else:
                                     self.logger.info(f"📈 [UT Trend Filter] Trend is aligned for {target_side.upper()}.")
                             
-                            # --- Modular Supertrend Alerts Filter ---
+                            # --- Modular Supertrend Alerts Filter (respects supertrend_candle_close) ---
                             if self.enable_supertrend_entry_trigger and self.supertrend_tracker:
                                 if getattr(self, 'supertrend_trend_unlock_mode', False):
                                     if self.unlocked_supertrend_dir != target_side:
@@ -1324,7 +1405,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                     else:
                                         self.logger.info(f"🔓 [Supertrend Unlock] Path is clear for {target_side.upper()}!")
                                 else:
-                                    if not self.supertrend_tracker.is_entry_signal(target_side):
+                                    st_closed = getattr(self, 'supertrend_candle_close', False)
+                                    if not self.supertrend_tracker.is_entry_signal(target_side, closed_candle_only=st_closed):
                                         if should_log_alert:
                                             self.logger.info(f"🚫 [Supertrend Entry Filter] Wall at {best_wall['price']} rejected! No crossover entry signal.")
                                         continue
@@ -1396,19 +1478,26 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                         self.logger.info(f"⚠️ [AI Filter] Model unavailable. Trade allowed by default.")
                                         reason += " (AI Bypassed)"
 
+                            if should_log_alert:
+                                self.logger.info(f"🟢 [BEST WALL] {best_wall['type'].upper()} Confirmed at {best_wall['price']} (Vol: {best_wall['vol']}). Snipping!")
+                                if self.enable_ob_imbalance:
+                                    self.logger.info(f"📊 Market Imbalance: {imbalance_ratio:.2f}x (Threshold: {self.ob_imbalance_ratio}x)")
+                                self.last_wall_alert_time = current_time
+
                             if self.enable_proxy_wall:
                                 try:
                                     native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
                                     native_best_bid = native_book['bids'][0][0]
                                     native_best_ask = native_book['asks'][0][0]
                                     native_mid = (native_best_bid + native_best_ask) / 2
-                                    await self.execute_snipe(best_wall['price'], target_side, native_mid, native_best_bid, native_best_ask, reason=reason, override_sl_price=override_sl_price, override_tp_price=override_tp_price)
+                                    await self.execute_snipe(native_mid, target_side, native_mid, native_best_bid, native_best_ask, reason=reason, override_sl_price=override_sl_price, override_tp_price=override_tp_price)
                                 except Exception as e:
-                                    self.logger.warning(f"Error fetching native execution book for proxy snipe: {e}. Falling back to proxy price.")
-                                    await self.execute_snipe(best_wall['price'], target_side, mid_price, best_bid, best_ask, reason=reason, override_sl_price=override_sl_price, override_tp_price=override_tp_price)
+                                    self.logger.warning(f"Aborting Wall proxy snipe: failed to fetch native orderbook ({e}).")
+                                    continue
                             else:
                                 await self.execute_snipe(best_wall['price'], target_side, mid_price, best_bid, best_ask, reason=reason, override_sl_price=override_sl_price, override_tp_price=override_tp_price)
                             self.tracked_walls.clear()
+                            break
                     
                     # ৪. ভ্যানিশ হওয়া ওয়ালগুলো সরানো (Grace Period: 2 Seconds)
                     spoofed = []
@@ -1440,10 +1529,27 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 await asyncio.sleep(2)
 
     async def execute_snipe(self, wall_price: float, side: str, current_mid_price: float, best_bid: float = None, best_ask: float = None, reason: str = "Wall Detection", override_order_type: str = None, override_limit_price: float = None, override_sl_price: float = None, override_tp_price: float = None):
-        """অর্ডার এক্সিকিউট করা"""
+        """অর্ডার এক্সিকিউট করা (serialized with trade lock to prevent duplicate/flipped entries)"""
+        async with self._get_trade_lock():
+            if self.active_pos:
+                self.logger.debug(f"Skipping execute_snipe ({side}): Futures position already active.")
+                return
+            await self._execute_snipe_locked(
+                wall_price=wall_price,
+                side=side,
+                current_mid_price=current_mid_price,
+                best_bid=best_bid,
+                best_ask=best_ask,
+                reason=reason,
+                override_order_type=override_order_type,
+                override_limit_price=override_limit_price,
+                override_sl_price=override_sl_price,
+                override_tp_price=override_tp_price,
+            )
+
+    async def _execute_snipe_locked(self, wall_price: float, side: str, current_mid_price: float, best_bid: float = None, best_ask: float = None, reason: str = "Wall Detection", override_order_type: str = None, override_limit_price: float = None, override_sl_price: float = None, override_tp_price: float = None):
         pos_side = "LONG" if side == "buy" else "SHORT"
         try:
-            # User explicitly requested STRICT POST-ONLY limit entry mode for all WallHunter Bot entries.
             snipe_order_type = override_order_type if override_order_type else "limit"
             
             if snipe_order_type == "limit":
@@ -1459,22 +1565,9 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     
             entry_price = override_limit_price if override_limit_price else base_limit_price
 
-            # ── Maker-Price Guard (postOnly only) ────────────────────────────────────
-            # Binance rejects a postOnly order that would immediately cross the spread
-            # (error: "Order would immediately match and take").
-            # This guard nudges the price by 1 tick so the order always rests in the book.
+            # ── Maker-Price Guard (postOnly only, safe for DECIMAL_PLACES ints) ─────
             if snipe_order_type == "limit" and not override_limit_price and best_bid and best_ask:
-                tick = None
-                try:
-                    if self.public_exchange and getattr(self.public_exchange, 'markets', None):
-                        mkt = self.public_exchange.markets.get(self.symbol, {})
-                        precision = mkt.get('precision', {}).get('price')
-                        if precision:
-                            tick = float(precision) if float(precision) > 0 else None
-                except Exception:
-                    tick = None
-                if not tick:
-                    tick = round(best_bid * 1e-5, 10) if best_bid else 1e-5
+                tick = self._derive_tick_size(self.public_exchange, self.symbol, best_bid)
 
                 if side == "sell":
                     if entry_price <= best_bid:
@@ -1486,7 +1579,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                         entry_price = adjusted
                 elif side == "buy":
                     if entry_price >= best_ask:
-                        adjusted = best_bid - tick
+                        adjusted = max(tick, best_bid - tick)
                         self.logger.warning(
                             f"⚠️ [Maker Guard] BUY entry {entry_price} ≥ best_ask {best_ask}! "
                             f"Nudging to {adjusted:.8g} (best_bid - 1 tick) to stay postOnly."
@@ -1522,33 +1615,41 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 
             contracts = base_amount_tokens / contract_size
             
-            # Fetch minimum contract size from CCXT (usually 1.0)
-            min_amount = 1.0
+            # Fetch minimum contract size from CCXT (avoid silent 1.0 bump -> abort safely if below min!)
+            min_amount = 0.0
             min_cost = 0.0
             if self.public_exchange and getattr(self.public_exchange, 'markets', None):
                 market = self.public_exchange.markets.get(self.symbol, {})
                 limits = market.get('limits', {})
-                min_amount = limits.get('amount', {}).get('min', 1.0)
-                min_cost = limits.get('cost', {}).get('min', 0.0)
-                if min_amount is None:
-                    min_amount = 1.0
-                    
-            target_notional = contracts * contract_size * entry_price
-            if min_cost and min_cost > 0 and target_notional < min_cost:
-                logger.error(f"❌ [FuturesHunter] Snipe Aborted: Target notional ${target_notional:.2f} < Exchange Min Notional ${min_cost:.2f}.")
-                return
+                raw_min_amt = limits.get('amount', {}).get('min')
+                if raw_min_amt is not None:
+                    min_amount = float(raw_min_amt)
+                min_cost = float(limits.get('cost', {}).get('min') or 0.0)
             
-            # Integer rounding for Kucoin/MEXC futures if min_amount is integer-like
+            # Integer rounding for KuCoin/MEXC futures if min_amount >= 1.0
             if min_amount >= 1.0:
                 base_amount = float(int(contracts))
             else:
                 base_amount = float(f"{contracts:.6f}")
+            if hasattr(self.engine.exchange, 'amount_to_precision') and base_amount > 0:
+                try:
+                    base_amount = float(self.engine.exchange.amount_to_precision(self.symbol, base_amount))
+                except Exception:
+                    pass
                 
-            if base_amount < min_amount:
-                logger.warning(f"Calculated contracts ({base_amount}) < minimum ({min_amount}). Trying to place min_amount, but might fail with Insufficient Balance.")
-                base_amount = min_amount
+            if base_amount <= 0 or (min_amount > 0 and base_amount < min_amount):
+                self.logger.error(
+                    f"❌ [FuturesHunter] Snipe Aborted: Calculated size ({base_amount} contracts from ${total_notional:.2f} notional) "
+                    f"< Exchange Minimum ({min_amount} contracts). Increase amount_per_trade or leverage."
+                )
+                return
+
+            actual_notional = base_amount * contract_size * entry_price
+            if min_cost and min_cost > 0 and actual_notional < min_cost:
+                self.logger.error(f"❌ [FuturesHunter] Snipe Aborted: Rounded notional ${actual_notional:.2f} < Exchange Min Notional ${min_cost:.2f}.")
+                return
             
-            logger.info(f"⚡ [FuturesHunter] Entering {pos_side} at {entry_price} (Amount: {base_amount} contracts)")
+            logger.info(f"⚡ [FuturesHunter] Entering {pos_side} at {entry_price} (Amount: {base_amount} contracts, CS={contract_size})")
             logger.info(f"📝 Reason: {reason}")
             
             if snipe_order_type == "marketable_limit":
@@ -1558,8 +1659,9 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 
             res = await self.engine.execute_trade(side, base_amount, entry_price, order_type=snipe_order_type, params=order_params)
             if res:
-                # --- NEW: Partial Fill Management for Entry ---
-                if self.buy_order_type in ['limit', 'marketable_limit'] and res.get('id') and not self.is_paper_trading:
+                # --- NEW: Partial Fill Management for Entry (checks actual snipe_order_type, aborts on expired/rejected!) ---
+                entry_is_still_open = False
+                if snipe_order_type in ['limit', 'marketable_limit'] and res.get('id') and not self.is_paper_trading:
                     try:
                         order_status = None
                         timeout_secs = getattr(self, "entry_order_timeout", 30.0)
@@ -1570,15 +1672,31 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                 order_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
                                 if order_status and order_status.get('status') != 'open':
                                     break
-                            except Exception: pass
-                            
-                        if order_status and order_status.get('status') == 'open':
+                            except Exception:
+                                pass
+                        
+                        ost = str((order_status or {}).get('status') or '').lower()
+                        if ost in ('canceled', 'cancelled', 'expired', 'rejected'):
+                            filled = float((order_status or {}).get('filled') or 0.0)
+                            if filled <= 0:
+                                logger.info(f"❌ Futures entry order {res['id']} was {ost} with zero fills. Aborting snipe.")
+                                return
+                            base_amount = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
+                            res['average'] = order_status.get('average') or res.get('average')
+                            res['price'] = order_status.get('price') or res.get('price')
+                        elif ost in ('closed', 'filled'):
+                            filled = float((order_status or {}).get('filled') or 0.0)
+                            if filled > 0:
+                                base_amount = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
+                            res['average'] = order_status.get('average') or res.get('average')
+                            res['price'] = order_status.get('price') or res.get('price')
+                        elif ost == 'open':
                             logger.warning(f"⚠️ Entry order {res['id']} is still open! Cancelling remainder...")
                             await self.engine.cancel_order(res['id'])
                             await asyncio.sleep(0.5)
                             
                             final_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
-                            filled = final_status.get('filled', 0.0)
+                            filled = float((final_status or {}).get('filled') or 0.0)
                             
                             if filled <= 0:
                                 logger.info(f"❌ Entry order was completely unfilled before cancellation. Aborting snipe.")
@@ -1588,16 +1706,19 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             base_amount_raw = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
                             base_amount = base_amount_raw
                             
-                            res['average'] = final_status.get('average') or res.get('average')
-                            res['price'] = final_status.get('price') or res.get('price')
+                            res['average'] = (final_status or {}).get('average') or res.get('average')
+                            res['price'] = (final_status or {}).get('price') or res.get('price')
+                        else:
+                            entry_is_still_open = True
                     except Exception as e:
                         logger.error(f"Error handling partial fill verification on entry: {e}")
+                        entry_is_still_open = True
                 # ---------------------------------------------
                 
                 actual_entry = res.get('average') or res.get('price') or entry_price
                 
                 dynamic_tp_price = None
-                if getattr(self, 'enable_wick_sr', False) and getattr(self, 'enable_dynamic_wick_tp', False) and hasattr(self, 'wick_sr_tracker'):
+                if getattr(self, 'enable_wick_sr', False) and getattr(self, 'enable_dynamic_wick_tp', False) and getattr(self, 'wick_sr_tracker', None):
                     dynamic_tp_price = self.wick_sr_tracker.get_dynamic_tp(
                         side=side, 
                         entry_price=actual_entry, 
@@ -1649,11 +1770,14 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                         "entry": float(actual_entry),
                         "amount": base_amount,
                         "sl": sl_price,
+                        "last_native_sl": sl_price,
                         "tp": tp_price,
                         "side": "long",
+                        "contract_size": contract_size,
+                        "entry_time": time.time(),
                         "breakeven_hit": False,
                         "tsl_activated": False,
-                        "entry_order_id": res.get('id') if not getattr(self, 'is_paper_trading', False) else None
+                        "entry_order_id": res.get('id') if (entry_is_still_open and not getattr(self, 'is_paper_trading', False)) else None
                     }
                 else: # SHORT
                     if override_sl_price:
@@ -1685,11 +1809,14 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                         "entry": float(actual_entry),
                         "amount": base_amount,
                         "sl": sl_price,
+                        "last_native_sl": sl_price,
                         "tp": tp_price,
                         "side": "short",
+                        "contract_size": contract_size,
+                        "entry_time": time.time(),
                         "breakeven_hit": False,
                         "tsl_activated": False,
-                        "entry_order_id": res.get('id') if not getattr(self, 'is_paper_trading', False) else None
+                        "entry_order_id": res.get('id') if (entry_is_still_open and not getattr(self, 'is_paper_trading', False)) else None
                     }
 
                 self.extreme_price = actual_entry
@@ -1747,61 +1874,12 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                         "sl_order_id": None
                     })
 
-                # --- PLACE NATIVE SL ORDER ---
-                if getattr(self, 'initial_risk_pct', 0) > 0:
-                    exit_side = "sell" if side == "buy" else "buy"
-                    sl_type = getattr(self, 'sl_order_type', 'market')
-                    
-                    native_sl_price = self.active_pos['sl']
-                    place_native_sl = True
-                    
-                    if sl_type == 'smart_chase':
-                        # Place a Disaster Native SL at the Circuit Breaker boundary!
-                        max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
-                        if exit_side == "sell": # Long position, SL is below entry
-                            native_sl_price = self.active_pos['sl'] * (1 - (max_dev / 100))
-                        else: # Short position, SL is above entry
-                            native_sl_price = self.active_pos['sl'] * (1 + (max_dev / 100))
-                            
-                    elif sl_type == 'soft_limit':
-                        # Soft limit is handled by bot, place disaster SL 1% away
-                        if exit_side == "sell":
-                            native_sl_price = self.active_pos['sl'] * 0.99
-                        else:
-                            native_sl_price = self.active_pos['sl'] * 1.01
-
-                    if place_native_sl:
-                        try:
-                            # Apply tick size formatting to the price to avoid precision errors
-                            native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price)) if hasattr(self.engine.exchange, 'price_to_precision') else native_sl_price
-                            sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
-                            if sl_type in ('limit', 'stop_limit'):
-                                # Native Stop-Limit — price-bounded stop order
-                                sl_params['price'] = native_sl_price
-                                sl_res = await self.engine.execute_trade(exit_side, base_amount, native_sl_price, order_type="STOP", params=sl_params)
-                            else:
-                                # market / soft_limit / smart_chase / default → stop_market (safest native fallback)
-                                sl_res = await self.engine.execute_trade(exit_side, base_amount, native_sl_price, order_type="stop_market", params=sl_params)
-                                
-                            if sl_res and 'id' in sl_res:
-                                self.active_pos['sl_order_id'] = sl_res['id']
-                                self.logger.info(f"Placed Native Disaster/Stop-Loss Order {sl_res['id']} at {native_sl_price}")
-                        except Exception as e:
-                            self.logger.error(f"Failed to place Native Stop-Loss order: {e}")
-
-                # --- PLACE LIMIT ORDER ---
-                exit_order_type = self.sell_order_type if side == "buy" else self.buy_order_type
-                if exit_order_type == 'limit':
-                    exit_side = "sell" if side == "buy" else "buy"
-                    tp_params = {'reduceOnly': True, 'postOnly': True}
-                    limit_res = await self.engine.execute_trade(exit_side, base_amount, self.active_pos['tp'], order_type="limit", params=tp_params)
-                    if limit_res and 'id' in limit_res:
-                        self.active_pos['limit_order_id'] = limit_res['id']
-                        self.logger.info(f"Placed Limit TP Order {limit_res['id']} at {self.active_pos['tp']}")
+                # --- PLACE NATIVE SL & LIMIT TP ONLY ONCE ENTRY IS FILLED (and whenever sl is finite > 0, including ML/ATR SL!) ---
+                if not entry_is_still_open:
+                    await self._arm_native_sl_and_tp(side, base_amount)
 
                 self.logger.info(f"✅ Position Opened: {pos_side} | Entry {actual_entry}, SL {self.active_pos['sl']}, TP {self.active_pos['tp']}")
                 self._save_state()
-                self.active_pos['entry_time'] = time.time()
                 trade_type = "Long" if side == "buy" else "Short"
                 if side == "buy":
                     self.total_longs += 1
@@ -1834,9 +1912,83 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         except Exception as e:
             self.logger.error(f"Snipe Execution Error: {e}")
 
+    async def _place_native_sl(self, pos_side: str, amount: float, sl_price: float) -> Optional[str]:
+        """Places a Native Exchange SL preserving smart_chase / soft_limit / stop_limit buffering."""
+        import math as _math
+        if not sl_price or sl_price <= 0 or _math.isinf(sl_price) or _math.isnan(sl_price):
+            return None
+        exit_side = "sell" if pos_side in ("long", "buy") else "buy"
+        sl_type = getattr(self, 'sl_order_type', 'market')
+        native_sl_price = float(sl_price)
+        if sl_type == 'smart_chase':
+            max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
+            native_sl_price = native_sl_price * (1 - (max_dev / 100)) if exit_side == "sell" else native_sl_price * (1 + (max_dev / 100))
+        elif sl_type == 'soft_limit':
+            native_sl_price = native_sl_price * 0.99 if exit_side == "sell" else native_sl_price * 1.01
+        if hasattr(self.engine.exchange, 'price_to_precision'):
+            try:
+                native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price))
+            except Exception:
+                pass
+        sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
+        if sl_type in ('limit', 'stop_limit'):
+            sl_params['price'] = native_sl_price
+            sl_res = await self.engine.execute_trade(exit_side, amount, native_sl_price, order_type="STOP", params=sl_params)
+        else:
+            sl_res = await self.engine.execute_trade(exit_side, amount, native_sl_price, order_type="stop_market", params=sl_params)
+        if sl_res and 'id' in sl_res:
+            return sl_res['id']
+        return None
+
+    async def _arm_native_sl_and_tp(self, entry_side_or_pos_side: str, amount: float):
+        """Arms Native SL (whenever a valid finite SL exists) and Limit TP (if configured)."""
+        if not self.active_pos:
+            return
+        pos_side = "long" if entry_side_or_pos_side in ("buy", "long") else "short"
+        exit_side = "sell" if pos_side == "long" else "buy"
+        try:
+            sl_id = await self._place_native_sl(pos_side, amount, self.active_pos.get('sl', 0.0))
+            if sl_id:
+                self.active_pos['sl_order_id'] = sl_id
+                self.active_pos['last_native_sl'] = self.active_pos.get('sl', 0.0)
+                self.logger.info(f"Placed Native Disaster/Stop-Loss Order {sl_id} for SL {self.active_pos.get('sl')}")
+        except Exception as e:
+            self.logger.error(f"Failed to place Native Stop-Loss order: {e}")
+
+        exit_order_type = self.sell_order_type if pos_side == "long" else self.buy_order_type
+        if exit_order_type == 'limit' and not self.active_pos.get('limit_order_id'):
+            try:
+                tp_params = {'reduceOnly': True, 'postOnly': True}
+                limit_res = await self.engine.execute_trade(exit_side, amount, self.active_pos['tp'], order_type="limit", params=tp_params)
+                if limit_res and 'id' in limit_res:
+                    self.active_pos['limit_order_id'] = limit_res['id']
+                    self.logger.info(f"Placed Limit TP Order {limit_res['id']} at {self.active_pos['tp']}")
+            except Exception as e:
+                self.logger.error(f"Failed to place Limit TP order: {e}")
+
+    def _match_exchange_position(self, positions, target_side: str) -> float:
+        """Hedge-mode safe helper returning open contract size for `self.symbol` and `target_side`."""
+        norm_target = self._normalize_symbol(self.symbol)
+        t_side = str(target_side or '').lower()
+        for p in (positions or []):
+            p_symbol = p.get('symbol') or ''
+            if p_symbol == self.symbol or self._normalize_symbol(p_symbol) == norm_target:
+                p_side = str(p.get('side') or '').lower()
+                if t_side and p_side and p_side != t_side:
+                    continue
+                p_amt = abs(float(p.get('contracts') or p.get('info', {}).get('positionAmt') or 0.0))
+                if p_amt > 0:
+                    return p_amt
+        return 0.0
+
     async def manage_risk(self, current_price: float):
         """রিস্ক ম্যানেজমেন্ট (TP/SL/TSL)"""
         if not self.active_pos: return
+        # Prevent concurrent duplicate exits while Supertrend fallback exit is running or lock held
+        if self.active_pos.get('fallback_exit_in_progress'):
+            return
+        if self._get_trade_lock().locked():
+            return
         
         # --- Wick Detection via Last Traded Price (Ticker) ---
         if not getattr(self, 'is_paper_trading', False):
@@ -1847,7 +1999,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 try:
                     ticker = await self.public_exchange.fetch_ticker(self.symbol)
                     last_price = ticker.get('last')
-                    if last_price:
+                    if last_price and self.active_pos:
                         last_price = float(last_price)
                         if self.active_pos.get('side') == 'short':
                             current_price = max(current_price, last_price)
@@ -1856,29 +2008,39 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 except Exception as e:
                     pass
 
-        # --- NEW: Entry Order Guard (Recovery Monitoring) ---
+        if not self.active_pos:
+            return
+        cs = self._get_contract_size()
+
+        # --- NEW: Entry Order Guard (Recovery Monitoring + re-arms Native SL/TP once filled!) ---
         entry_order_id = self.active_pos.get('entry_order_id')
         if entry_order_id and not self.is_paper_trading:
+            now_eg = time.time()
+            if now_eg - getattr(self, '_last_entry_guard_poll', 0.0) < 1.0:
+                return
+            self._last_entry_guard_poll = now_eg
             try:
                 status = await self.private_exchange.fetch_order(entry_order_id, self.symbol)
-                if status and status.get('status') in ['open', 'new']:
-                    # Exit early, waiting for entry fill
+                st_e = str((status or {}).get('status') or '').lower()
+                if status and st_e in ['open', 'new']:
                     return
-                elif status and status.get('status') in ['closed', 'filled']:
-                    self.logger.info(f"✅ Futures Entry Order {entry_order_id} filled. Enabling risk management.")
-                    self.active_pos['entry'] = status.get('average') or status.get('price') or self.active_pos['entry']
-                    self.active_pos['amount'] = status.get('filled') or self.active_pos['amount']
+                elif status and st_e in ['closed', 'filled']:
+                    self.logger.info(f"✅ Futures Entry Order {entry_order_id} filled. Arming Native SL/TP & enabling risk management.")
+                    self.active_pos['entry'] = float(status.get('average') or status.get('price') or self.active_pos['entry'])
+                    self.active_pos['amount'] = float(status.get('filled') or self.active_pos['amount'] or 0.0)
                     self.active_pos.pop('entry_order_id', None)
+                    await self._arm_native_sl_and_tp(self.active_pos.get('side', 'long'), self.active_pos['amount'])
                     self._save_state()
-                elif status and status.get('status') in ['canceled', 'cancelled', 'expired']:
-                    filled = status.get('filled', 0.0)
+                elif status and st_e in ['canceled', 'cancelled', 'expired', 'rejected']:
+                    filled = float(status.get('filled') or 0.0)
                     if filled > 0:
-                        self.logger.info(f"⚠️ Futures Entry Order {entry_order_id} was cancelled but partially filled ({filled}).")
+                        self.logger.info(f"⚠️ Futures Entry Order {entry_order_id} was {st_e} but partially filled ({filled}).")
                         self.active_pos['amount'] = filled
                         self.active_pos.pop('entry_order_id', None)
+                        await self._arm_native_sl_and_tp(self.active_pos.get('side', 'long'), filled)
                         self._save_state()
                     else:
-                        self.logger.warning(f"🗑️ Futures Entry Order {entry_order_id} cancelled with zero fill. Discarding position state.")
+                        self.logger.warning(f"🗑️ Futures Entry Order {entry_order_id} {st_e} with zero fill. Discarding position state.")
                         await self._clear_state()
                         self.active_pos = None
                         return
@@ -1887,12 +2049,18 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 return
         # ----------------------------------------------------
 
-        # --- NEW: SL Limit Order Guard (Recovery/Pending Fill Monitoring) ---
+        # --- NEW: SL Limit Order Guard (Safe against expired/rejected & Auto-Chase partial fills) ---
         sl_limit_order_id = self.active_pos.get('sl_limit_order_id')
         if sl_limit_order_id and not self.is_paper_trading:
+            now_slg = time.time()
+            if now_slg - getattr(self, '_last_sl_guard_poll', 0.0) < 1.0:
+                return
+            self._last_sl_guard_poll = now_slg
+            pos_side_slg = self.active_pos.get('side', 'long')
             try:
                 status = await self.engine.exchange.fetch_order(sl_limit_order_id, self.symbol)
-                if status and status.get('status') in ['open', 'new']:
+                st_sl = str((status or {}).get('status') or '').lower()
+                if status and st_sl in ['open', 'new']:
                     # --- AUTO-CHASE MAKER RULE ---
                     chase_interval = 2.0
                     if not hasattr(self, '_last_sl_chase_time') or time.time() - self._last_sl_chase_time > chase_interval:
@@ -1904,34 +2072,52 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                             best_bid = ob['bids'][0][0] if ob['bids'] else 0
                             best_ask = ob['asks'][0][0] if ob['asks'] else 0
                             
-                            exit_side = "sell" if self.active_pos.get('side', 'long') == "long" else "buy"
+                            exit_side = "sell" if pos_side_slg == "long" else "buy"
                             target_price = best_bid if exit_side == "buy" else best_ask
-                            
-                            current_order_price = float(status.get('price', 0))
+                            current_order_price = float(status.get('price') or 0)
                             
                             if current_order_price > 0 and target_price > 0 and current_order_price != target_price:
                                 logger.info(f"🏃 Auto-Chase: Limit SL price ({current_order_price}) left behind! Cancelling to chase {target_price}")
+                                cancel_ok = False
                                 try:
-                                    await self.engine.cancel_order(sl_limit_order_id)
-                                except Exception: pass
-                                self.active_pos.pop('sl_limit_order_id', None)
-                                self._save_state()
-                                return # Next tick will re-assess and replace
+                                    cancel_ok = await self.engine.cancel_order(sl_limit_order_id)
+                                except Exception:
+                                    cancel_ok = False
+                                if cancel_ok:
+                                    try:
+                                        post_c = await self.engine.exchange.fetch_order(sl_limit_order_id, self.symbol)
+                                        c_filled = float((post_c or {}).get('filled') or 0.0)
+                                        if c_filled > 0:
+                                            fill_px = float((post_c or {}).get('average') or (post_c or {}).get('price') or current_order_price)
+                                            gross_p = ((fill_px - self.active_pos['entry']) if pos_side_slg == 'long' else (self.active_pos['entry'] - fill_px)) * c_filled * cs
+                                            pnl_p, _ = self._calculate_net_pnl(gross_p, self.active_pos['entry'], fill_px, c_filled, is_maker=True, contract_size=cs)
+                                            self.total_realized_pnl += pnl_p
+                                            rem_c = max(0.0, float(self.active_pos['amount']) - c_filled)
+                                            if rem_c <= 1e-8:
+                                                self.total_executed_orders += 1
+                                                if pnl_p > 0: self.total_wins += 1
+                                                else: self.total_losses += 1
+                                                await self._send_exit_telegram("🛡️ Futures EXIT - Stopped out via Limit Maker!", fill_px, pnl_p)
+                                                await self._clear_state()
+                                                self.active_pos = None
+                                                return
+                                            self.active_pos['amount'] = rem_c
+                                    except Exception:
+                                        pass
+                                    self.active_pos.pop('sl_limit_order_id', None)
+                                    self._save_state()
+                                return
                         except Exception as e:
                             logger.debug(f"Auto-chase check failed: {e}")
-                    return # Exit early, don't execute actions yet while SL is pending on book
+                    return
 
-                elif status and status.get('status') in ['closed', 'filled']:
+                elif status and st_sl in ['closed', 'filled']:
                     logger.info(f"✅ Strict Limit SL {sl_limit_order_id} has filled!")
-                    # Treat same as standard exit
-                    filled_price = status.get('average') or status.get('price') or self.active_pos['sl']
-                    sell_amount = status.get('filled') or self.active_pos['amount']
+                    filled_price = float(status.get('average') or status.get('price') or self.active_pos['sl'])
+                    sell_amount = float(status.get('filled') or self.active_pos['amount'])
                     
-                    if self.active_pos.get('side', 'long') == "long":
-                        pnl_val = (filled_price - self.active_pos['entry']) * sell_amount
-                    else:
-                        pnl_val = (self.active_pos['entry'] - filled_price) * sell_amount
-                        
+                    gross = ((filled_price - self.active_pos['entry']) if pos_side_slg == "long" else (self.active_pos['entry'] - filled_price)) * sell_amount * cs
+                    pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], filled_price, sell_amount, is_maker=True, contract_size=cs)
                     self.total_realized_pnl += pnl_val
                     self.total_executed_orders += 1
                     if pnl_val > 0:
@@ -1943,33 +2129,42 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     await self._clear_state()
                     self.active_pos = None
                     return
-                elif status and status.get('status') in ['canceled', 'cancelled', 'expired', 'rejected']:
-                    filled = status.get('filled', 0.0)
+                elif status and st_sl in ['canceled', 'cancelled', 'expired', 'rejected']:
+                    # NEVER abandon an open leveraged position when a PostOnly SL expires/rejects!
+                    filled = float(status.get('filled') or 0.0)
+                    rem_c = max(0.0, float(self.active_pos['amount']) - filled)
                     if filled > 0:
-                        logger.info(f"⚠️ Limit SL Order completely broken but partial fill ({filled}). Discarding position state to sync.")
-                    else:
-                        logger.warning(f"🗑️ Limit SL Order {sl_limit_order_id} was {status.get('status')}. You may need to manual exit.")
-                    await self._clear_state()
-                    self.active_pos = None
-                    return
+                        fill_px = float(status.get('average') or status.get('price') or self.active_pos['sl'])
+                        gross_p = ((fill_px - self.active_pos['entry']) if pos_side_slg == "long" else (self.active_pos['entry'] - fill_px)) * filled * cs
+                        pnl_p, _ = self._calculate_net_pnl(gross_p, self.active_pos['entry'], fill_px, filled, is_maker=True, contract_size=cs)
+                        self.total_realized_pnl += pnl_p
+                        if rem_c <= 1e-8:
+                            self.total_executed_orders += 1
+                            if pnl_p > 0: self.total_wins += 1
+                            else: self.total_losses += 1
+                            await self._send_exit_telegram("🛡️ Futures EXIT - Stopped out via Limit Maker!", fill_px, pnl_p)
+                            await self._clear_state()
+                            self.active_pos = None
+                            return
+                        self.active_pos['amount'] = rem_c
+                    logger.warning(f"⚠️ Futures Limit SL Order {sl_limit_order_id} was {st_sl} (filled={filled}, rem={rem_c}). Popping ID to retry SL immediately!")
+                    self.active_pos.pop('sl_limit_order_id', None)
+                    self._save_state()
+                    # Fall through to retry SL exit immediately
             except Exception as e:
                 logger.warning(f"⚠️ Could not verify SL Limit order {sl_limit_order_id}: {e}")
                 return
         # -----------------------------------------------------------------
 
-        # BUG FIX: Use .get() with a safe default to prevent KeyError on recovered/adopted positions
         side = self.active_pos.get('side', 'long')
         if side not in ('long', 'short'):
             self.logger.warning(f"⚠️ [manage_risk] Unknown side '{side}' in active_pos. Defaulting to 'long'.")
             side = 'long'
         exit_order_type = self.sell_order_type if side == "long" else self.buy_order_type
 
-
-
         # --- NEW: Supertrend Maker-to-Taker Fallback Dual-Exit ---
         supertrend_reversal = False
         if getattr(self, 'enable_supertrend_exit', False) and getattr(self, 'supertrend_tracker', None):
-            # Check for reversal based on mode. Reversal to opposite direction means exit.
             if side == "long":
                 if self.supertrend_tracker.is_entry_signal('sell'):
                     supertrend_reversal = True
@@ -1985,192 +2180,174 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             return
         # ---------------------------------------------------------
 
-        # 1. Check if the limit TP order has already been filled by the exchange
-        if exit_order_type == 'limit' and self.active_pos.get('limit_order_id') and not self.is_paper_trading:
-            try:
-                order_status = await self.private_exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
-                if order_status and str(order_status.get('status', '')).lower() in ('closed', 'filled'):
-                    filled_price = order_status.get('average') or order_status.get('price') or self.active_pos['tp']
-                    executed_amount = order_status.get('filled') or self.active_pos.get('amount')
+        # 1. Check if ANY active limit TP / emergency limit exit order has been filled by the exchange (Throttled to <=1 Hz)
+        if self.active_pos.get('limit_order_id') and not self.is_paper_trading:
+            now_tp_f = time.time()
+            if now_tp_f - getattr(self, '_last_limit_tp_poll', 0.0) >= 1.0:
+                self._last_limit_tp_poll = now_tp_f
+                try:
+                    order_status = await self.private_exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
+                    tp_st = str((order_status or {}).get('status', '') or '').lower()
+                    if order_status and tp_st in ('closed', 'filled'):
+                        filled_price = float(order_status.get('average') or order_status.get('price') or self.active_pos['tp'])
+                        executed_amount = float(order_status.get('filled') or self.active_pos.get('amount') or 0.0)
 
-                    # Verify live exchange position is actually flat before abandoning SL/state
-                    remaining_pos_amt = 0.0
-                    try:
-                        positions = await self.private_exchange.fetch_positions([self.symbol])
-                        target_clean = self.symbol.split(':')[0].replace('/', '').upper()
-                        for p in (positions or []):
-                            p_clean = str(p.get('symbol') or '').split(':')[0].replace('/', '').upper()
-                            if p_clean == target_clean:
-                                p_amt = abs(float(p.get('contracts') or p.get('info', {}).get('positionAmt') or 0.0))
-                                if p_amt > 0:
-                                    remaining_pos_amt = p_amt
-                                    break
-                    except Exception as pos_chk_err:
-                        logger.debug(f"WallHunter post-TP position check skipped: {pos_chk_err}")
+                        # Hedge-mode safe position reconciliation (filter by matching side!)
+                        remaining_pos_amt = 0.0
+                        try:
+                            positions = await self.private_exchange.fetch_positions([self.symbol])
+                            remaining_pos_amt = self._match_exchange_position(positions, side)
+                        except Exception as pos_chk_err:
+                            logger.debug(f"WallHunter post-TP position check skipped: {pos_chk_err}")
 
-                    if remaining_pos_amt > 0:
-                        self.logger.warning(
-                            f"⚠️ [Post-TP Reconciliation] Limit TP {self.active_pos['limit_order_id']} filled ({executed_amount}), "
-                            f"but {remaining_pos_amt} contracts still open on {self.symbol}! Keeping SL & state active."
-                        )
-                        self.active_pos['amount'] = remaining_pos_amt
+                        if remaining_pos_amt > 0:
+                            self.logger.warning(
+                                f"⚠️ [Post-TP Reconciliation] Limit TP {self.active_pos['limit_order_id']} filled ({executed_amount}), "
+                                f"but {remaining_pos_amt} contracts still open on {self.symbol} ({side})! Keeping SL & state active."
+                            )
+                            self.active_pos['amount'] = remaining_pos_amt
+                            self.active_pos['limit_order_id'] = None
+                            self._save_state()
+                            return
+
+                        gross = ((filled_price - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - filled_price)) * executed_amount * cs
+                        pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], filled_price, executed_amount, is_maker=True, contract_size=cs)
+                        self.total_realized_pnl += pnl_val
+                        self.total_executed_orders += 1
+                        if pnl_val > 0:
+                            self.total_wins += 1
+                        else:
+                            self.total_losses += 1
+                            
+                        await self._send_exit_telegram("🎯 Futures EXIT - Limit TP Filled!", filled_price, pnl_val)
+                        self.logger.info(f"✅ Limit TP Order {self.active_pos['limit_order_id']} was filled by exchange at {filled_price}")
+                        
+                        if self.active_pos.get('sl_order_id'):
+                            try:
+                                await self.engine.cancel_order(self.active_pos['sl_order_id'])
+                                self.active_pos['sl_order_id'] = None
+                                self.logger.info(f"🧹 Cleaned up hanging Native SL Order after TP Fill.")
+                            except Exception as e:
+                                self.logger.warning(f"Failed to clean up Native SL Order: {e}")
+                                
+                        await self._clear_state()
+                        self.active_pos = None
+                        return
+                    elif order_status and tp_st in ('canceled', 'cancelled', 'expired', 'rejected'):
+                        self.logger.warning(f"⚠️ Limit TP Order {self.active_pos['limit_order_id']} became {tp_st}. Clearing ID.")
                         self.active_pos['limit_order_id'] = None
                         self._save_state()
-                        return
+                except Exception as e:
+                    logger.warning(f"Error checking limit order status: {e}")
 
-                    if side == "long":
-                        pnl_val = (filled_price - self.active_pos['entry']) * executed_amount
-                    else:
-                        pnl_val = (self.active_pos['entry'] - filled_price) * executed_amount
-                        
-                    self.total_realized_pnl += pnl_val
-                    self.total_executed_orders += 1
-                    if pnl_val > 0:
-                        self.total_wins += 1
-                    else:
-                        self.total_losses += 1
-                        
-                    await self._send_exit_telegram("🎯 Futures EXIT - Limit TP Filled!", filled_price, pnl_val)
-                    self.logger.info(f"✅ Limit TP Order {self.active_pos['limit_order_id']} was filled by exchange at {filled_price}")
-                    
-                    # CANCEL DANGLING NATIVE SL
-                    if self.active_pos.get('sl_order_id'):
-                        try:
-                            await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                            self.logger.info(f"🧹 Cleaned up hanging Native SL Order {self.active_pos['sl_order_id']} after TP Fill.")
-                        except Exception as e:
-                            self.logger.warning(f"Failed to clean up Native SL Order: {e}")
-                            
-                    await self._clear_state()
-                    self.active_pos = None
-                    return
-            except Exception as e:
-                logger.warning(f"Error checking limit order status: {e}")
-
-        # Trailing Stop Update
+        # Trailing Stop Update (fixes smooth-trend native SL drift, indicator ratcheting, & Redis persistence)
         state_changed = False
+        activation_pct = getattr(self, 'tsl_activation_pct', 0.0)
         if side == "long":
             if current_price > self.extreme_price:
                 self.extreme_price = current_price
-                
-                # Check TSL Activation
-                activation_pct = getattr(self, 'tsl_activation_pct', 0.0)
                 if activation_pct > 0 and not self.active_pos.get('tsl_activated'):
                     trigger = self.active_pos['entry'] * (1 + (activation_pct / 100))
                     if current_price >= trigger:
                         self.active_pos['tsl_activated'] = True
+                        state_changed = True
                         self.logger.info(f"🚀 Trailing SL Activated for LONG at {current_price:.6f}!")
-                
-                if activation_pct == 0.0 or self.active_pos.get('tsl_activated'):
-                    old_sl = self.active_pos['sl']
-                    if getattr(self, 'enable_ut_trailing_sl', False) and getattr(self, 'ut_bot_tracker', None):
-                        ut_sl = self.ut_bot_tracker.get_dynamic_trailing_sl("long")
-                        if ut_sl > 0:
-                            self.active_pos['sl'] = max(self.active_pos['sl'], ut_sl)
-                    elif getattr(self, 'enable_supertrend_trailing_sl', False) and getattr(self, 'supertrend_tracker', None):
-                        st_sl = self.supertrend_tracker.get_dynamic_trailing_sl("long")
-                        if st_sl > 0:
-                            self.active_pos['sl'] = max(self.active_pos['sl'], st_sl)
-                    elif self.atr_sl_enabled and getattr(self, 'current_atr', 0) > 0:
-                        atr_sl = self.extreme_price - (self.current_atr * self.atr_multiplier)
-                        if getattr(self, 'tsl_pct', 0.0) > 0:
-                            new_sl = self.extreme_price * (1 - (self.tsl_pct / 100))
-                            new_sl = max(new_sl, atr_sl)
-                        else:
-                            new_sl = atr_sl
-                        self.active_pos['sl'] = max(self.active_pos['sl'], new_sl)
-                    elif getattr(self, 'tsl_pct', 0.0) > 0:
-                        new_sl = self.extreme_price * (1 - (self.tsl_pct / 100))
-                        self.active_pos['sl'] = max(self.active_pos['sl'], new_sl)
-                        
-                    # Update Exchange Native SL if moved by at least 0.2%
-                    if self.active_pos['sl'] > old_sl and self.active_pos.get('sl_order_id'):
-                        pct_change = ((self.active_pos['sl'] - old_sl) / old_sl * 100) if old_sl > 0 else 100.0
-                        if pct_change >= 0.2:
-                            state_changed = True
-                            try:
-                                await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                                _tsl_sl_type = getattr(self, 'sl_order_type', 'market')
-                                _tsl_order_type = "STOP" if _tsl_sl_type in ('limit', 'stop_limit') else "stop_market"
-                                
-                                native_sl_price = self.active_pos['sl']
-                                if _tsl_sl_type == 'smart_chase':
-                                    max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
-                                    native_sl_price = native_sl_price * (1 - (max_dev / 100))
-                                elif _tsl_sl_type == 'soft_limit':
-                                    native_sl_price = native_sl_price * 0.99
-                                    
-                                native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price)) if hasattr(self.engine.exchange, 'price_to_precision') else native_sl_price
-                                
-                                sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
-                                if _tsl_sl_type in ('limit', 'stop_limit'):
-                                    sl_params['price'] = native_sl_price
-                                sl_res = await self.engine.execute_trade("sell", self.active_pos['amount'], native_sl_price, order_type=_tsl_order_type, params=sl_params)
-                                if sl_res and 'id' in sl_res:
-                                    self.active_pos['sl_order_id'] = sl_res['id']
-                                    logger.info(f"🔄 Native TSL Exchange Update: LONG SL moved to {self.active_pos['sl']:.6f} (Native Trigger: {native_sl_price:.6f})")
-                            except Exception as e: pass
+
+            if activation_pct == 0.0 or self.active_pos.get('tsl_activated'):
+                prev_sl = self.active_pos['sl']
+                if getattr(self, 'enable_ut_trailing_sl', False) and getattr(self, 'ut_bot_tracker', None):
+                    ut_sl = self.ut_bot_tracker.get_dynamic_trailing_sl("long")
+                    if ut_sl > 0 and ut_sl < current_price:
+                        self.active_pos['sl'] = max(self.active_pos['sl'], ut_sl)
+                elif getattr(self, 'enable_supertrend_trailing_sl', False) and getattr(self, 'supertrend_tracker', None):
+                    st_sl = self.supertrend_tracker.get_dynamic_trailing_sl("long")
+                    if st_sl > 0 and st_sl < current_price:
+                        self.active_pos['sl'] = max(self.active_pos['sl'], st_sl)
+                elif self.atr_sl_enabled and getattr(self, 'current_atr', 0) > 0:
+                    atr_sl = self.extreme_price - (self.current_atr * self.atr_multiplier)
+                    if getattr(self, 'tsl_pct', 0.0) > 0:
+                        new_sl = max(self.extreme_price * (1 - (self.tsl_pct / 100)), atr_sl)
+                    else:
+                        new_sl = atr_sl
+                    self.active_pos['sl'] = max(self.active_pos['sl'], new_sl)
+                elif getattr(self, 'tsl_pct', 0.0) > 0:
+                    new_sl = self.extreme_price * (1 - (self.tsl_pct / 100))
+                    self.active_pos['sl'] = max(self.active_pos['sl'], new_sl)
+
+                if self.active_pos['sl'] > prev_sl:
+                    state_changed = True
+                # Compare against last_native_sl (NOT per-tick old_sl!) so smooth trends update Exchange Native SL!
+                last_native = float(self.active_pos.get('last_native_sl') or prev_sl or 0.0)
+                if self.active_pos['sl'] > last_native and self.active_pos.get('sl_order_id'):
+                    pct_change = ((self.active_pos['sl'] - last_native) / last_native * 100) if last_native > 0 else 100.0
+                    if pct_change >= 0.2:
+                        try:
+                            old_sl_oid = self.active_pos['sl_order_id']
+                            # Place replacement Native SL FIRST so position is never left naked on placement failure
+                            new_sl_oid = await self._place_native_sl("long", self.active_pos['amount'], self.active_pos['sl'])
+                            if new_sl_oid:
+                                self.active_pos['sl_order_id'] = new_sl_oid
+                                self.active_pos['last_native_sl'] = self.active_pos['sl']
+                                state_changed = True
+                                try:
+                                    await self.engine.cancel_order(old_sl_oid)
+                                except Exception:
+                                    pass
+                                logger.info(f"🔄 Native TSL Exchange Update: LONG SL moved to {self.active_pos['sl']:.6f}")
+                        except Exception:
+                            pass
         else: # short
             if current_price < self.extreme_price or self.extreme_price == 0:
                 self.extreme_price = current_price
-                
-                # Check TSL Activation
-                activation_pct = getattr(self, 'tsl_activation_pct', 0.0)
                 if activation_pct > 0 and not self.active_pos.get('tsl_activated'):
                     trigger = self.active_pos['entry'] * (1 - (activation_pct / 100))
                     if current_price <= trigger:
                         self.active_pos['tsl_activated'] = True
+                        state_changed = True
                         logger.info(f"🚀 Trailing SL Activated for SHORT at {current_price:.6f}!")
-                
-                if activation_pct == 0.0 or self.active_pos.get('tsl_activated'):
-                    old_sl = self.active_pos['sl']
-                    if getattr(self, 'enable_ut_trailing_sl', False) and getattr(self, 'ut_bot_tracker', None):
-                        ut_sl = self.ut_bot_tracker.get_dynamic_trailing_sl("short")
-                        if ut_sl > 0:
-                            self.active_pos['sl'] = min(self.active_pos['sl'], ut_sl)
-                    elif getattr(self, 'enable_supertrend_trailing_sl', False) and getattr(self, 'supertrend_tracker', None):
-                        st_sl = self.supertrend_tracker.get_dynamic_trailing_sl("short")
-                        if st_sl > 0:
-                            self.active_pos['sl'] = min(self.active_pos['sl'], st_sl)
-                    elif self.atr_sl_enabled and getattr(self, 'current_atr', 0) > 0:
-                        atr_sl = self.extreme_price + (self.current_atr * self.atr_multiplier)
-                        if getattr(self, 'tsl_pct', 0.0) > 0:
-                            new_sl = self.extreme_price * (1 + (self.tsl_pct / 100))
-                            new_sl = min(new_sl, atr_sl)
-                        else:
-                            new_sl = atr_sl
-                        self.active_pos['sl'] = min(self.active_pos['sl'], new_sl)
-                    elif getattr(self, 'tsl_pct', 0.0) > 0:
-                        new_sl = self.extreme_price * (1 + (self.tsl_pct / 100))
-                        self.active_pos['sl'] = min(self.active_pos['sl'], new_sl)
-                        
-                    # Update Exchange Native SL if moved by at least 0.2%
-                    if self.active_pos['sl'] < old_sl and self.active_pos.get('sl_order_id'):
-                        pct_change = ((old_sl - self.active_pos['sl']) / old_sl * 100) if old_sl > 0 else 100.0
-                        if pct_change >= 0.2:
-                            state_changed = True
-                            try:
-                                await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                                _tsl_sl_type = getattr(self, 'sl_order_type', 'market')
-                                _tsl_order_type = "STOP" if _tsl_sl_type in ('limit', 'stop_limit') else "stop_market"
-                                
-                                native_sl_price = self.active_pos['sl']
-                                if _tsl_sl_type == 'smart_chase':
-                                    max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
-                                    native_sl_price = native_sl_price * (1 + (max_dev / 100))
-                                elif _tsl_sl_type == 'soft_limit':
-                                    native_sl_price = native_sl_price * 1.01
-                                    
-                                native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price)) if hasattr(self.engine.exchange, 'price_to_precision') else native_sl_price
-                                
-                                sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
-                                if _tsl_sl_type in ('limit', 'stop_limit'):
-                                    sl_params['price'] = native_sl_price
-                                sl_res = await self.engine.execute_trade("buy", self.active_pos['amount'], native_sl_price, order_type=_tsl_order_type, params=sl_params)
-                                if sl_res and 'id' in sl_res:
-                                    self.active_pos['sl_order_id'] = sl_res['id']
-                                    logger.info(f"🔄 Native TSL Exchange Update: SHORT SL moved to {self.active_pos['sl']:.6f} (Native Trigger: {native_sl_price:.6f})")
-                            except Exception as e: pass
+
+            if activation_pct == 0.0 or self.active_pos.get('tsl_activated'):
+                prev_sl = self.active_pos['sl']
+                if getattr(self, 'enable_ut_trailing_sl', False) and getattr(self, 'ut_bot_tracker', None):
+                    ut_sl = self.ut_bot_tracker.get_dynamic_trailing_sl("short")
+                    if ut_sl > 0 and ut_sl > current_price:
+                        self.active_pos['sl'] = min(self.active_pos['sl'], ut_sl)
+                elif getattr(self, 'enable_supertrend_trailing_sl', False) and getattr(self, 'supertrend_tracker', None):
+                    st_sl = self.supertrend_tracker.get_dynamic_trailing_sl("short")
+                    if st_sl > 0 and st_sl > current_price:
+                        self.active_pos['sl'] = min(self.active_pos['sl'], st_sl)
+                elif self.atr_sl_enabled and getattr(self, 'current_atr', 0) > 0:
+                    atr_sl = self.extreme_price + (self.current_atr * self.atr_multiplier)
+                    if getattr(self, 'tsl_pct', 0.0) > 0:
+                        new_sl = min(self.extreme_price * (1 + (self.tsl_pct / 100)), atr_sl)
+                    else:
+                        new_sl = atr_sl
+                    self.active_pos['sl'] = min(self.active_pos['sl'], new_sl)
+                elif getattr(self, 'tsl_pct', 0.0) > 0:
+                    new_sl = self.extreme_price * (1 + (self.tsl_pct / 100))
+                    self.active_pos['sl'] = min(self.active_pos['sl'], new_sl)
+
+                if self.active_pos['sl'] < prev_sl:
+                    state_changed = True
+                last_native = float(self.active_pos.get('last_native_sl') or prev_sl or float('inf'))
+                if self.active_pos['sl'] < last_native and self.active_pos.get('sl_order_id'):
+                    import math as _math
+                    pct_change = 100.0 if _math.isinf(last_native) else (((last_native - self.active_pos['sl']) / last_native * 100) if last_native > 0 else 100.0)
+                    if pct_change >= 0.2:
+                        try:
+                            old_sl_oid = self.active_pos['sl_order_id']
+                            new_sl_oid = await self._place_native_sl("short", self.active_pos['amount'], self.active_pos['sl'])
+                            if new_sl_oid:
+                                self.active_pos['sl_order_id'] = new_sl_oid
+                                self.active_pos['last_native_sl'] = self.active_pos['sl']
+                                state_changed = True
+                                try:
+                                    await self.engine.cancel_order(old_sl_oid)
+                                except Exception:
+                                    pass
+                                logger.info(f"🔄 Native TSL Exchange Update: SHORT SL moved to {self.active_pos['sl']:.6f}")
+                        except Exception:
+                            pass
 
         # --- NEW: Independent Breakeven SL Logic ---
         if not self.active_pos: return
@@ -2183,31 +2360,22 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     if new_breakeven_sl > self.active_pos['sl']:
                         self.active_pos['sl'] = new_breakeven_sl
                         self.active_pos['breakeven_hit'] = True
+                        state_changed = True
                         logger.info(f"🛡️ Set LONG SL to Risk-Free Breakeven at {new_breakeven_sl:.6f}")
                         
-                        # UPDATE NATIVE SL ORDER
                         if self.active_pos.get('sl_order_id'):
                             try:
-                                await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                                _be_sl_type = getattr(self, 'sl_order_type', 'market')
-                                _be_order_type = "STOP" if _be_sl_type in ('limit', 'stop_limit') else "stop_market"
-                                
-                                native_sl_price = new_breakeven_sl
-                                if _be_sl_type == 'smart_chase':
-                                    max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
-                                    native_sl_price = native_sl_price * (1 - (max_dev / 100))
-                                elif _be_sl_type == 'soft_limit':
-                                    native_sl_price = native_sl_price * 0.99
-                                    
-                                native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price)) if hasattr(self.engine.exchange, 'price_to_precision') else native_sl_price
-                                
-                                sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
-                                if _be_sl_type in ('limit', 'stop_limit'):
-                                    sl_params['price'] = native_sl_price
-                                sl_res = await self.engine.execute_trade("sell", self.active_pos['amount'], native_sl_price, order_type=_be_order_type, params=sl_params)
-                                if sl_res and 'id' in sl_res:
-                                    self.active_pos['sl_order_id'] = sl_res['id']
-                            except Exception as e: pass
+                                old_sl_oid = self.active_pos['sl_order_id']
+                                new_sl_oid = await self._place_native_sl("long", self.active_pos['amount'], new_breakeven_sl)
+                                if new_sl_oid:
+                                    self.active_pos['sl_order_id'] = new_sl_oid
+                                    self.active_pos['last_native_sl'] = new_breakeven_sl
+                                    try:
+                                        await self.engine.cancel_order(old_sl_oid)
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
                             
                         asyncio.create_task(self._send_telegram(f"🛡️ Stop-Loss moved to Risk-Free!\nPair: {self.symbol}\nNew SL: {new_breakeven_sl:.6f}"))
             else: # short
@@ -2217,815 +2385,823 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                     if new_breakeven_sl < self.active_pos['sl']:
                         self.active_pos['sl'] = new_breakeven_sl
                         self.active_pos['breakeven_hit'] = True
+                        state_changed = True
                         logger.info(f"🛡️ Set SHORT SL to Risk-Free Breakeven at {new_breakeven_sl:.6f}")
                         
-                        # UPDATE NATIVE SL ORDER
                         if self.active_pos.get('sl_order_id'):
                             try:
-                                await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                                _be_sl_type = getattr(self, 'sl_order_type', 'market')
-                                _be_order_type = "STOP" if _be_sl_type in ('limit', 'stop_limit') else "stop_market"
-                                
-                                native_sl_price = new_breakeven_sl
-                                if _be_sl_type == 'smart_chase':
-                                    max_dev = getattr(self, 'smart_chase_deviation_pct', 1.0)
-                                    native_sl_price = native_sl_price * (1 + (max_dev / 100))
-                                elif _be_sl_type == 'soft_limit':
-                                    native_sl_price = native_sl_price * 1.01
-                                    
-                                native_sl_price = float(self.engine.exchange.price_to_precision(self.symbol, native_sl_price)) if hasattr(self.engine.exchange, 'price_to_precision') else native_sl_price
-                                
-                                sl_params = {'reduceOnly': True, 'stopPrice': native_sl_price}
-                                if _be_sl_type in ('limit', 'stop_limit'):
-                                    sl_params['price'] = native_sl_price
-                                sl_res = await self.engine.execute_trade("buy", self.active_pos['amount'], native_sl_price, order_type=_be_order_type, params=sl_params)
-                                if sl_res and 'id' in sl_res:
-                                    self.active_pos['sl_order_id'] = sl_res['id']
-                            except Exception as e: pass
+                                old_sl_oid = self.active_pos['sl_order_id']
+                                new_sl_oid = await self._place_native_sl("short", self.active_pos['amount'], new_breakeven_sl)
+                                if new_sl_oid:
+                                    self.active_pos['sl_order_id'] = new_sl_oid
+                                    self.active_pos['last_native_sl'] = new_breakeven_sl
+                                    try:
+                                        await self.engine.cancel_order(old_sl_oid)
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
                             
                         asyncio.create_task(self._send_telegram(f"🛡️ Stop-Loss moved to Risk-Free!\nPair: {self.symbol}\nNew SL: {new_breakeven_sl:.6f}"))
 
-        # --- NEW: Advanced Risk Manager (Global TP & Break-Even) ---
+        if state_changed and self.active_pos:
+            self._save_state()
+
+        # --- NEW: Advanced Risk Manager (Global TP & Break-Even; contract_size-aware & deferred stop_bot!) ---
         if not self.active_pos: return
+        should_exit = False
+        reason = ""
         if hasattr(self, 'advanced_risk_manager') and self.advanced_risk_manager:
-            entry = self.active_pos['entry']
-            amount = self.active_pos['amount']
+            entry = float(self.active_pos.get('entry') or 0.0)
+            amount = float(self.active_pos.get('amount') or 0.0)
             if side == "long":
-                current_pnl_usd = (current_price - entry) * amount
-                current_pnl_pct = ((current_price - entry) / entry) * 100
+                current_pnl_usd = (current_price - entry) * amount * cs
+                current_pnl_pct = ((current_price - entry) / entry) * 100 if entry > 0 else 0.0
             else:
-                current_pnl_usd = (entry - current_price) * amount
-                current_pnl_pct = ((entry - current_price) / entry) * 100
+                current_pnl_usd = (entry - current_price) * amount * cs
+                current_pnl_pct = ((entry - current_price) / entry) * 100 if entry > 0 else 0.0
                 
             risk_res = self.advanced_risk_manager.update_pnl(current_pnl_pct, current_pnl_usd)
             if risk_res["action"] in ["stop_bot", "pause_bot"]:
-                should_exit = True
-                reason = risk_res["reason"]
-                
-                # Stop Bot flag logic
-                if risk_res["action"] == "stop_bot":
-                    self.logger.warning(f"🛑 [Advanced Risk] Global TP hit! Stopping bot. Reason: {reason}")
-                    asyncio.create_task(self._send_telegram(f"🛑 *Bot Stopped by Risk Manager*\nReason: {reason}\nPair: {self.symbol}"))
-                    try:
-                        from app.services.bot_manager import bot_manager
-                        asyncio.create_task(bot_manager.stop_bot(str(self.bot_id), str(self.owner_id)))
-                    except Exception as e:
-                        self.logger.error(f"Failed to auto-stop via bot_manager: {e}")
-                
-                # Proceed to exit immediately
-                if should_exit:
+                close_mode = risk_res.get("close_mode", "hard")
+                if close_mode == "hard":
+                    should_exit = True
+                    reason = risk_res["reason"]
                     logger.info(f"🚩 Exiting {side.upper()} Position: {reason} at {current_price}")
-                    # Force exit logic will be handled below.
+                elif close_mode == "soft":
+                    self.logger.info(f"ℹ️ [Advanced Risk] Soft close requested ({risk_res['reason']}).")
+                # Persist on `self` so BaseWallHunterBot._clear_state() triggers stop_bot cleanly AFTER ANY exit (hard OR soft)!
+                if risk_res["action"] == "stop_bot":
+                    self._pending_stop_bot_reason = risk_res["reason"]
                     
-        # TP / SL চেক
+        # TP / SL চেক (Partial TP1 NEVER preempts Risk Manager full exit!)
         if not self.active_pos: return
-        should_exit = should_exit if 'should_exit' in locals() else False
-        reason = reason if 'reason' in locals() else ""
         
         if side == "long":
-            # Scale-Out (Partial TP1)
-            if self.partial_tp_pct > 0 and not self.active_pos.get('tp1_hit') and current_price >= self.active_pos['tp1']:
+            tp1_target = self.active_pos.get('tp1')
+            if not should_exit and self.partial_tp_pct > 0 and tp1_target and not self.active_pos.get('tp1_hit') and current_price >= tp1_target:
                 await self.execute_partial_close(current_price)
                 return
 
-            if current_price >= self.active_pos['tp']:
-                if exit_order_type == 'limit' and self.active_pos.get('limit_order_id') and not self.is_paper_trading:
-                    pass # Exchange will natively fill the limit order
+            if not should_exit and current_price >= self.active_pos['tp']:
+                if self.active_pos.get('limit_order_id') and not self.is_paper_trading:
+                    pass
                 else:
                     should_exit = True
                     reason = "Take Profit"
-            elif current_price <= self.active_pos['sl']:
+            elif not should_exit and current_price <= self.active_pos['sl']:
                 should_exit = True
                 reason = "Stop Loss"
         else: # short
-            # Scale-Out (Partial TP1)
-            if self.partial_tp_pct > 0 and not self.active_pos.get('tp1_hit') and current_price <= self.active_pos['tp1']:
+            tp1_target = self.active_pos.get('tp1')
+            if not should_exit and self.partial_tp_pct > 0 and tp1_target and not self.active_pos.get('tp1_hit') and current_price <= tp1_target:
                 await self.execute_partial_close(current_price)
                 return
 
-            if current_price <= self.active_pos['tp']:
-                if exit_order_type == 'limit' and self.active_pos.get('limit_order_id') and not self.is_paper_trading:
-                    pass # Exchange will natively fill the limit order
+            if not should_exit and current_price <= self.active_pos['tp']:
+                if self.active_pos.get('limit_order_id') and not self.is_paper_trading:
+                    pass
                 else:
                     should_exit = True
                     reason = "Take Profit"
-            elif current_price >= self.active_pos['sl']:
+            elif not should_exit and current_price >= self.active_pos['sl']:
                 should_exit = True
                 reason = "Stop Loss"
 
         if should_exit:
-            logger.info(f"🚩 Exiting {side.upper()} Position: {reason} at {current_price}")
-            
-            sell_amount_raw = self.active_pos['amount']
-            
-            # Cancel open limit order if SL/TSL hits
-            if exit_order_type == 'limit' and self.active_pos.get('limit_order_id'):
-                canceled = False
-                for attempt in range(5):
-                    try:
-                        logger.info(f"Attempting to cancel Limit TP Order {self.active_pos['limit_order_id']} before explicit Futures exit (Attempt {attempt+1}/5)")
-                        cancel_success = await self.engine.cancel_order(self.active_pos['limit_order_id'])
-                        if cancel_success:
-                            canceled = True
-                            break
-                        else:
-                            try:
-                                status = await self.engine.exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
-                                if status and status.get('status') in ['canceled', 'cancelled', 'closed']:
-                                    logger.info("Order check: Order is already closed or cancelled.")
-                                    canceled = True
-                                    break
-                            except Exception: pass
-                    except Exception as e:
-                        err_str = str(e).lower()
-                        if "-2011" in err_str or "unknown order" in err_str or "ordernotfound" in err_str:
-                            logger.info("Order check: Order is already closed or cancelled (Unknown Order).")
-                            canceled = True
-                            break
-                        logger.warning(f"Failed to cancel Limit TP Order on attempt {attempt+1}: {e}")
-                    await asyncio.sleep(0.5)
-
-                if canceled:
-                    try:
-                        logger.info("Successfully cancelled Limit TP Order due to Stop Loss hit/Emergency Sell.")
-                        await asyncio.sleep(0.5)
-                        
-                        if not self.is_paper_trading:
-                            cancelled_status = await self.engine.exchange.fetch_order(self.active_pos['limit_order_id'], self.symbol)
-                            filled = cancelled_status.get('filled', 0.0)
-                            if filled > 0:
-                                logger.info(f"🔄 Open Limit Order was partially filled ({filled}). Adjusting Exit sweep amount.")
-                                filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
-                                sell_amount_raw = max(0.0, self.active_pos['amount'] - filled_proper)
-                                
-                                if sell_amount_raw <= 0:
-                                    logger.info("✅ Partial fill actually completely closed out the remaining position. Exit sweep aborted.")
-                                    await self._send_telegram(f"🏁 *{side.upper()} Closed* via Partial Fill Sweep\nPair: {self.symbol}")
-                                    await self._clear_state()
-                                    self.active_pos = None
-                                    return
-                    except Exception as e:
-                        logger.error(f"Error fetching filled status of cancelled limit order: {e}")
-                else:
-                    logger.error("🚨 CRITICAL: Could not cancel Limit TP order after 5 attempts! Order remains locked on exchange.")
-                    logger.warning("Emergency Action: Aborting Futures Market exit sweep. Will retry in the next loop.")
+            async with self._get_trade_lock():
+                if not self.active_pos:
                     return
-
-            # Cancel open Native SL order if SL/TSL hits manually
-            native_sl_already_filled = False
-            if self.active_pos.get('sl_order_id'):
-                try:
-                    if hasattr(self.engine, 'cancel_order_with_status'):
-                        success, status = await self.engine.cancel_order_with_status(self.active_pos['sl_order_id'])
-                        if status == "already_filled":
-                            native_sl_already_filled = True
-                    else:
-                        await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                    logger.info("Successfully cancelled Native SL Order.")
-                except Exception as e:
-                    pass
-
-            if native_sl_already_filled:
-                # --- DOUBLE VERIFICATION: Did it actually fill or was it manually cancelled? ---
-                if not self.is_paper_trading:
-                    try:
-                        positions = await self.private_exchange.fetch_positions([self.symbol])
-                        has_pos = False
-                        for p in positions:
-                            if p.get('symbol') == self.symbol or self._normalize_symbol(p.get('symbol')) == self._normalize_symbol(self.symbol):
-                                if float(p.get('contracts', 0) or 0) > 0:
-                                    has_pos = True
-                                    break
-                        if has_pos:
-                            logger.warning("🚨 WARNING: Native SL returned 'Unknown Order' but position is STILL OPEN! (Likely manually cancelled). Proceeding with bot exit routing.")
-                            native_sl_already_filled = False
-                    except Exception as e:
-                        logger.error(f"Error verifying position for Native SL fill: {e}")
-                        # In case of API failure, it's safer to attempt the exit routing which uses reduceOnly anyway
-                        native_sl_already_filled = False
-
-            if native_sl_already_filled:
-                logger.info("✅ Native SL already filled/closed natively! Skipping bot exit routing.")
-                assumed_exit = self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp']
-                amount = self.active_pos['amount']
-                if self.active_pos.get('side', 'long') == "long":
-                    pnl_val = (assumed_exit - self.active_pos['entry']) * amount
-                else:
-                    pnl_val = (self.active_pos['entry'] - assumed_exit) * amount
-                self.total_realized_pnl += pnl_val
-                self.total_executed_orders += 1
-                if pnl_val > 0:
-                    self.total_wins += 1
-                else:
-                    self.total_losses += 1
-                await self._send_telegram(f"🏁 *{side.upper()} Closed Natively* ({reason})\nPair: {self.symbol}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
-                await self._clear_state()
-                self.active_pos = None
-                return
-            
-            # ফিউচার ক্লোজের জন্য বিপরীত অর্ডার
-            exit_side = "sell" if side == "long" else "buy"
-            
-            exit_order_type_actual = exit_order_type
-            if exit_order_type_actual == "marketable_limit":
-                exit_order_type_actual = "market"
-
-            # TP/SL/TSL are always market-type execution unless explicit limit
-            
-            # --- NEW: Advanced SL Execution Routing ---
-            res = None
-            if reason == "Stop Loss":
-                sl_exec_type = getattr(self, 'sl_order_type', 'market')
+                logger.info(f"🚩 Exiting {side.upper()} Position: {reason} at {current_price}")
+                sell_amount_raw = float(self.active_pos['amount'])
                 
-                if sl_exec_type == 'market':
-                    res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
-                elif sl_exec_type == 'limit':
-                    try:
-                        from app.services.market_depth_service import market_depth_service
-                        limit_size = market_depth_service._normalize_order_book_limit(self.exchange_id, 5) if hasattr(market_depth_service, '_normalize_order_book_limit') else 5
-                        ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit_size)
-                        best_bid = ob['bids'][0][0] if ob['bids'] else current_price
-                        best_ask = ob['asks'][0][0] if ob['asks'] else current_price
-                    except Exception as e:
-                        logger.warning(f"Could not fetch precise order book for Limit SL, falling back: {e}")
-                        best_bid = current_price
-                        best_ask = current_price
-                        
-                    target_maker_price = best_bid if exit_side == "buy" else best_ask
-                    
-                    logger.info(f"🛡️ Executing Futures SL with STRICT Limit (Maker) targeting exactly {target_maker_price}")
-                    limit_sl_res = await self.engine.execute_trade(exit_side, sell_amount_raw, target_maker_price, order_type="limit", params={'reduceOnly': True, 'postOnly': True})
-                    if limit_sl_res and limit_sl_res.get('id'):
-                        self.active_pos['sl_limit_order_id'] = limit_sl_res.get('id')
-                        if self.is_paper_trading:
-                            res = limit_sl_res
-                    else:
-                        logger.debug("SL Limit Maker order rejected by exchange! Will auto-retry on next tick.")
-                elif sl_exec_type == 'soft_limit':
-                    logger.info(f"🛡️ Executing Futures SL with Soft Limit Maker at {current_price}")
-                    limit_sl_res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="limit", params={'reduceOnly': True, 'postOnly': True})
-                    if limit_sl_res and limit_sl_res.get('id'):
-                        if self.is_paper_trading:
-                            res = limit_sl_res
-                        else:
-                            logger.info(f"⏳ Waiting 3 seconds for Soft Limit SL {limit_sl_res['id']} to fill...")
-                            for _ in range(8):
-                                await asyncio.sleep(0.4)
-                                try:
-                                    check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
-                                    if check and check.get('status') != 'open': break
-                                except Exception: pass
-                            
-                            final_check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
-                            if final_check and final_check.get('status') == 'open':
-                                logger.warning("Futures Soft Limit SL did not fill in time! Fallback to Market.")
-                                await self.engine.cancel_order(limit_sl_res['id'])
-                                await asyncio.sleep(0.5)
-                                
-                                cancelled_check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
-                                rem_filled = cancelled_check.get('filled', 0.0)
-                                rem_amount_raw = sell_amount_raw - rem_filled
-                                if rem_amount_raw > 0:
-                                    sweep_amt = float(self.engine.exchange.amount_to_precision(self.symbol, rem_amount_raw)) if hasattr(self.engine.exchange, 'amount_to_precision') else rem_amount_raw
-                                    res = await self.engine.execute_trade(exit_side, sweep_amt, current_price, order_type="market", params={'reduceOnly': True})
-                            else:
-                                res = final_check
-                    else:
-                        logger.warning("Soft Limit placement failed. Fallback to Market.")
-                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
-                elif sl_exec_type == 'stop_limit':
-                    slip_pct = 0.001
-                    bounded_price = current_price * (1 - slip_pct) if exit_side == "sell" else current_price * (1 + slip_pct)
-                    logger.info(f"🛡️ Executing Futures SL with Stop-Limit Slippage Bound constraint. Target: {bounded_price}")
-                    res = await self.engine.execute_trade(exit_side, sell_amount_raw, bounded_price, order_type="limit", params={'reduceOnly': True})
-                    if not res or not res.get('id'):
-                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
-                        
-                elif sl_exec_type == 'smart_chase':
-                    res = await execute_smart_chase(
-                        engine=self.engine,
-                        public_exchange=self.public_exchange,
-                        symbol=self.symbol,
-                        exit_side=exit_side,
-                        sell_amount_raw=sell_amount_raw,
-                        current_price=current_price,
-                        original_sl=self.active_pos['sl'],
-                        max_deviation_pct=getattr(self, 'smart_chase_deviation_pct', 1.0),
-                        chase_delay_ms=getattr(self, 'smart_chase_delay_ms', 1500),
-                        max_attempts=getattr(self, 'smart_chase_max_attempts', 15),
-                        exchange_id=self.exchange_id,
-                        is_futures=True,
-                        is_paper_trading=self.is_paper_trading
-                    )
-
-                if sl_exec_type in ('limit', 'smart_chase') and not res:
-                    if self.active_pos.get('sl_limit_order_id'):
-                        logger.info("Futures Strict Limit SL order placed. Ending loop tick to wait.")
-                        self._save_state()
-                        return
-                    else:
-                        if not self.is_paper_trading:
-                            try:
-                                positions = await self.private_exchange.fetch_positions([self.symbol])
-                                has_pos = False
-                                for p in positions:
-                                    if p.get('symbol') == self.symbol or self._normalize_symbol(p.get('symbol')) == self._normalize_symbol(self.symbol):
-                                        if float(p.get('contracts', 0) or 0) > 0:
-                                            has_pos = True
-                                            break
-                                if not has_pos:
-                                    logger.info("✅ Position already closed natively (e.g. Native SL hit). Exiting loop.")
-                                    assumed_exit = self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp']
-                                    amount = self.active_pos['amount']
-                                    if self.active_pos.get('side', 'long') == "long":
-                                        pnl_val = (assumed_exit - self.active_pos['entry']) * amount
-                                    else:
-                                        pnl_val = (self.active_pos['entry'] - assumed_exit) * amount
-                                    self.total_realized_pnl += pnl_val
-                                    self.total_executed_orders += 1
-                                    if pnl_val > 0:
-                                        self.total_wins += 1
-                                    else:
-                                        self.total_losses += 1
-                                    await self._clear_state()
-                                    self.active_pos = None
-                                    return
-                            except Exception as e:
-                                logger.error(f"Error checking position: {e}")
-                        self._save_state()
-                        return
-            else:
-                # ── Soft Limit TP Exit ────────────────────────────────────────────────
-                # For Take Profit exits where exit_order_type == 'limit':
-                #   Instead of converting limit → market (always Taker), we use a
-                #   time-bounded Maker approach:
-                #     1. Place postOnly limit at best ask/bid (safe maker price)
-                #     2. Poll for fill up to `tp_soft_limit_timeout` seconds
-                #     3. If filled → Maker fee ✅
-                #     4. If NOT filled → cancel + market sweep → Taker fee (guaranteed exit)
-                # For all other exit_order_type values (market, marketable_limit): direct market.
-                # ─────────────────────────────────────────────────────────────────────
-                if reason == "Take Profit" and exit_order_type_actual == "limit" and not self.is_paper_trading:
-                    try:
-                        # Fetch live best bid/ask for a safe postOnly maker price
-                        ob = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
-                        best_bid_tp = ob['bids'][0][0] if ob.get('bids') else current_price
-                        best_ask_tp = ob['asks'][0][0] if ob.get('asks') else current_price
-
-                        # Maker price: SELL (long exit) → sit at ask+1tick; BUY (short exit) → bid-1tick
-                        tick_tp = 0.0
+                # Cancel open limit TP order if SL/TSL hits
+                if exit_order_type == 'limit' and self.active_pos.get('limit_order_id'):
+                    canceled = False
+                    tp_oid_c = self.active_pos['limit_order_id']
+                    for attempt in range(5):
                         try:
-                            mkt_tp = self.public_exchange.markets.get(self.symbol, {})
-                            p_tp = mkt_tp.get('precision', {}).get('price')
-                            if p_tp and float(p_tp) > 0:
-                                tick_tp = float(p_tp)
-                        except Exception:
-                            pass
-                        if not tick_tp:
-                            tick_tp = round(best_bid_tp * 1e-5, 10)
-
-                        if exit_side == "sell":
-                            soft_tp_price = best_ask_tp + tick_tp  # above bid → rests on book
-                        else:
-                            soft_tp_price = best_bid_tp - tick_tp  # below ask → rests on book
-
-                        if hasattr(self.public_exchange, 'price_to_precision'):
-                            soft_tp_price = float(self.public_exchange.price_to_precision(self.symbol, soft_tp_price))
-
-                        logger.info(
-                            f"🎯 [Soft Limit TP] Placing postOnly {exit_side.upper()} at {soft_tp_price} "
-                            f"(bid={best_bid_tp}, ask={best_ask_tp}). Aiming for Maker fee..."
-                        )
-                        soft_tp_res = await self.engine.execute_trade(
-                            exit_side, sell_amount_raw, soft_tp_price,
-                            order_type="limit",
-                            params={'reduceOnly': True, 'postOnly': True}
-                        )
-
-                        if soft_tp_res and soft_tp_res.get('id'):
-                            soft_tp_id = soft_tp_res['id']
-                            timeout_secs = getattr(self, 'tp_soft_limit_timeout', 4)
-                            polls = int(timeout_secs / 0.5)
-                            logger.info(f"⏳ [Soft Limit TP] Polling {soft_tp_id} for {timeout_secs}s...")
-
-                            for _ in range(polls):
-                                await asyncio.sleep(0.5)
+                            logger.info(f"Attempting to cancel Limit TP Order {tp_oid_c} before explicit Futures exit (Attempt {attempt+1}/5)")
+                            cancel_success = await self.engine.cancel_order(tp_oid_c)
+                            if cancel_success:
+                                canceled = True
+                                break
+                            else:
                                 try:
-                                    chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
-                                    if chk and chk.get('status') not in ['open', 'new']:
+                                    status = await self.engine.exchange.fetch_order(tp_oid_c, self.symbol)
+                                    if status and status.get('status') in ['canceled', 'cancelled', 'closed', 'filled']:
+                                        logger.info("Order check: Order is already closed or cancelled.")
+                                        canceled = True
                                         break
                                 except Exception:
                                     pass
-
-                            final_chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
-                            if final_chk and final_chk.get('status') in ['closed', 'filled']:
-                                logger.info("✅ [Soft Limit TP] Maker order filled! Paying Maker fee.")
-                                res = final_chk
-                            else:
-                                # Timeout — cancel and sweep at market
-                                logger.warning(
-                                    f"⚠️ [Soft Limit TP] {soft_tp_id} did not fill in {timeout_secs}s. "
-                                    f"Cancelling and sweeping at Market (Taker)..."
-                                )
-                                try:
-                                    await self.engine.cancel_order(soft_tp_id)
-                                    await asyncio.sleep(0.3)
-                                    cancel_chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
-                                    already_filled = cancel_chk.get('filled', 0.0)
-                                    rem_amount = max(0.0, sell_amount_raw - already_filled)
-                                    if rem_amount > 0:
-                                        sweep_amt = float(self.engine.exchange.amount_to_precision(self.symbol, rem_amount)) if hasattr(self.engine.exchange, 'amount_to_precision') else rem_amount
-                                        res = await self.engine.execute_trade(
-                                            exit_side, sweep_amt, current_price,
-                                            order_type="market",
-                                            params={'reduceOnly': True}
-                                        )
-                                        logger.info("✅ [Soft Limit TP] Market sweep completed (Taker fallback).")
-                                    else:
-                                        res = cancel_chk  # partial fill already closed it
-                                        logger.info("✅ [Soft Limit TP] Partial fill during cancel swept remaining position.")
-                                except Exception as sweep_e:
-                                    logger.error(f"[Soft Limit TP] Sweep failed: {sweep_e}. Forcing market exit.")
-                                    res = await self.engine.execute_trade(
-                                        exit_side, sell_amount_raw, current_price,
-                                        order_type="market",
-                                        params={'reduceOnly': True}
-                                    )
-                        else:
-                            # postOnly placement failed (e.g. -5022 already retried) → market
-                            logger.warning("[Soft Limit TP] postOnly placement failed. Falling back to Market.")
-                            res = await self.engine.execute_trade(
-                                exit_side, sell_amount_raw, current_price,
-                                order_type="market",
-                                params={'reduceOnly': True}
-                            )
-                    except Exception as soft_tp_e:
-                        logger.error(f"[Soft Limit TP] Exception: {soft_tp_e}. Falling back to Market.")
-                        res = await self.engine.execute_trade(
-                            exit_side, sell_amount_raw, current_price,
-                            order_type="market",
-                            params={'reduceOnly': True}
-                        )
-                else:
-                    # market / marketable_limit / paper trading — direct execution
-                    actual_type = exit_order_type_actual if exit_order_type_actual != "limit" else "market"
-                    res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type=actual_type, params={'reduceOnly': True})
-            
-            if not res and not self.is_paper_trading:
-                logger.warning("Exit order execution failed or returned empty. Verifying position state with exchange...")
-                try:
-                    positions = await self.private_exchange.fetch_positions([self.symbol])
-                    has_pos = False
-                    for p in positions:
-                        if p.get('symbol') == self.symbol or self._normalize_symbol(p.get('symbol')) == self._normalize_symbol(self.symbol):
-                            if float(p.get('contracts', 0) or 0) > 0:
-                                has_pos = True
+                        except Exception as e:
+                            err_str = str(e).lower()
+                            if "-2011" in err_str or "unknown order" in err_str or "ordernotfound" in err_str:
+                                logger.info("Order check: Order is already closed or cancelled (Unknown Order).")
+                                canceled = True
                                 break
-                    if not has_pos:
-                        logger.info("✅ Position already closed natively. Exiting loop.")
-                        assumed_exit = self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp']
-                        amount = self.active_pos['amount']
-                        if self.active_pos.get('side', 'long') == "long":
-                            pnl_val = (assumed_exit - self.active_pos['entry']) * amount
-                        else:
-                            pnl_val = (self.active_pos['entry'] - assumed_exit) * amount
-                        self.total_realized_pnl += pnl_val
-                        self.total_executed_orders += 1
-                        if pnl_val > 0:
-                            self.total_wins += 1
-                        else:
-                            self.total_losses += 1
-                        await self._clear_state()
-                        self.active_pos = None
-                        return
-                except Exception as e:
-                    logger.error(f"Error checking position after exit failure: {e}")
-                self._save_state()
-                return
-
-            # --- NEW: Partial Fill Management for Active Exits ---
-            if res and res.get('id') and not self.is_paper_trading:
-                try:
-                    order_status = None
-                    for _ in range(5):
-                        await asyncio.sleep(0.4)
-                        try:
-                            order_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
-                            if order_status and order_status.get('status') != 'open': break
-                        except Exception: pass
-                        
-                    if order_status and order_status.get('status') == 'open':
-                        logger.warning(f"⚠️ Exit Futures order {res['id']} is hanging open! Cancelling remainder...")
-                        await self.engine.cancel_order(res['id'])
+                            logger.warning(f"Failed to cancel Limit TP Order on attempt {attempt+1}: {e}")
                         await asyncio.sleep(0.5)
-                        
-                        final_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
-                        filled = final_status.get('filled', 0.0)
-                        
-                        filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
-                        remaining_base = max(0.0, sell_amount_raw - filled_proper)
-                        
-                        if remaining_base > 0:
-                            logger.info(f"🧹 Sweeping Futures remainder at Pure Market: {remaining_base} {self.symbol}")
-                            sweep_amount = float(self.engine.exchange.amount_to_precision(self.symbol, remaining_base))
-                            await self.engine.execute_trade(exit_side, sweep_amount, current_price, order_type="market", params={'reduceOnly': True})
-                            logger.info("✅ Market sweep completed.")
-                except Exception as e:
-                    logger.error(f"Error checking Futures partial fill sweep: {e}")
-            # ----------------------------------------------------
-            
-            if res:
-                actual_exit_price = current_price
-                if not self.is_paper_trading:
+
+                    if canceled:
+                        self.active_pos['limit_order_id'] = None
+                        try:
+                            logger.info("Successfully cancelled Limit TP Order due to Stop Loss hit/Emergency Sell.")
+                            await asyncio.sleep(0.5)
+                            if not self.is_paper_trading:
+                                cancelled_status = await self.engine.exchange.fetch_order(tp_oid_c, self.symbol)
+                                filled = float((cancelled_status or {}).get('filled') or 0.0)
+                                if filled > 0:
+                                    logger.info(f"🔄 Open Limit Order was partially filled ({filled}). Adjusting Exit sweep amount.")
+                                    filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
+                                    tp_px = float((cancelled_status or {}).get('average') or self.active_pos['tp'])
+                                    tp_gross = ((tp_px - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - tp_px)) * filled_proper * cs
+                                    tp_net, _ = self._calculate_net_pnl(tp_gross, self.active_pos['entry'], tp_px, filled_proper, is_maker=True, contract_size=cs)
+                                    self.total_realized_pnl += tp_net
+                                    sell_amount_raw = max(0.0, float(self.active_pos['amount']) - filled_proper)
+                                    self.active_pos['amount'] = sell_amount_raw
+                                    if sell_amount_raw <= 1e-8:
+                                        logger.info("✅ Partial fill actually completely closed out the remaining position. Exit sweep aborted.")
+                                        self.total_executed_orders += 1
+                                        if tp_net > 0: self.total_wins += 1
+                                        else: self.total_losses += 1
+                                        await self._send_telegram(f"🏁 *{side.upper()} Closed* via Partial Fill Sweep\nPair: {self.symbol}\n💰 Trade PnL: ${tp_net:.2f}")
+                                        await self._clear_state()
+                                        self.active_pos = None
+                                        return
+                        except Exception as e:
+                            logger.error(f"Error fetching filled status of cancelled limit order: {e}")
+                    else:
+                        logger.error("🚨 CRITICAL: Could not cancel Limit TP order after 5 attempts! Order remains locked on exchange.")
+                        logger.warning("Emergency Action: Aborting Futures Market exit sweep. Will retry in the next loop.")
+                        return
+
+                # Cancel open Native SL order and clear sl_order_id immediately
+                native_sl_already_filled = False
+                if self.active_pos.get('sl_order_id'):
+                    old_sl_id = self.active_pos['sl_order_id']
                     try:
-                        if 'final_status' in locals() and final_status and final_status.get('average'):
-                            actual_exit_price = float(final_status['average'])
-                        elif res.get('average'):
-                            actual_exit_price = float(res['average'])
-                    except Exception: pass
-                    
-                pnl_val = (actual_exit_price - self.active_pos['entry']) * sell_amount_raw if side == "long" else (self.active_pos['entry'] - actual_exit_price) * sell_amount_raw
-                self.total_realized_pnl += pnl_val
-                self.total_executed_orders += 1
-                if pnl_val > 0:
-                    self.total_wins += 1
-                else:
-                    self.total_losses += 1
+                        if hasattr(self.engine, 'cancel_order_with_status'):
+                            success, status = await self.engine.cancel_order_with_status(old_sl_id)
+                            if status == "already_filled":
+                                native_sl_already_filled = True
+                        else:
+                            await self.engine.cancel_order(old_sl_id)
+                        self.active_pos['sl_order_id'] = None
+                        logger.info("Successfully cancelled Native SL Order.")
+                    except Exception:
+                        self.active_pos['sl_order_id'] = None
+
+                if native_sl_already_filled:
+                    if not self.is_paper_trading:
+                        try:
+                            positions = await self.private_exchange.fetch_positions([self.symbol])
+                            has_pos = self._match_exchange_position(positions, side) > 0
+                            if has_pos:
+                                logger.warning("🚨 WARNING: Native SL returned 'Unknown Order' but position is STILL OPEN! Proceeding with bot exit routing.")
+                                native_sl_already_filled = False
+                        except Exception as e:
+                            logger.error(f"Error verifying position for Native SL fill: {e}")
+                            native_sl_already_filled = False
+
+                if native_sl_already_filled:
+                    logger.info("✅ Native SL already filled/closed natively! Skipping bot exit routing.")
+                    assumed_exit = float(self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp'])
+                    amount = float(self.active_pos['amount'])
+                    gross = ((assumed_exit - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - assumed_exit)) * amount * cs
+                    pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], assumed_exit, amount, is_maker=False, contract_size=cs)
+                    self.total_realized_pnl += pnl_val
+                    self.total_executed_orders += 1
+                    if pnl_val > 0: self.total_wins += 1
+                    else: self.total_losses += 1
+                    await self._send_telegram(f"🏁 *{side.upper()} Closed Natively* ({reason})\nPair: {self.symbol}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
+                    await self._clear_state()
+                    self.active_pos = None
+                    return
                 
-                logger.info(f"✅ {side.upper()} Position Closed: {reason}")
-                await self._send_telegram(f"🏁 *{side.upper()} Closed* ({reason})\nPrice: {current_price}\nPair: {self.symbol}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n💰 Gross: ${self.total_gross_pnl:.2f} | 💸 Fees: ${self.total_fees_paid:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
-                await self._clear_state()
-                self.active_pos = None
+                exit_side = "sell" if side == "long" else "buy"
+                exit_order_type_actual = "market" if exit_order_type == "marketable_limit" else exit_order_type
+
+                res = None
+                is_maker_exit = False
+                if reason == "Stop Loss":
+                    sl_exec_type = getattr(self, 'sl_order_type', 'market')
+                    
+                    if sl_exec_type == 'market':
+                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                    elif sl_exec_type == 'limit':
+                        try:
+                            from app.services.market_depth_service import market_depth_service
+                            limit_size = market_depth_service._normalize_order_book_limit(self.exchange_id, 5) if hasattr(market_depth_service, '_normalize_order_book_limit') else 5
+                            ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit_size)
+                            best_bid = ob['bids'][0][0] if ob['bids'] else current_price
+                            best_ask = ob['asks'][0][0] if ob['asks'] else current_price
+                        except Exception as e:
+                            logger.warning(f"Could not fetch precise order book for Limit SL, falling back: {e}")
+                            best_bid = current_price
+                            best_ask = current_price
+                            
+                        target_maker_price = best_bid if exit_side == "buy" else best_ask
+                        logger.info(f"🛡️ Executing Futures SL with STRICT Limit (Maker) targeting exactly {target_maker_price}")
+                        limit_sl_res = await self.engine.execute_trade(exit_side, sell_amount_raw, target_maker_price, order_type="limit", params={'reduceOnly': True, 'postOnly': True})
+                        if limit_sl_res and limit_sl_res.get('id'):
+                            self.active_pos['sl_limit_order_id'] = limit_sl_res.get('id')
+                            if self.is_paper_trading:
+                                res = limit_sl_res
+                                is_maker_exit = True
+                        else:
+                            logger.debug("SL Limit Maker order rejected by exchange! Will auto-retry on next tick.")
+                    elif sl_exec_type == 'soft_limit':
+                        logger.info(f"🛡️ Executing Futures SL with Soft Limit Maker at {current_price}")
+                        limit_sl_res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="limit", params={'reduceOnly': True, 'postOnly': True})
+                        if limit_sl_res and limit_sl_res.get('id'):
+                            if self.is_paper_trading:
+                                res = limit_sl_res
+                                is_maker_exit = True
+                            else:
+                                logger.info(f"⏳ Waiting 3 seconds for Soft Limit SL {limit_sl_res['id']} to fill...")
+                                for _ in range(8):
+                                    await asyncio.sleep(0.4)
+                                    try:
+                                        check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
+                                        if check and check.get('status') != 'open': break
+                                    except Exception:
+                                        pass
+                                
+                                final_check = None
+                                try:
+                                    final_check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
+                                except Exception:
+                                    pass
+                                fc_st = str((final_check or {}).get('status') or '').lower()
+                                if fc_st in ('closed', 'filled'):
+                                    res = final_check
+                                    is_maker_exit = True
+                                else:
+                                    # Handle BOTH 'open' AND 'expired'/'canceled'/'rejected' via Market fallback!
+                                    logger.warning(f"Futures Soft Limit SL status is '{fc_st}'. Cancelling (if open) and sweeping remainder at Market.")
+                                    if fc_st == 'open':
+                                        await self.engine.cancel_order(limit_sl_res['id'])
+                                        await asyncio.sleep(0.5)
+                                        try:
+                                            final_check = await self.engine.exchange.fetch_order(limit_sl_res['id'], self.symbol)
+                                        except Exception:
+                                            pass
+                                    rem_filled = float((final_check or {}).get('filled') or 0.0)
+                                    rem_amount_raw = max(0.0, sell_amount_raw - rem_filled)
+                                    if rem_amount_raw > 1e-8:
+                                        sweep_amt = float(self.engine.exchange.amount_to_precision(self.symbol, rem_amount_raw)) if hasattr(self.engine.exchange, 'amount_to_precision') else rem_amount_raw
+                                        res = await self.engine.execute_trade(exit_side, sweep_amt, current_price, order_type="market", params={'reduceOnly': True})
+                                    else:
+                                        res = final_check
+                                        is_maker_exit = True
+                        else:
+                            logger.warning("Soft Limit placement failed. Fallback to Market.")
+                            res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                    elif sl_exec_type == 'stop_limit':
+                        slip_pct = 0.001
+                        bounded_price = current_price * (1 - slip_pct) if exit_side == "sell" else current_price * (1 + slip_pct)
+                        logger.info(f"🛡️ Executing Futures SL with Stop-Limit Slippage Bound constraint. Target: {bounded_price}")
+                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, bounded_price, order_type="limit", params={'reduceOnly': True})
+                        if not res or not res.get('id'):
+                            res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                    elif sl_exec_type == 'smart_chase':
+                        res = await execute_smart_chase(
+                            engine=self.engine,
+                            public_exchange=self.public_exchange,
+                            symbol=self.symbol,
+                            exit_side=exit_side,
+                            sell_amount_raw=sell_amount_raw,
+                            current_price=current_price,
+                            original_sl=self.active_pos['sl'],
+                            max_deviation_pct=getattr(self, 'smart_chase_deviation_pct', 1.0),
+                            chase_delay_ms=getattr(self, 'smart_chase_delay_ms', 1500),
+                            max_attempts=getattr(self, 'smart_chase_max_attempts', 15),
+                            exchange_id=self.exchange_id,
+                            is_futures=True,
+                            is_paper_trading=self.is_paper_trading
+                        )
+
+                    if sl_exec_type in ('limit', 'smart_chase') and not res:
+                        if self.active_pos.get('sl_limit_order_id'):
+                            logger.info("Futures Strict Limit SL order placed. Ending loop tick to wait.")
+                            self._save_state()
+                            return
+                        else:
+                            if not self.is_paper_trading:
+                                try:
+                                    positions = await self.private_exchange.fetch_positions([self.symbol])
+                                    has_pos = self._match_exchange_position(positions, side) > 0
+                                    if not has_pos:
+                                        logger.info("✅ Position already closed natively (e.g. Native SL hit). Exiting loop.")
+                                        assumed_exit = float(self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp'])
+                                        amount = float(self.active_pos['amount'])
+                                        gross = ((assumed_exit - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - assumed_exit)) * amount * cs
+                                        pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], assumed_exit, amount, is_maker=False, contract_size=cs)
+                                        self.total_realized_pnl += pnl_val
+                                        self.total_executed_orders += 1
+                                        if pnl_val > 0: self.total_wins += 1
+                                        else: self.total_losses += 1
+                                        await self._clear_state()
+                                        self.active_pos = None
+                                        return
+                                except Exception as e:
+                                    logger.error(f"Error checking position: {e}")
+                            self._save_state()
+                            return
+                else:
+                    if reason == "Take Profit" and exit_order_type_actual == "limit" and not self.is_paper_trading:
+                        try:
+                            ob = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
+                            best_bid_tp = ob['bids'][0][0] if ob.get('bids') else current_price
+                            best_ask_tp = ob['asks'][0][0] if ob.get('asks') else current_price
+
+                            tick_tp = self._derive_tick_size(self.public_exchange, self.symbol, best_bid_tp)
+                            soft_tp_price = (best_ask_tp + tick_tp) if exit_side == "sell" else max(tick_tp, best_bid_tp - tick_tp)
+                            if hasattr(self.public_exchange, 'price_to_precision'):
+                                soft_tp_price = float(self.public_exchange.price_to_precision(self.symbol, soft_tp_price))
+
+                            logger.info(f"🎯 [Soft Limit TP] Placing postOnly {exit_side.upper()} at {soft_tp_price} (bid={best_bid_tp}, ask={best_ask_tp}).")
+                            soft_tp_res = await self.engine.execute_trade(
+                                exit_side, sell_amount_raw, soft_tp_price,
+                                order_type="limit",
+                                params={'reduceOnly': True, 'postOnly': True}
+                            )
+
+                            if soft_tp_res and soft_tp_res.get('id'):
+                                soft_tp_id = soft_tp_res['id']
+                                timeout_secs = float(getattr(self, 'tp_soft_limit_timeout', 4) or 4)
+                                polls = max(1, int(round(timeout_secs / 0.5)))
+                                logger.info(f"⏳ [Soft Limit TP] Polling {soft_tp_id} for {timeout_secs}s...")
+
+                                for _ in range(polls):
+                                    await asyncio.sleep(0.5)
+                                    try:
+                                        chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
+                                        if chk and chk.get('status') not in ['open', 'new']:
+                                            break
+                                    except Exception:
+                                        pass
+
+                                final_chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
+                                if final_chk and final_chk.get('status') in ['closed', 'filled']:
+                                    logger.info("✅ [Soft Limit TP] Maker order filled! Paying Maker fee.")
+                                    res = final_chk
+                                    is_maker_exit = True
+                                else:
+                                    logger.warning(f"⚠️ [Soft Limit TP] {soft_tp_id} did not fill in {timeout_secs}s. Cancelling and sweeping at Market...")
+                                    try:
+                                        await self.engine.cancel_order(soft_tp_id)
+                                        await asyncio.sleep(0.3)
+                                        cancel_chk = await self.engine.exchange.fetch_order(soft_tp_id, self.symbol)
+                                        already_filled = float((cancel_chk or {}).get('filled') or 0.0)
+                                        rem_amount = max(0.0, sell_amount_raw - already_filled)
+                                        if rem_amount > 1e-8:
+                                            sweep_amt = float(self.engine.exchange.amount_to_precision(self.symbol, rem_amount)) if hasattr(self.engine.exchange, 'amount_to_precision') else rem_amount
+                                            res = await self.engine.execute_trade(exit_side, sweep_amt, current_price, order_type="market", params={'reduceOnly': True})
+                                            logger.info("✅ [Soft Limit TP] Market sweep completed (Taker fallback).")
+                                        else:
+                                            res = cancel_chk
+                                            is_maker_exit = True
+                                    except Exception as sweep_e:
+                                        logger.error(f"[Soft Limit TP] Sweep failed: {sweep_e}. Forcing market exit.")
+                                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                            else:
+                                logger.warning("[Soft Limit TP] postOnly placement failed. Falling back to Market.")
+                                res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                        except Exception as soft_tp_e:
+                            logger.error(f"[Soft Limit TP] Exception: {soft_tp_e}. Falling back to Market.")
+                            res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type="market", params={'reduceOnly': True})
+                    else:
+                        actual_type = exit_order_type_actual if exit_order_type_actual != "limit" else "market"
+                        res = await self.engine.execute_trade(exit_side, sell_amount_raw, current_price, order_type=actual_type, params={'reduceOnly': True})
+                
+                if not res and not self.is_paper_trading:
+                    logger.warning("Exit order execution failed or returned empty. Verifying position state with exchange...")
+                    try:
+                        positions = await self.private_exchange.fetch_positions([self.symbol])
+                        has_pos = self._match_exchange_position(positions, side) > 0
+                        if not has_pos:
+                            logger.info("✅ Position already closed natively. Exiting loop.")
+                            assumed_exit = float(self.active_pos['sl'] if reason == "Stop Loss" else self.active_pos['tp'])
+                            amount = float(self.active_pos['amount'])
+                            gross = ((assumed_exit - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - assumed_exit)) * amount * cs
+                            pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], assumed_exit, amount, is_maker=False, contract_size=cs)
+                            self.total_realized_pnl += pnl_val
+                            self.total_executed_orders += 1
+                            if pnl_val > 0: self.total_wins += 1
+                            else: self.total_losses += 1
+                            await self._clear_state()
+                            self.active_pos = None
+                            return
+                    except Exception as e:
+                        logger.error(f"Error checking position after exit failure: {e}")
+                    self._save_state()
+                    return
+
+                # --- NEW: Partial Fill & Expired-Order Sweep for Active Exits ---
+                order_status = None
+                final_status = None
+                if res and res.get('id') and res.get('id') not in ('dust_prevented', 'already_closed_natively') and not self.is_paper_trading:
+                    try:
+                        for _ in range(5):
+                            await asyncio.sleep(0.4)
+                            try:
+                                order_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
+                                if order_status and order_status.get('status') != 'open': break
+                            except Exception:
+                                pass
+                            
+                        ost = str((order_status or {}).get('status') or '').lower()
+                        if order_status and ost in ('open', 'canceled', 'cancelled', 'expired', 'rejected'):
+                            if ost == 'open':
+                                logger.warning(f"⚠️ Exit Futures order {res['id']} is hanging open! Cancelling remainder...")
+                                await self.engine.cancel_order(res['id'])
+                                await asyncio.sleep(0.5)
+                                final_status = await self.engine.exchange.fetch_order(res['id'], self.symbol)
+                            else:
+                                final_status = order_status
+                            filled = float((final_status or {}).get('filled') or 0.0)
+                            filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled)) if hasattr(self.engine.exchange, 'amount_to_precision') else filled
+                            remaining_base = max(0.0, sell_amount_raw - filled_proper)
+                            
+                            if remaining_base > 1e-8:
+                                logger.info(f"🧹 Sweeping Futures remainder at Pure Market: {remaining_base} {self.symbol}")
+                                sweep_amount = float(self.engine.exchange.amount_to_precision(self.symbol, remaining_base)) if hasattr(self.engine.exchange, 'amount_to_precision') else remaining_base
+                                sweep_res = await self.engine.execute_trade(exit_side, sweep_amount, current_price, order_type="market", params={'reduceOnly': True})
+                                if not sweep_res:
+                                    logger.error(f"❌ Futures remainder sweep failed! Updating remaining amount ({remaining_base}) and retaining position.")
+                                    self.active_pos['amount'] = remaining_base
+                                    self._save_state()
+                                    return
+                                logger.info("✅ Market sweep completed.")
+                    except Exception as e:
+                        logger.error(f"Error checking Futures partial fill sweep: {e}")
+                # ----------------------------------------------------
+                
+                if res:
+                    actual_exit_price = current_price
+                    if not self.is_paper_trading:
+                        try:
+                            if final_status and final_status.get('average'):
+                                actual_exit_price = float(final_status['average'])
+                            elif order_status and order_status.get('average'):
+                                actual_exit_price = float(order_status['average'])
+                            elif res.get('average'):
+                                actual_exit_price = float(res['average'])
+                        except Exception:
+                            pass
+                        
+                    gross = ((actual_exit_price - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - actual_exit_price)) * sell_amount_raw * cs
+                    pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], actual_exit_price, sell_amount_raw, is_maker=is_maker_exit, contract_size=cs)
+                    self.total_realized_pnl += pnl_val
+                    self.total_executed_orders += 1
+                    if pnl_val > 0:
+                        self.total_wins += 1
+                    else:
+                        self.total_losses += 1
+                    
+                    logger.info(f"✅ {side.upper()} Position Closed: {reason}")
+                    await self._send_telegram(f"🏁 *{side.upper()} Closed* ({reason})\nPrice: {actual_exit_price}\nPair: {self.symbol}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n💰 Gross: ${self.total_gross_pnl:.2f} | 💸 Fees: ${self.total_fees_paid:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
+                    await self._clear_state()
+                    self.active_pos = None
 
     async def execute_partial_close(self, current_price: float):
-        """TP1 এ পজিশনের একাংশ ক্লোজ করা এবং SL ব্রেক-ইভেনে আনা"""
-        side = self.active_pos['side']
-        entry = self.active_pos['entry']
-        amount = self.active_pos['amount']
-        exit_order_type = self.sell_order_type if side == "long" else self.buy_order_type
-        
-        sell_amount_raw = amount * (self.partial_tp_pct / 100)
-        
-        # Determine precision and limits based on market config
-        min_amount = 1.0
-        min_cost = 0.0
-        contract_size = 1.0
-        if self.public_exchange and getattr(self.public_exchange, 'markets', None):
-            market = self.public_exchange.markets.get(self.symbol, {})
-            min_amount = market.get('limits', {}).get('amount', {}).get('min', 1.0)
-            if min_amount is None: min_amount = 1.0
-            min_cost = market.get('limits', {}).get('cost', {}).get('min', 0.0)
-            contract_size = market.get('contractSize', 1.0)
+        """TP1 এ পজিশনের একাংশ ক্লোজ করা (cancels Limit TP first, preserves SL type buffering, contract_size-aware PnL)"""
+        async with self._get_trade_lock():
+            if not self.active_pos:
+                return
+            side = self.active_pos['side']
+            entry = float(self.active_pos['entry'])
+            amount = float(self.active_pos['amount'])
+            exit_order_type = self.sell_order_type if side == "long" else self.buy_order_type
+            
+            sell_amount_raw = amount * (self.partial_tp_pct / 100)
+            
+            min_amount = 0.0
+            min_cost = 0.0
+            contract_size = self._get_contract_size()
+            if self.public_exchange and getattr(self.public_exchange, 'markets', None):
+                market = self.public_exchange.markets.get(self.symbol, {})
+                raw_ma = market.get('limits', {}).get('amount', {}).get('min')
+                min_amount = float(raw_ma) if raw_ma is not None else 0.0
+                min_cost = float(market.get('limits', {}).get('cost', {}).get('min') or 0.0)
 
-        # --- Min Notional Check (Dust Position Preventer) ---
-        remaining_raw = amount - sell_amount_raw
-        if min_cost and min_cost > 0:
-            remaining_value = remaining_raw * contract_size * current_price
-            if remaining_value < min_cost:
-                logger.warning(f"Dust Prevented: Remaining value ${remaining_value:.2f} < Min Notional ${min_cost:.2f}. Partial TP upgrading to 100% close.")
-                sell_amount_raw = amount
-        # ----------------------------------------------------
+            remaining_raw = amount - sell_amount_raw
+            if min_cost and min_cost > 0:
+                remaining_value = remaining_raw * contract_size * current_price
+                if remaining_value < min_cost:
+                    logger.warning(f"Dust Prevented: Remaining value ${remaining_value:.2f} < Min Notional ${min_cost:.2f}. Partial TP upgrading to 100% close.")
+                    sell_amount_raw = amount
 
-        if min_amount >= 1.0:
-            sell_amount = float(int(sell_amount_raw))
-        else:
-            sell_amount = float(f"{sell_amount_raw:.6f}")
-            
-        if sell_amount < min_amount:
-            logger.warning(f"Partial TP amount {sell_amount_raw} is less than minimum {min_amount}. Skipping Partial TP.")
-            self.active_pos['tp1_hit'] = True
-            return
-            
-        logger.info(f"🔓 [PARTIAL TP] Closing {sell_amount} contracts ({self.partial_tp_pct}% logic) of {side.upper()} at {current_price}")
-        
-        exit_side = "sell" if side == "long" else "buy"
-        
-        # Force Market Taker for Partial TP to prevent execution freezes
-        res = await self.engine.execute_trade(exit_side, sell_amount, current_price, order_type="market", params={'reduceOnly': True})
-        if res: logger.info(f"Executed MARKET Taker Order for guaranteed Partial TP at {current_price}")
-            
-        # Update Limit order to prevent over-selling
-        if res and exit_order_type == 'limit' and self.active_pos.get('limit_order_id'):
-            try:
-                await self.engine.cancel_order(self.active_pos['limit_order_id'])
-                remain_amount = self.active_pos['amount'] - sell_amount
-                if remain_amount > 0.00000001:
-                    limit_res = await self.engine.execute_trade(exit_side, remain_amount, self.active_pos['tp'], order_type="limit", params={'reduceOnly': True, 'postOnly': True})
-                    if limit_res and 'id' in limit_res:
-                        self.active_pos['limit_order_id'] = limit_res['id']
-            except Exception as e:
-                logger.error(f"Failed to update Limit order after TP1: {e}")
-
-        # Update Native Stop-Loss order
-        if res and self.active_pos.get('sl_order_id'):
-            try:
-                await self.engine.cancel_order(self.active_pos['sl_order_id'])
-                remain_amount = self.active_pos['amount'] - sell_amount
-                if remain_amount > 0.00000001:
-                    sl_params = {'reduceOnly': True, 'stopPrice': self.active_pos['sl']}
-                    sl_res = await self.engine.execute_trade(exit_side, remain_amount, self.active_pos['sl'], order_type="stop_market", params=sl_params)
-                    if sl_res and 'id' in sl_res:
-                        self.active_pos['sl_order_id'] = sl_res['id']
-            except Exception as e:
-                logger.error(f"Failed to update Native SL order after TP1: {e}")
-        
-        if res:
-            pnl_val = (current_price - entry) * sell_amount if side == "long" else (entry - current_price) * sell_amount
-            self.total_realized_pnl += pnl_val
-            
-            self.active_pos['amount'] -= sell_amount
-            
-            if self.active_pos['amount'] <= 0.00000001:
-                self.total_executed_orders += 1
-                if pnl_val > 0:
-                    self.total_wins += 1
-                else:
-                    self.total_losses += 1
-                    
-                logger.info(f"✅ TP1 Full Output Completed. Dust position was prevented.")
-                await self._send_exit_telegram("🎯 *Full TP Hit at TP1!* (Dust Prevented)", current_price, pnl_val)
-                await self._clear_state()
-                self.active_pos = None
+            if min_amount >= 1.0:
+                sell_amount = float(int(sell_amount_raw))
             else:
+                sell_amount = float(f"{sell_amount_raw:.6f}")
+            if hasattr(self.engine.exchange, 'amount_to_precision') and sell_amount > 0:
+                try:
+                    sell_amount = float(self.engine.exchange.amount_to_precision(self.symbol, sell_amount))
+                except Exception:
+                    pass
+                
+            if sell_amount <= 0 or (min_amount > 0 and sell_amount < min_amount):
+                logger.warning(f"Partial TP amount {sell_amount_raw} is less than minimum {min_amount}. Skipping Partial TP.")
                 self.active_pos['tp1_hit'] = True
                 self._save_state()
-                logger.info(f"✅ Partial TP Completed. Remaining: {self.active_pos['amount']}, SL: {self.active_pos['sl']}")
-                await self._send_telegram(f"🔓 *Partial TP1 Hit!* ({self.partial_tp_pct}%)\nRemaining amount running.")
-        else:
-            logger.warning("❌ Partial TP execution failed. Marking tp1_hit as True to prevent infinite loop spam, position size unchanged.")
-            self.active_pos['tp1_hit'] = True
+                return
+                
+            logger.info(f"🔓 [PARTIAL TP] Closing {sell_amount} contracts ({self.partial_tp_pct}% logic) of {side.upper()} at {current_price}")
+            exit_side = "sell" if side == "long" else "buy"
+
+            # Cancel full-size reduceOnly Limit TP FIRST so Bybit/OKX/MEXC don't reject market reduceOnly partial close!
+            had_limit_tp = bool(exit_order_type == 'limit' and self.active_pos.get('limit_order_id') and not self.is_paper_trading)
+            if had_limit_tp:
+                try:
+                    await self.engine.cancel_order(self.active_pos['limit_order_id'])
+                    self.active_pos['limit_order_id'] = None
+                    await asyncio.sleep(0.25)
+                except Exception as e:
+                    logger.error(f"Failed to cancel Limit TP before partial close: {e}")
+
+            res = await self.engine.execute_trade(exit_side, sell_amount, current_price, order_type="market", params={'reduceOnly': True})
+            if res:
+                logger.info(f"Executed MARKET Taker Order for guaranteed Partial TP at {current_price}")
+                actual_tp1_amt = float(res.get('filled') or sell_amount)
+                actual_tp1_px = float(res.get('average') or current_price)
+                remain_amount = max(0.0, amount - actual_tp1_amt)
+                if hasattr(self.engine.exchange, 'amount_to_precision') and remain_amount > 0:
+                    try:
+                        remain_amount = float(self.engine.exchange.amount_to_precision(self.symbol, remain_amount))
+                    except Exception:
+                        pass
+
+                # Re-arm Limit TP & Native SL (preserving smart_chase/soft_limit/stop_limit buffering!)
+                if remain_amount > 1e-8:
+                    if had_limit_tp:
+                        try:
+                            limit_res = await self.engine.execute_trade(exit_side, remain_amount, self.active_pos['tp'], order_type="limit", params={'reduceOnly': True, 'postOnly': True})
+                            if limit_res and 'id' in limit_res:
+                                self.active_pos['limit_order_id'] = limit_res['id']
+                        except Exception as e:
+                            logger.error(f"Failed to re-arm Limit TP after TP1: {e}")
+
+                    if self.active_pos.get('sl_order_id'):
+                        try:
+                            old_sl_oid = self.active_pos['sl_order_id']
+                            new_sl_oid = await self._place_native_sl(side, remain_amount, self.active_pos['sl'])
+                            if new_sl_oid:
+                                self.active_pos['sl_order_id'] = new_sl_oid
+                                try:
+                                    await self.engine.cancel_order(old_sl_oid)
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            logger.error(f"Failed to update Native SL order after TP1: {e}")
+
+                gross = ((actual_tp1_px - entry) if side == "long" else (entry - actual_tp1_px)) * actual_tp1_amt * contract_size
+                pnl_val, _ = self._calculate_net_pnl(gross, entry, actual_tp1_px, actual_tp1_amt, is_maker=False, contract_size=contract_size)
+                self.total_realized_pnl += pnl_val
+                self.active_pos['amount'] = remain_amount
+                
+                if self.active_pos['amount'] <= 1e-8:
+                    self.total_executed_orders += 1
+                    if pnl_val > 0: self.total_wins += 1
+                    else: self.total_losses += 1
+                    logger.info(f"✅ TP1 Full Output Completed. Dust position was prevented.")
+                    await self._send_exit_telegram("🎯 *Full TP Hit at TP1!* (Dust Prevented)", actual_tp1_px, pnl_val)
+                    await self._clear_state()
+                    self.active_pos = None
+                else:
+                    self.active_pos['tp1_hit'] = True
+                    self._save_state()
+                    logger.info(f"✅ Partial TP Completed. Remaining: {self.active_pos['amount']}, SL: {self.active_pos['sl']}")
+                    await self._send_telegram(f"🔓 *Partial TP1 Hit!* ({self.partial_tp_pct}%)\nRemaining amount running.")
+            else:
+                logger.warning("❌ Partial TP execution failed. Marking tp1_hit as True to prevent infinite loop spam, position size unchanged.")
+                self.active_pos['tp1_hit'] = True
+                self._save_state()
 
     async def _execute_fallback_exit(self, current_price: float):
         """
         Executes a Maker-to-Taker fallback exit when Supertrend reversal triggers for Futures.
-        It cancels any existing TP limit orders, places a Maker exit order at the current Best Bid/Ask,
-        waits `supertrend_exit_timeout` seconds, and if unfilled, sweeps at Market.
         """
-        if not self.active_pos or self.is_paper_trading: return
-        
-        try:
-            side = self.active_pos['side']
-            
-            # 1. Cancel existing limit TP order if it exists
-            limit_id = self.active_pos.get('limit_order_id')
-            if limit_id:
-                try:
-                    await self.engine.cancel_order(limit_id)
-                    logger.info(f"🗑️ Cancelled existing Limit TP {limit_id} for Dual-Exit.")
-                except Exception as e:
-                    logger.warning(f"⚠️ Could not cancel existing TP {limit_id} (may have just filled): {e}")
-                    
-            sl_id = self.active_pos.get('sl_order_id')
-            if sl_id:
-                try:
-                    await self.engine.cancel_order(sl_id)
-                except Exception: pass
-            
-            # 2. Fetch current best bid/ask to place a Maker order
-            limit_size = market_depth_service._normalize_order_book_limit(self.exchange_id, 5) if hasattr(market_depth_service, '_normalize_order_book_limit') else 5
-            ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit_size)
-            best_bid = ob['bids'][0][0] if ob['bids'] else current_price
-            best_ask = ob['asks'][0][0] if ob['asks'] else current_price
-            
-            close_side = "sell" if side == "long" else "buy"
-            # For maker exit: Long exit = Sell = ask side. Short exit = Buy = bid side.
-            maker_price = best_ask if close_side == "sell" else best_bid
-            amount = self.active_pos['amount']
-            
-            logger.info(f"🛡️ Dual-Exit Step 1: Placing Futures Maker {close_side.upper()} order at {maker_price:.6f}")
-            maker_res = await self.engine.execute_trade(close_side, amount, maker_price, order_type="limit", params={"postOnly": True, "reduceOnly": True})
-            
-            if not maker_res or not maker_res.get('id'):
-                logger.error("❌ Failed to place Maker exit order. Aborting Fallback, reverting to next Risk tick.")
-                self.active_pos['fallback_exit_in_progress'] = False
-                self._save_state()
+        async with self._get_trade_lock():
+            if not self.active_pos:
                 return
+            side = self.active_pos['side']
+            close_side = "sell" if side == "long" else "buy"
+            cs = self._get_contract_size()
+
+            if self.is_paper_trading:
+                amt = float(self.active_pos['amount'])
+                await self.engine.execute_trade(close_side, amt, current_price, order_type="market", params={'reduceOnly': True})
+                gross = ((current_price - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - current_price)) * amt * cs
+                pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], current_price, amt, is_maker=False, contract_size=cs)
+                self.total_realized_pnl += pnl_val
+                self.total_executed_orders += 1
+                if pnl_val > 0: self.total_wins += 1
+                else: self.total_losses += 1
+                await self._send_exit_telegram(f"⚡ Futures EXIT - Supertrend Fallback Hit! (Mode: {side.upper()})", current_price, pnl_val)
+                await self._clear_state()
+                self.active_pos = None
+                return
+            
+            try:
+                limit_id = self.active_pos.get('limit_order_id')
+                if limit_id:
+                    try:
+                        await self.engine.cancel_order(limit_id)
+                        self.active_pos['limit_order_id'] = None
+                        logger.info(f"🗑️ Cancelled existing Limit TP {limit_id} for Dual-Exit.")
+                    except Exception as e:
+                        logger.warning(f"⚠️ Could not cancel existing TP {limit_id} (may have just filled): {e}")
+                        
+                sl_id = self.active_pos.get('sl_order_id')
+                if sl_id:
+                    try:
+                        await self.engine.cancel_order(sl_id)
+                        self.active_pos['sl_order_id'] = None
+                    except Exception:
+                        pass
                 
-            fallback_id = maker_res['id']
-            timeout_sec = getattr(self, 'supertrend_exit_timeout', 5)
-            
-            # 3. Wait up to timeout amount
-            logger.info(f"⏳ Waiting {timeout_sec}s for Maker Fallback Exit ({fallback_id}) to fill...")
-            filled = False
-            for step in range(timeout_sec * 2): # Check every 0.5 sec
-                await asyncio.sleep(0.5)
-                try:
-                    status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
-                    if status and status.get('status') in ['closed', 'filled']:
-                        logger.info("✅ Maker Fallback Exit filled completely!")
-                        filled = True
-                        break
-                except Exception: pass
-            
-            # 4. If not completely filled by timeout, cancel remainder and Sweep
-            if not filled:
-                try:
-                    status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
-                    if status and status.get('status') == 'open':
-                        logger.warning(f"⚠️ Fallback Maker order {fallback_id} timed out. Cancelling and sweeping remainder...")
-                        await self.engine.cancel_order(fallback_id)
-                        await asyncio.sleep(0.5)
-                        
-                        final_status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
-                        filled_amt = final_status.get('filled', 0.0)
-                        
-                        min_amount = 0.00000001
-                        if hasattr(self.public_exchange, 'markets') and self.public_exchange.markets:
-                            market = self.public_exchange.markets.get(self.symbol, {})
-                            min_amount = market.get('limits', {}).get('amount', {}).get('min', 0.00000001)
-
-                        filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled_amt)) if (hasattr(self.engine.exchange, 'amount_to_precision') and filled_amt >= min_amount) else filled_amt
-                        remaining_base = max(0.0, amount - filled_proper)
-
-                        if remaining_base >= min_amount:
-                            logger.info(f"🧹 Sweeping remainder at TAKER (Market): {remaining_base} {self.symbol}")
-                            sweep_amount = float(self.engine.exchange.amount_to_precision(self.symbol, remaining_base)) if hasattr(self.engine.exchange, 'amount_to_precision') else remaining_base
-                            await self.engine.execute_trade(close_side, sweep_amount, maker_price, order_type="market", params={"reduceOnly": True})
-                            logger.info("✅ Taker sweep completed.")
-                        else:
-                            logger.info(f"✨ Remaining balance {remaining_base} is below exchange minimum ({min_amount}). Considering position closed.")
-                except Exception as e:
-                    logger.error(f"Error during Maker-to-Taker fallback sweep: {e}")
+                limit_size = market_depth_service._normalize_order_book_limit(self.exchange_id, 5) if hasattr(market_depth_service, '_normalize_order_book_limit') else 5
+                ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit_size)
+                best_bid = ob['bids'][0][0] if ob['bids'] else current_price
+                best_ask = ob['asks'][0][0] if ob['asks'] else current_price
+                
+                maker_price = best_ask if close_side == "sell" else best_bid
+                amount = float(self.active_pos['amount'])
+                
+                logger.info(f"🛡️ Dual-Exit Step 1: Placing Futures Maker {close_side.upper()} order at {maker_price:.6f}")
+                maker_res = await self.engine.execute_trade(close_side, amount, maker_price, order_type="limit", params={"postOnly": True, "reduceOnly": True})
+                
+                if not maker_res or not maker_res.get('id'):
+                    logger.error("❌ Failed to place Maker exit order. Aborting Fallback, reverting to next Risk tick.")
+                    self.active_pos['fallback_exit_in_progress'] = False
+                    self._save_state()
+                    return
                     
-            # 5. Calculate final position PnL and cleanup
-            await asyncio.sleep(1.0)
-            
-            if side == "short":
-                pnl_val = (self.active_pos['entry'] - maker_price) * amount
-            else:
-                pnl_val = (maker_price - self.active_pos['entry']) * amount
+                fallback_id = maker_res['id']
+                timeout_sec = float(getattr(self, 'supertrend_exit_timeout', 5) or 5)
                 
-            self.total_realized_pnl += pnl_val
-            self.total_executed_orders += 1
-            if pnl_val > 0:
-                self.total_wins += 1
-            else:
-                self.total_losses += 1
+                logger.info(f"⏳ Waiting {timeout_sec}s for Maker Fallback Exit ({fallback_id}) to fill...")
+                filled = False
+                actual_exit_price = maker_price
+                is_maker_fb = True
+                for step in range(max(1, int(round(timeout_sec * 2)))):
+                    await asyncio.sleep(0.5)
+                    try:
+                        status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
+                        st_f = str((status or {}).get('status') or '').lower()
+                        if status and st_f in ['closed', 'filled']:
+                            logger.info("✅ Maker Fallback Exit filled completely!")
+                            actual_exit_price = float(status.get('average') or status.get('price') or maker_price)
+                            filled = True
+                            break
+                        elif status and st_f in ['canceled', 'cancelled', 'expired', 'rejected']:
+                            break
+                    except Exception:
+                        pass
                 
-            await self._send_exit_telegram(f"⚡ Futures EXIT - Supertrend Fallback Hit! (Mode: {side.upper()})", filled_price, pnl_val)
-            await self._clear_state()
-            self.active_pos = None
-            
-        except Exception as e:
-            logger.error(f"Critical error in Fallback Exit loop: {e}")
-            if self.active_pos:
-                self.active_pos['fallback_exit_in_progress'] = False
-                self._save_state()
+                # 4. If not completely filled by timeout (or expired/rejected), cancel remainder and Sweep!
+                if not filled:
+                    try:
+                        status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
+                        st_f = str((status or {}).get('status') or '').lower()
+                        if st_f in ('closed', 'filled'):
+                            actual_exit_price = float(status.get('average') or status.get('price') or maker_price)
+                            filled = True
+                        else:
+                            if st_f == 'open':
+                                logger.warning(f"⚠️ Fallback Maker order {fallback_id} timed out. Cancelling and sweeping remainder...")
+                                await self.engine.cancel_order(fallback_id)
+                                await asyncio.sleep(0.5)
+                                status = await self.engine.exchange.fetch_order(fallback_id, self.symbol)
+                            filled_amt = float((status or {}).get('filled') or 0.0)
+                            
+                            min_amount = 0.00000001
+                            if hasattr(self.public_exchange, 'markets') and self.public_exchange.markets:
+                                market = self.public_exchange.markets.get(self.symbol, {})
+                                min_amount = (market.get('limits', {}).get('amount', {}).get('min')) or 0.00000001
+
+                            filled_proper = float(self.engine.exchange.amount_to_precision(self.symbol, filled_amt)) if (hasattr(self.engine.exchange, 'amount_to_precision') and filled_amt >= min_amount) else filled_amt
+                            remaining_base = max(0.0, amount - filled_proper)
+
+                            if remaining_base >= min_amount:
+                                logger.info(f"🧹 Sweeping remainder at TAKER (Market): {remaining_base} {self.symbol}")
+                                sweep_amount = float(self.engine.exchange.amount_to_precision(self.symbol, remaining_base)) if hasattr(self.engine.exchange, 'amount_to_precision') else remaining_base
+                                sweep_res = await self.engine.execute_trade(close_side, sweep_amount, maker_price, order_type="market", params={"reduceOnly": True})
+                                if not sweep_res:
+                                    logger.error("❌ Futures Fallback Taker sweep failed! Retaining remaining position.")
+                                    self.active_pos['amount'] = remaining_base
+                                    self.active_pos['fallback_exit_in_progress'] = False
+                                    self._save_state()
+                                    return
+                                actual_exit_price = float(sweep_res.get('average') or maker_price)
+                                is_maker_fb = False
+                                logger.info("✅ Taker sweep completed.")
+                            else:
+                                logger.info(f"✨ Remaining balance {remaining_base} is below exchange minimum ({min_amount}). Considering position closed.")
+                    except Exception as e:
+                        logger.error(f"Error during Maker-to-Taker fallback sweep: {e}")
+                        self.active_pos['fallback_exit_in_progress'] = False
+                        self._save_state()
+                        return
+                        
+                # 5. Calculate final position Net PnL and cleanup (fixes NameError on filled_price!)
+                await asyncio.sleep(0.5)
+                gross = ((self.active_pos['entry'] - actual_exit_price) if side == "short" else (actual_exit_price - self.active_pos['entry'])) * amount * cs
+                pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], actual_exit_price, amount, is_maker=is_maker_fb, contract_size=cs)
+                self.total_realized_pnl += pnl_val
+                self.total_executed_orders += 1
+                if pnl_val > 0:
+                    self.total_wins += 1
+                else:
+                    self.total_losses += 1
+                    
+                await self._send_exit_telegram(f"⚡ Futures EXIT - Supertrend Fallback Hit! (Mode: {side.upper()})", actual_exit_price, pnl_val)
+                await self._clear_state()
+                self.active_pos = None
+                
+            except Exception as e:
+                logger.error(f"Critical error in Fallback Exit loop: {e}")
+                if self.active_pos:
+                    self.active_pos['fallback_exit_in_progress'] = False
+                    self._save_state()
 
     async def emergency_sell(self, sell_type: str):
-        """Emergency liquidate the active position."""
-        if not self.active_pos:
-            logger.info(f"No active position to emergency sell for bot {self.bot_id}")
-            return
-            
-        side = self.active_pos['side']
-        amount = self.active_pos['amount']
-        
-        # Determine current market price
-        try:
-            limit = market_depth_service._normalize_order_book_limit(self.exchange_id, 5)
-            ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit)
-            best_bid = ob['bids'][0][0] if ob['bids'] else 0
-            best_ask = ob['asks'][0][0] if ob['asks'] else 0
-            current_price = (best_bid + best_ask) / 2 if best_bid and best_ask else best_bid or best_ask
-        except Exception as e:
-            logger.warning(f"Could not fetch precise price for emergency sell: {e}")
-            self.logger.warning(f"Could not fetch precise price for emergency sell: {e}")
-            current_price = self.active_pos['entry'] if self.active_pos else 0
-
-        if not self.active_pos:
-            self.logger.info(f"Position closed during emergency sell fetch for bot {self.bot_id}")
-            return
-
-        # Cancel any open limit orders first
-        if self.sell_order_type == 'limit' and self.active_pos.get('limit_order_id'):
-            try:
-                await self.engine.cancel_order(self.active_pos['limit_order_id'])
-                self.logger.info(f"Cancelled open limit order {self.active_pos['limit_order_id']} for emergency sell.")
-            except Exception as e:
-                self.logger.warning(f"Failed to cancel open limit order during emergency sell: {e}")
-
-        # Determine exit side
-        exit_side = "sell" if side == "long" else "buy"
-        
-        self.logger.info(f"🚨 [EMERGENCY] Closing {side.upper()} position for bot {self.bot_id} via {sell_type.upper()}")
-        
-        actual_type = sell_type
-        if actual_type == "marketable_limit":
-            actual_type = "market"
-            
-        res = await self.engine.execute_trade(exit_side, amount, current_price, order_type=actual_type)
-        if res:
-            pnl_val = (current_price - self.active_pos['entry']) * amount if side == "long" else (self.active_pos['entry'] - current_price) * amount
-            
-            self.total_realized_pnl += pnl_val
-            self.total_executed_orders += 1
-            if pnl_val > 0:
-                self.total_wins += 1
-            else:
-                self.total_losses += 1
+        """Emergency liquidate the active Futures position safely (reduceOnly=True, cancels all tracked orders, clears Redis)."""
+        async with self._get_trade_lock():
+            if not self.active_pos:
+                logger.info(f"No active position to emergency sell for bot {self.bot_id}")
+                return
                 
-            await self._send_telegram(f"🚨 *EMERGENCY EXIT* triggered!\nPair: {self.symbol}\nSide: {side.upper()}\nExit Price: {current_price}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n💰 Gross: ${self.total_gross_pnl:.2f} | 💸 Fees: ${self.total_fees_paid:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
-            self.active_pos = None
-            self.logger.info(f"✅ Emergency exit completed.")
+            side = self.active_pos['side']
+            amount = float(self.active_pos['amount'])
+            cs = self._get_contract_size()
+            best_bid = 0.0
+            best_ask = 0.0
+            
+            try:
+                limit = market_depth_service._normalize_order_book_limit(self.exchange_id, 5)
+                ob = await self.public_exchange.fetch_order_book(self.symbol, limit=limit)
+                best_bid = ob['bids'][0][0] if ob['bids'] else 0.0
+                best_ask = ob['asks'][0][0] if ob['asks'] else 0.0
+                current_price = (best_bid + best_ask) / 2 if best_bid and best_ask else best_bid or best_ask
+            except Exception as e:
+                logger.warning(f"Could not fetch precise price for emergency sell: {e}")
+                self.logger.warning(f"Could not fetch precise price for emergency sell: {e}")
+                current_price = float(self.active_pos['entry']) if self.active_pos else 0.0
+
+            if not self.active_pos:
+                self.logger.info(f"Position closed during emergency sell fetch for bot {self.bot_id}")
+                return
+
+            # Cancel ALL tracked orders (Limit TP regardless of side/order_type, Native SL, Strict Limit SL, pending Entry)
+            for oid_key in ('limit_order_id', 'sl_order_id', 'sl_limit_order_id', 'entry_order_id'):
+                oid = self.active_pos.get(oid_key)
+                if oid:
+                    try:
+                        await self.engine.cancel_order(oid)
+                        self.active_pos[oid_key] = None
+                        self.logger.info(f"Cancelled open order {oid} ({oid_key}) for emergency sell.")
+                    except Exception as e:
+                        self.logger.warning(f"Failed to cancel {oid_key} {oid} during emergency sell: {e}")
+
+            exit_side = "sell" if side == "long" else "buy"
+            self.logger.info(f"🚨 [EMERGENCY] Closing {side.upper()} position for bot {self.bot_id} via {sell_type.upper()}")
+            
+            if sell_type == "limit":
+                close_price = best_bid if exit_side == "buy" and best_bid > 0 else (best_ask if best_ask > 0 else current_price)
+                res = await self.engine.execute_trade(exit_side, amount, close_price, order_type="limit", params={'reduceOnly': True})
+                if res and 'id' in res:
+                    self.active_pos['limit_order_id'] = res['id']
+                    self.active_pos['tp'] = close_price
+                    self._save_state()
+                    await self._send_telegram(f"🎯 *EMERGENCY LIMIT EXIT Placed!*\nPair: {self.symbol}\nSide: {side.upper()}\nLimit Price: {close_price:.6f}")
+                else:
+                    raise Exception("Failed to place Futures emergency limit exit order.")
+                return
+
+            actual_type = "market" if sell_type == "marketable_limit" else sell_type
+            res = await self.engine.execute_trade(exit_side, amount, current_price, order_type=actual_type, params={'reduceOnly': True})
+            if res:
+                actual_exit_px = float(res.get('average') or current_price)
+                gross = ((actual_exit_px - self.active_pos['entry']) if side == "long" else (self.active_pos['entry'] - actual_exit_px)) * amount * cs
+                pnl_val, _ = self._calculate_net_pnl(gross, self.active_pos['entry'], actual_exit_px, amount, is_maker=False, contract_size=cs)
+                
+                self.total_realized_pnl += pnl_val
+                self.total_executed_orders += 1
+                if pnl_val > 0:
+                    self.total_wins += 1
+                else:
+                    self.total_losses += 1
+                    
+                await self._send_telegram(f"🚨 *EMERGENCY EXIT* triggered!\nPair: {self.symbol}\nSide: {side.upper()}\nExit Price: {actual_exit_px}\n💰 Trade PnL: ${pnl_val:.2f}\n\n📊 Net PnL: ${self.total_realized_pnl:.2f}\n💰 Gross: ${self.total_gross_pnl:.2f} | 💸 Fees: ${self.total_fees_paid:.2f}\n🏆 Wins: {self.total_wins} | 💔 Losses: {self.total_losses}")
+                await self._clear_state()
+                self.active_pos = None
+                self.logger.info(f"✅ Emergency exit completed.")
+            else:
+                raise Exception(f"Futures emergency {actual_type} exit failed on exchange.")
 

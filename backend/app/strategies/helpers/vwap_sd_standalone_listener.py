@@ -14,7 +14,8 @@ class VWAPSDStandaloneListener:
         self.bot.logger.info("🚀 [VWAP SD Snipe] Initializing Standalone Listener...")
         
         exchange_id = self.bot.exchange_id
-        if exchange_id == 'kucoin':
+        is_futures = hasattr(self.bot, 'leverage') or getattr(self.bot, 'trading_mode', 'spot') == 'futures'
+        if exchange_id == 'kucoin' and is_futures:
             exchange_id = 'kucoinfutures'
             
         exchange_class = getattr(ccxt_pro, exchange_id, getattr(ccxt, exchange_id, None))
@@ -47,15 +48,16 @@ class VWAPSDStandaloneListener:
                 try:
                     # Using watch_trades for tick-level precision VWAP
                     trades = await exchange.watch_trades(self.bot.symbol)
-                    for t in trades:
-                        price = t['price']
+                    last_price = None
+                    for t in (trades or []):
+                        last_price = t['price']
                         vol = t['amount']
                         ts = datetime.fromtimestamp(t['timestamp']/1000, tz=timezone.utc)
-                        self.bot.vwap_sd_tracker.update(price, vol, ts)
+                        self.bot.vwap_sd_tracker.update(last_price, vol, ts)
                         
                     # Every time we update, check for Confluence if we don't have an active position
-                    if not self.bot.active_pos:
-                        await self._check_confluence(price)
+                    if last_price is not None and not self.bot.active_pos:
+                        await self._check_confluence(last_price)
                         
                 except asyncio.CancelledError:
                     break
@@ -78,15 +80,21 @@ class VWAPSDStandaloneListener:
         if tracker.std_dev < (current_price * 0.001): # At least 0.1% volatility
             return
             
+        # Respect risk-manager cooldown
+        arm = getattr(self.bot, 'advanced_risk_manager', None)
+        if arm and hasattr(arm, 'is_in_cooldown') and arm.is_in_cooldown():
+            return
+
+        bot_mode = str(getattr(self.bot, 'direction', getattr(self.bot, 'strategy_mode', 'long')) or 'long').lower()
         target_side = None
-        
+
         if current_price >= upper3:
             # Overbought Extreme -> Look for Sell Limit Wall
-            if self.bot.direction in ['short', 'auto']:
+            if bot_mode in ['short', 'auto']:
                 target_side = 'sell'
         elif current_price <= lower3:
             # Oversold Extreme -> Look for Buy Limit Wall
-            if self.bot.direction in ['long', 'auto']:
+            if bot_mode in ['long', 'auto']:
                 target_side = 'buy'
                 
         if not target_side:
@@ -101,7 +109,9 @@ class VWAPSDStandaloneListener:
             sym_target = self.bot.proxy_symbol if self.bot.enable_proxy_wall and self.bot.proxy_symbol else self.bot.symbol
             
             limit = market_depth_service._normalize_order_book_limit(exchange_target, 50)
-            target_exchange = getattr(self.bot, 'proxy_public_exchange', self.bot.public_exchange)
+            target_exchange = (getattr(self.bot, 'proxy_public_exchange', None) if self.bot.enable_proxy_wall else None) or self.bot.public_exchange
+            if not target_exchange:
+                return
             
             ob = await target_exchange.fetch_order_book(sym_target, limit=limit)
             
@@ -126,8 +136,28 @@ class VWAPSDStandaloneListener:
                     mid = (best_bid + best_ask) / 2
                     
                     if self.bot.enable_proxy_wall:
-                        # If using proxy, execute on native
-                        await self.bot.execute_snipe(wall_price, target_side, getattr(self.bot, 'current_native_price', mid), None, None)
+                        # Proxy wall triggered -> MUST price native order using native orderbook, NEVER proxy wall_price!
+                        native_ex = getattr(self.bot, 'public_exchange', None)
+                        native_ob = None
+                        if native_ex:
+                            try:
+                                nat_lim = market_depth_service._normalize_order_book_limit(self.bot.exchange_id, 5)
+                                native_ob = await native_ex.fetch_order_book(self.bot.symbol, limit=nat_lim)
+                            except Exception as nat_err:
+                                self.bot.logger.warning(f"[VWAP SD Snipe] Failed to fetch native orderbook for proxy trigger: {nat_err}")
+                        if native_ob and native_ob.get('bids') and native_ob.get('asks'):
+                            n_bid = native_ob['bids'][0][0]
+                            n_ask = native_ob['asks'][0][0]
+                            n_mid = (n_bid + n_ask) / 2
+                            n_entry = n_bid if target_side == 'buy' else n_ask
+                            await self.bot.execute_snipe(n_entry, target_side, n_mid, n_bid, n_ask)
+                        else:
+                            native_px = float(getattr(self.bot, 'current_native_price', 0.0) or 0.0)
+                            if native_px > 0:
+                                await self.bot.execute_snipe(native_px, target_side, native_px, None, None)
+                            else:
+                                self.bot.logger.warning("[VWAP SD Snipe] Aborting proxy trigger: native price unavailable.")
+                                return
                     else:
                         await self.bot.execute_snipe(wall_price, target_side, mid, best_bid, best_ask)
                         

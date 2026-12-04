@@ -40,15 +40,28 @@ class SupertrendStandaloneListener:
                 supertrend_entry_enabled = getattr(self.bot, 'enable_supertrend_entry_trigger', False)
                 
                 if not wall_enabled and not liq_enabled and supertrend_entry_enabled and tracker:
-                    # Target Trade Direction based on strategy mode
-                    target_trade_dir = "buy" if getattr(self.bot, 'strategy_mode', 'long') == 'long' else "sell"
-                    
+                    # Skip if position already open or in risk-manager cooldown
+                    if getattr(self.bot, 'active_pos', None):
+                        await asyncio.sleep(interval)
+                        continue
+                    arm = getattr(self.bot, 'advanced_risk_manager', None)
+                    if arm and hasattr(arm, 'is_in_cooldown') and arm.is_in_cooldown():
+                        await asyncio.sleep(interval)
+                        continue
+
+                    # Resolve allowed sides for both Futures (direction) and Spot (strategy_mode)
+                    bot_mode = str(getattr(self.bot, 'direction', getattr(self.bot, 'strategy_mode', 'long')) or 'long').lower()
+                    candidate_sides = ["buy", "sell"] if bot_mode == "auto" else (["sell"] if bot_mode == "short" else ["buy"])
+
                     current_candle_time = tracker.last_candle_time
                     closed_candle_only = getattr(self.bot, 'supertrend_candle_close', False)
-                    # We did not add validation_secs or retest_snipe for supertrend, matching frontend
-                    
+
                     if current_candle_time and current_candle_time != last_processed_candle_time:
-                        if tracker.is_entry_signal(target_trade_dir, closed_candle_only=closed_candle_only):
+                        target_trade_dir = next(
+                            (s for s in candidate_sides if tracker.is_entry_signal(s, closed_candle_only=closed_candle_only)),
+                            None
+                        )
+                        if target_trade_dir:
 
                             # Mark this exact candle as processed so we don't trigger multiple times
                             last_processed_candle_time = current_candle_time
@@ -102,8 +115,10 @@ class SupertrendStandaloneListener:
             from app.services.market_depth_service import market_depth_service
             limit = market_depth_service._normalize_order_book_limit(self.bot.exchange_id, 5)
             
-            # Using the public_exchange instance to avoid API weight limits
-            exchange = getattr(self.bot, 'public_exchange', self.bot.exchange)
+            # Using the public_exchange instance to avoid API weight limits (safe for both Spot & Futures)
+            exchange = getattr(self.bot, 'public_exchange', None) or getattr(self.bot, 'exchange', None)
+            if not exchange:
+                return None, None, None
             orderbook = await exchange.fetch_order_book(self.bot.symbol, limit=limit)
             
             if orderbook['bids'] and orderbook['asks']:

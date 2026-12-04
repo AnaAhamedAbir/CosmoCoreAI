@@ -36,28 +36,32 @@ class DualEngineStandaloneListener:
                 tracker = getattr(self.bot, 'dual_engine_tracker', None)
                 
                 if not wall_enabled and not liq_enabled and dual_engine_enabled and tracker:
-                    # Target Trade Direction based on strategy mode
-                    target_trade_dir = getattr(self.bot, 'strategy_mode', 'long')
-                    
+                    # Resolve bot mode for both Futures (direction) and Spot (strategy_mode)
+                    bot_mode = str(getattr(self.bot, 'direction', getattr(self.bot, 'strategy_mode', 'long')) or 'long').lower()
+
                     # Fetch current signal from tracker
                     current_signal = tracker.current_state.get('signal', 'NEUTRAL')
                     signal_updated_time = tracker.current_state.get('last_updated', 0)
-                    
+
                     if current_signal != 'NEUTRAL' and signal_updated_time != last_processed_signal_time:
-                        
-                        # Prevent double-entry: skip if a position is already open
+
+                        # Prevent double-entry or entries during cooldown
                         if getattr(self.bot, 'active_pos', None):
                             await asyncio.sleep(interval)
                             continue
-                        
-                        # Validate the signal matches our intended trade direction
-                        is_valid_signal = False
-                        if target_trade_dir == 'long' and current_signal == 'BUY':
-                            is_valid_signal = True
-                        elif target_trade_dir == 'short' and current_signal == 'SELL':
-                            is_valid_signal = True
-                            
-                        if is_valid_signal:
+                        arm = getattr(self.bot, 'advanced_risk_manager', None)
+                        if arm and hasattr(arm, 'is_in_cooldown') and arm.is_in_cooldown():
+                            await asyncio.sleep(interval)
+                            continue
+
+                        # Validate the signal matches our intended trade direction and map to CCXT side ('buy'/'sell')
+                        target_trade_dir = None
+                        if current_signal == 'BUY' and bot_mode in ('long', 'auto'):
+                            target_trade_dir = 'buy'
+                        elif current_signal == 'SELL' and bot_mode in ('short', 'auto'):
+                            target_trade_dir = 'sell'
+
+                        if target_trade_dir:
                             # Mark this exact timestamp as processed
                             last_processed_signal_time = signal_updated_time
                             
@@ -109,8 +113,10 @@ class DualEngineStandaloneListener:
             from app.services.market_depth_service import market_depth_service
             limit = market_depth_service._normalize_order_book_limit(self.bot.exchange_id, 5)
             
-            # Using the public_exchange instance to avoid API weight limits
-            exchange = getattr(self.bot, 'public_exchange', self.bot.exchange)
+            # Using the public_exchange instance to avoid API weight limits (safe for both Spot & Futures)
+            exchange = getattr(self.bot, 'public_exchange', None) or getattr(self.bot, 'exchange', None)
+            if not exchange:
+                return None, None, None
             orderbook = await exchange.fetch_order_book(self.bot.symbol, limit=limit)
             
             if orderbook['bids'] and orderbook['asks']:

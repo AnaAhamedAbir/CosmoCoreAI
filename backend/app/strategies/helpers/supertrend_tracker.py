@@ -167,9 +167,9 @@ class SupertrendTracker:
         self.last_candle_time = data[-1].get('time')
 
     def is_trend_aligned(self, side: str) -> bool:
-        if side.lower() == 'buy' and self.latest_trend_dir == 1:
+        if side.lower() in ('buy', 'long') and self.latest_trend_dir == 1:
             return True
-        if side.lower() == 'sell' and self.latest_trend_dir == -1:
+        if side.lower() in ('sell', 'short') and self.latest_trend_dir == -1:
             return True
         return False
 
@@ -177,11 +177,19 @@ class SupertrendTracker:
         check_buy = self.closed_buy_signal if closed_candle_only else self.latest_buy_signal
         check_sell = self.closed_sell_signal if closed_candle_only else self.latest_sell_signal
         
-        if side.lower() == 'buy' and check_buy:
+        if side.lower() in ('buy', 'long') and check_buy:
             return True
-        if side.lower() == 'sell' and check_sell:
+        if side.lower() in ('sell', 'short') and check_sell:
             return True
         return False
 
     def get_dynamic_trailing_sl(self, side: str) -> float:
+        """
+        Returns the Supertrend trailing stop ONLY when Supertrend's trend direction agrees with `side`.
+        """
+        s = (side or "").lower()
+        if s in ("long", "buy") and self.latest_trend_dir != 1:
+            return 0.0
+        if s in ("short", "sell") and self.latest_trend_dir != -1:
+            return 0.0
         return self.latest_trailing_stop

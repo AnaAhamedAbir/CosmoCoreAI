@@ -1,6 +1,30 @@
 import asyncio
 from typing import List, Dict, Any
 
+from app.strategies.helpers.trend_finder import AdaptiveTrendFinder
+from app.strategies.helpers.ut_bot_tracker import UTBotTracker
+from app.strategies.helpers.supertrend_tracker import SupertrendTracker
+from app.strategies.helpers.supertrend_standalone_listener import SupertrendStandaloneListener
+from app.strategies.helpers.dual_engine_analyzer import DualEngineTracker
+from app.strategies.helpers.dual_engine_standalone_listener import DualEngineStandaloneListener
+from app.strategies.helpers.btc_correlation_tracker import BtcCorrelationTracker
+from app.strategies.helpers.wick_sr_tracker import WickSRTracker
+from app.strategies.helpers.vwap_sd_tracker import VWAPSDTracker
+from app.strategies.helpers.vwap_sd_standalone_listener import VWAPSDStandaloneListener
+from app.strategies.helpers.ml_l2_predictor import MLL2Predictor
+
+
+def _spawn_if_running(bot, coro):
+    """Safely schedules a background task ONLY when the bot is running inside an active event loop."""
+    if not getattr(bot, "running", False):
+        coro.close()
+        return None
+    try:
+        return asyncio.create_task(coro)
+    except RuntimeError:
+        coro.close()
+        return None
+
 def apply_common_config_updates(self, new_config: dict, updates: List[str]):
     # --- NEW: God Mode ML Trigger Live Update ---
     if "enable_god_mode_entry_trigger" in new_config and new_config["enable_god_mode_entry_trigger"] != self.enable_god_mode_entry_trigger:
@@ -20,14 +44,14 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         self.logger.info(f"🕒 [Session] Trading sessions updated: {old_sessions} → {self.trading_sessions}")
         # Stop old monitor and restart with new sessions
         if getattr(self, 'session_tracker', None):
-            asyncio.create_task(self.session_tracker.stop_monitor())
+            _spawn_if_running(self, self.session_tracker.stop_monitor())
         from app.strategies.helpers.trading_session_filter import TradingSessionTracker as _TST
         self.session_tracker = _TST(
             bot_instance=self,
             session_names=self.trading_sessions,
             on_session_end=self._on_trading_session_end
         )
-        asyncio.create_task(self.session_tracker.start_monitor())
+        _spawn_if_running(self, self.session_tracker.start_monitor())
     
     if "vol_threshold" in new_config and new_config["vol_threshold"] != self.vol_threshold:
         updates.append(f"Volume Threshold: {self.vol_threshold} -> {new_config['vol_threshold']}")
@@ -64,19 +88,34 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         updates.append(f"Risk Pct: {self.initial_risk_pct}% -> {new_config['risk_pct']}%")
         self.initial_risk_pct = new_config.get("risk_pct")
         
-    if "amount_per_trade" in new_config and self.engine and hasattr(self.engine, 'config'):
-        old_amount = self.engine.config.get("amount_per_trade")
+    if "amount_per_trade" in new_config:
+        old_amount = getattr(self, "amount_per_trade", None)
+        if old_amount is None and self.engine and hasattr(self.engine, 'config'):
+            old_amount = self.engine.config.get("amount_per_trade")
         if new_config["amount_per_trade"] != old_amount:
             updates.append(f"Trade Amount: {old_amount} -> {new_config['amount_per_trade']}")
+        if hasattr(self, "amount_per_trade"):
+            self.amount_per_trade = new_config["amount_per_trade"]
+        if self.engine and hasattr(self.engine, 'config'):
             self.engine.config["amount_per_trade"] = new_config["amount_per_trade"]
-            
+
+    if "position_direction" in new_config and hasattr(self, "direction"):
+        new_dir = str(new_config["position_direction"]).lower()
+        if new_dir != self.direction:
+            updates.append(f"Direction: {self.direction} -> {new_dir}")
+            self.direction = new_dir
+
     if "min_wall_lifetime" in new_config and new_config["min_wall_lifetime"] != self.min_wall_lifetime:
         updates.append(f"Spoof Detect (s): {self.min_wall_lifetime} -> {new_config['min_wall_lifetime']}")
         self.min_wall_lifetime = new_config.get("min_wall_lifetime")
-        
+
     if "partial_tp_pct" in new_config and new_config["partial_tp_pct"] != self.partial_tp_pct:
         updates.append(f"Partial TP: {self.partial_tp_pct}% -> {new_config['partial_tp_pct']}%")
         self.partial_tp_pct = new_config.get("partial_tp_pct")
+
+    if "partial_tp_trigger_pct" in new_config and new_config["partial_tp_trigger_pct"] != getattr(self, "partial_tp_trigger_pct", 0.0):
+        updates.append(f"Partial TP Trigger: {getattr(self, 'partial_tp_trigger_pct', 0.0)}% -> {new_config['partial_tp_trigger_pct']}%")
+        self.partial_tp_trigger_pct = new_config.get("partial_tp_trigger_pct")
         
     if "sl_breakeven_trigger_pct" in new_config and new_config["sl_breakeven_trigger_pct"] != getattr(self, "sl_breakeven_trigger_pct", 0.0):
         old_trigger = getattr(self, "sl_breakeven_trigger_pct", 0.0)
@@ -108,7 +147,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         if self.vpvr_enabled:
             if getattr(self, '_vpvr_task', None) and not self._vpvr_task.done():
                 self._vpvr_task.cancel()
-            self._vpvr_task = asyncio.create_task(self._vpvr_updater_loop())
+            self._vpvr_task = _spawn_if_running(self, self._vpvr_updater_loop())
             self.logger.info(f"📊 [VPVR] Live-enabled: VPVR updater task started.")
         else:
             if getattr(self, '_vpvr_task', None) and not self._vpvr_task.done():
@@ -129,7 +168,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         if any_atr_needed:
             if getattr(self, '_atr_task', None) and not self._atr_task.done():
                 self._atr_task.cancel()
-            self._atr_task = asyncio.create_task(self._atr_updater_loop())
+            self._atr_task = _spawn_if_running(self, self._atr_updater_loop())
             self.logger.info(f"📈 [ATR] Live-enabled: ATR updater task started.")
         else:
             if getattr(self, '_atr_task', None) and not self._atr_task.done():
@@ -158,6 +197,13 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_liq_trigger"] else "OFF"
         updates.append(f"Liquidation Trigger: {status}")
         self.enable_liq_trigger = new_config.get("enable_liq_trigger")
+        if self.enable_liq_trigger:
+            if not getattr(self, '_liq_task', None) or self._liq_task.done():
+                self._liq_task = _spawn_if_running(self, self._liquidation_listener())
+        else:
+            if getattr(self, '_liq_task', None) and not self._liq_task.done():
+                self._liq_task.cancel()
+            self._liq_task = None
         
     if "liq_threshold" in new_config and new_config["liq_threshold"] != self.liq_threshold:
         updates.append(f"{self.symbol} Liq Threshold: {self.liq_threshold} -> {new_config['liq_threshold']}")
@@ -181,6 +227,15 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_dynamic_atr_scalp"] else "OFF"
         updates.append(f"Dynamic ATR Scalp: {status}")
         self.enable_dynamic_atr_scalp = new_config.get("enable_dynamic_atr_scalp")
+        any_atr_needed = getattr(self, 'atr_sl_enabled', False) or self.enable_dynamic_atr_scalp
+        if any_atr_needed:
+            if not getattr(self, '_atr_task', None) or self._atr_task.done():
+                self._atr_task = _spawn_if_running(self, self._atr_updater_loop())
+        else:
+            if getattr(self, '_atr_task', None) and not self._atr_task.done():
+                self._atr_task.cancel()
+            self._atr_task = None
+            self.current_atr = 0.0
         
     if "micro_scalp_atr_multiplier" in new_config and new_config["micro_scalp_atr_multiplier"] != getattr(self, "micro_scalp_atr_multiplier", 0.5):
         if new_config.get("enable_dynamic_atr_scalp", getattr(self, "enable_dynamic_atr_scalp", False)):
@@ -221,6 +276,13 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_proxy_wall"] else "OFF"
         updates.append(f"Proxy Orderbook: {status}")
         self.enable_proxy_wall = new_config.get("enable_proxy_wall")
+        if self.enable_proxy_wall:
+            if not getattr(self, '_native_price_task', None) or self._native_price_task.done():
+                self._native_price_task = _spawn_if_running(self, self._native_price_loop())
+        else:
+            if getattr(self, '_native_price_task', None) and not self._native_price_task.done():
+                self._native_price_task.cancel()
+            self._native_price_task = None
         
     if "proxy_exchange" in new_config and new_config["proxy_exchange"] != getattr(self, "proxy_exchange", "binance"):
         if new_config.get("enable_proxy_wall", getattr(self, "enable_proxy_wall", False)):
@@ -261,6 +323,12 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_absorption"] else "OFF"
         updates.append(f"CVD Absorption: {status}")
         self.enable_absorption = new_config.get("enable_absorption")
+        if self.enable_absorption or getattr(self, "enable_iceberg_trigger", False):
+            if not getattr(self, '_trades_task', None) or self._trades_task.done():
+                self._trades_task = _spawn_if_running(self, self._trades_listener())
+        elif getattr(self, '_trades_task', None) and not self._trades_task.done():
+            self._trades_task.cancel()
+            self._trades_task = None
 
     if "absorption_threshold" in new_config and new_config["absorption_threshold"] != self.absorption_threshold:
         if new_config.get("enable_absorption", getattr(self, "enable_absorption", False)):
@@ -278,6 +346,12 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_iceberg_trigger"] else "OFF"
         updates.append(f"Iceberg Trigger: {status}")
         self.enable_iceberg_trigger = new_config.get("enable_iceberg_trigger")
+        if self.enable_iceberg_trigger or getattr(self, "enable_absorption", False):
+            if not getattr(self, '_trades_task', None) or self._trades_task.done():
+                self._trades_task = _spawn_if_running(self, self._trades_listener())
+        elif getattr(self, '_trades_task', None) and not self._trades_task.done():
+            self._trades_task.cancel()
+            self._trades_task = None
 
     if "iceberg_time_window_secs" in new_config and new_config["iceberg_time_window_secs"] != self.iceberg_time_window_secs:
         if new_config.get("enable_iceberg_trigger", getattr(self, "enable_iceberg_trigger", False)):
@@ -296,10 +370,23 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         status = "ON" if new_config["enable_btc_correlation"] else "OFF"
         updates.append(f"BTC Correlation Filter: {status}")
         self.enable_btc_correlation = new_config.get("enable_btc_correlation")
-        if self.enable_btc_correlation and self.btc_correlation_tracker:
-            asyncio.create_task(self.btc_correlation_tracker.start())
-        elif not self.enable_btc_correlation and self.btc_correlation_tracker:
-            asyncio.create_task(self.btc_correlation_tracker.stop())
+        if self.enable_btc_correlation:
+            if not getattr(self, 'btc_correlation_tracker', None) and getattr(self, 'public_exchange', None):
+                self.btc_correlation_tracker = BtcCorrelationTracker(
+                    exchange=self.public_exchange,
+                    target_symbol=self.symbol,
+                    threshold=getattr(self, 'btc_correlation_threshold', 0.7),
+                    window_minutes=getattr(self, 'btc_time_window', 15),
+                )
+            if getattr(self, 'btc_correlation_tracker', None):
+                if not getattr(self, '_btc_task', None) or self._btc_task.done():
+                    self._btc_task = _spawn_if_running(self, self.btc_correlation_tracker.start())
+        else:
+            if getattr(self, 'btc_correlation_tracker', None):
+                _spawn_if_running(self, self.btc_correlation_tracker.stop())
+            if getattr(self, '_btc_task', None) and not self._btc_task.done():
+                self._btc_task.cancel()
+            self._btc_task = None
 
     if "btc_correlation_threshold" in new_config and new_config["btc_correlation_threshold"] != self.btc_correlation_threshold:
         if new_config.get("enable_btc_correlation", getattr(self, "enable_btc_correlation", False)):
@@ -386,10 +473,18 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
     if "buy_order_type" in new_config and new_config["buy_order_type"] != self.buy_order_type:
         updates.append(f"Buy Order Type: {self.buy_order_type} -> {new_config['buy_order_type']}")
         self.buy_order_type = new_config.get("buy_order_type")
-        
+
+    if "sell_order_type" in new_config and new_config["sell_order_type"] != getattr(self, "sell_order_type", "market"):
+        updates.append(f"Sell Order Type: {getattr(self, 'sell_order_type', 'market')} -> {new_config['sell_order_type']}")
+        self.sell_order_type = new_config.get("sell_order_type")
+
     if "sl_order_type" in new_config and new_config["sl_order_type"] != getattr(self, "sl_order_type", "market"):
         updates.append(f"SL Order Type: {getattr(self, 'sl_order_type', 'market')} -> {new_config['sl_order_type']}")
         self.sl_order_type = new_config.get("sl_order_type")
+
+    if "enable_ut_trend_unlock_mode" in new_config and new_config["enable_ut_trend_unlock_mode"] != getattr(self, "ut_trend_unlock_mode", False):
+        self.ut_trend_unlock_mode = new_config["enable_ut_trend_unlock_mode"]
+        updates.append(f"UT Trend Unlock Mode: {'ON' if self.ut_trend_unlock_mode else 'OFF'}")
         
     if "limit_buffer" in new_config and new_config["limit_buffer"] != self.limit_buffer:
         updates.append(f"Limit Buffer: {self.limit_buffer}% -> {new_config['limit_buffer']}%")
@@ -442,14 +537,21 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                 exchange_id=self.exchange_id, symbol=self.symbol,
                 sensitivity=self.ut_bot_sensitivity, atr_period=self.ut_bot_atr_period,
                 use_heikin_ashi=self.ut_bot_use_heikin_ashi, timeframe=self.ut_bot_timeframe)
-            if hasattr(self, '_utbot_task'):
-                self._utbot_task = asyncio.create_task(self.ut_bot_tracker.start())
+            self._utbot_task = _spawn_if_running(self, self.ut_bot_tracker.start())
         elif ut_params:
             self.ut_bot_tracker.update_params(**ut_params)
+        if getattr(self, 'ut_standalone_listener', None) and (not getattr(self, '_ut_standalone_task', None) or self._ut_standalone_task.done()):
+            self._ut_standalone_task = _spawn_if_running(self, self.ut_standalone_listener.start())
     else:
         if getattr(self, 'ut_bot_tracker', None):
-            asyncio.create_task(self.ut_bot_tracker.stop())
+            _spawn_if_running(self, self.ut_bot_tracker.stop())
             self.ut_bot_tracker = None
+        if getattr(self, '_utbot_task', None) and not self._utbot_task.done():
+            self._utbot_task.cancel()
+        self._utbot_task = None
+        if getattr(self, '_ut_standalone_task', None) and not self._ut_standalone_task.done():
+            self._ut_standalone_task.cancel()
+        self._ut_standalone_task = None
 
     # --- ML L2 Filter Live Sync ---
     if "enable_ml_filter" in new_config:
@@ -467,10 +569,15 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
     if "enable_ml_filter" in new_config or "ai_model_id" in new_config:
         if getattr(self, "enable_ml_filter", False) and getattr(self, "ai_model_id", ""):
             try:
-                from app.strategies.helpers.ml_l2_predictor import MLL2Predictor
-                self.ml_predictor = MLL2Predictor(self.ai_model_id)
-                if not getattr(self, '_ml_standalone_task', None) or self._ml_standalone_task.done():
-                    self._ml_standalone_task = asyncio.create_task(self.ml_standalone_listener.start())
+                self.ml_predictor = MLL2Predictor(
+                    self.ai_model_id,
+                    bullish_threshold=getattr(self, "ml_bullish_threshold", 0.5),
+                    bearish_threshold=getattr(self, "ml_bearish_threshold", 0.5),
+                )
+                if hasattr(self.ml_predictor, "start_background_engine"):
+                    self.ml_predictor.start_background_engine(self.symbol)
+                if getattr(self, 'ml_standalone_listener', None) and (not getattr(self, '_ml_standalone_task', None) or self._ml_standalone_task.done()):
+                    self._ml_standalone_task = _spawn_if_running(self, self.ml_standalone_listener.start())
             except Exception as e:
                 self.logger.error(f"Failed to initialize ML Predictor on live update: {e}")
         else:
@@ -519,18 +626,43 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                 exchange_id=self.exchange_id, symbol=self.symbol,
                 atr_period=self.supertrend_period, multiplier=self.supertrend_multiplier,
                 timeframe=self.supertrend_timeframe)
-            if hasattr(self, '_supertrend_task'):
-                self._supertrend_task = asyncio.create_task(self.supertrend_tracker.start())
+            self._supertrend_task = _spawn_if_running(self, self.supertrend_tracker.start())
         elif st_params:
             self.supertrend_tracker.update_params(**st_params)
+        if not getattr(self, 'supertrend_standalone_listener', None):
+            self.supertrend_standalone_listener = SupertrendStandaloneListener(self)
+        if getattr(self, 'supertrend_standalone_listener', None) and (not getattr(self, '_supertrend_standalone_task', None) or self._supertrend_standalone_task.done()):
+            self._supertrend_standalone_task = _spawn_if_running(self, self.supertrend_standalone_listener.start())
     else:
         if getattr(self, 'supertrend_tracker', None):
-            asyncio.create_task(self.supertrend_tracker.stop())
+            _spawn_if_running(self, self.supertrend_tracker.stop())
             self.supertrend_tracker = None
+        if getattr(self, '_supertrend_task', None) and not self._supertrend_task.done():
+            self._supertrend_task.cancel()
+        self._supertrend_task = None
+        if getattr(self, '_supertrend_standalone_task', None) and not self._supertrend_standalone_task.done():
+            self._supertrend_standalone_task.cancel()
+        self._supertrend_standalone_task = None
 
-    if "enable_dual_engine" in new_config and new_config["enable_dual_engine"] != getattr(self.dual_engine_tracker, "is_enabled", False):
+    if "enable_dual_engine" in new_config and new_config["enable_dual_engine"] != getattr(getattr(self, "dual_engine_tracker", None), "is_enabled", False):
         status = "ON" if new_config["enable_dual_engine"] else "OFF"
         updates.append(f"Dual Engine Tracker: {status}")
+        if new_config["enable_dual_engine"]:
+            if not getattr(self, 'dual_engine_tracker', None):
+                self.dual_engine_tracker = DualEngineTracker(self.exchange_id, self.symbol, self.config)
+            if not getattr(self, 'dual_engine_standalone', None):
+                self.dual_engine_standalone = DualEngineStandaloneListener(self)
+            if not getattr(self, '_dual_engine_task', None) or self._dual_engine_task.done():
+                self._dual_engine_task = _spawn_if_running(self, self.dual_engine_tracker.start())
+            if getattr(self, 'dual_engine_standalone', None) and (not getattr(self, '_dual_engine_standalone_task', None) or self._dual_engine_standalone_task.done()):
+                self._dual_engine_standalone_task = _spawn_if_running(self, self.dual_engine_standalone.start())
+        elif not new_config["enable_dual_engine"]:
+            if getattr(self, '_dual_engine_task', None) and not self._dual_engine_task.done():
+                self._dual_engine_task.cancel()
+            self._dual_engine_task = None
+            if getattr(self, '_dual_engine_standalone_task', None) and not self._dual_engine_standalone_task.done():
+                self._dual_engine_standalone_task.cancel()
+            self._dual_engine_standalone_task = None
         
     if getattr(self, 'dual_engine_tracker', None) is not None:
         self.dual_engine_tracker.update_params(
@@ -574,12 +706,15 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     atr_period=self.wick_sr_atr_period,
                     atr_multiplier=self.wick_sr_atr_multiplier
                 )
-            if hasattr(self, '_wick_sr_task') and not self._wick_sr_task:
+            if getattr(self, 'wick_sr_listener', None) and (not getattr(self, '_wick_sr_task', None) or self._wick_sr_task.done()):
                 self.wick_sr_listener.tracker = self.wick_sr_tracker
-                self._wick_sr_task = asyncio.create_task(self.wick_sr_listener.start())
+                self._wick_sr_task = _spawn_if_running(self, self.wick_sr_listener.start())
         else:
-            if hasattr(self, 'wick_sr_listener') and self.wick_sr_listener.running:
-                asyncio.create_task(self.wick_sr_listener.stop())
+            if getattr(self, 'wick_sr_listener', None) and getattr(self.wick_sr_listener, 'running', False):
+                _spawn_if_running(self, self.wick_sr_listener.stop())
+            if getattr(self, '_wick_sr_task', None) and not self._wick_sr_task.done():
+                self._wick_sr_task.cancel()
+            self._wick_sr_task = None
 
     if "wick_sr_timeframe" in new_config and new_config["wick_sr_timeframe"] != self.wick_sr_timeframe:
         updates.append(f"Wick SR Timeframe: {self.wick_sr_timeframe} -> {new_config['wick_sr_timeframe']}")
@@ -655,11 +790,14 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                 )
             if not getattr(self, "vwap_sd_listener", None):
                 self.vwap_sd_listener = VWAPSDStandaloneListener(self)
-            if hasattr(self, '_vwap_sd_task') and not self._vwap_sd_task:
-                self._vwap_sd_task = asyncio.create_task(self.vwap_sd_listener.start())
+            if not getattr(self, '_vwap_sd_task', None) or self._vwap_sd_task.done():
+                self._vwap_sd_task = _spawn_if_running(self, self.vwap_sd_listener.start())
         else:
-            if hasattr(self, 'vwap_sd_listener') and self.vwap_sd_listener.running:
+            if getattr(self, 'vwap_sd_listener', None) and getattr(self.vwap_sd_listener, 'running', False):
                 self.vwap_sd_listener.running = False
+            if getattr(self, '_vwap_sd_task', None) and not self._vwap_sd_task.done():
+                self._vwap_sd_task.cancel()
+            self._vwap_sd_task = None
 
     if "vwap_sd_anchor" in new_config and new_config["vwap_sd_anchor"] != getattr(self, "vwap_sd_anchor", "Daily"):
         self.vwap_sd_anchor = new_config.get("vwap_sd_anchor", "Daily")
@@ -680,7 +818,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
     # Update internal config dictionary
     self.config.update(new_config)
     
-    if "enable_zero_tolerance" in new_config or "zero_tolerance_ticks" in new_config:
+    if ("enable_zero_tolerance" in new_config or "zero_tolerance_ticks" in new_config) and getattr(self, "zero_tolerance_tracker", None) is not None:
         new_enable = new_config.get("enable_zero_tolerance", getattr(self.zero_tolerance_tracker, "enable_zero_tolerance", False))
         new_ticks = new_config.get("zero_tolerance_ticks", getattr(self.zero_tolerance_tracker, "zero_tolerance_ticks", 0))
         if new_enable != getattr(self.zero_tolerance_tracker, "enable_zero_tolerance", False) or new_ticks != getattr(self.zero_tolerance_tracker, "zero_tolerance_ticks", 0):

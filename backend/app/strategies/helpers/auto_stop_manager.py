@@ -54,10 +54,14 @@ class AutoStopManager:
             except Exception as e:
                 bot_instance.logger.error(f"Failed to send Auto-Stop telegram: {e}")
                 
-            # Gracefully tell bot manager to stop it so UI updates
+            # Gracefully tell bot manager singleton to stop it so UI updates
             try:
-                from app.services.bot_manager import BotManager
-                asyncio.create_task(BotManager().stop_bot(int(bot_instance.bot_id)))
+                from app.services.bot_manager import bot_manager
+                owner_id = getattr(bot_instance, 'owner_id', None)
+                if owner_id is not None:
+                    asyncio.create_task(bot_manager.stop_bot(str(bot_instance.bot_id), str(owner_id)))
+                else:
+                    asyncio.create_task(bot_manager.stop_bot(str(bot_instance.bot_id)))
             except Exception as e:
                 bot_instance.logger.error(f"Failed to auto-stop via bot_manager: {e}")
                 

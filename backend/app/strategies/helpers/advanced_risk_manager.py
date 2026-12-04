@@ -219,3 +219,22 @@ class AdvancedRiskManager:
     def add_to_daily_pnl(self, realized_pnl_usd: float):
         """Called when a position is closed to lock in daily PnL"""
         self.current_daily_pnl += realized_pnl_usd
+
+    def reset_trade_peaks(self):
+        """Reset per-trade peak PnL trackers when a trade closes so Trade #2 does not inherit Trade #1's peak."""
+        self.peak_pnl_pct = 0.0
+        self.peak_pnl_usd = 0.0
+        if self.cooldown_until <= time.time():
+            self.breakeven_triggered = False
+
+    def is_in_cooldown(self) -> bool:
+        """Returns True while Break-Even cooldown is active (blocks new entries)."""
+        now = time.time()
+        if self.cooldown_until > now:
+            return True
+        if self.cooldown_until > 0 and self.cooldown_until <= now:
+            self.cooldown_until = 0
+            self.breakeven_triggered = False
+            self.peak_pnl_pct = 0.0
+            self.peak_pnl_usd = 0.0
+        return False

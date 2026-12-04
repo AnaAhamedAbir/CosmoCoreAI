@@ -74,10 +74,15 @@ async def execute_smart_chase(
         
         # Add a tiny tick adjustment to improve fill probability while staying maker
         try:
-            mkt = public_exchange.markets.get(symbol, {})
+            mkt = (getattr(public_exchange, 'markets', None) or {}).get(symbol, {})
             tick = mkt.get('precision', {}).get('price')
-            if tick and float(tick) > 0:
-                tick_val = float(tick)
+            tick_val = 0.0
+            if tick is not None:
+                if isinstance(tick, int) or (isinstance(tick, float) and tick >= 1.0 and tick.is_integer()):
+                    tick_val = 10.0 ** (-int(tick))
+                elif float(tick) > 0:
+                    tick_val = float(tick)
+            if tick_val > 0:
                 # If selling, we can try to front-run the ask by 1 tick (if it doesn't cross bid)
                 # If buying, we can try to front-run the bid by 1 tick (if it doesn't cross ask)
                 if exit_side == "sell" and (best_ask - tick_val) > best_bid:
@@ -141,7 +146,7 @@ async def execute_smart_chase(
                         cancel_chk = {'status': 'canceled', 'id': order_id, 'filled': 0.0}
                     else:
                         cancel_chk = await engine.exchange.fetch_order(order_id, symbol)
-                    filled = cancel_chk.get('filled', 0.0)
+                    filled = float((cancel_chk or {}).get('filled') or 0.0)
                     if filled > 0:
                         logger.info(f"🔄 Partial fill detected: {filled}. Adjusting remaining amount.")
                         
@@ -167,17 +172,23 @@ async def execute_smart_chase(
                 logger.error(f"Error checking/cancelling chase order: {e}")
         else:
             # Failed to place post-only (e.g. order would be taker immediately).
-            # EARLY EXIT: Check if position is actually 0 to prevent ghost chasing
-            if attempts == 1 and not is_paper_trading:
+            # EARLY EXIT: On futures, check if position is actually 0 to prevent ghost chasing
+            if attempts == 1 and is_futures and not is_paper_trading:
                 try:
                     positions = await engine.exchange.fetch_positions([symbol])
+                    target_pos_side = "long" if exit_side == "sell" else "short"
                     has_pos = False
-                    for p in positions:
-                        if float(p.get('contracts', 0) or 0) > 0:
+                    for p in (positions or []):
+                        p_side = str(p.get('side') or '').lower()
+                        if p_side and p_side != target_pos_side:
+                            continue
+                        if abs(float(p.get('contracts') or p.get('info', {}).get('positionAmt') or 0.0)) > 0:
                             has_pos = True
                             break
                     if not has_pos:
                         logger.info("✅ Smart Chase aborted: Position already closed natively!")
+                        remaining_amount = 0.0
+                        final_res = {'status': 'closed', 'id': 'already_closed_natively', 'filled': 0.0}
                         break
                 except Exception as e:
                     pass

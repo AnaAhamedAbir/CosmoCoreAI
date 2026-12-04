@@ -140,10 +140,15 @@ class OrderBlockExecutionEngine:
         else:
             # Spot Paper Logic
             strategy_mode = getattr(self, 'strategy_mode', 'long')
-            
-            if strategy_mode == 'short':
+            is_short_trade = (
+                strategy_mode == 'short'
+                or (strategy_mode == 'auto' and side == 'sell' and not self.active_position)
+                or (self.active_position and self.active_position.get('side') == 'short')
+            )
+
+            if is_short_trade:
                 if side == "sell":
-                    # Entry for Accumulation Mode
+                    # Entry for Accumulation / Spot Auto Short Mode
                     if not self.active_position:
                         # Auto-fund base asset from quote asset for the first trade simulation
                         if self.paper_balance_base < amount:
@@ -151,7 +156,7 @@ class OrderBlockExecutionEngine:
                             cost_to_fund = amount * price
                             self.paper_balance_quote -= cost_to_fund
                             self.paper_balance_base += amount
-                            
+
                     if self.paper_balance_base >= amount:
                         self.paper_balance_base -= amount
                         self.paper_balance_quote += cost
@@ -161,7 +166,7 @@ class OrderBlockExecutionEngine:
                         logger.warning(f"[PAPER-SPOT] Insufficient base balance for SELL. Need {amount}, have {self.paper_balance_base}")
                         return None
                 elif side == "buy":
-                    # Exit for Accumulation Mode
+                    # Exit for Accumulation / Spot Auto Short Mode
                     if self.paper_balance_quote >= cost:
                         self.paper_balance_quote -= cost
                         self.paper_balance_base += amount
@@ -232,74 +237,51 @@ class OrderBlockExecutionEngine:
             except Exception as prec_e:
                 self.logger.warning(f"Precision handling failed (normal if markets not loaded): {prec_e}")
 
-            # 2b. Fix -1111: Apply precision to stopPrice param (stop_market orders pass price
-            # via params, not the main price arg — so precision must be applied separately).
-            order_params_pre = params or {}
-            if 'stopPrice' in order_params_pre and hasattr(self.exchange, 'price_to_precision'):
+            # 2b. Fix -1111: Apply precision to stopPrice param (copy dict to avoid mutating caller's params).
+            order_params = dict(params) if params else {}
+            if 'stopPrice' in order_params and hasattr(self.exchange, 'price_to_precision'):
                 try:
-                    order_params_pre['stopPrice'] = float(
-                        self.exchange.price_to_precision(symbol, order_params_pre['stopPrice'])
+                    order_params['stopPrice'] = float(
+                        self.exchange.price_to_precision(symbol, order_params['stopPrice'])
                     )
                 except Exception as sp_e:
                     self.logger.warning(f"stopPrice precision handling failed: {sp_e}")
 
             self.logger.info(f"[REAL] Executing {final_order_type.upper()} {side} order on {self.exchange_id} for {amount} {symbol} at {final_price if final_order_type == 'limit' else 'Market'}")
-            
-            order_params = order_params_pre if 'order_params_pre' in dir() else (params or {})
-            
+
             # --- Inject Bot-Specific Client Order ID for Isolation ---
-            if self.bot_id:
-                # Generate a unique ID with bot-specific prefix
-                # Format: WH_{bot_id}_{uuid_short}
-                unique_ref = uuid.uuid4().hex[:12]
-                client_id = f"WH_{self.bot_id}_{unique_ref}"
-                
-                # Exchange-specific parameter mapping
-                if self.exchange_id in ['binance', 'binanceusdm', 'binancecoinm']:
-                    order_params['newClientOrderId'] = client_id
-                elif self.exchange_id in ['kucoin', 'kucoinfutures']:
-                    order_params['clientOid'] = client_id
-                else:
-                    # Default for many others
-                    order_params['clientOrderId'] = client_id
-                    
-                self.logger.info(f"[REAL] Tagging order with clientOrderId: {client_id}")
-            
+            def _assign_client_order_id(target_params: dict):
+                if self.bot_id:
+                    unique_ref = uuid.uuid4().hex[:12]
+                    client_id = f"WH_{self.bot_id}_{unique_ref}"
+                    if self.exchange_id in ['binance', 'binanceusdm', 'binancecoinm']:
+                        target_params['newClientOrderId'] = client_id
+                    elif self.exchange_id in ['kucoin', 'kucoinfutures']:
+                        target_params['clientOid'] = client_id
+                    else:
+                        target_params['clientOrderId'] = client_id
+                    self.logger.info(f"[REAL] Tagging order with clientOrderId: {client_id}")
+
+            _assign_client_order_id(order_params)
+
             # --- Kucoin Futures: marginMode is required ---
             if self.trading_mode == 'futures' and self.exchange_id in ['kucoin', 'kucoinfutures'] and 'marginMode' not in order_params:
                 order_params['marginMode'] = self.margin_mode.upper()
-            
-            # --- Binance Futures Hedge Mode (Error -4061) Fix ---
-            # In Hedge Mode, every order MUST have positionSide = LONG or SHORT.
-            # In One-Way Mode, positionSide MUST be omitted.
+
+            # --- Binance Futures Hedge Mode (Error -4061 / -1106) Fix ---
+            # In Hedge Mode, every order MUST have positionSide = LONG or SHORT and MUST NOT send reduceOnly.
             if (
                 self.trading_mode == 'futures'
                 and self.exchange_id in ['binance', 'binanceusdm', 'binancecoinm']
-                and self.is_hedge_mode  # কেবল হেজ মোড অন থাকলে ইনজেক্ট হবে
-                and 'positionSide' not in order_params
+                and self.is_hedge_mode
             ):
-                # Determine positionSide from strategy context
-                # BUY side: opening LONG or closing SHORT
-                # SELL side: opening SHORT or closing LONG
-                strategy_mode = getattr(self, 'strategy_mode', 'long').lower()
-                reduce_only = order_params.get('reduceOnly', False)
-                
-                if reduce_only:
-                    # This is a close/exit order — positionSide is opposite of side
-                    # e.g. sell to close LONG → positionSide = LONG
-                    # e.g. buy to close SHORT → positionSide = SHORT
-                    if side.lower() == 'sell':
-                        order_params['positionSide'] = 'LONG'
+                reduce_only = bool(order_params.pop('reduceOnly', False))
+                if 'positionSide' not in order_params:
+                    if reduce_only:
+                        order_params['positionSide'] = 'LONG' if side.lower() == 'sell' else 'SHORT'
                     else:
-                        order_params['positionSide'] = 'SHORT'
-                else:
-                    # This is an entry order — positionSide matches intent
-                    if side.lower() == 'buy':
-                        order_params['positionSide'] = 'LONG'
-                    else:
-                        order_params['positionSide'] = 'SHORT'
-                        
-                self.logger.info(f"[REAL] Binance Hedge Mode: injecting positionSide={order_params['positionSide']} (reduceOnly={reduce_only})")
+                        order_params['positionSide'] = 'LONG' if side.lower() == 'buy' else 'SHORT'
+                    self.logger.info(f"[REAL] Binance Hedge Mode: injecting positionSide={order_params['positionSide']} (was reduceOnly={reduce_only})")
             
             order = await self.exchange.create_order(
                 symbol=symbol,
@@ -338,13 +320,16 @@ class OrderBlockExecutionEngine:
                     retry_book = await self.exchange.fetch_order_book(self.pair, limit=5)
                     best_bid_r = retry_book['bids'][0][0] if retry_book.get('bids') else final_price
                     best_ask_r = retry_book['asks'][0][0] if retry_book.get('asks') else final_price
-                    # Derive tick from precision or fallback
+                    # Derive tick from precision (handles both TICK_SIZE floats and DECIMAL_PLACES ints)
                     tick_r = 0.0
                     try:
-                        mkt_r = self.exchange.markets.get(self.pair, {})
+                        mkt_r = (getattr(self.exchange, 'markets', None) or {}).get(self.pair, {})
                         p_r = mkt_r.get('precision', {}).get('price')
-                        if p_r and float(p_r) > 0:
-                            tick_r = float(p_r)
+                        if p_r is not None:
+                            if isinstance(p_r, int) or (isinstance(p_r, float) and p_r >= 1.0 and p_r.is_integer()):
+                                tick_r = 10.0 ** (-int(p_r))
+                            elif float(p_r) > 0:
+                                tick_r = float(p_r)
                     except Exception:
                         pass
                     if not tick_r:
@@ -360,6 +345,9 @@ class OrderBlockExecutionEngine:
                     if hasattr(self.exchange, 'price_to_precision'):
                         retry_price = float(self.exchange.price_to_precision(self.pair, retry_price))
 
+                    retry_params = dict(order_params)
+                    _assign_client_order_id(retry_params)
+
                     self.logger.info(
                         f"[REAL] Maker retry: {side.upper()} {amount} {self.pair} at {retry_price} "
                         f"(bid={best_bid_r}, ask={best_ask_r})"
@@ -370,7 +358,7 @@ class OrderBlockExecutionEngine:
                         side=side.lower(),
                         amount=amount,
                         price=retry_price,
-                        params=order_params
+                        params=retry_params
                     )
                     return retry_order
                 except Exception as retry_e:

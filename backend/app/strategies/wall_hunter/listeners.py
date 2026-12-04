@@ -229,73 +229,102 @@ class WallHunterListenersMixin:
     async def _liquidation_listener(self):
         """Monitors real-time liquidations from Redis Pub/Sub."""
         self.logger.info(f"🎧 [WallHunter {self.bot_id}] Starting Liquidation Stream Listener...")
+        from collections import deque
         from app.utils import get_redis_client
         r = get_redis_client()
         pubsub = r.pubsub()
         current_ch = None
+        liq_history_by_side = {"buy": deque(), "sell": deque()}
 
-        while self.running:
-            try:
-                if not getattr(self, 'enable_liq_trigger', False):
-                    if current_ch:
-                        pubsub.unsubscribe(current_ch)
-                        current_ch = None
+        try:
+            while self.running:
+                try:
+                    if not getattr(self, 'enable_liq_trigger', False):
+                        if current_ch:
+                            pubsub.unsubscribe(current_ch)
+                            current_ch = None
+                        await asyncio.sleep(2)
+                        continue
+
+                    target_ch = "stream:liquidations:BTC/USDT" if getattr(self, 'follow_btc_liq', False) else f"stream:liquidations:{self.symbol}"
+                    if current_ch != target_ch:
+                        if current_ch:
+                            pubsub.unsubscribe(current_ch)
+                        pubsub.subscribe(target_ch)
+                        current_ch = target_ch
+                        self.logger.info(f"🎧 [WallHunter {self.bot_id}] Monitoring Liquidations: {current_ch}")
+
+                    msg = await asyncio.to_thread(pubsub.get_message, ignore_subscribe_messages=True)
+                    if msg and msg['type'] == 'message':
+                        raw_data = msg['data'].decode('utf-8') if isinstance(msg['data'], bytes) else msg['data']
+                        data = json.loads(raw_data)
+                        liq_amount = float(data.get('amount', 0) or 0)
+                        liq_side = str(data.get('side', '') or '').lower()
+                        if liq_side not in ("buy", "sell"):
+                            continue
+                        now = time.time()
+
+                        # 1. Cascade Logic (isolated per liquidation side so longs/shorts never mix)
+                        if getattr(self, 'enable_liq_cascade', False):
+                            side_hist = liq_history_by_side[liq_side]
+                            side_hist.append((now, liq_amount))
+                            while side_hist and now - side_hist[0][0] > getattr(self, 'liq_cascade_window', 60):
+                                side_hist.popleft()
+                            active_amount = sum(a for t, a in side_hist)
+                        else:
+                            active_amount = liq_amount
+
+                        # 2. Dynamic Threshold Logic
+                        base_threshold = self.btc_liq_threshold if getattr(self, 'follow_btc_liq', False) else self.liq_threshold
+                        active_threshold = base_threshold
+
+                        if getattr(self, 'enable_dynamic_liq', False) and getattr(self, 'current_atr', 0) > 0 and not getattr(self, 'follow_btc_liq', False):
+                            try:
+                                ob_limit = market_depth_service._normalize_order_book_limit(self.exchange_id, 5)
+                                ob = await self.public_exchange.fetch_order_book(self.symbol, limit=ob_limit)
+                                current_mid = (ob['bids'][0][0] + ob['asks'][0][0]) / 2 if ob['bids'] and ob['asks'] else 0
+                                if current_mid > 0:
+                                    atr_pct = self.current_atr / current_mid
+                                    active_threshold = base_threshold * (1 + (atr_pct * 10 * getattr(self, 'dynamic_liq_multiplier', 1.0)))
+                            except Exception as e:
+                                self.logger.warning(f"Could not calculate active liq threshold, fallback to base: {e}")
+
+                        # 3. Trigger Decision (respect liq_target_side and bot direction/strategy_mode)
+                        if active_amount >= active_threshold:
+                            arm = getattr(self, 'advanced_risk_manager', None)
+                            if arm and hasattr(arm, 'is_in_cooldown') and arm.is_in_cooldown():
+                                continue
+                            if not self.active_pos:
+                                # Contrarian bounce: forced SELL (long liq) -> BUY; forced BUY (short liq) -> SELL
+                                side = "buy" if liq_side == "sell" else "sell"
+                                target_pref = str(getattr(self, 'liq_target_side', 'auto') or 'auto').lower()
+                                if target_pref in ('long', 'buy') and side != 'buy':
+                                    continue
+                                if target_pref in ('short', 'sell') and side != 'sell':
+                                    continue
+                                bot_mode = str(getattr(self, 'direction', getattr(self, 'strategy_mode', 'long')) or 'long').lower()
+                                if bot_mode == 'long' and side != 'buy':
+                                    continue
+                                if bot_mode == 'short' and side != 'sell':
+                                    continue
+
+                                if getattr(self, 'enable_liq_cascade', False):
+                                    liq_history_by_side[liq_side].clear()
+
+                                reason = f"Liquidation Trigger ({liq_side.upper()} ${active_amount:,.0f} [Thresh: ${active_threshold:,.0f}])"
+                                self.logger.info(f"🔥 [LIQ TRIGGER] {reason} on {target_ch}")
+                                await self._handle_liquidation_trigger(side, reason=reason)
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    self.logger.error(f"Liq Listener Error: {e}")
                     await asyncio.sleep(2)
-                    continue
-
-                target_ch = "stream:liquidations:BTC/USDT" if getattr(self, 'follow_btc_liq', False) else f"stream:liquidations:{self.symbol}"
-                if current_ch != target_ch:
-                    if current_ch:
-                        pubsub.unsubscribe(current_ch)
-                    pubsub.subscribe(target_ch)
-                    current_ch = target_ch
-                    self.logger.info(f"🎧 [WallHunter {self.bot_id}] Monitoring Liquidations: {current_ch}")
-
-                msg = pubsub.get_message(ignore_subscribe_messages=True)
-                if msg and msg['type'] == 'message':
-                    data = json.loads(msg['data'].decode('utf-8'))
-                    liq_amount = float(data.get('amount', 0))
-                    liq_side = data.get('side', '').lower()
-                    now = time.time()
-
-                    # 1. Cascade Logic
-                    if getattr(self, 'enable_liq_cascade', False):
-                        self.liq_history.append((now, liq_amount))
-                        while self.liq_history and now - self.liq_history[0][0] > getattr(self, 'liq_cascade_window', 60):
-                            self.liq_history.popleft()
-                        active_amount = sum(a for t, a in self.liq_history)
-                    else:
-                        active_amount = liq_amount
-
-                    # 2. Dynamic Threshold Logic
-                    base_threshold = self.btc_liq_threshold if getattr(self, 'follow_btc_liq', False) else self.liq_threshold
-                    active_threshold = base_threshold
-
-                    if getattr(self, 'enable_dynamic_liq', False) and getattr(self, 'current_atr', 0) > 0 and not getattr(self, 'follow_btc_liq', False):
-                        try:
-                            ob_limit = market_depth_service._normalize_order_book_limit(self.exchange_id, 5)
-                            ob = await self.public_exchange.fetch_order_book(self.symbol, limit=ob_limit)
-                            current_mid = (ob['bids'][0][0] + ob['asks'][0][0]) / 2 if ob['bids'] and ob['asks'] else 0
-                            if current_mid > 0:
-                                atr_pct = self.current_atr / current_mid
-                                active_threshold = base_threshold * (1 + (atr_pct * 10 * getattr(self, 'dynamic_liq_multiplier', 1.0)))
-                        except Exception as e:
-                            self.logger.warning(f"Could not calculate active liq threshold, fallback to base: {e}")
-
-                    # 3. Trigger Decision
-                    if active_amount >= active_threshold:
-                        if not self.active_pos:
-                            side = "buy" if liq_side == "sell" else "sell"
-                            if getattr(self, 'enable_liq_cascade', False):
-                                self.liq_history.clear()
-
-                            reason = f"Liquidation Trigger ({liq_side.upper()} ${active_amount:,.0f} [Thresh: ${active_threshold:,.0f}])"
-                            self.logger.info(f"🔥 [LIQ TRIGGER] {reason} on {target_ch}")
-                            await self._handle_liquidation_trigger(side, reason=reason)
-            except Exception as e:
-                self.logger.error(f"Liq Listener Error: {e}")
-                await asyncio.sleep(2)
-            await asyncio.sleep(0.1)
+                await asyncio.sleep(0.1)
+        finally:
+            try:
+                pubsub.close()
+            except Exception:
+                pass
 
     async def _handle_liquidation_trigger(self, side: str, reason: str = ""):
         if self.active_pos:
@@ -338,7 +367,7 @@ class WallHunterListenersMixin:
                     if klines:
                         close_prices = [float(k['close']) for k in klines]
                         volumes = [float(k.get('volume', 0)) for k in klines]
-                        trend_analysis = self.trend_finder.analyze_trend(close_prices)
+                        trend_analysis = await asyncio.to_thread(self.trend_finder.analyze_trend, close_prices)
                         is_acceptable, tf_reason = self.trend_finder.is_trend_acceptable(trend_analysis, side)
 
                         if is_acceptable and getattr(self, 'enable_trend_volume', False):
@@ -357,20 +386,21 @@ class WallHunterListenersMixin:
                 except Exception as e:
                     self.logger.warning(f"⚠️ [LIQ][Trend Filter] OHLCV fetch failed: {e}. Allowing trade (pass-through).")
 
-            # 3. Wall Confirmation Filter
+            # 3. Wall Confirmation Filter (compare USD notional = price * volume against min_wall)
             if getattr(self, 'enable_wall_trigger', False):
                 strong_wall = False
                 target_levels = ob['bids'] if side == "buy" else ob['asks']
                 min_wall = getattr(self, 'micro_scalp_min_wall', 10000)
                 for level in target_levels:
                     price, v = level[0], level[1]
-                    if v >= min_wall:
+                    wall_usd = float(price) * float(v)
+                    if wall_usd >= min_wall:
                         strong_wall = True
-                        self.logger.info(f"🔥 [LIQ] Wall Confluence: Found {v:,.0f} wall at {price}")
+                        self.logger.info(f"🔥 [LIQ] Wall Confluence: Found ${wall_usd:,.0f} wall at {price}")
                         break
 
                 if not strong_wall:
-                    self.logger.info(f"⏭️ [LIQ] Rejected: No supporting wall >= {min_wall}")
+                    self.logger.info(f"⏭️ [LIQ] Rejected: No supporting wall >= ${min_wall:,.0f}")
                     return
 
             await self.execute_snipe(mid, side, mid, best_bid, best_ask, reason=reason)

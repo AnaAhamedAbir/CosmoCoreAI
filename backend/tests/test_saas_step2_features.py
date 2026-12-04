@@ -265,6 +265,41 @@ class TestSaaSStep2Features(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["decision_state"], "booting")
         self.assertFalse(payload["is_ready"])
 
+    async def test_paper_spot_limit_entry_then_emergency_market_sell_succeeds(self):
+        """Regression test for live Docker log: Paper Spot LIMIT BUY -> Limit TP -> Smart Stop Market Close."""
+        from app.strategies.order_block_bot import OrderBlockExecutionEngine
+        from app.strategies.wall_hunter.spot import WallHunterBot
+
+        engine = OrderBlockExecutionEngine({
+            "pair": "DOGE/FDUSD",
+            "exchange": "binance",
+            "is_paper_trading": True,
+            "trading_mode": "spot",
+            "strategy_mode": "long",
+            "paper_balance_initial": 10000.0,
+        })
+
+        # 1. Paper LIMIT BUY returns open order without crediting base balance directly
+        buy_res = await engine.execute_trade("buy", 1811.0, 0.055215, order_type="limit")
+        self.assertIsNotNone(buy_res)
+        self.assertEqual(engine.paper_balance_base, 0.0)
+
+        # 2. sync_paper_position hydrates paper base balance after Limit entry fill
+        engine.sync_paper_position("buy", 1811.0, 0.055215)
+        self.assertAlmostEqual(engine.paper_balance_base, 1811.0, places=6)
+
+        # 3. Resting Limit TP placed, then cancelled during Smart Stop Market Close
+        tp_res = await engine.execute_trade("sell", 1811.0, 0.055415, order_type="limit")
+        self.assertIsNotNone(tp_res)
+        ok_cancel = await engine.cancel_order(tp_res["id"])
+        self.assertTrue(ok_cancel)
+
+        # 4. Market SELL now succeeds cleanly (previously failed with 'Need 1811.0, have 0.0')
+        sell_res = await engine.execute_trade("sell", 1811.0, 0.055205, order_type="market")
+        self.assertIsNotNone(sell_res)
+        self.assertEqual(sell_res["status"], "closed")
+        self.assertAlmostEqual(engine.paper_balance_base, 0.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

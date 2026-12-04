@@ -78,6 +78,43 @@ class OrderBlockExecutionEngine:
         self.paper_open_positions = [] # Track multiple if needed, but usually 1
         self.active_position = None 
 
+    def sync_paper_position(self, side: str, amount: float, price: float) -> None:
+        """
+        Synchronize simulated paper wallet balances when a paper LIMIT entry fills
+        immediately (or a paper position is recovered / force-closed). Prevents
+        `Insufficient base balance for SELL` on SL/TSL/Emergency Market exits after
+        a paper LIMIT entry.
+        """
+        if not self.is_paper_trading:
+            return
+        try:
+            amt = float(amount or 0.0)
+            px = float(price or 0.0)
+        except (TypeError, ValueError):
+            return
+        if amt <= 0:
+            return
+
+        side_l = str(side or "buy").lower()
+        if self.trading_mode == "futures":
+            pos_side = "long" if side_l in ("buy", "long") else "short"
+            self.active_position = {"side": pos_side, "entry_price": px, "amount": amt}
+            return
+
+        # Spot paper accounting
+        if side_l in ("buy", "long"):
+            deficit = amt - float(self.paper_balance_base or 0.0)
+            if deficit > 1e-12:
+                self.paper_balance_base = float(self.paper_balance_base or 0.0) + deficit
+                if px > 0:
+                    self.paper_balance_quote = max(0.0, float(self.paper_balance_quote or 0.0) - (deficit * px))
+            self.active_position = {"side": "long", "entry_price": px, "amount": amt}
+        else:
+            self.active_position = {"side": "short", "entry_price": px, "amount": amt}
+            needed_quote = amt * px if px > 0 else 0.0
+            if float(self.paper_balance_quote or 0.0) < needed_quote:
+                self.paper_balance_quote = needed_quote
+
     async def execute_trade(self, side: str, amount: float, price: float, order_type: str = "market", params: dict = None) -> Optional[Dict[str, Any]]:
         """
         Executes a trade, routing to either Paper or Real logic.
@@ -187,8 +224,8 @@ class OrderBlockExecutionEngine:
                         logger.warning(f"[PAPER-SPOT] Insufficient balance for BUY. Need {cost}, have {self.paper_balance_quote}")
                         return None
                 elif side == "sell":
-                     if self.paper_balance_base >= amount:
-                         self.paper_balance_base -= amount
+                     if self.paper_balance_base + 1e-8 >= amount:
+                         self.paper_balance_base = max(0.0, self.paper_balance_base - amount)
                          self.paper_balance_quote += cost
                          self.active_position = None
                          logger.debug(f"[PAPER-SPOT] Sold {amount} {self.pair} at {price}. Value: {cost}")

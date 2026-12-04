@@ -1896,6 +1896,9 @@ class WallHunterBot(BaseWallHunterBot):
             initial_entry = res.get('average') or res.get('price') or execution_price
             is_native = res.get('is_native_otoco', False)
 
+            if self.is_paper_trading and hasattr(self.engine, 'sync_paper_position'):
+                self.engine.sync_paper_position(side, base_amount, initial_entry)
+
             self.active_pos = {
                 "side": side,
                 "entry": initial_entry,
@@ -3514,6 +3517,15 @@ class WallHunterBot(BaseWallHunterBot):
                     
             close_side = "buy" if is_short_em else "sell"
             action_name = "BUY" if close_side == "buy" else "SELL"
+
+            # Ensure simulated paper wallet holds the open position before Market exit
+            # (handles Paper LIMIT entries or pre-existing positions across restarts)
+            if self.is_paper_trading and hasattr(self.engine, 'sync_paper_position'):
+                self.engine.sync_paper_position(
+                    self.active_pos.get('side', 'buy'),
+                    sell_amount,
+                    float(self.active_pos.get('entry') or current_price),
+                )
             
             if close_side == "buy" and is_short_em:
                 acquired_quote = sell_amount * float(self.active_pos['entry']) * 0.995

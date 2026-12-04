@@ -275,19 +275,27 @@ class DeltaDivergenceService:
         interval: str,
         candles_limit: int,
     ) -> Tuple[List[Dict[str, float]], str, bool]:
-        # 1. Fetch recorded tick-level Footprint candles
+        # 1. Fetch recorded tick-level Footprint candles (returns {"candles": [...], ...})
         cleaned_fp: Dict[int, Dict[str, float]] = {}
+        fp_candles: List[Any] = []
         try:
-            fp_candles = await footprint_recorder.get_footprint_candles(
+            fp_res = await footprint_recorder.get_footprint_candles(
                 internal_ex,
                 norm_sym,
                 interval,
                 limit=candles_limit,
             )
+            if isinstance(fp_res, dict):
+                raw_candles = fp_res.get("candles")
+                fp_candles = raw_candles if isinstance(raw_candles, list) else []
+            elif isinstance(fp_res, list):
+                fp_candles = fp_res
         except Exception:
             fp_candles = []
 
-        for c in fp_candles or []:
+        for c in fp_candles:
+            if not isinstance(c, dict):
+                continue
             t_sec = _norm_ts_sec(c.get("time"))
             hi = _safe_float(c.get("high"))
             lo = _safe_float(c.get("low"))
@@ -332,9 +340,9 @@ class DeltaDivergenceService:
             include_patterns=False,
         )
         cvd_res, ohlcv = await asyncio.gather(cvd_task, ohlcv_task, return_exceptions=True)
-        if isinstance(cvd_res, Exception):
+        if not isinstance(cvd_res, dict):
             cvd_res = {}
-        if isinstance(ohlcv, Exception):
+        if not isinstance(ohlcv, list):
             ohlcv = []
 
         if not ohlcv:
@@ -348,7 +356,10 @@ class DeltaDivergenceService:
             return [], "none", False
 
         cvd_by_time: Dict[int, Dict[str, float]] = {}
-        for pt in (cvd_res or {}).get("points", []) or []:
+        raw_points = cvd_res.get("points")
+        for pt in (raw_points if isinstance(raw_points, list) else []):
+            if not isinstance(pt, dict):
+                continue
             t_sec = _norm_ts_sec(pt.get("time"))
             if t_sec > 0:
                 cvd_by_time[t_sec] = {
@@ -356,15 +367,17 @@ class DeltaDivergenceService:
                     "cvd": _safe_float(pt.get("value")),
                 }
 
-        is_true_delta = bool((cvd_res or {}).get("isTrueDelta", False)) or len(cleaned_fp) > 0
+        is_true_delta = bool(cvd_res.get("isTrueDelta", False)) or len(cleaned_fp) > 0
         source = (
             "footprint+taker_cvd"
-            if (cleaned_fp and (cvd_res or {}).get("isTrueDelta"))
-            else ("binance_taker_cvd" if (cvd_res or {}).get("isTrueDelta") else ("footprint+ohlcv" if cleaned_fp else "ohlcv_delta"))
+            if (cleaned_fp and cvd_res.get("isTrueDelta"))
+            else ("binance_taker_cvd" if cvd_res.get("isTrueDelta") else ("footprint+ohlcv" if cleaned_fp else "ohlcv_delta"))
         )
 
         bars_map: Dict[int, Dict[str, float]] = {}
         for c in ohlcv:
+            if not isinstance(c, dict):
+                continue
             t_sec = _norm_ts_sec(c.get("time"))
             hi = _safe_float(c.get("high"))
             lo = _safe_float(c.get("low"))

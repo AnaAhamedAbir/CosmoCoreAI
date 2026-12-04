@@ -134,8 +134,9 @@ class TestDeltaDivergenceService(unittest.IsolatedAsyncioTestCase):
             else:
                 fp_candles.append({"time": t, "open": 103, "high": 106, "low": 102, "close": 104, "totalVolume": 300, "totalDelta": 40})
 
+        fp_payload = {"symbol": "BTC/USDT", "exchange": "binance", "interval": "5m", "tick_step": 1.0, "candles": fp_candles}
         with (
-            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_candles)),
+            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_payload)),
             patch("app.services.delta_divergence_service.orderflow_cvd_service.get_cvd_series", new=AsyncMock(return_value={})),
             patch("app.services.delta_divergence_service.market_depth_service.fetch_ohlcv", new=AsyncMock(return_value=[])),
         ):
@@ -182,8 +183,9 @@ class TestDeltaDivergenceService(unittest.IsolatedAsyncioTestCase):
             "totalDelta": -180.0,
         })
 
+        fp_payload = {"symbol": "ETH/USDT", "exchange": "binance", "interval": "5m", "tick_step": 0.5, "candles": fp_candles}
         with (
-            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_candles)),
+            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_payload)),
             patch("app.services.delta_divergence_service.orderflow_cvd_service.get_cvd_series", new=AsyncMock(return_value={})),
             patch("app.services.delta_divergence_service.market_depth_service.fetch_ohlcv", new=AsyncMock(return_value=[])),
         ):
@@ -221,8 +223,9 @@ class TestDeltaDivergenceService(unittest.IsolatedAsyncioTestCase):
             for i in range(45, 60)
         ]
 
+        fp_payload = {"symbol": "BTC/USDT", "exchange": "binance", "interval": "5m", "tick_step": 0.5, "candles": fp_recent}
         with (
-            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_recent)),
+            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=fp_payload)),
             patch("app.services.delta_divergence_service.orderflow_cvd_service.get_cvd_series", new=AsyncMock(return_value={"points": cvd_points, "isTrueDelta": True})),
             patch("app.services.delta_divergence_service.market_depth_service.fetch_ohlcv", new=AsyncMock(return_value=ohlcv)),
         ):
@@ -231,6 +234,31 @@ class TestDeltaDivergenceService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["meta"]["source"], "footprint+taker_cvd")
         self.assertEqual(res["meta"]["candle_count"], 60)
         self.assertTrue(res["meta"]["is_true_delta"])
+
+    async def test_empty_footprint_dict_response_does_not_raise_str_get_error(self) -> None:
+        svc = DeltaDivergenceService()
+        base = int(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc).timestamp())
+        ohlcv = [
+            {"time": base + i * 300, "open": 0.38, "high": 0.39, "low": 0.37, "close": 0.385, "volume": 50000.0}
+            for i in range(30)
+        ]
+        cvd_points = [
+            {"time": base + i * 300, "delta": 1200.0, "value": (i + 1) * 1200.0}
+            for i in range(30)
+        ]
+        empty_fp_dict = {"symbol": "DOGE/FDUSD", "exchange": "binance", "interval": "5m", "tick_step": 0.0, "candles": []}
+
+        with (
+            patch("app.services.delta_divergence_service.footprint_recorder.get_footprint_candles", new=AsyncMock(return_value=empty_fp_dict)),
+            patch("app.services.delta_divergence_service.orderflow_cvd_service.get_cvd_series", new=AsyncMock(return_value={"points": cvd_points, "isTrueDelta": True})),
+            patch("app.services.delta_divergence_service.market_depth_service.fetch_ohlcv", new=AsyncMock(return_value=ohlcv)),
+        ):
+            res = await svc.detect_delta_divergence_with_meta("DOGE/FDUSD", "binance", "5m", candles=160)
+
+        self.assertTrue(res["meta"]["supported"])
+        self.assertIsNone(res["meta"]["reason"])
+        self.assertEqual(res["meta"]["source"], "binance_taker_cvd")
+        self.assertEqual(res["meta"]["candle_count"], 30)
 
 
 if __name__ == "__main__":

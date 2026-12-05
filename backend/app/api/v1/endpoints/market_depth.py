@@ -92,6 +92,27 @@ async def get_exchange_tickers(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get(
+    "/ticker",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("market_depth_single_ticker", max_requests=240, window_seconds=60))],
+)
+async def get_single_exchange_ticker(
+    exchange: str = Query(..., description="Exchange ID (e.g., binance, bybit, okx, oanda)"),
+    symbol: str = Query(..., description="Trading pair (e.g., BTC/USDT or BTC/USDT:USDT)"),
+) -> Any:
+    """
+    Ultra-lightweight single-symbol 24h ticker endpoint (~80 bytes) for the Live header badge.
+    Avoids bulk 4,500-pair serialization and event-loop overhead while the selector dropdown is closed.
+    """
+    from app.services.exchange_ticker_service import exchange_ticker_service
+
+    try:
+        return await exchange_ticker_service.get_single_ticker(exchange, symbol)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/ohlcv", response_model=Any)
 async def get_ohlcv(
     symbol: str = Query(..., description="Trading Pair"),

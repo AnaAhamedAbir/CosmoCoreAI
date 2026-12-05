@@ -186,7 +186,9 @@ class ExchangeTickerService:
 
     def __init__(self) -> None:
         self._mem_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._single_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
+        self._single_locks: Dict[str, asyncio.Lock] = {}
         self._http: Optional[httpx.AsyncClient] = None
 
     def _get_lock(self, base_ex: str) -> asyncio.Lock:
@@ -194,6 +196,13 @@ class ExchangeTickerService:
         if lock is None:
             lock = asyncio.Lock()
             self._locks[base_ex] = lock
+        return lock
+
+    def _get_single_lock(self, cache_key: str) -> asyncio.Lock:
+        lock = self._single_locks.get(cache_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._single_locks[cache_key] = lock
         return lock
 
     def _get_http(self) -> httpx.AsyncClient:
@@ -248,7 +257,7 @@ class ExchangeTickerService:
                 try:
                     raw = await redis.get(redis_key)
                     if raw:
-                        payload = json.loads(raw)
+                        payload = await asyncio.to_thread(json.loads, raw)
                         if isinstance(payload, dict) and isinstance(payload.get("tickers"), dict):
                             self._mem_cache[base_ex] = (now, payload)
                             return payload
@@ -286,11 +295,234 @@ class ExchangeTickerService:
                 self._mem_cache[base_ex] = (time.time(), payload)
                 if redis:
                     try:
-                        await redis.setex(redis_key, ttl, json.dumps(payload))
+                        serialized = await asyncio.to_thread(json.dumps, payload)
+                        await redis.setex(redis_key, ttl, serialized)
                     except Exception as exc:
                         logger.debug(f"[ExchangeTickers] Redis write skipped for {base_ex}: {exc}")
 
             return payload
+
+    async def get_single_ticker(self, exchange_id: str, symbol: str) -> Dict[str, Any]:
+        """
+        Ultra-lightweight (~80 byte) single-symbol 24h ticker lookup for the Live header badge.
+        Never triggers bulk 4,500-pair fetch_tickers() when the selector dropdown is closed,
+        eliminating event-loop jitter and main-thread JSON parsing overhead on the chart.
+        """
+        norm_sym = str(symbol or "").strip().upper()
+        base_ex, _ = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
+        if not base_ex or not norm_sym:
+            return {"exchange": base_ex, "symbol": norm_sym, "ticker": None, "source": "empty"}
+
+        ttl = OANDA_CACHE_TTL_SEC if base_ex == "oanda" else 30
+        now = time.time()
+
+        # 1. Instant 0ms lookup from warm bulk cache if already populated
+        bulk_mem = self._mem_cache.get(base_ex)
+        if bulk_mem and (now - bulk_mem[0]) < ttl:
+            entry = (bulk_mem[1].get("tickers") or {}).get(norm_sym)
+            if entry:
+                return {
+                    "exchange": base_ex,
+                    "symbol": norm_sym,
+                    "ticker": entry,
+                    "source": "bulk_mem_cache",
+                    "updated_at": bulk_mem[1].get("updated_at", int(now)),
+                }
+
+        # 2. Instant 0ms lookup for Binance from live SentinelMarketFeed WebSocket RAM
+        if base_ex == "binance":
+            try:
+                from app.services.sentinel.market_feed import sentinel_market_feed
+
+                is_fut = ":" in norm_sym
+                raw_id = norm_sym.split(":")[0].replace("/", "")
+                bucket = (getattr(sentinel_market_feed, "_tickers", {}) or {}).get("futures" if is_fut else "spot") or {}
+                snap = bucket.get(raw_id)
+                if snap and snap.price and snap.price > 0 and math.isfinite(snap.change_percent_24h):
+                    return {
+                        "exchange": base_ex,
+                        "symbol": norm_sym,
+                        "ticker": {
+                            "price": float(snap.price),
+                            "change24h": round(float(snap.change_percent_24h), 4),
+                            "volume24h": round(float(snap.quote_volume_24h or 0.0), 2),
+                        },
+                        "source": "sentinel_ws_single",
+                        "updated_at": int(snap.updated_at or now),
+                    }
+            except Exception:
+                pass
+
+        # 3. Single-symbol in-memory cache hit
+        single_key = f"{base_ex}:{norm_sym}"
+        cached_single = self._single_cache.get(single_key)
+        if cached_single and (now - cached_single[0]) < ttl:
+            return cached_single[1]
+
+        lock = self._get_single_lock(single_key)
+        async with lock:
+            now = time.time()
+            cached_single = self._single_cache.get(single_key)
+            if cached_single and (now - cached_single[0]) < ttl:
+                return cached_single[1]
+
+            redis = redis_manager.get_redis()
+            redis_key = f"single_ticker_v1:{base_ex}:{norm_sym}"
+            if redis:
+                try:
+                    raw = await redis.get(redis_key)
+                    if raw:
+                        payload = json.loads(raw)
+                        if isinstance(payload, dict) and payload.get("ticker"):
+                            self._single_cache[single_key] = (now, payload)
+                            return payload
+                except Exception:
+                    pass
+
+            entry: Optional[Dict[str, float]] = None
+            source = "none"
+            try:
+                if base_ex == "binance":
+                    entry, source = await self._fetch_binance_single_ticker(norm_sym)
+                elif base_ex == "coinbase" and ":" not in norm_sym:
+                    entry, source = await self._fetch_coinbase_single_ticker(norm_sym)
+                elif base_ex == "oanda":
+                    entry, source = await self._fetch_oanda_single_ticker(norm_sym)
+                else:
+                    ex = await market_depth_service.get_exchange_instance(base_ex, symbol=norm_sym)
+                    raw_t = await asyncio.wait_for(ex.fetch_ticker(norm_sym), timeout=8.0)
+                    entry = _extract_ticker_entry(raw_t, base_ex, symbol=norm_sym)
+                    source = "ccxt_single"
+            except Exception as exc:
+                logger.debug(f"[ExchangeTickers] Single ticker fetch skipped for {base_ex}:{norm_sym}: {exc}")
+
+            if not entry and cached_single and (now - cached_single[0]) < STALE_FALLBACK_MAX_AGE_SEC:
+                return cached_single[1]
+
+            payload = {
+                "exchange": base_ex,
+                "symbol": norm_sym,
+                "ticker": entry,
+                "source": source,
+                "updated_at": int(time.time()),
+            }
+            if entry:
+                self._single_cache[single_key] = (time.time(), payload)
+                if redis:
+                    try:
+                        await redis.setex(redis_key, ttl, json.dumps(payload))
+                    except Exception:
+                        pass
+            return payload
+
+    async def _fetch_binance_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
+        is_fut = ":" in norm_sym
+        raw_id = norm_sym.split(":")[0].replace("/", "")
+        urls = BINANCE_FUTURES_24HR_URLS if is_fut else BINANCE_SPOT_24HR_URLS
+        client = self._get_http()
+        for base_url in urls:
+            try:
+                resp = await client.get(base_url, params={"symbol": raw_id})
+                if resp.status_code == 200:
+                    item = resp.json()
+                    if isinstance(item, dict):
+                        px = _safe_float(item.get("lastPrice"))
+                        chg = _safe_float(item.get("priceChangePercent"))
+                        vol = _safe_float(item.get("quoteVolume")) or 0.0
+                        if px and px > 0 and chg is not None:
+                            return {
+                                "price": px,
+                                "change24h": round(chg, 4),
+                                "volume24h": round(vol, 2),
+                            }, "binance_rest_single"
+            except Exception:
+                continue
+        return None, "binance_single_failed"
+
+    async def _fetch_coinbase_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
+        pid = norm_sym.replace("/", "-")
+        url = f"https://api.coinbase.com/api/v3/brokerage/market/products/{pid}"
+        try:
+            client = self._get_http()
+            resp = await client.get(url)
+            if resp.status_code == 200:
+                prod = resp.json()
+                if isinstance(prod, dict):
+                    px = _safe_float(prod.get("price"))
+                    chg = _safe_float(prod.get("price_percentage_change_24h"))
+                    base_vol = _safe_float(prod.get("volume_24h")) or 0.0
+                    if px and px > 0 and chg is not None:
+                        return {
+                            "price": px,
+                            "change24h": round(chg, 4),
+                            "volume24h": round(base_vol * px, 2),
+                        }, "coinbase_public_single"
+        except Exception:
+            pass
+        try:
+            ex = await market_depth_service.get_exchange_instance("coinbase", symbol=norm_sym)
+            raw_t = await asyncio.wait_for(ex.fetch_ticker(norm_sym), timeout=8.0)
+            entry = _extract_ticker_entry(raw_t, "coinbase", symbol=norm_sym)
+            if entry:
+                return entry, "coinbase_ccxt_single"
+        except Exception:
+            pass
+        return None, "coinbase_single_failed"
+
+    async def _fetch_oanda_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
+        account_id = os.getenv("OANDA_ACCOUNT_ID")
+        api_key = os.getenv("OANDA_API_KEY")
+        if account_id and api_key:
+            oanda_sym = norm_sym.replace("/", "_")
+            url = f"https://api-fxpractice.oanda.com/v3/instruments/{oanda_sym}/candles?count=2&granularity=D&price=M"
+            try:
+                client = self._get_http()
+                resp = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
+                if resp.status_code == 200:
+                    candles = (resp.json() or {}).get("candles") or []
+                    if candles:
+                        latest = candles[-1]
+                        mid = latest.get("mid") or {}
+                        close_px = _safe_float(mid.get("c"))
+                        open_px = _safe_float(mid.get("o"))
+                        if len(candles) >= 2:
+                            prev_close = _safe_float((candles[-2].get("mid") or {}).get("c"))
+                            if prev_close and prev_close > 0:
+                                open_px = prev_close
+                        if close_px and close_px > 0 and open_px and open_px > 0:
+                            return {
+                                "price": close_px,
+                                "change24h": round(((close_px - open_px) / open_px) * 100.0, 4),
+                                "volume24h": round(_safe_float(latest.get("volume")) or 0.0, 2),
+                            }, "oanda_daily_single"
+            except Exception:
+                pass
+
+        # Fallback: single symbol yfinance daily history
+        def _yf_one(sym: str) -> Optional[Dict[str, float]]:
+            try:
+                import yfinance as yf
+                yf_sym = f"{sym.replace('/', '').replace('_', '')}=X"
+                df = yf.Ticker(yf_sym).history(period="5d", interval="1d")
+                if df is None or df.empty or "Close" not in df:
+                    return None
+                closes = df["Close"].dropna()
+                if len(closes) < 1:
+                    return None
+                last_px = _safe_float(closes.iloc[-1])
+                ref_px = _safe_float(closes.iloc[-2]) if len(closes) >= 2 else _safe_float(df["Open"].dropna().iloc[-1])
+                if last_px and last_px > 0 and ref_px and ref_px > 0:
+                    return {
+                        "price": round(last_px, 6),
+                        "change24h": round(((last_px - ref_px) / ref_px) * 100.0, 4),
+                        "volume24h": 0.0,
+                    }
+            except Exception:
+                return None
+            return None
+
+        res = await asyncio.to_thread(_yf_one, norm_sym)
+        return res, ("oanda_yfinance_single" if res else "oanda_single_failed")
 
     # ------------------------------------------------------------------
     # Binance (Zero-weight Sentinel WS reuse + lightweight REST fallback)

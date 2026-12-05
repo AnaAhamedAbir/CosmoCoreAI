@@ -9079,6 +9079,7 @@ const OrderFlowHeatmap: React.FC = () => {
                             <LiveChangeBadge
                                 exchange={activeChart?.exchange || exchange}
                                 symbol={activeChart?.symbol || symbol}
+                                enabled={showSubNav}
                             />
                             </div>
                         </div>

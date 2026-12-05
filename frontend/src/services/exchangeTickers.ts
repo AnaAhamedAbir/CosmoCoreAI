@@ -16,6 +16,7 @@ export interface ExchangeTickerSnapshot {
 export type PairSortMode = 'default' | 'gainers' | 'losers' | 'volume';
 
 const CLIENT_TTL_MS = 15_000;
+const SINGLE_CLIENT_TTL_MS = 25_000;
 const OANDA_CLIENT_TTL_MS = 45_000;
 
 interface CacheEntry {
@@ -23,8 +24,15 @@ interface CacheEntry {
     snapshot: ExchangeTickerSnapshot;
 }
 
+interface SingleCacheEntry {
+    fetchedAt: number;
+    ticker: PairTickerData;
+}
+
 const snapshotCache = new Map<string, CacheEntry>();
 const inflightRequests = new Map<string, Promise<ExchangeTickerSnapshot>>();
+const singleTickerCache = new Map<string, SingleCacheEntry>();
+const singleInflightRequests = new Map<string, Promise<PairTickerData | null>>();
 
 export function normalizeExchangeKey(exchange: string): string {
     const raw = (exchange || '').trim().toLowerCase();
@@ -110,6 +118,88 @@ export async function fetchExchangeTickers(
     })();
 
     inflightRequests.set(key, reqPromise);
+    return reqPromise;
+}
+
+export function getCachedSinglePairTicker(exchange: string, symbol: string): PairTickerData | null {
+    const exKey = normalizeExchangeKey(exchange);
+    const symKey = (symbol || '').trim().toUpperCase();
+    if (!exKey || !symKey) return null;
+
+    const single = singleTickerCache.get(`${exKey}:${symKey}`);
+    const bulk = snapshotCache.get(exKey);
+    const fromBulk = bulk ? lookupPairTicker(bulk.snapshot.tickers, symKey) : null;
+
+    if (single && bulk && fromBulk) {
+        return single.fetchedAt >= bulk.fetchedAt ? single.ticker : fromBulk;
+    }
+    if (single) return single.ticker;
+    if (fromBulk) return fromBulk;
+    return null;
+}
+
+export async function fetchSinglePairTicker(
+    exchange: string,
+    symbol: string,
+    options?: { force?: boolean }
+): Promise<PairTickerData | null> {
+    const exKey = normalizeExchangeKey(exchange);
+    const symKey = (symbol || '').trim().toUpperCase();
+    if (!exKey || !symKey) return null;
+
+    const ttl = exKey === 'oanda' ? OANDA_CLIENT_TTL_MS : SINGLE_CLIENT_TTL_MS;
+    const now = Date.now();
+    const compositeKey = `${exKey}:${symKey}`;
+
+    if (!options?.force) {
+        // 1. Reuse fresh bulk cache with 0 HTTP overhead if selector was opened recently
+        const bulk = snapshotCache.get(exKey);
+        if (bulk && now - bulk.fetchedAt < ttl) {
+            const hit = lookupPairTicker(bulk.snapshot.tickers, symKey);
+            if (hit) return hit;
+        }
+        // 2. Reuse fresh single-symbol cache
+        const cached = singleTickerCache.get(compositeKey);
+        if (cached && now - cached.fetchedAt < ttl) {
+            return cached.ticker;
+        }
+    }
+
+    const existingPromise = singleInflightRequests.get(compositeKey);
+    if (existingPromise) {
+        return existingPromise;
+    }
+
+    const reqPromise = (async (): Promise<PairTickerData | null> => {
+        try {
+            const res = await api.get('/market-depth/ticker', {
+                params: { exchange: exKey, symbol: symKey },
+                timeout: 10000,
+            });
+            const raw = res?.data?.ticker;
+            if (raw && typeof raw === 'object') {
+                const price = Number(raw.price);
+                const change24h = Number(raw.change24h);
+                const volume24h = Number(raw.volume24h ?? 0);
+                if (Number.isFinite(price) && price > 0 && Number.isFinite(change24h)) {
+                    const parsed: PairTickerData = {
+                        price,
+                        change24h,
+                        volume24h: Number.isFinite(volume24h) && volume24h >= 0 ? volume24h : 0,
+                    };
+                    singleTickerCache.set(compositeKey, { fetchedAt: Date.now(), ticker: parsed });
+                    return parsed;
+                }
+            }
+            return getCachedSinglePairTicker(exKey, symKey);
+        } catch {
+            return getCachedSinglePairTicker(exKey, symKey);
+        } finally {
+            singleInflightRequests.delete(compositeKey);
+        }
+    })();
+
+    singleInflightRequests.set(compositeKey, reqPromise);
     return reqPromise;
 }
 

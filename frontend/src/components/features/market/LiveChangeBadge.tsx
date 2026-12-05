@@ -1,30 +1,68 @@
-import React, { useMemo } from 'react';
-import { useExchangeTickers } from '@/hooks/useExchangeTickers';
+import React, { useEffect, useState } from 'react';
 import {
+    fetchSinglePairTicker,
     formatChangePercent,
     formatCompactQuoteVolume,
     formatTickerPrice,
+    getCachedSinglePairTicker,
+    PairTickerData,
 } from '@/services/exchangeTickers';
 
 export interface LiveChangeBadgeProps {
     exchange: string;
     symbol: string;
     compact?: boolean;
+    enabled?: boolean;
 }
 
+const HEADER_REFRESH_MS = 30_000;
+
 /**
- * Isolated 24h percentage change pill backed by the shared deduplicated ticker cache.
- * Mounted inside the Live Price readout so 20s refreshes never re-render the parent chart tree.
+ * Ultra-lightweight isolated 24h percentage change pill (~80-byte single-symbol endpoint).
+ * Never fetches bulk multi-thousand-pair catalogs and never re-renders the parent chart tree.
  */
 export const LiveChangeBadge: React.FC<LiveChangeBadgeProps> = React.memo(
-    ({ exchange, symbol, compact = false }) => {
-        const exchanges = useMemo(() => (exchange ? [exchange] : []), [exchange]);
-        const { getTicker } = useExchangeTickers(exchanges, {
-            enabled: Boolean(exchange && symbol),
-            refreshIntervalMs: 20_000,
-        });
+    ({ exchange, symbol, compact = false, enabled = true }) => {
+        const [ticker, setTicker] = useState<PairTickerData | null>(() =>
+            getCachedSinglePairTicker(exchange, symbol)
+        );
 
-        const ticker = getTicker(exchange, symbol);
+        useEffect(() => {
+            if (!enabled || !exchange || !symbol) return;
+
+            let cancelled = false;
+            const immediate = getCachedSinglePairTicker(exchange, symbol);
+            setTicker(immediate);
+
+            const load = async (force: boolean) => {
+                const data = await fetchSinglePairTicker(exchange, symbol, { force });
+                if (!cancelled && data) {
+                    setTicker((prev) =>
+                        prev &&
+                        prev.price === data.price &&
+                        prev.change24h === data.change24h &&
+                        prev.volume24h === data.volume24h
+                            ? prev
+                            : data
+                    );
+                }
+            };
+
+            void load(false);
+
+            const timer = window.setInterval(() => {
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                    return;
+                }
+                void load(true);
+            }, HEADER_REFRESH_MS);
+
+            return () => {
+                cancelled = true;
+                window.clearInterval(timer);
+            };
+        }, [exchange, symbol, enabled]);
+
         if (!ticker) return null;
 
         const isPositive = ticker.change24h > 0;

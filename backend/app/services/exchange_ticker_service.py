@@ -388,9 +388,15 @@ class ExchangeTickerService:
                     entry, source = await self._fetch_coinbase_single_ticker(norm_sym)
                 elif base_ex == "oanda":
                     entry, source = await self._fetch_oanda_single_ticker(norm_sym)
+                elif base_ex == "bitfinex" or (base_ex == "kucoin" and ":" in norm_sym):
+                    # Bitfinex CCXT single fetch_ticker has a known parsing bug and KuCoin Futures
+                    # single /ticker omits 24h %, whereas both bulk snapshots are small and accurate.
+                    bulk = await self.get_exchange_tickers(base_ex)
+                    entry = (bulk.get("tickers") or {}).get(norm_sym)
+                    source = f"{base_ex}_bulk_cached"
                 else:
                     ex = await market_depth_service.get_exchange_instance(base_ex, symbol=norm_sym)
-                    raw_t = await asyncio.wait_for(ex.fetch_ticker(norm_sym), timeout=8.0)
+                    raw_t = await asyncio.wait_for(ex.fetch_ticker(norm_sym), timeout=10.0)
                     entry = _extract_ticker_entry(raw_t, base_ex, symbol=norm_sym)
                     source = "ccxt_single"
             except Exception as exc:
@@ -407,6 +413,13 @@ class ExchangeTickerService:
                 "updated_at": int(time.time()),
             }
             if entry:
+                # Bound in-memory single-symbol cache size on long-running 24/7 servers
+                if len(self._single_cache) > 500:
+                    cutoff = time.time() - STALE_FALLBACK_MAX_AGE_SEC
+                    stale_keys = [k for k, (ts, _) in self._single_cache.items() if ts < cutoff]
+                    for k in stale_keys:
+                        self._single_cache.pop(k, None)
+                        self._single_locks.pop(k, None)
                 self._single_cache[single_key] = (time.time(), payload)
                 if redis:
                     try:
@@ -441,13 +454,18 @@ class ExchangeTickerService:
 
     async def _fetch_coinbase_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
         pid = norm_sym.replace("/", "-")
-        url = f"https://api.coinbase.com/api/v3/brokerage/market/products/{pid}"
+        client = self._get_http()
+
+        # Primary: Public Coinbase Brokerage query by product_ids (fast, returns exact 24h %)
         try:
-            client = self._get_http()
-            resp = await client.get(url)
+            resp = await client.get(
+                "https://api.coinbase.com/api/v3/brokerage/market/products",
+                params={"product_ids": pid},
+            )
             if resp.status_code == 200:
-                prod = resp.json()
-                if isinstance(prod, dict):
+                products = (resp.json() or {}).get("products") or []
+                if isinstance(products, list) and products:
+                    prod = products[0]
                     px = _safe_float(prod.get("price"))
                     chg = _safe_float(prod.get("price_percentage_change_24h"))
                     base_vol = _safe_float(prod.get("volume_24h")) or 0.0
@@ -459,14 +477,25 @@ class ExchangeTickerService:
                         }, "coinbase_public_single"
         except Exception:
             pass
+
+        # Secondary: Public Coinbase Exchange /stats endpoint (open + last + volume)
         try:
-            ex = await market_depth_service.get_exchange_instance("coinbase", symbol=norm_sym)
-            raw_t = await asyncio.wait_for(ex.fetch_ticker(norm_sym), timeout=8.0)
-            entry = _extract_ticker_entry(raw_t, "coinbase", symbol=norm_sym)
-            if entry:
-                return entry, "coinbase_ccxt_single"
+            resp = await client.get(f"https://api.exchange.coinbase.com/products/{pid}/stats")
+            if resp.status_code == 200:
+                st = resp.json()
+                if isinstance(st, dict):
+                    px = _safe_float(st.get("last"))
+                    open_px = _safe_float(st.get("open"))
+                    base_vol = _safe_float(st.get("volume")) or 0.0
+                    if px and px > 0 and open_px and open_px > 0:
+                        return {
+                            "price": px,
+                            "change24h": round(((px - open_px) / open_px) * 100.0, 4),
+                            "volume24h": round(base_vol * px, 2),
+                        }, "coinbase_stats_single"
         except Exception:
             pass
+
         return None, "coinbase_single_failed"
 
     async def _fetch_oanda_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:

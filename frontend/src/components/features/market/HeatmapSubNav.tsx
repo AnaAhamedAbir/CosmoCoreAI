@@ -27,6 +27,7 @@ interface HeatmapSubNavProps {
     showLastPriceLine?: boolean;
     showBidAsk?: boolean;
     showMarkPrice?: boolean;
+    showCrosshairDelta?: boolean;
     onToggleFootprint?: () => void;
     onToggleCVD?: () => void;
     onToggleHeatmap?: () => void;
@@ -34,6 +35,7 @@ interface HeatmapSubNavProps {
     onToggleLastPriceLine?: () => void;
     onToggleBidAsk?: () => void;
     onToggleMarkPrice?: () => void;
+    onToggleCrosshairDelta?: () => void;
 }
 
 export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
@@ -56,6 +58,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     showLastPriceLine = true,
     showBidAsk = false,
     showMarkPrice = false,
+    showCrosshairDelta = true,
     onToggleFootprint,
     onToggleCVD,
     onToggleHeatmap,
@@ -63,6 +66,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     onToggleLastPriceLine,
     onToggleBidAsk,
     onToggleMarkPrice,
+    onToggleCrosshairDelta,
 }) => {
     const isHeatmapOn = showHeatmap !== undefined ? showHeatmap : showVPVR;
     const handleHeatmapClick = onToggleHeatmap || onToggleVPVR;
@@ -194,6 +198,26 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                                 }`}
                             />
                             <span>Mark</span>
+                        </button>
+                    )}
+
+                    {onToggleCrosshairDelta && (
+                        <button
+                            type="button"
+                            onClick={onToggleCrosshairDelta}
+                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg text-[10.5px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                showCrosshairDelta
+                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                            title="Toggle Crosshair Hover % Delta HUD (Shift+Click any price to pin an Anchor)"
+                        >
+                            <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    showCrosshairDelta ? 'bg-emerald-400' : 'bg-slate-400'
+                                }`}
+                            />
+                            <span>Δ% Ruler</span>
                         </button>
                     )}
                 </div>

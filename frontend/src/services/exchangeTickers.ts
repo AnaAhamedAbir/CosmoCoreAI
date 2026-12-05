@@ -4,6 +4,7 @@ export interface PairTickerData {
     price: number;
     change24h: number;
     volume24h: number;
+    open24h?: number;
 }
 
 export interface ExchangeTickerSnapshot {
@@ -181,11 +182,15 @@ export async function fetchSinglePairTicker(
                 const price = Number(raw.price);
                 const change24h = Number(raw.change24h);
                 const volume24h = Number(raw.volume24h ?? 0);
+                const open24hRaw = Number(raw.open24h);
                 if (Number.isFinite(price) && price > 0 && Number.isFinite(change24h)) {
                     const parsed: PairTickerData = {
                         price,
                         change24h,
                         volume24h: Number.isFinite(volume24h) && volume24h >= 0 ? volume24h : 0,
+                        ...(Number.isFinite(open24hRaw) && open24hRaw > 0
+                            ? { open24h: open24hRaw }
+                            : {}),
                     };
                     singleTickerCache.set(compositeKey, { fetchedAt: Date.now(), ticker: parsed });
                     return parsed;
@@ -239,6 +244,27 @@ export function formatTickerPrice(price: number, isForex = false): string {
         return price.toFixed(6);
     }
     return price.toExponential(2);
+}
+
+export function computeLiveChangePercent(
+    ticker: PairTickerData | null,
+    livePrice?: number | null
+): number | null {
+    if (!ticker) return null;
+    if (livePrice && Number.isFinite(livePrice) && livePrice > 0) {
+        let anchorOpen = ticker.open24h;
+        if (!anchorOpen || !Number.isFinite(anchorOpen) || anchorOpen <= 0) {
+            const denom = 1 + ticker.change24h / 100;
+            if (denom > 1e-6 && ticker.price > 0) {
+                anchorOpen = ticker.price / denom;
+            }
+        }
+        if (anchorOpen && Number.isFinite(anchorOpen) && anchorOpen > 0) {
+            const livePct = ((livePrice - anchorOpen) / anchorOpen) * 100;
+            if (Number.isFinite(livePct)) return livePct;
+        }
+    }
+    return Number.isFinite(ticker.change24h) ? ticker.change24h : null;
 }
 
 export function formatChangePercent(change24h: number): string {

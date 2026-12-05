@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 CRYPTO_CACHE_TTL_SEC = 20
 OANDA_CACHE_TTL_SEC = 60
+CRYPTO_SWR_WINDOW_SEC = 180
+OANDA_SWR_WINDOW_SEC = 300
 STALE_FALLBACK_MAX_AGE_SEC = 600
 
 # Exchanges where CCXT exposes Spot and Swap/Perp under separate category/type queries
@@ -67,6 +69,48 @@ def _safe_float(val: Any) -> Optional[float]:
         return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
+
+
+def _derive_open24h(
+    price: float,
+    change_pct: float,
+    explicit_open: Optional[float] = None,
+) -> Optional[float]:
+    """
+    Returns an anchor `open24h` price aligned with `price` and `change_pct` so the frontend
+    can compute sub-second real-time 24h % on every live WebSocket tick with zero discontinuity.
+    """
+    denom = 1.0 + (change_pct / 100.0)
+    if denom > 1e-6 and math.isfinite(denom):
+        derived = price / denom
+        if math.isfinite(derived) and derived > 0:
+            # Prefer explicit exchange open if it agrees closely with reported change_pct
+            if explicit_open is not None and explicit_open > 0:
+                if abs(explicit_open - derived) / derived < 0.0025:
+                    return explicit_open
+            return derived
+    if explicit_open is not None and explicit_open > 0 and math.isfinite(explicit_open):
+        return explicit_open
+    return None
+
+
+def _build_ticker_entry(
+    price: float,
+    change_pct: float,
+    volume24h: float,
+    explicit_open: Optional[float] = None,
+    include_open24h: bool = True,
+) -> Dict[str, float]:
+    entry: Dict[str, float] = {
+        "price": float(price),
+        "change24h": round(float(change_pct), 4),
+        "volume24h": round(max(0.0, float(volume24h or 0.0)), 2),
+    }
+    if include_open24h:
+        o24 = _derive_open24h(price, change_pct, explicit_open)
+        if o24 is not None and o24 > 0:
+            entry["open24h"] = round(o24, 8) if o24 < 10 else round(o24, 4)
+    return entry
 
 
 def _extract_ticker_entry(
@@ -171,11 +215,13 @@ def _extract_ticker_entry(
         base_vol = _safe_float(ticker.get("baseVolume"))
         quote_vol = (base_vol * price) if (base_vol is not None and base_vol >= 0) else 0.0
 
-    return {
-        "price": price,
-        "change24h": round(change_pct, 4),
-        "volume24h": round(quote_vol, 2),
-    }
+    return _build_ticker_entry(
+        price=price,
+        change_pct=change_pct,
+        volume24h=quote_vol,
+        explicit_open=open_px,
+        include_open24h=False,
+    )
 
 
 class ExchangeTickerService:
@@ -189,6 +235,7 @@ class ExchangeTickerService:
         self._single_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
         self._single_locks: Dict[str, asyncio.Lock] = {}
+        self._bg_refresh_tasks: Dict[str, asyncio.Task] = {}
         self._http: Optional[httpx.AsyncClient] = None
 
     def _get_lock(self, base_ex: str) -> asyncio.Lock:
@@ -213,36 +260,43 @@ class ExchangeTickerService:
             )
         return self._http
 
+    def _schedule_bg_refresh(self, task_key: str, coro_factory: Any) -> None:
+        """Fire-and-forget deduplicated Stale-While-Revalidate (SWR) background refresh."""
+        existing = self._bg_refresh_tasks.get(task_key)
+        if existing is not None and not existing.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _runner() -> None:
+            try:
+                await coro_factory()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug(f"[ExchangeTickers] SWR background refresh skipped for {task_key}: {exc}")
+            finally:
+                if self._bg_refresh_tasks.get(task_key) is task:
+                    self._bg_refresh_tasks.pop(task_key, None)
+
+        task = loop.create_task(_runner(), name=f"ticker_swr_{task_key}")
+        self._bg_refresh_tasks[task_key] = task
+
     async def close(self) -> None:
+        tasks = list(self._bg_refresh_tasks.values())
+        self._bg_refresh_tasks.clear()
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._http is not None and not self._http.is_closed:
             await self._http.aclose()
         self._http = None
 
-    async def get_exchange_tickers(self, exchange_id: str) -> Dict[str, Any]:
-        """
-        Returns:
-            {
-                "exchange": "<base_ex>",
-                "updated_at": <unix_sec>,
-                "source": "<provider_tag>",
-                "tickers": {
-                    "BTC/USDT": {"price": 95000.0, "change24h": 2.45, "volume24h": 1234567890.0},
-                    ...
-                }
-            }
-        """
-        base_ex, _ = market_depth_service.normalize_exchange_id(exchange_id)
-        if not base_ex:
-            return {"exchange": "", "updated_at": int(time.time()), "source": "empty", "tickers": {}}
-
-        ttl = OANDA_CACHE_TTL_SEC if base_ex == "oanda" else CRYPTO_CACHE_TTL_SEC
-        now = time.time()
-
-        # 1. Fast in-memory cache hit
-        cached_mem = self._mem_cache.get(base_ex)
-        if cached_mem and (now - cached_mem[0]) < ttl:
-            return cached_mem[1]
-
+    async def _refresh_exchange_tickers(self, base_ex: str, ttl: int) -> Dict[str, Any]:
         lock = self._get_lock(base_ex)
         async with lock:
             now = time.time()
@@ -250,7 +304,7 @@ class ExchangeTickerService:
             if cached_mem and (now - cached_mem[0]) < ttl:
                 return cached_mem[1]
 
-            # 2. Redis shared cache hit (protects multi-worker SaaS deployments)
+            # Redis shared cache hit (protects multi-worker SaaS deployments)
             redis = redis_manager.get_redis()
             redis_key = f"exchange_tickers_v1:{base_ex}"
             if redis:
@@ -264,7 +318,7 @@ class ExchangeTickerService:
                 except Exception as exc:
                     logger.debug(f"[ExchangeTickers] Redis read skipped for {base_ex}: {exc}")
 
-            # 3. Fetch live snapshot for the requested exchange
+            # Fetch live snapshot for the requested exchange
             tickers: Dict[str, Dict[str, float]] = {}
             source = "none"
             try:
@@ -279,7 +333,7 @@ class ExchangeTickerService:
             except Exception as exc:
                 logger.warning(f"[ExchangeTickers] Live fetch failed for {base_ex}: {exc}")
 
-            # 4. Graceful stale fallback if upstream returned empty / failed
+            # Graceful stale fallback if upstream returned empty / failed
             if not tickers and cached_mem and (now - cached_mem[0]) < STALE_FALLBACK_MAX_AGE_SEC:
                 logger.info(f"[ExchangeTickers] Serving stale snapshot for {base_ex} ({len(cached_mem[1].get('tickers', {}))} pairs)")
                 return cached_mem[1]
@@ -302,63 +356,52 @@ class ExchangeTickerService:
 
             return payload
 
-    async def get_single_ticker(self, exchange_id: str, symbol: str) -> Dict[str, Any]:
+    async def get_exchange_tickers(self, exchange_id: str) -> Dict[str, Any]:
         """
-        Ultra-lightweight (~80 byte) single-symbol 24h ticker lookup for the Live header badge.
-        Never triggers bulk 4,500-pair fetch_tickers() when the selector dropdown is closed,
-        eliminating event-loop jitter and main-thread JSON parsing overhead on the chart.
+        Returns cached 24h tickers with Stale-While-Revalidate (SWR):
+        - Fresh (< ttl): 0ms immediate return
+        - Slightly stale (ttl .. swr_window): 0ms immediate return + silent background refresh
+        - Cold / expired (> swr_window): synchronized fetch protected by per-exchange lock
         """
-        norm_sym = str(symbol or "").strip().upper()
-        base_ex, _ = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
-        if not base_ex or not norm_sym:
-            return {"exchange": base_ex, "symbol": norm_sym, "ticker": None, "source": "empty"}
+        base_ex, _ = market_depth_service.normalize_exchange_id(exchange_id)
+        if not base_ex:
+            return {"exchange": "", "updated_at": int(time.time()), "source": "empty", "tickers": {}}
 
-        ttl = OANDA_CACHE_TTL_SEC if base_ex == "oanda" else 30
+        ttl = OANDA_CACHE_TTL_SEC if base_ex == "oanda" else CRYPTO_CACHE_TTL_SEC
+        swr_window = OANDA_SWR_WINDOW_SEC if base_ex == "oanda" else CRYPTO_SWR_WINDOW_SEC
         now = time.time()
 
-        # 1. Instant 0ms lookup from warm bulk cache if already populated
-        bulk_mem = self._mem_cache.get(base_ex)
-        if bulk_mem and (now - bulk_mem[0]) < ttl:
-            entry = (bulk_mem[1].get("tickers") or {}).get(norm_sym)
-            if entry:
-                return {
-                    "exchange": base_ex,
-                    "symbol": norm_sym,
-                    "ticker": entry,
-                    "source": "bulk_mem_cache",
-                    "updated_at": bulk_mem[1].get("updated_at", int(now)),
-                }
+        # 1. Fast in-memory cache hit or Stale-While-Revalidate instant response
+        cached_mem = self._mem_cache.get(base_ex)
+        if cached_mem:
+            age = now - cached_mem[0]
+            if age < ttl:
+                return cached_mem[1]
+            if age < swr_window and cached_mem[1].get("tickers"):
+                self._schedule_bg_refresh(
+                    f"bulk:{base_ex}",
+                    lambda: self._refresh_exchange_tickers(base_ex, ttl),
+                )
+                return cached_mem[1]
 
-        # 2. Instant 0ms lookup for Binance from live SentinelMarketFeed WebSocket RAM
-        if base_ex == "binance":
-            try:
-                from app.services.sentinel.market_feed import sentinel_market_feed
+        return await self._refresh_exchange_tickers(base_ex, ttl)
 
-                is_fut = ":" in norm_sym
-                raw_id = norm_sym.split(":")[0].replace("/", "")
-                bucket = (getattr(sentinel_market_feed, "_tickers", {}) or {}).get("futures" if is_fut else "spot") or {}
-                snap = bucket.get(raw_id)
-                if snap and snap.price and snap.price > 0 and math.isfinite(snap.change_percent_24h):
-                    return {
-                        "exchange": base_ex,
-                        "symbol": norm_sym,
-                        "ticker": {
-                            "price": float(snap.price),
-                            "change24h": round(float(snap.change_percent_24h), 4),
-                            "volume24h": round(float(snap.quote_volume_24h or 0.0), 2),
-                        },
-                        "source": "sentinel_ws_single",
-                        "updated_at": int(snap.updated_at or now),
-                    }
-            except Exception:
-                pass
+    @staticmethod
+    def _with_open24h(entry: Optional[Dict[str, float]]) -> Optional[Dict[str, float]]:
+        """Enriches a single-symbol ticker entry with `open24h` for live tick-driven 24h %."""
+        if not entry or not isinstance(entry, dict):
+            return entry
+        if entry.get("open24h"):
+            return entry
+        px = _safe_float(entry.get("price"))
+        chg = _safe_float(entry.get("change24h"))
+        vol = _safe_float(entry.get("volume24h")) or 0.0
+        if px and px > 0 and chg is not None:
+            return _build_ticker_entry(px, chg, vol, include_open24h=True)
+        return entry
 
-        # 3. Single-symbol in-memory cache hit
+    async def _refresh_single_ticker(self, base_ex: str, norm_sym: str, ttl: int) -> Dict[str, Any]:
         single_key = f"{base_ex}:{norm_sym}"
-        cached_single = self._single_cache.get(single_key)
-        if cached_single and (now - cached_single[0]) < ttl:
-            return cached_single[1]
-
         lock = self._get_single_lock(single_key)
         async with lock:
             now = time.time()
@@ -367,7 +410,7 @@ class ExchangeTickerService:
                 return cached_single[1]
 
             redis = redis_manager.get_redis()
-            redis_key = f"single_ticker_v1:{base_ex}:{norm_sym}"
+            redis_key = f"single_ticker_v2:{base_ex}:{norm_sym}"
             if redis:
                 try:
                     raw = await redis.get(redis_key)
@@ -402,6 +445,8 @@ class ExchangeTickerService:
             except Exception as exc:
                 logger.debug(f"[ExchangeTickers] Single ticker fetch skipped for {base_ex}:{norm_sym}: {exc}")
 
+            entry = self._with_open24h(entry)
+
             if not entry and cached_single and (now - cached_single[0]) < STALE_FALLBACK_MAX_AGE_SEC:
                 return cached_single[1]
 
@@ -427,6 +472,74 @@ class ExchangeTickerService:
                     except Exception:
                         pass
             return payload
+
+    async def get_single_ticker(self, exchange_id: str, symbol: str) -> Dict[str, Any]:
+        """
+        Ultra-lightweight (~100 byte) single-symbol 24h ticker lookup with `open24h` + SWR.
+        Never triggers bulk 4,500-pair fetch_tickers() when the selector dropdown is closed.
+        """
+        norm_sym = str(symbol or "").strip().upper()
+        base_ex, _ = market_depth_service.normalize_exchange_id(exchange_id, norm_sym)
+        if not base_ex or not norm_sym:
+            return {"exchange": base_ex, "symbol": norm_sym, "ticker": None, "source": "empty"}
+
+        ttl = OANDA_CACHE_TTL_SEC if base_ex == "oanda" else 30
+        swr_window = OANDA_SWR_WINDOW_SEC if base_ex == "oanda" else CRYPTO_SWR_WINDOW_SEC
+        now = time.time()
+
+        # 1. Instant 0ms lookup from warm bulk cache if already populated
+        bulk_mem = self._mem_cache.get(base_ex)
+        if bulk_mem and (now - bulk_mem[0]) < ttl:
+            entry = (bulk_mem[1].get("tickers") or {}).get(norm_sym)
+            if entry:
+                return {
+                    "exchange": base_ex,
+                    "symbol": norm_sym,
+                    "ticker": self._with_open24h(entry),
+                    "source": "bulk_mem_cache",
+                    "updated_at": bulk_mem[1].get("updated_at", int(now)),
+                }
+
+        # 2. Instant 0ms lookup for Binance from live SentinelMarketFeed WebSocket RAM
+        if base_ex == "binance":
+            try:
+                from app.services.sentinel.market_feed import sentinel_market_feed
+
+                is_fut = ":" in norm_sym
+                raw_id = norm_sym.split(":")[0].replace("/", "")
+                bucket = (getattr(sentinel_market_feed, "_tickers", {}) or {}).get("futures" if is_fut else "spot") or {}
+                snap = bucket.get(raw_id)
+                if snap and snap.price and snap.price > 0 and math.isfinite(snap.change_percent_24h):
+                    return {
+                        "exchange": base_ex,
+                        "symbol": norm_sym,
+                        "ticker": _build_ticker_entry(
+                            price=float(snap.price),
+                            change_pct=float(snap.change_percent_24h),
+                            volume24h=float(snap.quote_volume_24h or 0.0),
+                            include_open24h=True,
+                        ),
+                        "source": "sentinel_ws_single",
+                        "updated_at": int(snap.updated_at or now),
+                    }
+            except Exception:
+                pass
+
+        # 3. Single-symbol in-memory cache hit or SWR instant response
+        single_key = f"{base_ex}:{norm_sym}"
+        cached_single = self._single_cache.get(single_key)
+        if cached_single:
+            age = now - cached_single[0]
+            if age < ttl:
+                return cached_single[1]
+            if age < swr_window and cached_single[1].get("ticker"):
+                self._schedule_bg_refresh(
+                    f"single:{single_key}",
+                    lambda: self._refresh_single_ticker(base_ex, norm_sym, ttl),
+                )
+                return cached_single[1]
+
+        return await self._refresh_single_ticker(base_ex, norm_sym, ttl)
 
     async def _fetch_binance_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
         is_fut = ":" in norm_sym

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../../services/api';
-import { Search, ChevronDown, Check, Activity, Star, Clock, X, Layers, TrendingUp, TrendingDown, BarChart2 } from 'lucide-react';
+import { Search, ChevronDown, Check, Activity, Star, Clock, X, Layers, TrendingUp, TrendingDown, BarChart2, Droplets } from 'lucide-react';
 import CoinLogo, { ensureCoinLogoMapLoaded } from '@/components/common/CoinLogo';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useExchangeTickers } from '@/hooks/useExchangeTickers';
@@ -12,6 +12,11 @@ import {
     normalizeExchangeKey,
     PairSortMode,
 } from '@/services/exchangeTickers';
+import {
+    filterAndSortPairs,
+    loadLiquidOnlyPref,
+    saveLiquidOnlyPref,
+} from '@/utils/pairSelectorSort';
 
 export interface HeatmapSymbolSelectorProps {
     symbol: string;
@@ -69,10 +74,6 @@ function saveList(key: string, items: SavedPairEntry[]) {
     } catch {}
 }
 
-function normalizeSearchToken(value: string): string {
-    return value.toLowerCase().replace(/[\s/_\-:]+/g, '');
-}
-
 export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     symbol,
     exchange,
@@ -88,6 +89,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const [browsingExchange, setBrowsingExchange] = useState<string>(exchange);
     const [activeTab, setActiveTab] = useState<MarketFilterTab>('all');
     const [sortMode, setSortMode] = useState<PairSortMode>('default');
+    const [liquidOnly, setLiquidOnly] = useState<boolean>(() => loadLiquidOnlyPref());
     const [searchQuery, setSearchQuery] = useState('');
     const [highlightedIndex, setHighlightedIndex] = useState(0);
     const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 540 });
@@ -389,13 +391,8 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         [exchange, onExchangeChange, onSymbolChange]
     );
 
-    // Filtered rows (supports slash-less search like "btcusdt", "solperp", "eurusd", plus Watchlist tab across all venues)
-    const { visibleRows, totalMatchingCount, spotCount, futuresCount } = useMemo(() => {
-        const qRaw = searchQuery.trim().toLowerCase();
-        const qCompact = normalizeSearchToken(qRaw);
-        const wantsPerp = qRaw.includes('perp') || qRaw.includes('fut');
-        const qClean = qCompact.replace(/(perp|fut)$/g, '');
-
+    // Filtered & sorted rows via modular pairSelectorSort pipeline
+    const { visibleRows, totalMatchingCount, spotCount, futuresCount, filteredOutByLiquidityCount } = useMemo(() => {
         let sCount = 0;
         let fCount = 0;
         for (let i = 0; i < markets.length; i++) {
@@ -414,97 +411,37 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                       })
                       .map((m) => ({ exchange: browsingExchange, symbol: m }));
 
-        const matches = qRaw
-            ? sourceRows
-                  .filter((row) => {
-                      const symLower = row.symbol.toLowerCase();
-                      const symCompact = normalizeSearchToken(row.symbol);
-                      const baseSym = row.symbol.split('/')[0]?.toLowerCase() || '';
-                      if (wantsPerp && !row.symbol.includes(':')) return false;
-                      if (!qClean) return true;
-                      return (
-                          symLower.includes(qRaw) ||
-                          symCompact.includes(qClean) ||
-                          baseSym.startsWith(qClean) ||
-                          (activeTab === 'favorites' && row.exchange.toLowerCase().includes(qRaw))
-                      );
-                  })
-                  .sort((a, b) => {
-                      if (sortMode !== 'default') {
-                          const ta = getTicker(a.exchange, a.symbol);
-                          const tb = getTicker(b.exchange, b.symbol);
-                          if (sortMode === 'gainers') {
-                              const va = ta ? ta.change24h : -Infinity;
-                              const vb = tb ? tb.change24h : -Infinity;
-                              if (va !== vb) return vb - va;
-                          } else if (sortMode === 'losers') {
-                              const va = ta ? ta.change24h : Infinity;
-                              const vb = tb ? tb.change24h : Infinity;
-                              if (va !== vb) return va - vb;
-                          } else if (sortMode === 'volume') {
-                              const va = ta ? ta.volume24h : -1;
-                              const vb = tb ? tb.volume24h : -1;
-                              if (va !== vb) return vb - va;
-                          }
-                      }
-                      const aBase = (a.symbol.split('/')[0] || '').toLowerCase();
-                      const bBase = (b.symbol.split('/')[0] || '').toLowerCase();
-                      const aExact = aBase === qClean ? 0 : aBase.startsWith(qClean) ? 1 : 2;
-                      const bExact = bBase === qClean ? 0 : bBase.startsWith(qClean) ? 1 : 2;
-                      if (aExact !== bExact) return aExact - bExact;
-                      // Prioritize USDT pairs for fast trader ergonomics
-                      const aUsdt = a.symbol.includes('/USDT') ? 0 : 1;
-                      const bUsdt = b.symbol.includes('/USDT') ? 0 : 1;
-                      if (aUsdt !== bUsdt) return aUsdt - bUsdt;
-                      return a.symbol.localeCompare(b.symbol);
-                  })
-            : sortMode !== 'default'
-              ? [...sourceRows].sort((a, b) => {
-                    const ta = getTicker(a.exchange, a.symbol);
-                    const tb = getTicker(b.exchange, b.symbol);
-                    if (sortMode === 'gainers') {
-                        const va = ta ? ta.change24h : -Infinity;
-                        const vb = tb ? tb.change24h : -Infinity;
-                        if (va !== vb) return vb - va;
-                    } else if (sortMode === 'losers') {
-                        const va = ta ? ta.change24h : Infinity;
-                        const vb = tb ? tb.change24h : Infinity;
-                        if (va !== vb) return va - vb;
-                    } else if (sortMode === 'volume') {
-                        const va = ta ? ta.volume24h : -1;
-                        const vb = tb ? tb.volume24h : -1;
-                        if (va !== vb) return vb - va;
-                    }
-                    return a.symbol.localeCompare(b.symbol);
-                })
-              : activeTab === 'favorites'
-                ? sourceRows
-                : [...sourceRows].sort((a, b) => {
-                      // Surface favorites first, then major USDT pairs
-                      const aFav = isFavorited(a.exchange, a.symbol) ? 0 : 1;
-                      const bFav = isFavorited(b.exchange, b.symbol) ? 0 : 1;
-                      if (aFav !== bFav) return aFav - bFav;
-                      const majors = ['BTC/USDT', 'BTC/USDT:USDT', 'ETH/USDT', 'ETH/USDT:USDT', 'SOL/USDT', 'SOL/USDT:USDT', 'DOGE/USDT', 'DOGE/USDT:USDT', 'EUR/USD', 'GBP/USD', 'USD/JPY'];
-                      const aMaj = majors.indexOf(a.symbol);
-                      const bMaj = majors.indexOf(b.symbol);
-                      if (aMaj !== -1 || bMaj !== -1) {
-                          return (aMaj === -1 ? 999 : aMaj) - (bMaj === -1 ? 999 : bMaj);
-                      }
-                      return a.symbol.localeCompare(b.symbol);
-                  });
+        const res = filterAndSortPairs({
+            sourceRows,
+            searchQuery,
+            activeTab,
+            sortMode,
+            liquidOnly,
+            isForexVenue,
+            maxVisible: thermalGuard ? 60 : 120,
+            isFavorited,
+            getTicker,
+        });
 
         return {
-            visibleRows: matches.slice(0, thermalGuard ? 60 : 120),
-            totalMatchingCount: matches.length,
+            ...res,
             spotCount: sCount,
             futuresCount: fCount,
         };
-    }, [markets, favorites, activeTab, browsingExchange, searchQuery, thermalGuard, isFavorited, sortMode, getTicker]);
+    }, [markets, favorites, activeTab, browsingExchange, searchQuery, thermalGuard, isFavorited, sortMode, liquidOnly, isForexVenue, getTicker]);
+
+    const toggleLiquidOnly = useCallback(() => {
+        setLiquidOnly((prev) => {
+            const next = !prev;
+            saveLiquidOnlyPref(next);
+            return next;
+        });
+    }, []);
 
     // Keep highlighted index valid when results change
     useEffect(() => {
         setHighlightedIndex(0);
-    }, [searchQuery, activeTab, browsingExchange, sortMode]);
+    }, [searchQuery, activeTab, browsingExchange, sortMode, liquidOnly]);
 
     // Scroll highlighted row into view during keyboard navigation
     useEffect(() => {
@@ -747,19 +684,43 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             <span>-%</span>
                         </button>
                         {!isForexVenue && (
-                            <button
-                                type="button"
-                                onClick={() => setSortMode((prev) => (prev === 'volume' ? 'default' : 'volume'))}
-                                title="Sort by 24h Quote Volume"
-                                className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
-                                    sortMode === 'volume'
-                                        ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/35'
-                                        : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
-                                }`}
-                            >
-                                <BarChart2 size={10} />
-                                <span>Vol</span>
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => setSortMode((prev) => (prev === 'volume' ? 'default' : 'volume'))}
+                                    title="Sort by 24h Quote Volume"
+                                    className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                        sortMode === 'volume'
+                                            ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/35'
+                                            : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                    }`}
+                                >
+                                    <BarChart2 size={10} />
+                                    <span>Vol</span>
+                                </button>
+                                {activeTab !== 'favorites' && (
+                                    <>
+                                        <span className="w-[1px] h-3 bg-slate-300 dark:bg-white/10 mx-0.5" />
+                                        <button
+                                            type="button"
+                                            onClick={toggleLiquidOnly}
+                                            title={
+                                                liquidOnly
+                                                    ? 'Liquid Filter ON: showing pairs with ≥ $5M 24h volume (click to show all)'
+                                                    : 'Filter to high-liquidity pairs (≥ $5M 24h volume — ideal for Wallhunter L2 walls)'
+                                            }
+                                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                                liquidOnly
+                                                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
+                                                    : 'text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-300'
+                                            }`}
+                                        >
+                                            <Droplets size={10} />
+                                            <span>$5M+</span>
+                                        </button>
+                                    </>
+                                )}
+                            </>
                         )}
                     </div>
                 </div>
@@ -895,10 +856,20 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                                         {loadingMarkets ? 'Loading live markets...' : 'No matching pairs found'}
                                     </p>
-                                    {!loadingMarkets && (
-                                        <p className="text-[10px] text-slate-400 dark:text-slate-600 mt-1">
-                                            Try typing e.g. btcusdt, eth, sol perp
-                                        </p>
+                                    {!loadingMarkets && filteredOutByLiquidityCount > 0 ? (
+                                        <button
+                                            type="button"
+                                            onClick={toggleLiquidOnly}
+                                            className="mt-2 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-300 transition-colors cursor-pointer"
+                                        >
+                                            Show {filteredOutByLiquidityCount} pair{filteredOutByLiquidityCount === 1 ? '' : 's'} below $5M Vol
+                                        </button>
+                                    ) : (
+                                        !loadingMarkets && (
+                                            <p className="text-[10px] text-slate-400 dark:text-slate-600 mt-1">
+                                                Try typing e.g. btcusdt, eth, sol perp
+                                            </p>
+                                        )
                                     )}
                                 </>
                             )}

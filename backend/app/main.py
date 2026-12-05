@@ -1142,6 +1142,12 @@ async def shutdown_event():
     except Exception as e:
         logger.warning(f"[Shutdown] market_depth_service.close_all_exchanges() failed (non-fatal): {e}")
 
+    try:
+        from app.services.exchange_ticker_service import exchange_ticker_service
+        await exchange_ticker_service.close()
+    except Exception as e:
+        logger.warning(f"[Shutdown] exchange_ticker_service.close() failed (non-fatal): {e}")
+
     # Stop L2 Data Collector
     l2_collector.stop()
 

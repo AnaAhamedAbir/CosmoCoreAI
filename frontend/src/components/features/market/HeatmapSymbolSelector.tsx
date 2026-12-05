@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../../services/api';
-import { Search, ChevronDown, Check, Activity, Star, Clock, X, Layers } from 'lucide-react';
+import { Search, ChevronDown, Check, Activity, Star, Clock, X, Layers, TrendingUp, TrendingDown, BarChart2 } from 'lucide-react';
 import CoinLogo, { ensureCoinLogoMapLoaded } from '@/components/common/CoinLogo';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
+import { useExchangeTickers } from '@/hooks/useExchangeTickers';
+import {
+    formatChangePercent,
+    formatCompactQuoteVolume,
+    formatTickerPrice,
+    normalizeExchangeKey,
+    PairSortMode,
+} from '@/services/exchangeTickers';
 
 export interface HeatmapSymbolSelectorProps {
     symbol: string;
@@ -29,11 +37,12 @@ const EXCHANGE_META: Record<string, { label: string; tag: string; dot: string }>
     okx:      { label: 'OKX',      tag: 'Spot · Perp', dot: 'bg-sky-400' },
     kucoin:   { label: 'KuCoin',   tag: 'Spot · Perp', dot: 'bg-emerald-400' },
     kraken:   { label: 'Kraken',   tag: 'Spot · Perp', dot: 'bg-violet-400' },
-    coinbase: { label: 'Coinbase', tag: 'Spot',        dot: 'bg-blue-500' },
+    bitget:   { label: 'Bitget',   tag: 'Spot · Perp', dot: 'bg-cyan-400' },
+    coinbase: { label: 'Coinbase', tag: 'Spot · Perp', dot: 'bg-blue-500' },
     gate:     { label: 'Gate.io',  tag: 'Spot · Perp', dot: 'bg-teal-400' },
-    bitfinex: { label: 'Bitfinex', tag: 'Spot',        dot: 'bg-lime-400' },
-    htx:      { label: 'HTX',      tag: 'Spot',        dot: 'bg-cyan-400' },
-    mexc:     { label: 'MEXC',     tag: 'Spot',        dot: 'bg-indigo-400' },
+    bitfinex: { label: 'Bitfinex', tag: 'Spot · Perp', dot: 'bg-lime-400' },
+    htx:      { label: 'HTX',      tag: 'Spot · Perp', dot: 'bg-cyan-400' },
+    mexc:     { label: 'MEXC',     tag: 'Spot · Perp', dot: 'bg-indigo-400' },
     oanda:    { label: 'OANDA',    tag: 'Forex FX',    dot: 'bg-emerald-500' },
 };
 
@@ -78,12 +87,36 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const [browsingExchange, setBrowsingExchange] = useState<string>(exchange);
     const [activeTab, setActiveTab] = useState<MarketFilterTab>('all');
+    const [sortMode, setSortMode] = useState<PairSortMode>('default');
     const [searchQuery, setSearchQuery] = useState('');
     const [highlightedIndex, setHighlightedIndex] = useState(0);
-    const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 480 });
+    const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 540 });
 
     const [favorites, setFavorites] = useState<SavedPairEntry[]>(() => loadSavedList(FAV_STORAGE_KEY));
     const [recents, setRecents] = useState<SavedPairEntry[]>(() => loadSavedList(RECENT_STORAGE_KEY));
+
+    // Fetch live 24h tickers lazily only while the dropdown is open
+    const tickerExchanges = useMemo(() => {
+        if (activeTab === 'favorites') {
+            const set = new Set<string>();
+            if (browsingExchange) set.add(browsingExchange);
+            for (const f of favorites) {
+                if (f.exchange) set.add(f.exchange);
+            }
+            return Array.from(set);
+        }
+        return browsingExchange ? [browsingExchange] : [];
+    }, [activeTab, browsingExchange, favorites]);
+
+    const { loadingExchanges, getTicker } = useExchangeTickers(tickerExchanges, {
+        enabled: isDropdownOpen,
+        refreshIntervalMs: 20_000,
+    });
+
+    const isLoadingTickers =
+        activeTab === 'favorites'
+            ? tickerExchanges.some((ex) => loadingExchanges[normalizeExchangeKey(ex)])
+            : Boolean(loadingExchanges[normalizeExchangeKey(browsingExchange)]);
 
     const triggerRef = useRef<HTMLButtonElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -114,21 +147,24 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         }
     }, [isDropdownOpen, exchange]);
 
-    // Reset spot/futures filter when switching to OANDA
+    // Reset spot/futures filter & volume sort when switching to OANDA
     useEffect(() => {
         if (isForexVenue && (activeTab === 'spot' || activeTab === 'futures')) {
             setActiveTab('all');
         }
-    }, [isForexVenue, activeTab]);
+        if (isForexVenue && sortMode === 'volume') {
+            setSortMode('default');
+        }
+    }, [isForexVenue, activeTab, sortMode]);
 
     const computeDropdownPosition = useCallback(() => {
         if (!triggerRef.current || typeof window === 'undefined') return;
         const rect = triggerRef.current.getBoundingClientRect();
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        const desiredWidth = compact ? Math.min(390, vw - 16) : Math.min(500, vw - 16);
+        const desiredWidth = compact ? Math.min(430, vw - 16) : Math.min(560, vw - 16);
         const clampedLeft = Math.max(8, Math.min(rect.left, vw - desiredWidth - 8));
-        const estimatedHeight = compact ? 360 : 475;
+        const estimatedHeight = compact ? 380 : 495;
         const spaceBelow = vh - rect.bottom - 10;
         const top =
             spaceBelow < 240 && rect.top > estimatedHeight * 0.65
@@ -394,6 +430,23 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                       );
                   })
                   .sort((a, b) => {
+                      if (sortMode !== 'default') {
+                          const ta = getTicker(a.exchange, a.symbol);
+                          const tb = getTicker(b.exchange, b.symbol);
+                          if (sortMode === 'gainers') {
+                              const va = ta ? ta.change24h : -Infinity;
+                              const vb = tb ? tb.change24h : -Infinity;
+                              if (va !== vb) return vb - va;
+                          } else if (sortMode === 'losers') {
+                              const va = ta ? ta.change24h : Infinity;
+                              const vb = tb ? tb.change24h : Infinity;
+                              if (va !== vb) return va - vb;
+                          } else if (sortMode === 'volume') {
+                              const va = ta ? ta.volume24h : -1;
+                              const vb = tb ? tb.volume24h : -1;
+                              if (va !== vb) return vb - va;
+                          }
+                      }
                       const aBase = (a.symbol.split('/')[0] || '').toLowerCase();
                       const bBase = (b.symbol.split('/')[0] || '').toLowerCase();
                       const aExact = aBase === qClean ? 0 : aBase.startsWith(qClean) ? 1 : 2;
@@ -405,21 +458,40 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                       if (aUsdt !== bUsdt) return aUsdt - bUsdt;
                       return a.symbol.localeCompare(b.symbol);
                   })
-            : activeTab === 'favorites'
-              ? sourceRows
-              : [...sourceRows].sort((a, b) => {
-                    // Surface favorites first, then major USDT pairs
-                    const aFav = isFavorited(a.exchange, a.symbol) ? 0 : 1;
-                    const bFav = isFavorited(b.exchange, b.symbol) ? 0 : 1;
-                    if (aFav !== bFav) return aFav - bFav;
-                    const majors = ['BTC/USDT', 'BTC/USDT:USDT', 'ETH/USDT', 'ETH/USDT:USDT', 'SOL/USDT', 'SOL/USDT:USDT', 'DOGE/USDT', 'DOGE/USDT:USDT', 'EUR/USD', 'GBP/USD', 'USD/JPY'];
-                    const aMaj = majors.indexOf(a.symbol);
-                    const bMaj = majors.indexOf(b.symbol);
-                    if (aMaj !== -1 || bMaj !== -1) {
-                        return (aMaj === -1 ? 999 : aMaj) - (bMaj === -1 ? 999 : bMaj);
+            : sortMode !== 'default'
+              ? [...sourceRows].sort((a, b) => {
+                    const ta = getTicker(a.exchange, a.symbol);
+                    const tb = getTicker(b.exchange, b.symbol);
+                    if (sortMode === 'gainers') {
+                        const va = ta ? ta.change24h : -Infinity;
+                        const vb = tb ? tb.change24h : -Infinity;
+                        if (va !== vb) return vb - va;
+                    } else if (sortMode === 'losers') {
+                        const va = ta ? ta.change24h : Infinity;
+                        const vb = tb ? tb.change24h : Infinity;
+                        if (va !== vb) return va - vb;
+                    } else if (sortMode === 'volume') {
+                        const va = ta ? ta.volume24h : -1;
+                        const vb = tb ? tb.volume24h : -1;
+                        if (va !== vb) return vb - va;
                     }
                     return a.symbol.localeCompare(b.symbol);
-                });
+                })
+              : activeTab === 'favorites'
+                ? sourceRows
+                : [...sourceRows].sort((a, b) => {
+                      // Surface favorites first, then major USDT pairs
+                      const aFav = isFavorited(a.exchange, a.symbol) ? 0 : 1;
+                      const bFav = isFavorited(b.exchange, b.symbol) ? 0 : 1;
+                      if (aFav !== bFav) return aFav - bFav;
+                      const majors = ['BTC/USDT', 'BTC/USDT:USDT', 'ETH/USDT', 'ETH/USDT:USDT', 'SOL/USDT', 'SOL/USDT:USDT', 'DOGE/USDT', 'DOGE/USDT:USDT', 'EUR/USD', 'GBP/USD', 'USD/JPY'];
+                      const aMaj = majors.indexOf(a.symbol);
+                      const bMaj = majors.indexOf(b.symbol);
+                      if (aMaj !== -1 || bMaj !== -1) {
+                          return (aMaj === -1 ? 999 : aMaj) - (bMaj === -1 ? 999 : bMaj);
+                      }
+                      return a.symbol.localeCompare(b.symbol);
+                  });
 
         return {
             visibleRows: matches.slice(0, thermalGuard ? 60 : 120),
@@ -427,12 +499,12 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
             spotCount: sCount,
             futuresCount: fCount,
         };
-    }, [markets, favorites, activeTab, browsingExchange, searchQuery, thermalGuard, isFavorited]);
+    }, [markets, favorites, activeTab, browsingExchange, searchQuery, thermalGuard, isFavorited, sortMode, getTicker]);
 
     // Keep highlighted index valid when results change
     useEffect(() => {
         setHighlightedIndex(0);
-    }, [searchQuery, activeTab, browsingExchange]);
+    }, [searchQuery, activeTab, browsingExchange, sortMode]);
 
     // Scroll highlighted row into view during keyboard navigation
     useEffect(() => {
@@ -575,8 +647,8 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                     )}
                 </div>
 
-                {/* Quick Filter Tabs */}
-                <div className="flex items-center justify-between gap-1.5 mt-2">
+                {/* Quick Filter Tabs & Sort Controls */}
+                <div className="flex items-center justify-between gap-1.5 mt-2 flex-wrap">
                     <div className="flex items-center gap-1 flex-wrap">
                         <button
                             type="button"
@@ -630,6 +702,63 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 }`}
                             >
                                 Perp <span className="opacity-60">({futuresCount})</span>
+                            </button>
+                        )}
+                    </div>
+
+                    {/* 24h Sort Mode Pills */}
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/60 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                        <button
+                            type="button"
+                            onClick={() => setSortMode('default')}
+                            title="Default order"
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold transition-colors ${
+                                sortMode === 'default'
+                                    ? 'bg-white dark:bg-white/15 text-slate-900 dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                            }`}
+                        >
+                            Default
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setSortMode((prev) => (prev === 'gainers' ? 'default' : 'gainers'))}
+                            title="Sort by Top 24h Gainers (+%)"
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                sortMode === 'gainers'
+                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300'
+                            }`}
+                        >
+                            <TrendingUp size={10} />
+                            <span>+%</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setSortMode((prev) => (prev === 'losers' ? 'default' : 'losers'))}
+                            title="Sort by Top 24h Losers (-%)"
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                sortMode === 'losers'
+                                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-300'
+                            }`}
+                        >
+                            <TrendingDown size={10} />
+                            <span>-%</span>
+                        </button>
+                        {!isForexVenue && (
+                            <button
+                                type="button"
+                                onClick={() => setSortMode((prev) => (prev === 'volume' ? 'default' : 'volume'))}
+                                title="Sort by 24h Quote Volume"
+                                className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                    sortMode === 'volume'
+                                        ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/35'
+                                        : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                }`}
+                            >
+                                <BarChart2 size={10} />
+                                <span>Vol</span>
                             </button>
                         )}
                     </div>
@@ -738,9 +867,14 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 : `${EXCHANGE_META[browsingExchange.toLowerCase()]?.label || browsingExchange} Markets`}{' '}
                             <span className="text-slate-300 dark:text-slate-600">({totalMatchingCount})</span>
                         </span>
-                        {loadingMarkets && activeTab !== 'favorites' && (
-                            <Activity size={12} className="animate-spin text-cyan-400" />
-                        )}
+                        <div className="flex items-center gap-2">
+                            <span className="text-[8.5px] text-slate-400 dark:text-slate-500">
+                                {sortMode === 'volume' ? 'Vol · 24h %' : 'Price · 24h %'}
+                            </span>
+                            {((loadingMarkets && activeTab !== 'favorites') || isLoadingTickers) && (
+                                <Activity size={11} className="animate-spin text-cyan-400" />
+                            )}
+                        </div>
                     </div>
 
                     {visibleRows.length === 0 ? (
@@ -778,6 +912,9 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 const isHighlighted = idx === highlightedIndex;
                                 const fav = isFavorited(row.exchange, row.symbol);
                                 const cleanLogoSym = row.symbol.replace(/:.*/, '');
+                                const rowTicker = getTicker(row.exchange, row.symbol);
+                                const rowIsFx = row.exchange.toLowerCase() === 'oanda';
+                                const rowExLoading = Boolean(loadingExchanges[normalizeExchangeKey(row.exchange)]);
                                 return (
                                     <button
                                         key={`${row.exchange}:${row.symbol}`}
@@ -814,6 +951,37 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                         </div>
 
                                         <div className="flex items-center gap-1.5 shrink-0">
+                                            {/* Live Price & 24h Change % Readout */}
+                                            {rowTicker ? (
+                                                <div className="flex items-center gap-1.5 tabular-nums">
+                                                    <div className="hidden sm:flex flex-col items-end leading-tight">
+                                                        <span className="text-[10.5px] font-mono font-bold text-slate-700 dark:text-slate-200">
+                                                            {rowIsFx ? '' : '$'}
+                                                            {formatTickerPrice(rowTicker.price, rowIsFx)}
+                                                        </span>
+                                                        {sortMode === 'volume' && rowTicker.volume24h > 0 && (
+                                                            <span className="text-[8.5px] font-mono text-slate-400 dark:text-slate-500">
+                                                                Vol {formatCompactQuoteVolume(rowTicker.volume24h)}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <span
+                                                        className={`min-w-[54px] text-right px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black border ${
+                                                            rowTicker.change24h > 0
+                                                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                                                                : rowTicker.change24h < 0
+                                                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/25'
+                                                                  : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
+                                                        }`}
+                                                        title={`24h Change: ${formatChangePercent(rowTicker.change24h)} | Last: ${rowIsFx ? '' : '$'}${formatTickerPrice(rowTicker.price, rowIsFx)}${rowTicker.volume24h > 0 ? ` | 24h Vol: ${formatCompactQuoteVolume(rowTicker.volume24h)}` : ''}`}
+                                                    >
+                                                        {formatChangePercent(rowTicker.change24h)}
+                                                    </span>
+                                                </div>
+                                            ) : rowExLoading ? (
+                                                <span className="w-12 h-4 rounded-md bg-slate-200/70 dark:bg-white/5 animate-pulse" />
+                                            ) : null}
+
                                             {isSelected && (
                                                 <span className="w-4 h-4 rounded-full bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 flex items-center justify-center">
                                                     <Check size={10} strokeWidth={3} />

@@ -16,6 +16,7 @@ import { useMLSetupEvents } from '../../hooks/useMLSetupEvents';
 import { useVolumeFilter } from '../../hooks/useVolumeFilter';
 import { marketDepthService } from '../../services/marketDepthService';
 import { HeatmapSymbolSelector } from '../../components/features/market/HeatmapSymbolSelector';
+import { LiveChangeBadge } from '../../components/features/market/LiveChangeBadge';
 import { TimeframeSelector } from '../../components/features/market/TimeframeSelector';
 import { VolumeFilterControl } from '../../components/features/market/VolumeFilterControl';
 import { LiquidityHeatmapRenderer, HeatmapDataPoint, HeatmapPalette } from '../../components/features/market/LiquidityHeatmapRenderer';
@@ -8987,6 +8988,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         <span className={`text-xs font-mono font-black ${lastPriceSide === 'buy' ? 'text-emerald-500' : 'text-rose-500'}`}>
                             ${formatDisplayPrice(currentPrice)}
                         </span>
+                        <LiveChangeBadge compact exchange={exchange} symbol={symbol} />
                         </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                         <button
@@ -9074,6 +9076,10 @@ const OrderFlowHeatmap: React.FC = () => {
                                 <span className="text-[10px]">{lastPriceSide === 'buy' ? '▲' : '▼'}</span>
                                 ${formatDisplayPrice(activeDisplayPrice)}
                             </span>
+                            <LiveChangeBadge
+                                exchange={activeChart?.exchange || exchange}
+                                symbol={activeChart?.symbol || symbol}
+                            />
                             </div>
                         </div>
 

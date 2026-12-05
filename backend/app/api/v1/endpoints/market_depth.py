@@ -72,6 +72,26 @@ async def get_markets(
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
+@router.get(
+    "/tickers",
+    response_model=Any,
+    dependencies=[Depends(rate_limit_by_ip("market_depth_tickers", max_requests=180, window_seconds=60))],
+)
+async def get_exchange_tickers(
+    exchange: str = Query(..., description="Exchange ID (e.g., binance, bybit, okx, oanda)")
+) -> Any:
+    """
+    Return cached 24h price, percentage change, and quote volume map for all pairs on an exchange.
+    Uses short Redis/in-memory TTL + per-exchange locking to protect upstream exchange rate limits.
+    """
+    from app.services.exchange_ticker_service import exchange_ticker_service
+
+    try:
+        return await exchange_ticker_service.get_exchange_tickers(exchange)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/ohlcv", response_model=Any)
 async def get_ohlcv(
     symbol: str = Query(..., description="Trading Pair"),

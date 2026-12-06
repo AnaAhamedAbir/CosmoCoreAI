@@ -12,4 +12,4 @@ from app.models.trader_task import TraderTask
 from app.models.quant_ai import QuantAISession, QuantAIMessage
 
 # Forex specific models (isolated domain)
-from app.forex.models import ForexBot, ForexTrade
+from app.forex.models import ForexBot, ForexBrokerAccount, ForexTrade

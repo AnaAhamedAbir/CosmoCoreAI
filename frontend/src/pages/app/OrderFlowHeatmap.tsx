@@ -96,7 +96,6 @@ import { HeatmapSubNav } from '../../components/features/market/HeatmapSubNav';
 import { useTheme } from '@/context/ThemeContext';
 import { BotLogsFloatingModal } from '../../components/features/market/BotLogsFloatingModal';
 import { WallHunterModal } from '../../components/features/market/WallHunterModal';
-import { ForexWallHunterModal } from '../../components/features/market/ForexWallHunterModal';
 import SmartStopBotModal from '../../components/features/bots/SmartStopBotModal';
 import type { BotLiveStateSnapshot } from '@/services/botService';
 import { OrderBookFloatingModal } from '../../components/features/market/OrderBookFloatingModal';
@@ -7365,7 +7364,6 @@ const OrderFlowChartPanel = React.memo<{
     }, [isFullscreen, onFullscreenChange]);
     const [isTradingViewMode, setIsTradingViewMode] = useState(false);
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
-    const [isForexWallHunterOpen, setIsForexWallHunterOpen] = useState(false);
     const [panelSmartStop, setPanelSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
     const [isPanelSmartStopping, setIsPanelSmartStopping] = useState(false);
     const activeWallHunterId = useBotStore(state => state.activeWallHunterId);
@@ -7868,15 +7866,7 @@ const OrderFlowChartPanel = React.memo<{
                                 <Zap className="w-3 h-3 fill-current" />
                                 <span>Deploy WallBot</span>
                             </button>
-                            <button 
-                                type="button"
-                                onClick={() => setIsForexWallHunterOpen(true)}
-                                className="px-2 py-1 text-[10px] font-mono font-bold rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 border border-emerald-500/35 flex items-center gap-1 transition-colors cursor-pointer"
-                                title="Deploy Forex WallHunter for this pair"
-                            >
-                                <span>Forex Bot</span>
-                            </button>
-                            </div>
+                        </div>
                     )}
                     </div>
                 <div className="flex items-center gap-1.5">
@@ -8036,17 +8026,6 @@ const OrderFlowChartPanel = React.memo<{
                     }}
                 />
             )}
-            {isForexWallHunterOpen && (
-                <ForexWallHunterModal
-                    isOpen={isForexWallHunterOpen}
-                    onClose={() => setIsForexWallHunterOpen(false)}
-                    onDeploySuccess={(botId) => {
-                        setActiveWallHunterId(Number(botId));
-                        setBotForChart(config.id, Number(botId));
-                        setIsForexWallHunterOpen(false);
-                    }}
-                />
-            )}
             {isFullscreen && renderFloatingTools}
         </div>
     );
@@ -8073,7 +8052,6 @@ const OrderFlowHeatmap: React.FC = () => {
     const { settings: advancedMetrics, updateSettings: onAdvancedMetricsChange } = useAdvancedMetricsSettings();
 
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
-    const [isForexWallHunterOpen, setIsForexWallHunterOpen] = useState(false);
     const [isEmergencySelling, setIsEmergencySelling] = useState(false); // NEW STATE
     const [isFloatingToolbarOpen, setIsFloatingToolbarOpen] = useState(false);
     const [hasDiscoveredFloatingTools, setHasDiscoveredFloatingTools] = useState<boolean>(() => {
@@ -8740,7 +8718,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                 <span className="text-[9px] font-mono font-extrabold text-cyan-600 dark:text-cyan-300 leading-none">Trade</span>
                                 </div>
 
-                            {/* WALLHUNTER / FOREX BOT CONTROLS */}
+                            {/* WALLHUNTER BOT CONTROLS */}
                             {selectedHudBotId ? (
                                 <>
                                     <div className="flex flex-col items-center gap-1">
@@ -8806,24 +8784,6 @@ const OrderFlowHeatmap: React.FC = () => {
                                 </>
                             ) : (
                                 <>
-                                    <div className="flex flex-col items-center gap-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => setIsForexWallHunterOpen(true)}
-                                            className="relative w-[42px] h-[42px] shrink-0 group opacity-100 transition-opacity duration-300"
-                                            title="Deploy Forex WallHunter"
-                                        >
-                                            {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
-                                                <div className="absolute inset-0 bg-emerald-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
-                                            )}
-                                            <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-emerald-400 to-teal-600 rounded-full flex items-center justify-center border-2 border-slate-900/15 dark:border-white/20 shadow-md group-hover:scale-110 transition-transform cursor-pointer">
-                                                <svg className="w-5 h-5 text-white group-hover:-rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-                                                </svg>
-                                                </div>
-                                        </button>
-                                        <span className="text-[9px] font-mono font-extrabold text-emerald-600 dark:text-emerald-300 leading-none">ForexBot</span>
-                                        </div>
                                     <div className="flex flex-col items-center gap-1">
                                         <button
                                             type="button"
@@ -9804,18 +9764,6 @@ const OrderFlowHeatmap: React.FC = () => {
                                 setActiveWallHunterId(Number(botId));
                                 setBotForChart('main', Number(botId));
                                 setIsWallHunterOpen(false);
-                            }}
-                        />
-                    )}
-
-                    {isForexWallHunterOpen && (
-                        <ForexWallHunterModal
-                            isOpen={isForexWallHunterOpen}
-                            onClose={() => setIsForexWallHunterOpen(false)}
-                            onDeploySuccess={(botId) => {
-                                setActiveWallHunterId(Number(botId));
-                                setBotForChart('main', Number(botId));
-                                setIsForexWallHunterOpen(false);
                             }}
                         />
                     )}

@@ -1,253 +1,517 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'framer-motion';
-import { LineChart, Activity, TrendingUp, TrendingDown, Maximize2, AlertTriangle, ArrowRightLeft } from 'lucide-react';
-import Button from '@/components/common/Button';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  KeyRound,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+} from 'lucide-react';
 import { TradingViewWidget } from '@/components/features/market/TradingViewWidget';
+import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
+import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
+import { ForexChartCanvas } from '@/components/features/forex/ForexChartCanvas';
+import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
+import { ForexDeployBotModal } from '@/components/features/forex/ForexDeployBotModal';
+import { ForexFloatingTools } from '@/components/features/forex/ForexFloatingTools';
+import { ForexPositionsPanel } from '@/components/features/forex/ForexPositionsPanel';
+import {
+  ForexAccountSnapshot,
+  ForexBotRecord,
+  ForexBrokerAccount,
+  ForexCandleItem,
+  ForexLiveTick,
+  ForexPendingOrderItem,
+  ForexPositionItem,
+  ForexTradeRecord,
+  HmrPeriodItem,
+  forexService,
+} from '@/services/forexService';
 
-import { ChevronDown } from 'lucide-react';
+const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 
-const ForexPairs = () => {
-  const [selectedBroker, setSelectedBroker] = useState('Exness');
-  const [selectedPair, setSelectedPair] = useState('EUR/USD');
-  const [isBrokerDropdownOpen, setIsBrokerDropdownOpen] = useState(false);
+const TV_EXCHANGE_MAP: Record<string, string> = {
+  oanda: 'OANDA',
+  exness: 'FX_IDC',
+};
 
-  const brokers = ['Exness', 'OANDA', 'IC Markets', 'IG', 'Pepperstone'];
+const ForexPairs: React.FC = () => {
+  const [broker, setBroker] = useState<string>('exness');
+  const [symbol, setSymbol] = useState<string>('EUR/USD');
+  const [timeframe, setTimeframe] = useState<string>('15m');
+  const [isTradingViewMode, setIsTradingViewMode] = useState<boolean>(false);
+  const [showWatchlist, setShowWatchlist] = useState<boolean>(true);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // Demo pairs specific to brokers to show dynamic behavior
-  const brokerPairsData: Record<string, any[]> = {
-    'Exness': [
-      { symbol: 'EUR/USD', bid: '1.09241', ask: '1.09241', spread: 0.0, change: '+0.15%', broker: 'Exness' },
-      { symbol: 'XAU/USD', bid: '2024.50', ask: '2024.55', spread: 0.5, change: '+1.20%', broker: 'Exness' },
-      { symbol: 'BTC/USD', bid: '64200.1', ask: '64200.5', spread: 0.4, change: '-2.10%', broker: 'Exness' },
-    ],
-    'OANDA': [
-      { symbol: 'EUR/USD', bid: '1.09245', ask: '1.09247', spread: 0.2, change: '+0.15%', broker: 'OANDA' },
-      { symbol: 'GBP/USD', bid: '1.26410', ask: '1.26413', spread: 0.3, change: '-0.08%', broker: 'OANDA' },
-      { symbol: 'USD/JPY', bid: '149.325', ask: '149.328', spread: 0.3, change: '+0.42%', broker: 'OANDA' },
-    ],
-    'IC Markets': [
-      { symbol: 'EUR/USD', bid: '1.09242', ask: '1.09243', spread: 0.1, change: '+0.15%', broker: 'IC Markets' },
-      { symbol: 'AUD/USD', bid: '0.65210', ask: '0.65211', spread: 0.1, change: '-0.25%', broker: 'IC Markets' },
-      { symbol: 'XAU/USD', bid: '2024.50', ask: '2024.60', spread: 1.0, change: '+1.20%', broker: 'IC Markets' },
-    ],
-    'IG': [
-      { symbol: 'GBP/JPY', bid: '188.450', ask: '188.465', spread: 1.5, change: '+0.80%', broker: 'IG' },
-      { symbol: 'EUR/GBP', bid: '0.85410', ask: '0.85420', spread: 1.0, change: '-0.12%', broker: 'IG' },
-      { symbol: 'EUR/USD', bid: '1.09240', ask: '1.09246', spread: 0.6, change: '+0.15%', broker: 'IG' },
-    ],
-    'Pepperstone': [
-      { symbol: 'USD/CAD', bid: '1.34520', ask: '1.34525', spread: 0.5, change: '+0.30%', broker: 'Pepperstone' },
-      { symbol: 'NZD/USD', bid: '0.60850', ask: '0.60855', spread: 0.5, change: '-0.40%', broker: 'Pepperstone' },
-      { symbol: 'EUR/USD', bid: '1.09243', ask: '1.09245', spread: 0.2, change: '+0.15%', broker: 'Pepperstone' },
-    ]
-  };
+  // Chart Overlays
+  const [showEma, setShowEma] = useState<boolean>(true);
+  const [showBidAskLines, setShowBidAskLines] = useState<boolean>(true);
+  const [showSessions, setShowSessions] = useState<boolean>(true);
 
-  const [livePairs, setLivePairs] = useState<any[]>(brokerPairsData['Exness']);
+  // Modals
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
+  const [isManualTradeOpen, setIsManualTradeOpen] = useState<boolean>(false);
+  const [isDeployBotOpen, setIsDeployBotOpen] = useState<boolean>(false);
+
+  // Data State
+  const [brokerAccounts, setBrokerAccounts] = useState<ForexBrokerAccount[]>([]);
+  const [instruments, setInstruments] = useState<string[]>([
+    'EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD',
+    'AUD/USD', 'USD/CAD', 'USD/CHF', 'NZD/USD',
+    'EUR/GBP', 'EUR/JPY', 'GBP/JPY', 'BTC/USD',
+  ]);
+  const [candles, setCandles] = useState<ForexCandleItem[]>([]);
+  const [isSimulatedFeed, setIsSimulatedFeed] = useState<boolean>(true);
+  const [ticksBySymbol, setTicksBySymbol] = useState<Record<string, ForexLiveTick>>({});
+  const [accountSnap, setAccountSnap] = useState<ForexAccountSnapshot | null>(null);
+  const [positions, setPositions] = useState<ForexPositionItem[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<ForexPendingOrderItem[]>([]);
+  const [hmrPeriods, setHmrPeriods] = useState<HmrPeriodItem[]>([]);
+  const [bots, setBots] = useState<ForexBotRecord[]>([]);
+  const [tradeHistory, setTradeHistory] = useState<ForexTradeRecord[]>([]);
+  const [loadingChart, setLoadingChart] = useState<boolean>(false);
+
   const wsRef = useRef<WebSocket | null>(null);
+  const loadingOlderRef = useRef<boolean>(false);
+
+  const activeBrokerAccount =
+    brokerAccounts.find((a) => a.broker.toLowerCase() === broker.toLowerCase() && a.is_default) ||
+    brokerAccounts.find((a) => a.broker.toLowerCase() === broker.toLowerCase()) ||
+    null;
+
+  const loadBrokerAndTerminalState = useCallback(async () => {
+    try {
+      const [accts, snap, botList, trades] = await Promise.all([
+        forexService.listBrokers().catch(() => []),
+        forexService.getSnapshot(broker, activeBrokerAccount?.id).catch(() => null),
+        forexService.listBots().catch(() => []),
+        forexService.listTrades(40).catch(() => []),
+      ]);
+      setBrokerAccounts(accts);
+      if (snap) {
+        setAccountSnap(snap.account);
+        setPositions(snap.positions || []);
+        setPendingOrders(snap.orders || []);
+        setHmrPeriods(snap.hmr_periods || []);
+      }
+      setBots(botList);
+      setTradeHistory(trades);
+    } catch (err) {
+      console.error('Failed to load Forex terminal state', err);
+    }
+  }, [broker, activeBrokerAccount?.id]);
 
   useEffect(() => {
-    // Reset initial data immediately on broker change
-    setLivePairs(brokerPairsData[selectedBroker] || []);
+    loadBrokerAndTerminalState();
+    const timer = setInterval(loadBrokerAndTerminalState, 12000);
+    return () => clearInterval(timer);
+  }, [loadBrokerAndTerminalState]);
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/api/v1/forex/ws/market-data?broker=${encodeURIComponent(selectedBroker)}`;
-    
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+  // Fetch broker instruments
+  useEffect(() => {
+    forexService
+      .getInstruments(broker, activeBrokerAccount?.id)
+      .then((list) => {
+        if (list.length > 0) setInstruments(list);
+      })
+      .catch(() => {});
+  }, [broker, activeBrokerAccount?.id]);
 
-    ws.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload.type === 'tick_update' && payload.broker === selectedBroker) {
-          // We can map the incoming data and compute 'change' since the simulated data doesn't have it
-          const updatedPairs = payload.data.map((tick: any) => {
-            // Find old pair to keep previous change or calculate flash
-            const oldPair = livePairs.find(p => p.symbol === tick.symbol);
-            const oldBid = oldPair ? parseFloat(oldPair.bid) : parseFloat(tick.bid);
-            const newBid = parseFloat(tick.bid);
-            
-            let flashClass = '';
-            if (newBid > oldBid) flashClass = 'bg-emerald-500/20';
-            else if (newBid < oldBid) flashClass = 'bg-red-500/20';
-            
-            return {
-              ...tick,
-              change: oldPair ? oldPair.change : '+0.00%', // Keep static change for demo or calculate
-              flashClass
-            };
-          });
-          setLivePairs(updatedPairs);
-        }
-      } catch (e) {
-        console.error(e);
-      }
+  // Fetch OHLC candles for Lightweight Charts v5
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingChart(true);
+    forexService
+      .getCandles({
+        broker,
+        symbol,
+        timeframe,
+        limit: 250,
+        broker_account_id: activeBrokerAccount?.id,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setCandles(res.candles);
+        setIsSimulatedFeed(res.is_simulated);
+      })
+      .catch((err) => console.error('Candle fetch failed', err))
+      .finally(() => {
+        if (!cancelled) setLoadingChart(false);
+      });
+    return () => {
+      cancelled = true;
     };
+  }, [broker, symbol, timeframe, activeBrokerAccount?.id]);
+
+  const handleLoadOlderCandles = useCallback(
+    async (oldestTimeSec: number) => {
+      if (loadingOlderRef.current) return;
+      loadingOlderRef.current = true;
+      try {
+        const res = await forexService.getCandles({
+          broker,
+          symbol,
+          timeframe,
+          limit: 200,
+          before: oldestTimeSec,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (res.candles.length > 0) {
+          setCandles((prev) => {
+            const existing = new Set(prev.map((c) => c.time));
+            const older = res.candles.filter((c) => !existing.has(c.time));
+            return older.length ? [...older, ...prev] : prev;
+          });
+        }
+      } catch {
+      } finally {
+        loadingOlderRef.current = false;
+      }
+    },
+    [broker, symbol, timeframe, activeBrokerAccount?.id]
+  );
+
+  // Authenticated Forex WebSocket stream
+  useEffect(() => {
+    let disposed = false;
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
+    forexService
+      .buildMarketWsUrl(broker, symbol, activeBrokerAccount?.id)
+      .then((wsUrl) => {
+        if (disposed || !wsUrl) return;
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+        ws.onmessage = (ev) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload.type === 'tick_update' && Array.isArray(payload.data)) {
+              setIsSimulatedFeed(Boolean(payload.is_simulated));
+              setTicksBySymbol((prev) => {
+                const next = { ...prev };
+                for (const item of payload.data as ForexLiveTick[]) {
+                  const prevBid = prev[item.symbol] ? parseFloat(prev[item.symbol].bid) : parseFloat(item.bid);
+                  const curBid = parseFloat(item.bid);
+                  next[item.symbol] = {
+                    ...item,
+                    flashClass:
+                      curBid > prevBid
+                        ? 'bg-emerald-500/15'
+                        : curBid < prevBid
+                          ? 'bg-rose-500/15'
+                          : '',
+                  };
+                }
+                return next;
+              });
+            } else if (payload.type === 'broker_event') {
+              const evType = payload.event?.event_type;
+              if (evType === 'hmr_snapshot' && Array.isArray(payload.event?.periods)) {
+                setHmrPeriods(payload.event.periods);
+              } else if (evType === 'transaction_event') {
+                loadBrokerAndTerminalState();
+              }
+            }
+          } catch {}
+        };
+      })
+      .catch(() => {});
 
     return () => {
-      if (ws.readyState === 1) {
-        ws.close();
+      disposed = true;
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
       }
     };
-  }, [selectedBroker]);
+  }, [broker, symbol, activeBrokerAccount?.id, loadBrokerAndTerminalState]);
 
-  // Map our UI broker names to TradingView compatible exchange names for forex
-  const tvExchangeMap: Record<string, string> = {
-    'OANDA': 'OANDA',
-    'IG': 'OANDA', // TradingView uses OANDA/FX_IDC mostly for forex
-    'Exness': 'FX_IDC',
-    'IC Markets': 'FX_IDC',
-    'Pepperstone': 'FX_IDC',
+  const handleEmergencyStop = async () => {
+    if (!window.confirm('Halt all active Forex bots immediately?')) return;
+    await forexService.emergencyStopAll();
+    loadBrokerAndTerminalState();
   };
 
+  const currentTick = ticksBySymbol[symbol] || null;
+  const watchlistEntries = instruments.slice(0, 12).map((sym) => ({
+    symbol: sym,
+    tick: ticksBySymbol[sym] || null,
+  }));
+
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="h-full flex flex-col gap-6 laptop:gap-3"
+    <div
+      className={`flex flex-col gap-3 ${
+        isFullscreen ? 'fixed inset-0 z-[8500] bg-[#050811] p-3' : 'h-full min-h-[calc(100vh-110px)]'
+      }`}
     >
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 flex-shrink-0">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-3">
-            <LineChart className="text-[#D4AF37]" size={28} />
-            Forex Advanced Charting
-          </h1>
-          <p className="text-gray-500 mt-1">Live market data, spread monitoring, and institutional order flow.</p>
-        </div>
-        
-        <div className="flex gap-3 relative">
-          <div 
-            className="bg-white/5 border border-white/10 rounded-lg px-4 py-2 flex items-center gap-3 cursor-pointer hover:bg-white/10 transition-colors"
-            onClick={() => setIsBrokerDropdownOpen(!isBrokerDropdownOpen)}
+      {/* Top Pro Terminal Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[#070b14] border border-white/10">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowWatchlist((v) => !v)}
+            className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+            title={showWatchlist ? 'Hide Watchlist' : 'Show Watchlist'}
           >
-            <span className="text-xs text-gray-500">Broker:</span>
-            <span className="text-sm font-bold text-[#D4AF37]">{selectedBroker} (Live)</span>
-            <ChevronDown size={14} className="text-gray-400" />
-            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" />
+            {showWatchlist ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+          </button>
+
+          <ForexSymbolSelector
+            broker={broker}
+            symbol={symbol}
+            instruments={instruments}
+            ticksBySymbol={ticksBySymbol}
+            onBrokerChange={setBroker}
+            onSymbolChange={setSymbol}
+          />
+
+          {/* Timeframe Pills */}
+          <div className="flex items-center gap-0.5 p-1 rounded-xl bg-black/40 border border-white/10">
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setTimeframe(tf)}
+                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                  timeframe === tf
+                    ? 'bg-[#D4AF37] text-slate-950'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
           </div>
 
-          {isBrokerDropdownOpen && (
-            <div className="absolute top-full right-0 mt-2 w-48 bg-[#0A101D] border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden">
-              {brokers.map((broker) => (
-                <div
-                  key={broker}
-                  className={`px-4 py-3 text-sm cursor-pointer hover:bg-white/5 transition-colors ${selectedBroker === broker ? 'text-[#D4AF37] font-bold bg-[#D4AF37]/5' : 'text-gray-300'}`}
-                  onClick={() => {
-                    setSelectedBroker(broker);
-                    setSelectedPair(brokerPairsData[broker][0].symbol); // Auto select first pair
-                    setIsBrokerDropdownOpen(false);
-                  }}
-                >
-                  {broker}
-                </div>
-              ))}
+          {/* Dual Chart Toggle: Pro Lightweight Chart <-> TradingView iframe */}
+          <div className="flex items-center gap-0.5 p-1 rounded-xl bg-black/40 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setIsTradingViewMode(false)}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                !isTradingViewMode
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              ⚡ Pro FX Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsTradingViewMode(true)}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                isTradingViewMode
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              📈 TradingView
+            </button>
+          </div>
+        </div>
+
+        {/* Right Status & Broker Vault */}
+        <div className="flex flex-wrap items-center gap-2">
+          {accountSnap && (
+            <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] font-mono">
+              <span className="text-slate-400">
+                Bal <b className="text-white">${accountSnap.balance.toFixed(2)}</b>
+              </span>
+              <span className="text-slate-400">
+                Eq <b className="text-emerald-400">${accountSnap.equity.toFixed(2)}</b>
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                  accountSnap.is_simulated || isSimulatedFeed
+                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                }`}
+              >
+                {accountSnap.is_simulated ? 'PAPER / SIM' : `${accountSnap.broker.toUpperCase()} LIVE`}
+              </span>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsBrokerModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-[11px] font-mono font-bold cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>
+              {activeBrokerAccount
+                ? `${activeBrokerAccount.broker.toUpperCase()} (${activeBrokerAccount.environment})`
+                : 'Connect Broker'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={loadBrokerAndTerminalState}
+            className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+            title="Refresh Terminal State"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Terminal'}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
         </div>
       </div>
 
-      {/* Main Content Area - Split Layout */}
-      <div className="flex flex-col lg:flex-row gap-6 flex-1 min-h-0">
-        
-        {/* Left Sidebar - Pairs List */}
-        <div className="w-full lg:w-80 flex flex-col gap-4">
-          <div className="p-4 rounded-2xl bg-white/5 dark:bg-[#0A101D]/80 border border-gray-200 dark:border-white/10 flex-1 overflow-y-auto">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="font-bold text-slate-900 dark:text-white">Watchlist</h3>
-              <Button variant="outline" className="!p-1.5 border-white/10 text-gray-400 hover:text-white">
-                <Maximize2 size={14} />
-              </Button>
+      {/* Main Split Body */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3">
+        {showWatchlist && (
+          <div className="w-full lg:w-64 shrink-0 flex flex-col gap-3">
+            <div className="flex-1 rounded-2xl bg-[#070b14] border border-white/10 p-3 overflow-y-auto custom-scrollbar">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-[#D4AF37]" /> Watchlist ({broker.toUpperCase()})
+                </h3>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              </div>
+              <div className="space-y-1">
+                {watchlistEntries.map(({ symbol: pair, tick }) => (
+                  <button
+                    key={pair}
+                    type="button"
+                    onClick={() => setSymbol(pair)}
+                    className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                      pair === symbol
+                        ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40'
+                        : 'bg-white/[0.02] border-transparent hover:bg-white/5'
+                    } ${tick?.flashClass || ''}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className={`text-xs font-mono font-bold ${pair === symbol ? 'text-[#D4AF37]' : 'text-white'}`}>
+                        {pair}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
+                        {tick ? `${tick.spread}p` : '-'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono mt-1">
+                      <span className="text-rose-400">{tick ? tick.bid : '—'}</span>
+                      <span className="text-emerald-400">{tick ? tick.ask : '—'}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
-            
-            <div className="space-y-2">
-              {livePairs.map((pair) => (
-                <div 
-                  key={pair.symbol} 
-                  onClick={() => setSelectedPair(pair.symbol)}
-                  className={`p-3 rounded-xl border cursor-pointer transition-all duration-300 ${
-                    selectedPair === pair.symbol 
-                      ? 'bg-[#D4AF37]/10 border-[#D4AF37]/30 shadow-[0_0_15px_rgba(212,175,55,0.05)]' 
-                      : 'bg-transparent border-transparent hover:bg-white/5'
-                  } ${pair.flashClass || ''}`}
-                >
-                  <div className="flex justify-between items-center mb-2">
-                    <div className="flex items-center gap-2">
-                      <span className={`font-bold ${selectedPair === pair.symbol ? 'text-[#D4AF37]' : 'text-white'}`}>{pair.symbol}</span>
-                      {pair.broker && (
-                        <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-gray-400">
-                          {pair.broker}
-                        </span>
-                      )}
-                    </div>
-                    <span className={`text-xs font-bold ${(pair.change || '').startsWith('+') ? 'text-emerald-500' : 'text-red-500'}`}>{pair.change || '+0.00%'}</span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs font-mono">
-                    <div className="flex gap-2">
-                      <span className="text-red-400">{pair.bid}</span>
-                      <span className="text-gray-500">/</span>
-                      <span className="text-emerald-400">{pair.ask}</span>
-                    </div>
-                    <span className="text-gray-500 bg-white/5 px-1.5 py-0.5 rounded">{pair.spread}p</span>
-                  </div>
-                </div>
-              ))}
+
+            <div className="p-3 rounded-2xl bg-amber-500/5 border border-amber-500/20">
+              <div className="flex items-center gap-1.5 text-amber-400 text-xs font-bold mb-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Spread &amp; HMR Guard</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Current spread:{' '}
+                <strong className="text-emerald-400 font-mono">
+                  {currentTick ? `${currentTick.spread} pips` : 'Syncing...'}
+                </strong>
+                . {hmrPeriods.length > 0 ? `${hmrPeriods.length} active HMR window(s).` : 'No HMR restrictions active.'}
+              </p>
             </div>
           </div>
+        )}
 
-          {/* Live Spread Warning Widget */}
-          <div className="p-4 rounded-2xl bg-orange-500/5 border border-orange-500/20">
-            <div className="flex items-center gap-2 mb-2">
-              <AlertTriangle className="text-orange-500" size={16} />
-              <h4 className="font-bold text-orange-500 text-sm">Spread Monitor</h4>
-            </div>
-            <p className="text-xs text-gray-400 mb-3">Monitoring real-time spreads across all active algorithmic pairs.</p>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-white">Avg Spread: <span className="font-mono text-emerald-400">0.8 pips</span></span>
-              <span className="px-2 py-1 bg-emerald-500/10 text-emerald-500 rounded text-xs font-bold">NORMAL</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Area - Chart and Order Entry (Read Only for Bots) */}
-        <div className="flex-1 flex flex-col gap-6">
-          {/* Chart Area */}
-          <div className="flex-1 rounded-2xl bg-[#131722] border border-white/10 relative overflow-hidden group">
-            <TradingViewWidget 
-                symbol={selectedPair.replace('/', '')} 
-                interval="15m" 
-                exchange={tvExchangeMap[selectedBroker] || 'FX_IDC'} 
+        {/* Chart + Positions Stack */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-3">
+          <div className="flex-1 min-h-[420px] rounded-2xl border border-white/10 overflow-hidden relative bg-[#050811]">
+            {loadingChart && !isTradingViewMode && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono text-[#D4AF37]">
+                Loading {broker.toUpperCase()} {symbol} candles...
+              </div>
+            )}
+            {isTradingViewMode ? (
+              <TradingViewWidget
+                symbol={symbol.replace('/', '')}
+                interval={timeframe}
+                exchange={TV_EXCHANGE_MAP[broker.toLowerCase()] || 'FX_IDC'}
                 theme="dark"
-            />
+              />
+            ) : (
+              <ForexChartCanvas
+                broker={broker}
+                symbol={symbol}
+                timeframe={timeframe}
+                candles={candles}
+                liveTick={currentTick}
+                openPositions={positions}
+                showEma={showEma}
+                showBidAskLines={showBidAskLines}
+                showSessions={showSessions}
+                onLoadOlderCandles={handleLoadOlderCandles}
+              />
+            )}
           </div>
-          
-          {/* Active Bot Operations panel under the chart */}
-          <div className="h-32 rounded-2xl bg-white/5 border border-white/10 p-4 flex gap-6 overflow-x-auto">
-             <div className="flex-shrink-0 w-64 p-3 rounded-xl bg-white/5 border border-white/5 flex flex-col justify-between">
-               <div className="flex justify-between items-center">
-                 <span className="text-xs text-gray-400">Current Algorithm</span>
-                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-               </div>
-               <h4 className="text-sm font-bold text-white mt-1">London Scalper v2</h4>
-               <div className="flex justify-between items-end mt-2">
-                 <span className="text-xs text-gray-500">Status: <span className="text-emerald-400">Searching setup...</span></span>
-               </div>
-             </div>
-             
-             <div className="flex-shrink-0 w-64 p-3 rounded-xl bg-white/5 border border-white/5 flex flex-col justify-between opacity-50">
-               <div className="flex justify-between items-center">
-                 <span className="text-xs text-gray-400">Manual Override</span>
-               </div>
-               <h4 className="text-sm font-bold text-white mt-1">Direct Execution</h4>
-               <div className="flex gap-2 mt-2">
-                 <button className="flex-1 py-1 bg-red-500/20 text-red-500 text-xs font-bold rounded">SELL</button>
-                 <button className="flex-1 py-1 bg-emerald-500/20 text-emerald-500 text-xs font-bold rounded">BUY</button>
-               </div>
-             </div>
-          </div>
-        </div>
 
+          <ForexPositionsPanel
+            broker={broker}
+            brokerAccountId={activeBrokerAccount?.id}
+            positions={positions}
+            pendingOrders={pendingOrders}
+            bots={bots}
+            tradeHistory={tradeHistory}
+            hmrPeriods={hmrPeriods}
+            onRefresh={loadBrokerAndTerminalState}
+          />
+        </div>
       </div>
-    </motion.div>
+
+      {/* Floating Dock & Draggable Modals */}
+      <ForexFloatingTools
+        onOpenManualTrade={() => setIsManualTradeOpen(true)}
+        onOpenDeployBot={() => setIsDeployBotOpen(true)}
+        onEmergencyStop={handleEmergencyStop}
+        showEma={showEma}
+        onToggleEma={() => setShowEma((v) => !v)}
+        showBidAskLines={showBidAskLines}
+        onToggleBidAskLines={() => setShowBidAskLines((v) => !v)}
+        showSessions={showSessions}
+        onToggleSessions={() => setShowSessions((v) => !v)}
+      />
+
+      <ForexManualTradeModal
+        isOpen={isManualTradeOpen}
+        onClose={() => setIsManualTradeOpen(false)}
+        broker={broker}
+        symbol={symbol}
+        liveTick={currentTick}
+        accountBalance={accountSnap?.balance ?? 10000}
+        brokerAccounts={brokerAccounts}
+        selectedBrokerAccountId={activeBrokerAccount?.id}
+        onOrderExecuted={loadBrokerAndTerminalState}
+      />
+
+      <ForexDeployBotModal
+        isOpen={isDeployBotOpen}
+        onClose={() => setIsDeployBotOpen(false)}
+        broker={broker}
+        symbol={symbol}
+        timeframe={timeframe}
+        brokerAccounts={brokerAccounts}
+        onDeploySuccess={() => loadBrokerAndTerminalState()}
+      />
+
+      <ForexBrokerModal
+        isOpen={isBrokerModalOpen}
+        onClose={() => setIsBrokerModalOpen(false)}
+        accounts={brokerAccounts}
+        onRefresh={loadBrokerAndTerminalState}
+      />
+    </div>
   );
 };
 

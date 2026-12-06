@@ -1,74 +1,154 @@
-import logging
 import asyncio
+import logging
+from datetime import datetime, timezone
 from app.core.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
+
 @celery_app.task(name="run_forex_bots_task")
 def run_forex_bots_task():
     """
-    Background job that runs periodically (e.g., every minute) to execute automated logic for active Forex bots.
+    Background job that evaluates active multi-tenant ForexBots using real/paper broker adapters,
+    manages open Paper SL/TP & Breakeven protection, and executes new signals through ForexRiskGuard.
     """
     from app.db.session import SessionLocal
     from app.forex import models
-    from app.forex.services.engine import ForexAlgoEngine
+    from app.forex.services.base_broker import pips_to_price_delta, price_diff_to_pips
+    from app.forex.services.broker_factory import ForexBrokerFactory
+    from app.forex.services.engine import forex_engine
+    from app.forex.services.strategies import evaluate_forex_strategy
 
-    engine = ForexAlgoEngine()
     db = SessionLocal()
     try:
         active_bots = db.query(models.ForexBot).filter(models.ForexBot.status == "active").all()
         if not active_bots:
-            logger.info("No active Forex bots running.")
             return "No active bots."
-            
+
         logger.info(f"Running algo loop for {len(active_bots)} active Forex bots.")
-        
-        # Asyncio run loop for async broker calls within a sync Celery task
-        loop = asyncio.get_event_loop()
-        
-        for bot in active_bots:
-            # Prepare bot config
-            bot_config = {
-                "id": bot.id,
-                "name": bot.name,
-                "pair": bot.pair,
-                "lot_size": bot.lot_size,
-                "use_news_filter": bot.use_news_filter,
-                "max_spread_pips": bot.max_spread_pips,
-                "strategy": bot.strategy
-            }
-            
-            instrument = bot.pair.replace("/", "_")
-            
-            # Step 1: Fetch Historical Candles for Analysis
-            candles = loop.run_until_complete(engine.broker.get_candles(instrument=instrument, count=50))
-            if not candles:
-                logger.warning(f"Could not fetch candles for bot {bot.name}. Skipping cycle.")
-                continue
-                
-            # Step 2: Very Basic Moving Average Strategy Logic (Mock placeholder)
-            # In production, we'd use Pandas-TA on `candles`
-            close_prices = [c["close"] for c in candles]
-            current_price = close_prices[-1]
-            avg_price = sum(close_prices) / len(close_prices)
-            
-            signal = None
-            if current_price > avg_price * 1.001:
-                signal = "SELL" # Mean reversion strategy
-            elif current_price < avg_price * 0.999:
-                signal = "BUY"
-                
-            # Step 3: Execute Signal via Engine
-            if signal:
-                logger.info(f"Generated {signal} signal for {bot.name}")
-                result = loop.run_until_complete(engine.execute_strategy_signal(bot_config, signal))
-                if result:
-                    logger.info(f"Trade successful: {result}")
-                    
-        return f"Processed {len(active_bots)} bots successfully."
-        
+
+        async def _process_all():
+            for bot in active_bots:
+                try:
+                    broker = ForexBrokerFactory.resolve_for_user(
+                        db=db,
+                        user_id=bot.owner_id or 0,
+                        broker=bot.broker or "exness",
+                        broker_account_id=bot.broker_account_id,
+                        allow_paper_fallback=True,
+                    )
+                    candles = await broker.get_candles(
+                        symbol=bot.pair,
+                        timeframe=bot.timeframe or "15m",
+                        limit=60,
+                    )
+                    if len(candles) < 30:
+                        continue
+
+                    latest_px = candles[-1].close
+                    open_trade = (
+                        db.query(models.ForexTrade)
+                        .filter(
+                            models.ForexTrade.bot_id == bot.id,
+                            models.ForexTrade.status == "OPEN",
+                        )
+                        .first()
+                    )
+
+                    # Manage existing open trade (Breakeven + Paper SL/TP check)
+                    if open_trade:
+                        cfg = bot.config or {}
+                        is_buy = open_trade.side == "BUY"
+                        diff = (latest_px - open_trade.entry_price) if is_buy else (open_trade.entry_price - latest_px)
+                        pips = price_diff_to_pips(bot.pair, diff)
+
+                        # Auto Breakeven check
+                        be_trigger = float(cfg.get("breakeven_trigger") or (15.0 if cfg.get("enable_breakeven") else 0))
+                        if be_trigger > 0 and pips >= be_trigger and open_trade.stop_loss != open_trade.entry_price:
+                            if open_trade.is_paper:
+                                open_trade.stop_loss = open_trade.entry_price
+                                db.commit()
+                            elif open_trade.external_position_id:
+                                await broker.modify_position_sltp(
+                                    position_id=open_trade.external_position_id,
+                                    stop_loss_price=open_trade.entry_price,
+                                    symbol=bot.pair,
+                                )
+                                open_trade.stop_loss = open_trade.entry_price
+                                db.commit()
+
+                        # Trailing Stop update
+                        trail_dist = float(cfg.get("trailing_stop") or (15.0 if cfg.get("enable_trailing_stop") else 0))
+                        if trail_dist > 0 and pips > trail_dist:
+                            delta = pips_to_price_delta(bot.pair, trail_dist)
+                            new_sl = round(latest_px - delta if is_buy else latest_px + delta, 5)
+                            should_move = (
+                                (is_buy and (open_trade.stop_loss is None or new_sl > open_trade.stop_loss))
+                                or (not is_buy and (open_trade.stop_loss is None or new_sl < open_trade.stop_loss))
+                            )
+                            if should_move:
+                                if open_trade.is_paper:
+                                    open_trade.stop_loss = new_sl
+                                    db.commit()
+                                elif open_trade.external_position_id:
+                                    await broker.modify_position_sltp(
+                                        position_id=open_trade.external_position_id,
+                                        stop_loss_price=new_sl,
+                                        symbol=bot.pair,
+                                    )
+                                    open_trade.stop_loss = new_sl
+                                    db.commit()
+
+                        # Paper SL / TP hit simulation
+                        if open_trade.is_paper:
+                            hit_sl = open_trade.stop_loss and (
+                                (is_buy and latest_px <= open_trade.stop_loss)
+                                or (not is_buy and latest_px >= open_trade.stop_loss)
+                            )
+                            hit_tp = open_trade.take_profit and (
+                                (is_buy and latest_px >= open_trade.take_profit)
+                                or (not is_buy and latest_px <= open_trade.take_profit)
+                            )
+                            if hit_sl or hit_tp:
+                                exit_px = open_trade.stop_loss if hit_sl else open_trade.take_profit
+                                close_diff = (exit_px - open_trade.entry_price) if is_buy else (open_trade.entry_price - exit_px)
+                                final_pips = price_diff_to_pips(bot.pair, close_diff)
+                                final_pnl = round(final_pips * (open_trade.lot_size * 10.0), 2)
+                                open_trade.exit_price = exit_px
+                                open_trade.pips_gained = final_pips
+                                open_trade.pnl = final_pnl
+                                open_trade.status = "CLOSED"
+                                open_trade.closed_at = datetime.now(timezone.utc)
+                                bot.total_pips = round((bot.total_pips or 0.0) + final_pips, 2)
+                                bot.total_pnl = round((bot.total_pnl or 0.0) + final_pnl, 2)
+                                db.commit()
+                        continue  # Avoid duplicate concurrent positions for the same bot
+
+                    signal = evaluate_forex_strategy(bot.strategy, candles)
+                    if signal:
+                        bot_cfg = {
+                            "id": bot.id,
+                            "owner_id": bot.owner_id,
+                            "name": bot.name,
+                            "pair": bot.pair,
+                            "broker": bot.broker or "exness",
+                            "broker_account_id": bot.broker_account_id,
+                            "lot_size": bot.lot_size,
+                            "default_stop_loss": bot.default_stop_loss,
+                            "default_take_profit": bot.default_take_profit,
+                            "use_news_filter": bot.use_news_filter,
+                            "max_spread_pips": bot.max_spread_pips,
+                            "is_paper_trading": bot.is_paper_trading,
+                            "config": bot.config or {},
+                        }
+                        await forex_engine.execute_strategy_signal(bot_cfg, signal, db=db)
+                except Exception as bot_err:
+                    logger.error(f"Forex bot #{bot.id} cycle error: {bot_err}")
+
+        asyncio.run(_process_all())
+        return f"Processed {len(active_bots)} bots."
     except Exception as e:
-        logger.error(f"Error in run_forex_bots_task: {str(e)}")
+        logger.error(f"Error in run_forex_bots_task: {e}")
         db.rollback()
         return str(e)
     finally:

@@ -2,8 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { X, Zap, Sliders, ShieldAlert, Globe } from 'lucide-react';
 import Button from '@/components/common/Button';
-
-// Import Tabs
+import { ForexBrokerAccount, forexService } from '@/services/forexService';
 import { ForexBotGeneralTab } from './ForexBotGeneralTab';
 import { ForexBotRiskTab } from './ForexBotRiskTab';
 import { ForexBotFilterTab } from './ForexBotFilterTab';
@@ -12,29 +11,41 @@ interface ForexBotLabModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  brokerAccounts?: ForexBrokerAccount[];
 }
 
-const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({ isOpen, onClose, onSuccess }) => {
+const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  brokerAccounts = [],
+}) => {
   const [activeTab, setActiveTab] = useState<'general' | 'risk' | 'filters'>('general');
   const [isDeploying, setIsDeploying] = useState(false);
 
-  // --- General Tab State ---
+  // Broker routing
+  const [broker, setBroker] = useState<'exness' | 'oanda'>('exness');
+  const [brokerAccountId, setBrokerAccountId] = useState<number | null>(null);
+  const [isPaperTrading, setIsPaperTrading] = useState<boolean>(true);
+  const [timeframe, setTimeframe] = useState<string>('15m');
+
+  // General Tab State
   const [botName, setBotName] = useState('My Forex Algo');
   const [pair, setPair] = useState('EUR/USD');
   const [lotSize, setLotSize] = useState(0.1);
   const [leverage, setLeverage] = useState(100);
-  const [selectedStrategy, setSelectedStrategy] = useState<string>('Custom');
+  const [selectedStrategy, setSelectedStrategy] = useState<string>('SMC OrderBlock FX');
 
-  // --- Risk Tab State ---
+  // Risk Tab State
   const [maxDrawdown, setMaxDrawdown] = useState(5.0);
-  const [stopLoss, setStopLoss] = useState(50);
-  const [takeProfit, setTakeProfit] = useState(100);
+  const [stopLoss, setStopLoss] = useState(25);
+  const [takeProfit, setTakeProfit] = useState(50);
   const [enableTrailingStop, setEnableTrailingStop] = useState(false);
   const [trailingDistance, setTrailingDistance] = useState(20);
-  const [enableBreakeven, setEnableBreakeven] = useState(false);
-  const [breakevenTrigger, setBreakevenTrigger] = useState(30);
+  const [enableBreakeven, setEnableBreakeven] = useState(true);
+  const [breakevenTrigger, setBreakevenTrigger] = useState(15);
 
-  // --- Filter Tab State ---
+  // Filter Tab State
   const [useNewsFilter, setUseNewsFilter] = useState(true);
   const [maxSpread, setMaxSpread] = useState(2.5);
   const [sessions, setSessions] = useState({ london: true, ny: true, tokyo: false, sydney: false });
@@ -42,55 +53,53 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({ isOpen, onClose, on
 
   if (!isOpen) return null;
 
+  const matchingAccounts = brokerAccounts.filter((a) => a.broker.toLowerCase() === broker);
+
   const handleDeploy = async () => {
     setIsDeploying(true);
     try {
-      const payload = {
+      await forexService.createBot({
         name: botName,
-        pair: pair,
-        strategy: selectedStrategy || 'Custom',
+        pair: pair.replace(' (Gold)', ''),
+        strategy: selectedStrategy || 'SMC OrderBlock FX',
+        broker,
+        broker_account_id: isPaperTrading ? null : brokerAccountId ?? matchingAccounts[0]?.id ?? null,
+        timeframe,
         lot_size: lotSize,
-        leverage: leverage,
+        leverage,
         max_drawdown_percent: maxDrawdown,
         use_news_filter: useNewsFilter,
         max_spread_pips: maxSpread,
-        status: 'active',
+        default_stop_loss: stopLoss,
+        default_take_profit: takeProfit,
+        is_paper_trading: isPaperTrading,
         config: {
           stop_loss_pips: stopLoss,
           take_profit_pips: takeProfit,
           trailing_stop: enableTrailingStop ? trailingDistance : 0,
           breakeven_trigger: enableBreakeven ? breakevenTrigger : 0,
           trading_sessions: sessions,
-          ai_trend_filter: enableAiTrend
-        }
-      };
-
-      const response = await fetch('/api/v1/forex/bots', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+          ai_trend_filter: enableAiTrend,
+        },
       });
-      
-      if (!response.ok) throw new Error('Failed to deploy bot');
-      
       onSuccess();
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      alert('Error deploying bot. Check console.');
+      alert(error?.response?.data?.detail || 'Error deploying bot.');
     } finally {
       setIsDeploying(false);
     }
   };
 
   const tabs = [
-    { id: 'general', label: 'General Settings', icon: Sliders },
+    { id: 'general', label: 'General & Broker', icon: Sliders },
     { id: 'risk', label: 'Risk Control', icon: ShieldAlert },
-    { id: 'filters', label: 'AI & Filters', icon: Globe }
+    { id: 'filters', label: 'AI & Filters', icon: Globe },
   ] as const;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <motion.div 
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <motion.div
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         className="bg-[#0A101D] border border-white/10 rounded-3xl w-full max-w-5xl overflow-hidden shadow-2xl flex flex-col max-h-[95vh]"
@@ -101,14 +110,13 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({ isOpen, onClose, on
               <Zap className="text-[#D4AF37]" size={24} />
               Initialize New Forex Unit
             </h2>
-            <p className="text-sm text-gray-400 mt-1">Configure parameters for algorithmic deployment</p>
+            <p className="text-sm text-gray-400 mt-1">Deploy on Exness Trader API, OANDA v20, or Paper Simulator</p>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors">
+          <button onClick={onClose} className="text-gray-400 hover:text-white p-2 rounded-full hover:bg-white/10">
             <X size={24} />
           </button>
         </div>
 
-        {/* Tab Navigation */}
         <div className="flex border-b border-white/10 bg-black/20">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -118,9 +126,9 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({ isOpen, onClose, on
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex-1 py-4 px-6 flex items-center justify-center gap-2 text-sm font-semibold transition-all border-b-2 ${
-                  isActive 
-                    ? 'border-[#D4AF37] text-[#D4AF37] bg-white/5' 
-                    : 'border-transparent text-gray-400 hover:text-white hover:bg-white/5'
+                  isActive
+                    ? 'border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/5'
+                    : 'border-transparent text-gray-400 hover:text-white'
                 }`}
               >
                 <Icon size={18} />
@@ -130,50 +138,130 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({ isOpen, onClose, on
           })}
         </div>
 
-        {/* Main Content Area */}
-        <div className="flex-1 overflow-y-auto p-6 min-h-[450px]">
+        <div className="p-6 overflow-y-auto flex-1 custom-scrollbar space-y-6">
           {activeTab === 'general' && (
-            <ForexBotGeneralTab 
-              botName={botName} setBotName={setBotName}
-              pair={pair} setPair={setPair}
-              lotSize={lotSize} setLotSize={setLotSize}
-              leverage={leverage} setLeverage={setLeverage}
-              selectedStrategy={selectedStrategy} setSelectedStrategy={setSelectedStrategy}
-            />
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 p-4 rounded-2xl bg-white/5 border border-white/10">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Broker Venue</label>
+                  <select
+                    value={broker}
+                    onChange={(e) => setBroker(e.target.value as 'exness' | 'oanda')}
+                    className="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-sm text-white"
+                  >
+                    <option value="exness">Exness Trader API</option>
+                    <option value="oanda">OANDA v20</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Execution Mode</label>
+                  <select
+                    value={isPaperTrading ? 'paper' : 'live'}
+                    onChange={(e) => setIsPaperTrading(e.target.value === 'paper')}
+                    className="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-sm text-white"
+                  >
+                    <option value="paper">Paper Simulator</option>
+                    <option value="live">Live Connected API</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Connected Account</label>
+                  <select
+                    disabled={isPaperTrading}
+                    value={brokerAccountId ?? matchingAccounts[0]?.id ?? ''}
+                    onChange={(e) => setBrokerAccountId(e.target.value ? Number(e.target.value) : null)}
+                    className="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-sm text-white disabled:opacity-40"
+                  >
+                    {matchingAccounts.length === 0 ? (
+                      <option value="">Default / None linked</option>
+                    ) : (
+                      matchingAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.environment})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Timeframe</label>
+                  <select
+                    value={timeframe}
+                    onChange={(e) => setTimeframe(e.target.value)}
+                    className="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-sm text-white"
+                  >
+                    {['1m', '5m', '15m', '30m', '1h', '4h'].map((tf) => (
+                      <option key={tf} value={tf}>{tf}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <ForexBotGeneralTab
+                botName={botName}
+                setBotName={setBotName}
+                pair={pair}
+                setPair={setPair}
+                lotSize={lotSize}
+                setLotSize={setLotSize}
+                leverage={leverage}
+                setLeverage={setLeverage}
+                selectedStrategy={selectedStrategy}
+                setSelectedStrategy={setSelectedStrategy}
+              />
+            </>
           )}
 
           {activeTab === 'risk' && (
-            <ForexBotRiskTab 
-              maxDrawdown={maxDrawdown} setMaxDrawdown={setMaxDrawdown}
-              stopLoss={stopLoss} setStopLoss={setStopLoss}
-              takeProfit={takeProfit} setTakeProfit={setTakeProfit}
-              enableTrailingStop={enableTrailingStop} setEnableTrailingStop={setEnableTrailingStop}
-              trailingDistance={trailingDistance} setTrailingDistance={setTrailingDistance}
-              enableBreakeven={enableBreakeven} setEnableBreakeven={setEnableBreakeven}
-              breakevenTrigger={breakevenTrigger} setBreakevenTrigger={setBreakevenTrigger}
+            <ForexBotRiskTab
+              maxDrawdown={maxDrawdown}
+              setMaxDrawdown={setMaxDrawdown}
+              stopLoss={stopLoss}
+              setStopLoss={setStopLoss}
+              takeProfit={takeProfit}
+              setTakeProfit={setTakeProfit}
+              enableTrailingStop={enableTrailingStop}
+              setEnableTrailingStop={setEnableTrailingStop}
+              trailingDistance={trailingDistance}
+              setTrailingDistance={setTrailingDistance}
+              enableBreakeven={enableBreakeven}
+              setEnableBreakeven={setEnableBreakeven}
+              breakevenTrigger={breakevenTrigger}
+              setBreakevenTrigger={setBreakevenTrigger}
             />
           )}
 
           {activeTab === 'filters' && (
-            <ForexBotFilterTab 
-              useNewsFilter={useNewsFilter} setUseNewsFilter={setUseNewsFilter}
-              maxSpread={maxSpread} setMaxSpread={setMaxSpread}
-              sessions={sessions} setSessions={setSessions}
-              enableAiTrend={enableAiTrend} setEnableAiTrend={setEnableAiTrend}
+            <ForexBotFilterTab
+              useNewsFilter={useNewsFilter}
+              setUseNewsFilter={setUseNewsFilter}
+              maxSpread={maxSpread}
+              setMaxSpread={setMaxSpread}
+              sessions={sessions}
+              setSessions={setSessions}
+              enableAiTrend={enableAiTrend}
+              setEnableAiTrend={setEnableAiTrend}
             />
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="p-6 border-t border-white/10 bg-white/5 flex justify-end gap-3 mt-auto">
-          <Button variant="outline" onClick={onClose} className="border-white/10 text-gray-400 hover:text-white">Cancel</Button>
-          <Button 
-            onClick={handleDeploy} 
-            disabled={isDeploying}
-            className="bg-gradient-to-r from-[#D4AF37] to-[#B8942E] text-slate-900 font-bold px-8 hover:shadow-[0_0_20px_rgba(212,175,55,0.4)] border-none"
-          >
-            {isDeploying ? 'Deploying...' : 'Deploy AI Bot'}
-          </Button>
+        <div className="p-6 border-t border-white/10 bg-black/40 flex justify-between items-center">
+          <div className="text-xs text-gray-400">
+            Venue: <span className="text-[#D4AF37] font-bold uppercase">{broker}</span> · Mode:{' '}
+            <span className="text-white font-bold">{isPaperTrading ? 'Paper' : 'Live API'}</span>
+          </div>
+          <div className="flex gap-3">
+            <Button variant="outline" onClick={onClose} className="border-white/10 text-gray-400">
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDeploy}
+              disabled={isDeploying}
+              className="bg-gradient-to-r from-[#D4AF37] to-[#B8942E] text-slate-900 font-bold px-8 border-none"
+            >
+              {isDeploying ? 'Deploying...' : 'Deploy Live Algorithm'}
+            </Button>
+          </div>
         </div>
       </motion.div>
     </div>

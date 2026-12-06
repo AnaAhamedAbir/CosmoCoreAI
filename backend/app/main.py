@@ -666,6 +666,8 @@ async def startup_event():
     try:
         from app.db.session import engine
         from sqlalchemy import text
+        from app.forex.models import ForexBrokerAccount
+        ForexBrokerAccount.__table__.create(bind=engine, checkfirst=True)
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE notification_settings ADD COLUMN IF NOT EXISTS alert_active_config_dump BOOLEAN DEFAULT TRUE;"))
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_email_verified BOOLEAN DEFAULT FALSE;"))
@@ -673,6 +675,18 @@ async def startup_event():
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_encrypted VARCHAR;"))
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_2fa_enabled BOOLEAN DEFAULT FALSE;"))
             conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS owner_id INTEGER REFERENCES users(id);"))
+            conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS broker VARCHAR DEFAULT 'exness';"))
+            conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS broker_account_id INTEGER REFERENCES forex_broker_accounts(id);"))
+            conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS timeframe VARCHAR DEFAULT '15m';"))
+            conn.execute(text("ALTER TABLE forex_bots ADD COLUMN IF NOT EXISTS is_paper_trading BOOLEAN DEFAULT TRUE;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS owner_id INTEGER REFERENCES users(id);"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS broker VARCHAR DEFAULT 'exness';"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS broker_account_id INTEGER;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS external_order_id VARCHAR;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS external_position_id VARCHAR;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS commission DOUBLE PRECISION DEFAULT 0.0;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS is_paper BOOLEAN DEFAULT TRUE;"))
+            conn.execute(text("ALTER TABLE forex_trades ADD COLUMN IF NOT EXISTS comment VARCHAR;"))
         from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
         from app.models.orderflow_history import FootprintBarHistory, L2HeatmapSnapshotHistory
         from app.models.sentinel import (

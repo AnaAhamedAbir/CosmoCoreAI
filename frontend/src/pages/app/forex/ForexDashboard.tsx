@@ -1,15 +1,34 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Activity, DollarSign, Percent, TrendingUp, BarChart2, Zap, ShieldAlert, Crosshair, ArrowUpRight, ArrowDownRight, Trash2 } from 'lucide-react';
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowUpRight,
+  BarChart2,
+  Crosshair,
+  DollarSign,
+  KeyRound,
+  Percent,
+  ShieldAlert,
+  Trash2,
+  TrendingUp,
+  Zap,
+} from 'lucide-react';
 import Button from '@/components/common/Button';
+import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
+import {
+  ForexBotRecord,
+  ForexBrokerAccount,
+  ForexDashboardMetrics,
+  forexService,
+} from '@/services/forexService';
 
-// Modular Widgets for Forex
 const MetricCard = ({ title, value, subtext, icon, trend, isWarning = false }: any) => (
-  <motion.div 
-    whileHover={{ y: -5 }}
+  <motion.div
+    whileHover={{ y: -4 }}
     className={`p-6 rounded-2xl border backdrop-blur-xl ${
-      isWarning 
-        ? 'bg-red-500/10 border-red-500/20' 
+      isWarning
+        ? 'bg-red-500/10 border-red-500/20'
         : 'bg-white/5 dark:bg-[#0A101D]/80 border-gray-200 dark:border-white/10'
     }`}
   >
@@ -20,7 +39,6 @@ const MetricCard = ({ title, value, subtext, icon, trend, isWarning = false }: a
       {trend && (
         <span className={`flex items-center text-sm font-bold ${trend === 'up' ? 'text-emerald-500' : 'text-red-500'}`}>
           {trend === 'up' ? <ArrowUpRight size={16} /> : <ArrowDownRight size={16} />}
-          {trend === 'up' ? '+2.4%' : '-1.2%'}
         </span>
       )}
     </div>
@@ -34,12 +52,12 @@ const MetricCard = ({ title, value, subtext, icon, trend, isWarning = false }: a
 
 const CurrencyStrengthMeter = () => {
   const currencies = [
-    { name: 'USD', strength: 85, color: 'bg-emerald-500' },
-    { name: 'EUR', strength: 42, color: 'bg-orange-500' },
-    { name: 'JPY', strength: 15, color: 'bg-red-500' },
-    { name: 'GBP', strength: 65, color: 'bg-emerald-400' },
-    { name: 'CHF', strength: 70, color: 'bg-emerald-400' },
-    { name: 'AUD', strength: 30, color: 'bg-orange-400' },
+    { name: 'USD', strength: 82, color: 'bg-emerald-500' },
+    { name: 'EUR', strength: 48, color: 'bg-amber-500' },
+    { name: 'JPY', strength: 24, color: 'bg-red-500' },
+    { name: 'GBP', strength: 68, color: 'bg-emerald-400' },
+    { name: 'CHF', strength: 61, color: 'bg-emerald-400' },
+    { name: 'AUD', strength: 35, color: 'bg-orange-400' },
   ];
 
   return (
@@ -47,19 +65,19 @@ const CurrencyStrengthMeter = () => {
       <div className="flex items-center justify-between mb-6">
         <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
           <BarChart2 className="text-[#D4AF37]" size={20} />
-          Live Currency Strength
+          Session Currency Strength
         </h3>
-        <span className="text-xs px-2 py-1 bg-[#D4AF37]/10 text-[#D4AF37] rounded-md font-mono">15m Timeframe</span>
+        <span className="text-xs px-2 py-1 bg-[#D4AF37]/10 text-[#D4AF37] rounded-md font-mono">15m Matrix</span>
       </div>
       <div className="space-y-4">
         {currencies.map((c) => (
           <div key={c.name} className="flex items-center gap-4">
             <span className="w-10 text-sm font-bold text-gray-500 dark:text-gray-300">{c.name}</span>
             <div className="flex-1 h-3 bg-gray-200 dark:bg-gray-800 rounded-full overflow-hidden">
-              <motion.div 
+              <motion.div
                 initial={{ width: 0 }}
                 animate={{ width: `${c.strength}%` }}
-                transition={{ duration: 1, ease: 'easeOut' }}
+                transition={{ duration: 0.8, ease: 'easeOut' }}
                 className={`h-full ${c.color}`}
               />
             </div>
@@ -71,220 +89,199 @@ const CurrencyStrengthMeter = () => {
   );
 };
 
-const ActiveBotsSummary = () => {
-  const [bots, setBots] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const fetchBots = async () => {
-    try {
-      const res = await fetch('/api/v1/forex/bots');
-      const data = await res.json();
-      setBots(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  React.useEffect(() => {
-    fetchBots();
-    // Auto-refresh every 10 seconds
-    const interval = setInterval(fetchBots, 10000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const toggleStatus = async (botId: number, currentStatus: string) => {
-    const newStatus = currentStatus === 'active' ? 'stopped' : 'active';
-    try {
-      await fetch(`/api/v1/forex/bots/${botId}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus })
-      });
-      fetchBots();
-    } catch (err) {
-      console.error("Failed to update bot status", err);
-    }
-  };
-
-  const deleteBot = async (botId: number) => {
-    if (!confirm("Are you sure you want to permanently delete this bot?")) return;
-    try {
-      await fetch(`/api/v1/forex/bots/${botId}`, {
-        method: 'DELETE'
-      });
-      fetchBots();
-    } catch (err) {
-      console.error("Failed to delete bot", err);
-    }
-  };
-
-  return (
-    <div className="p-6 rounded-2xl border bg-white/5 dark:bg-[#0A101D]/80 border-gray-200 dark:border-white/10">
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <Zap className="text-[#D4AF37]" size={20} />
-          Active Algo Fleet
-        </h3>
-        <Button variant="outline" className="text-xs border-[#D4AF37] text-[#D4AF37] hover:bg-[#D4AF37]/10" onClick={fetchBots}>Refresh</Button>
-      </div>
-      <div className="space-y-3">
-        {isLoading ? (
-            <p className="text-gray-500 text-sm">Loading fleet...</p>
-        ) : bots.length === 0 ? (
-            <p className="text-gray-500 text-sm">No bots deployed yet.</p>
-        ) : (
-            bots.slice(0, 5).map((bot: any) => (
-            <div key={bot.id} className="flex flex-col p-4 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 gap-3">
-                <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                    <div className={`w-2 h-2 rounded-full ${bot.status === 'active' ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
-                    <div>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">{bot.name}</p>
-                    <p className="text-xs text-gray-500">{bot.pair} | {bot.strategy}</p>
-                    </div>
-                </div>
-                <div className="text-right flex items-center gap-4">
-                    <div>
-                        <p className={`text-sm font-bold font-mono ${bot.total_pnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                            {bot.total_pnl >= 0 ? '+' : ''}{bot.total_pnl} PnL
-                        </p>
-                        <p className="text-xs text-gray-500 uppercase">{bot.status}</p>
-                    </div>
-                </div>
-                </div>
-                
-                {/* Control Action */}
-                <div className="flex justify-between items-center border-t border-white/5 pt-2 mt-1">
-                    <button 
-                        onClick={() => deleteBot(bot.id)}
-                        className="text-gray-500 hover:text-red-500 transition-colors p-1"
-                        title="Delete Bot"
-                    >
-                        <Trash2 size={16} />
-                    </button>
-                    <button 
-                        onClick={() => toggleStatus(bot.id, bot.status)}
-                        className={`text-xs px-3 py-1 rounded-md font-bold transition-colors ${bot.status === 'active' ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30' : 'bg-emerald-500/20 text-emerald-500 hover:bg-emerald-500/30'}`}
-                    >
-                        {bot.status === 'active' ? 'STOP BOT' : 'START BOT'}
-                    </button>
-                </div>
-            </div>
-            ))
-        )}
-      </div>
-    </div>
-  );
-};
-
-const ForexDashboard = () => {
-  const [metrics, setMetrics] = useState({
+const ForexDashboard: React.FC = () => {
+  const [metrics, setMetrics] = useState<ForexDashboardMetrics>({
     floating_pnl: 0,
     floating_pips: 0,
     margin_level_percent: 0,
     free_margin: 0,
+    balance: 0,
+    equity: 0,
     daily_swap_fees: 0,
     active_bots_count: 0,
-    total_bots_count: 0
+    total_bots_count: 0,
+    connected_brokers_count: 0,
+    active_broker: 'exness',
+    is_simulated: true,
   });
+  const [bots, setBots] = useState<ForexBotRecord[]>([]);
+  const [brokers, setBrokers] = useState<ForexBrokerAccount[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState(false);
 
-  React.useEffect(() => {
-    fetch('/api/v1/forex/dashboard')
-      .then(res => res.json())
-      .then(data => setMetrics(data))
-      .catch(err => console.error("Failed to load forex metrics", err));
+  const loadAll = useCallback(async () => {
+    try {
+      const [m, b, accts] = await Promise.all([
+        forexService.getDashboardMetrics(),
+        forexService.listBots(),
+        forexService.listBrokers(),
+      ]);
+      setMetrics(m);
+      setBots(b);
+      setBrokers(accts);
+    } catch (err) {
+      console.error('Failed to load Forex dashboard', err);
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
 
+  useEffect(() => {
+    loadAll();
+    const timer = setInterval(loadAll, 12000);
+    return () => clearInterval(timer);
+  }, [loadAll]);
+
   const handleEmergencyStop = async () => {
-    if (!confirm("EMERGENCY STOP: This will halt all active algorithms immediately. Proceed?")) return;
-    try {
-      await fetch('/api/v1/forex/bots/emergency-stop', { method: 'POST' });
-      alert("All active bots have been successfully halted.");
-      window.location.reload();
-    } catch (err) {
-      console.error("Failed to execute emergency stop", err);
-      alert("Failed to execute emergency stop. Check console.");
-    }
+    if (!window.confirm('WARNING: This will halt all active Forex bots. Continue?')) return;
+    await forexService.emergencyStopAll();
+    loadAll();
+  };
+
+  const toggleStatus = async (bot: ForexBotRecord) => {
+    const next = bot.status === 'active' ? 'stopped' : 'active';
+    await forexService.updateBotStatus(bot.id, next);
+    loadAll();
+  };
+
+  const deleteBot = async (botId: number) => {
+    if (!window.confirm('Delete this Forex bot permanently?')) return;
+    await forexService.deleteBot(botId);
+    loadAll();
   };
 
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="space-y-6"
-    >
-      {/* Header Section */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-gradient-to-r from-[#0A101D] to-[#121A2F] p-8 rounded-3xl border border-[#D4AF37]/20 shadow-[0_0_40px_rgba(212,175,55,0.05)] relative overflow-hidden">
-        {/* Decorative Gold Glow */}
-        <div className="absolute top-0 right-0 w-64 h-64 bg-[#D4AF37]/10 rounded-full blur-[80px] pointer-events-none" />
-        
-        <div className="z-10">
-          <h1 className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-white to-gray-400 mb-2">Forex Command Center</h1>
-          <p className="text-gray-400">100% Automated Algorithmic Trading Desk</p>
+    <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="space-y-6 pb-8">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-3">
+            <Crosshair className="text-[#D4AF37]" size={28} />
+            Forex Institutional Command Desk
+          </h1>
+          <p className="text-gray-500 mt-1 text-sm">
+            Unified Exness Trader API &amp; OANDA v20 multi-broker portfolio monitoring.
+          </p>
         </div>
-        <div className="flex gap-3 z-10">
-          <Button onClick={handleEmergencyStop} variant="secondary" className="bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/30 hover:bg-[#D4AF37]/20 hover:text-red-500 hover:border-red-500 transition-colors">
-            <ShieldAlert size={16} className="mr-2" />
-            Global Emergency Stop
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            onClick={() => setIsBrokerModalOpen(true)}
+            className="bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] hover:bg-[#D4AF37]/25 px-4 py-2 text-xs font-bold flex items-center gap-2"
+          >
+            <KeyRound size={15} />
+            {brokers.length > 0 ? `Broker Vault (${brokers.length})` : 'Connect Exness / OANDA'}
           </Button>
-          <Button className="bg-gradient-to-r from-[#D4AF37] to-[#B8942E] text-slate-900 font-bold hover:shadow-[0_0_20px_rgba(212,175,55,0.4)] border-none">
-            <Crosshair size={16} className="mr-2" />
-            Deploy New Bot
+          <Button
+            onClick={handleEmergencyStop}
+            className="bg-red-500/20 text-red-500 border border-red-500/30 hover:bg-red-500 hover:text-white px-4 py-2 text-xs font-bold flex items-center gap-2"
+          >
+            <ShieldAlert size={15} /> Emergency Halt
           </Button>
         </div>
       </div>
 
-      {/* Top Metrics Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <MetricCard 
-          title="Floating PnL" 
-          value={metrics.floating_pnl >= 0 ? `+$${metrics.floating_pnl.toFixed(2)}` : `-$${Math.abs(metrics.floating_pnl).toFixed(2)}`} 
-          subtext={`${metrics.floating_pips >= 0 ? '+' : ''}${metrics.floating_pips.toFixed(1)} Pips across ${metrics.active_bots_count} pairs`} 
-          icon={<DollarSign size={24} />} 
-          trend={metrics.floating_pnl >= 0 ? "up" : "down"} 
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <MetricCard
+          title="Floating PnL"
+          value={`${metrics.floating_pnl >= 0 ? '+' : ''}$${metrics.floating_pnl.toFixed(2)}`}
+          subtext={`${metrics.floating_pips >= 0 ? '+' : ''}${metrics.floating_pips} Pips · ${metrics.is_simulated ? 'Paper/Sim' : 'Live API'}`}
+          icon={<DollarSign size={22} />}
+          trend={metrics.floating_pnl >= 0 ? 'up' : 'down'}
         />
-        <MetricCard 
-          title="Margin Level" 
-          value={`${metrics.margin_level_percent.toFixed(1)}%`} 
-          subtext="Healthy. Liquidation at 100%" 
-          icon={<Percent size={24} />} 
+        <MetricCard
+          title="Account Equity / Balance"
+          value={`$${metrics.equity.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+          subtext={`Balance: $${metrics.balance.toFixed(2)} · Free: $${metrics.free_margin.toFixed(2)}`}
+          icon={<TrendingUp size={22} />}
         />
-        <MetricCard 
-          title="Free Margin" 
-          value={`$${metrics.free_margin.toFixed(2)}`} 
-          subtext="Available for new bot deployments" 
-          icon={<Activity size={24} />} 
+        <MetricCard
+          title="Margin Level"
+          value={metrics.margin_level_percent > 0 ? `${metrics.margin_level_percent.toFixed(1)}%` : '∞ Safe'}
+          subtext={`Daily Swap: $${metrics.daily_swap_fees.toFixed(2)}`}
+          icon={<Percent size={22} />}
+          isWarning={metrics.margin_level_percent > 0 && metrics.margin_level_percent < 150}
         />
-        <MetricCard 
-          title="Daily Swap Fees" 
-          value={`$${metrics.daily_swap_fees.toFixed(2)}`} 
-          subtext="Rollover costs for open positions" 
-          icon={<TrendingUp size={24} />} 
-          isWarning={metrics.daily_swap_fees < -10}
+        <MetricCard
+          title="Active Algo Fleet"
+          value={`${metrics.active_bots_count} / ${metrics.total_bots_count}`}
+          subtext={`${metrics.connected_brokers_count} Broker(s) Linked`}
+          icon={<Activity size={22} />}
         />
       </div>
 
-      {/* Main Content Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-6">
-           {/* Placeholder for TradingView Chart - Will build in ForexPairs */}
-           <div className="p-6 rounded-2xl border bg-white/5 dark:bg-[#0A101D]/80 border-gray-200 dark:border-white/10 h-[400px] flex flex-col items-center justify-center relative overflow-hidden group">
-             <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-5"></div>
-             <Activity className="text-gray-600 mb-4 animate-bounce" size={48} />
-             <h3 className="text-xl font-bold text-gray-400">Master Portfolio Chart</h3>
-             <p className="text-sm text-gray-500 mt-2">Aggregated equity curve of all active algorithms</p>
-             <Button variant="outline" className="mt-6 border-gray-600 text-gray-400 group-hover:border-[#D4AF37] group-hover:text-[#D4AF37] transition-colors">
-               Connect Broker API to View
-             </Button>
-           </div>
-        </div>
-        <div className="space-y-6">
-          <CurrencyStrengthMeter />
-          <ActiveBotsSummary />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <CurrencyStrengthMeter />
+
+        <div className="p-6 rounded-2xl border bg-white/5 dark:bg-[#0A101D]/80 border-gray-200 dark:border-white/10">
+          <div className="flex items-center justify-between mb-6">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Zap className="text-[#D4AF37]" size={20} />
+              Active Algo Fleet
+            </h3>
+            <Button variant="outline" className="text-xs border-[#D4AF37] text-[#D4AF37]" onClick={loadAll}>
+              Refresh
+            </Button>
+          </div>
+          <div className="space-y-3">
+            {isLoading ? (
+              <p className="text-gray-500 text-sm">Loading fleet...</p>
+            ) : bots.length === 0 ? (
+              <p className="text-gray-500 text-sm">No Forex bots deployed yet.</p>
+            ) : (
+              bots.slice(0, 5).map((bot) => (
+                <div
+                  key={bot.id}
+                  className="flex flex-col p-4 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 gap-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-2 h-2 rounded-full ${bot.status === 'active' ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
+                      <div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">{bot.name}</p>
+                        <p className="text-xs text-gray-500">
+                          {bot.broker.toUpperCase()} · {bot.pair} · {bot.strategy}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className={`text-sm font-bold font-mono ${bot.total_pnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+                        {bot.total_pnl >= 0 ? '+' : ''}${bot.total_pnl.toFixed(2)}
+                      </p>
+                      <p className="text-xs text-gray-500 uppercase">{bot.status}</p>
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center border-t border-white/5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => deleteBot(bot.id)}
+                      className="text-gray-500 hover:text-red-500 p-1 cursor-pointer"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleStatus(bot)}
+                      className={`text-xs px-3 py-1 rounded-md font-bold cursor-pointer ${
+                        bot.status === 'active'
+                          ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30'
+                          : 'bg-emerald-500/20 text-emerald-500 hover:bg-emerald-500/30'
+                      }`}
+                    >
+                      {bot.status === 'active' ? 'STOP BOT' : 'START BOT'}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
+
+      <ForexBrokerModal
+        isOpen={isBrokerModalOpen}
+        onClose={() => setIsBrokerModalOpen(false)}
+        accounts={brokers}
+        onRefresh={loadAll}
+      />
     </motion.div>
   );
 };

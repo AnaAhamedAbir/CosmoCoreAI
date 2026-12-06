@@ -18,6 +18,7 @@ const normalizeExchange = (exchange: string): string => {
     const norm = (exchange || 'binance').trim().toLowerCase();
     if (norm === 'gateio') return 'gate';
     if (norm === 'huobi') return 'htx';
+    if (norm === 'oanda' || norm === 'exness') return 'binance';
     return norm;
 };
 

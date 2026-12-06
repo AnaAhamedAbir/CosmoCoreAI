@@ -1,100 +1,62 @@
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query
-from sqlalchemy.orm import Session
-from typing import List, Any, Optional
+"""
+Dedicated Multi-Tenant Forex SaaS API Router (/api/v1/forex/*).
+Supports Exness Trader API v1.0.2 (Ed25519 + WebSocket) & OANDA v20 + Paper Mode.
+"""
+
 import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import Session
 
 from app import models as app_models
 from app.api import deps
 from app.api.deps import get_db
-from app.core.ws_auth import authenticate_websocket
 from app.core.quotas import check_bot_quota
+from app.core.security import encrypt_key
+from app.core.ws_auth import authenticate_websocket
 from app.forex import models, schemas
-from app.forex.services.engine import ForexAlgoEngine
-from app.forex.services.broker import OandaBrokerService
+from app.forex.services.base_broker import price_diff_to_pips, to_canonical_pair
+from app.forex.services.broker_factory import ForexBrokerFactory, PaperForexBroker
+from app.forex.services.engine import forex_engine
+from app.forex.services.exness_adapter import ExnessTraderAdapter
+from app.forex.services.news import forex_news_service
+from app.forex.services.oanda_adapter import OandaV20Adapter
+from app.forex.services.ws_manager import forex_ws_manager
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-engine = ForexAlgoEngine()
 
-# Import WS Manager
-from app.forex.services.ws_manager import forex_ws_manager
 
-@router.websocket("/ws/market-data")
-async def websocket_endpoint(
-    websocket: WebSocket,
-    broker: str = "Exness",
-    token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-):
-    user = await authenticate_websocket(websocket, db, query_token=token)
-    if not user:
-        return
-    await forex_ws_manager.connect(websocket, broker)
+def _mask_secret(raw: str) -> str:
+    s = str(raw or "").strip()
+    if len(s) <= 8:
+        return "****"
+    return f"{s[:4]}...{s[-4:]}"
+
+
+def _serialize_broker(acct: models.ForexBrokerAccount) -> Dict[str, Any]:
+    from app.core.security import decrypt_key
     try:
-        while True:
-            # Client can send message to change broker dynamically if needed
-            # For simplicity, they reconnect with a different query param.
-            data = await websocket.receive_text()
-    except WebSocketDisconnect:
-        forex_ws_manager.disconnect(websocket, broker)
-
-
-@router.get("/dashboard", response_model=schemas.DashboardMetricsResponse)
-async def get_dashboard_metrics(
-    db: Session = Depends(get_db),
-    current_user: app_models.User = Depends(deps.get_current_user),
-) -> Any:
-    """
-    Get high-level metrics for the Forex Dashboard.
-    """
-    q = db.query(models.ForexBot)
-    if not current_user.is_superuser:
-        q = q.filter(models.ForexBot.owner_id == current_user.id)
-    active_bots = q.filter(models.ForexBot.status == "active").count()
-    total_bots = q.count()
-    
+        plain_key = decrypt_key(acct.api_key_encrypted)
+    except Exception:
+        plain_key = ""
     return {
-        "floating_pnl": 4250.00,
-        "floating_pips": 425.0,
-        "margin_level_percent": 845.2,
-        "free_margin": 45230.50,
-        "daily_swap_fees": -12.40,
-        "active_bots_count": active_bots,
-        "total_bots_count": total_bots
+        "id": acct.id,
+        "name": acct.name,
+        "broker": acct.broker,
+        "environment": acct.environment,
+        "account_id": acct.account_id,
+        "masked_api_key": _mask_secret(plain_key),
+        "base_url": acct.base_url,
+        "is_default": acct.is_default,
+        "is_active": acct.is_active,
+        "last_status": acct.last_status,
+        "last_error": acct.last_error,
+        "created_at": acct.created_at,
     }
 
-@router.post("/bots", response_model=schemas.ForexBotResponse)
-def create_bot(
-    bot_in: schemas.ForexBotCreate,
-    db: Session = Depends(get_db),
-    current_user: app_models.User = Depends(deps.get_current_user),
-) -> Any:
-    """
-    Deploy a new automated Forex Bot.
-    """
-    check_bot_quota(db, current_user)
-    bot_data = bot_in.dict()
-    bot_data["status"] = "active" # Always start as active when deployed
-    bot_data["owner_id"] = current_user.id
-    db_bot = models.ForexBot(**bot_data)
-    db.add(db_bot)
-    db.commit()
-    db.refresh(db_bot)
-    
-    return db_bot
-
-@router.get("/bots", response_model=List[schemas.ForexBotResponse])
-def list_bots(
-    db: Session = Depends(get_db),
-    current_user: app_models.User = Depends(deps.get_current_user),
-) -> Any:
-    """
-    List deployed Forex bots belonging to the current user.
-    """
-    q = db.query(models.ForexBot)
-    if not current_user.is_superuser:
-        q = q.filter(models.ForexBot.owner_id == current_user.id)
-    return q.order_by(models.ForexBot.id.desc()).all()
 
 def _get_owned_forex_bot(db: Session, bot_id: int, current_user: app_models.User) -> models.ForexBot:
     q = db.query(models.ForexBot).filter(models.ForexBot.id == bot_id)
@@ -102,8 +64,697 @@ def _get_owned_forex_bot(db: Session, bot_id: int, current_user: app_models.User
         q = q.filter(models.ForexBot.owner_id == current_user.id)
     bot = q.first()
     if not bot:
-        raise HTTPException(status_code=404, detail="Bot not found")
+        raise HTTPException(status_code=404, detail="Forex bot not found")
     return bot
+
+
+def _get_owned_broker_account(
+    db: Session,
+    account_row_id: int,
+    current_user: app_models.User,
+) -> models.ForexBrokerAccount:
+    q = db.query(models.ForexBrokerAccount).filter(models.ForexBrokerAccount.id == account_row_id)
+    if not current_user.is_superuser:
+        q = q.filter(models.ForexBrokerAccount.owner_id == current_user.id)
+    row = q.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Forex broker account not found")
+    return row
+
+
+# ------------------------------------------------------------------
+# WebSocket Live Ticks & Broker Events
+# ------------------------------------------------------------------
+@router.websocket("/ws/market-data")
+async def websocket_endpoint(
+    websocket: WebSocket,
+    broker: str = "exness",
+    broker_account_id: Optional[int] = Query(None),
+    symbol: Optional[str] = Query("EUR/USD"),
+    token: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    user = await authenticate_websocket(websocket, db, query_token=token)
+    if not user:
+        return
+    channel_key = await forex_ws_manager.connect(
+        websocket=websocket,
+        broker=broker,
+        user_id=user.id,
+        broker_account_id=broker_account_id,
+        symbol=symbol,
+    )
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        forex_ws_manager.disconnect(websocket, channel_key)
+
+
+# ------------------------------------------------------------------
+# Broker Vault Endpoints (Exness Trader API + OANDA v20)
+# ------------------------------------------------------------------
+@router.get("/brokers", response_model=List[schemas.ForexBrokerResponse])
+def list_broker_accounts(
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    rows = (
+        db.query(models.ForexBrokerAccount)
+        .filter(models.ForexBrokerAccount.owner_id == current_user.id)
+        .order_by(models.ForexBrokerAccount.is_default.desc(), models.ForexBrokerAccount.id.desc())
+        .all()
+    )
+    return [_serialize_broker(r) for r in rows]
+
+
+@router.post("/brokers/test")
+async def test_broker_connection(
+    payload: schemas.ForexBrokerTestRequest,
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    broker = payload.broker.strip().lower()
+    try:
+        if broker == "exness":
+            if not payload.private_key or not payload.private_key.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Exness requires your Ed25519 Private Key alongside API Key & Account ID.",
+                )
+            adapter = ExnessTraderAdapter(
+                account_id=payload.account_id,
+                api_key=payload.api_key,
+                private_key=payload.private_key,
+                environment=payload.environment,
+                base_url=payload.base_url,
+            )
+        elif broker == "oanda":
+            adapter = OandaV20Adapter(
+                account_id=payload.account_id,
+                api_key=payload.api_key,
+                environment=payload.environment,
+                base_url=payload.base_url,
+            )
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported broker: {payload.broker}")
+
+        info = await adapter.test_connection()
+        return {
+            "ok": True,
+            "broker": info.broker,
+            "account_id": info.account_id,
+            "environment": info.environment,
+            "currency": info.currency,
+            "balance": info.balance,
+            "equity": info.equity,
+            "leverage": info.leverage,
+            "trade_mode": info.trade_mode,
+            "account_status": info.account_status,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/brokers", response_model=schemas.ForexBrokerResponse)
+def save_broker_account(
+    payload: schemas.ForexBrokerCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    broker = payload.broker.strip().lower()
+    if broker not in ("exness", "oanda"):
+        raise HTTPException(status_code=400, detail="Broker must be 'exness' or 'oanda'.")
+    if broker == "exness" and not (payload.private_key and payload.private_key.strip()):
+        raise HTTPException(status_code=400, detail="Exness Ed25519 private key is required.")
+
+    if payload.is_default:
+        db.query(models.ForexBrokerAccount).filter(
+            models.ForexBrokerAccount.owner_id == current_user.id,
+            models.ForexBrokerAccount.broker == broker,
+        ).update({"is_default": False})
+
+    row = models.ForexBrokerAccount(
+        owner_id=current_user.id,
+        name=payload.name.strip(),
+        broker=broker,
+        environment=payload.environment.strip().lower(),
+        account_id=payload.account_id.strip(),
+        api_key_encrypted=encrypt_key(payload.api_key.strip()),
+        secret_or_private_key_encrypted=(
+            encrypt_key(payload.private_key.strip()) if payload.private_key else None
+        ),
+        base_url=payload.base_url.strip() if payload.base_url else None,
+        is_default=payload.is_default,
+        is_active=True,
+        last_status="connected",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _serialize_broker(row)
+
+
+@router.patch("/brokers/{account_row_id}/default", response_model=schemas.ForexBrokerResponse)
+def set_default_broker_account(
+    account_row_id: int,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    row = _get_owned_broker_account(db, account_row_id, current_user)
+    db.query(models.ForexBrokerAccount).filter(
+        models.ForexBrokerAccount.owner_id == row.owner_id,
+        models.ForexBrokerAccount.broker == row.broker,
+    ).update({"is_default": False})
+    row.is_default = True
+    db.commit()
+    db.refresh(row)
+    return _serialize_broker(row)
+
+
+@router.delete("/brokers/{account_row_id}")
+def delete_broker_account(
+    account_row_id: int,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    row = _get_owned_broker_account(db, account_row_id, current_user)
+    db.delete(row)
+    db.commit()
+    return {"message": "Broker account removed."}
+
+
+# ------------------------------------------------------------------
+# Forex Dashboard Metrics
+# ------------------------------------------------------------------
+@router.get("/dashboard", response_model=schemas.DashboardMetricsResponse)
+async def get_dashboard_metrics(
+    broker: str = Query("exness"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    q = db.query(models.ForexBot)
+    if not current_user.is_superuser:
+        q = q.filter(models.ForexBot.owner_id == current_user.id)
+    active_bots = q.filter(models.ForexBot.status == "active").count()
+    total_bots = q.count()
+
+    connected_brokers = (
+        db.query(models.ForexBrokerAccount)
+        .filter(
+            models.ForexBrokerAccount.owner_id == current_user.id,
+            models.ForexBrokerAccount.is_active.is_(True),
+        )
+        .all()
+    )
+
+    open_trades = (
+        db.query(models.ForexTrade)
+        .filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.status == "OPEN",
+        )
+        .all()
+    )
+    floating_pnl = sum(t.pnl or 0.0 for t in open_trades)
+    floating_pips = sum(t.pips_gained or 0.0 for t in open_trades)
+    swap_fees = sum(t.swap_fee or 0.0 for t in open_trades)
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    try:
+        acct_info = await adapter.get_account_info()
+    except Exception:
+        acct_info = await PaperForexBroker(broker).get_account_info()
+
+    if acct_info.is_simulated:
+        closed_paper = (
+            db.query(models.ForexTrade)
+            .filter(
+                models.ForexTrade.owner_id == current_user.id,
+                models.ForexTrade.is_paper.is_(True),
+                models.ForexTrade.status == "CLOSED",
+            )
+            .all()
+        )
+        realized = sum(t.pnl or 0.0 for t in closed_paper)
+        floating_pnl = 0.0
+        floating_pips = 0.0
+        used_margin = 0.0
+        for t in open_trades:
+            if not t.is_paper:
+                continue
+            tick = forex_ws_manager.get_cached_tick(broker, t.pair)
+            cur_px = (tick.bid if t.side == "BUY" else tick.ask) if tick else t.entry_price
+            diff = (cur_px - t.entry_price) if t.side == "BUY" else (t.entry_price - cur_px)
+            pips = price_diff_to_pips(t.pair, diff)
+            floating_pips += pips
+            floating_pnl += round(pips * (t.lot_size * 10.0), 2)
+            used_margin += round((t.lot_size * 100000.0) / max(1, acct_info.leverage), 2)
+        acct_info.balance = round(10000.0 + realized, 2)
+        acct_info.equity = round(acct_info.balance + floating_pnl, 2)
+        acct_info.used_margin = round(used_margin, 2)
+        acct_info.free_margin = round(max(0.0, acct_info.equity - used_margin), 2)
+        acct_info.margin_level_percent = (
+            round(acct_info.equity / used_margin * 100.0, 2) if used_margin > 0 else 0.0
+        )
+
+    return {
+        "floating_pnl": round(floating_pnl + float(acct_info.extra.get("unrealized_pl", 0.0) or 0.0), 2),
+        "floating_pips": round(floating_pips, 1),
+        "margin_level_percent": acct_info.margin_level_percent,
+        "free_margin": acct_info.free_margin,
+        "balance": acct_info.balance,
+        "equity": acct_info.equity,
+        "daily_swap_fees": round(swap_fees, 2),
+        "active_bots_count": active_bots,
+        "total_bots_count": total_bots,
+        "connected_brokers_count": len(connected_brokers),
+        "active_broker": acct_info.broker,
+        "is_simulated": acct_info.is_simulated,
+    }
+
+
+# ------------------------------------------------------------------
+# Forex Terminal Market Data & Snapshot Endpoints
+# ------------------------------------------------------------------
+@router.get("/terminal/instruments")
+async def get_terminal_instruments(
+    broker: str = Query("exness"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    try:
+        instruments = await adapter.get_instruments()
+    except Exception:
+        instruments = await PaperForexBroker(broker).get_instruments()
+    return {"broker": adapter.broker_name, "instruments": instruments}
+
+
+@router.get("/terminal/conditions")
+async def get_terminal_instrument_conditions(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    try:
+        spec = await adapter.get_instrument_spec(symbol)
+    except Exception:
+        spec = await PaperForexBroker(broker).get_instrument_spec(symbol)
+    return spec.__dict__
+
+
+@router.get("/terminal/candles")
+async def get_terminal_candles(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(250, ge=10, le=1000),
+    before: Optional[int] = Query(None),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    try:
+        candles = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before)
+        if not candles:
+            raise ValueError("Empty candle response")
+    except Exception as e:
+        logger.debug(f"Falling back to simulated candles for {broker}:{symbol} ({e})")
+        candles = await PaperForexBroker(broker).get_candles(
+            symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
+        )
+        is_sim = True
+
+    return {
+        "broker": broker.lower(),
+        "symbol": to_canonical_pair(symbol),
+        "timeframe": timeframe,
+        "is_simulated": is_sim,
+        "candles": [c.__dict__ for c in candles],
+    }
+
+
+@router.get("/terminal/snapshot")
+async def get_terminal_snapshot(
+    broker: str = Query("exness"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    try:
+        snap = await adapter.get_trading_snapshot()
+    except Exception as e:
+        logger.warning(f"Forex snapshot fallback ({broker}): {e}")
+        snap = await PaperForexBroker(broker).get_trading_snapshot()
+
+    # Merge local Paper trades stored in DB when running in paper mode + dynamic paper equity
+    paper_closed_trades = (
+        db.query(models.ForexTrade)
+        .filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.is_paper.is_(True),
+            models.ForexTrade.status == "CLOSED",
+        )
+        .all()
+    )
+    paper_open_trades = (
+        db.query(models.ForexTrade)
+        .filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.is_paper.is_(True),
+            models.ForexTrade.status == "OPEN",
+        )
+        .order_by(models.ForexTrade.id.desc())
+        .all()
+    )
+    positions_out = [p.__dict__ for p in snap.get("positions", [])]
+    if snap["account"].is_simulated:
+        realized_paper_pnl = sum(t.pnl or 0.0 for t in paper_closed_trades)
+        floating_paper_pnl = 0.0
+        used_paper_margin = 0.0
+        for t in paper_open_trades:
+            tick = forex_ws_manager.get_cached_tick(broker, t.pair)
+            cur_px = (tick.bid if t.side == "BUY" else tick.ask) if tick else t.entry_price
+            diff = (cur_px - t.entry_price) if t.side == "BUY" else (t.entry_price - cur_px)
+            pips = price_diff_to_pips(t.pair, diff)
+            est_pnl = round(pips * (t.lot_size * 10.0), 2)
+            floating_paper_pnl += est_pnl
+            used_paper_margin += round((t.lot_size * 100000.0) / max(1, snap["account"].leverage), 2)
+            positions_out.append({
+                "position_id": t.external_position_id or f"PAPER-{t.id}",
+                "trade_id": t.id,
+                "symbol": t.pair,
+                "side": t.side.lower(),
+                "volume": t.lot_size,
+                "open_price": t.entry_price,
+                "current_price": cur_px,
+                "stop_loss": t.stop_loss,
+                "take_profit": t.take_profit,
+                "unrealized_pnl": est_pnl,
+                "pips": pips,
+                "swap": t.swap_fee,
+                "commission": t.commission,
+                "open_time": t.opened_at.isoformat() if t.opened_at else None,
+                "is_paper": True,
+            })
+        paper_balance = round(10000.0 + realized_paper_pnl, 2)
+        paper_equity = round(paper_balance + floating_paper_pnl, 2)
+        snap["account"].balance = paper_balance
+        snap["account"].equity = paper_equity
+        snap["account"].used_margin = round(used_paper_margin, 2)
+        snap["account"].free_margin = round(max(0.0, paper_equity - used_paper_margin), 2)
+        snap["account"].margin_level_percent = (
+            round(paper_equity / used_paper_margin * 100.0, 2) if used_paper_margin > 0 else 0.0
+        )
+
+    hmr_list = forex_ws_manager.get_hmr_periods(broker_account_id) or snap.get("hmr_periods", [])
+    return {
+        "account": snap["account"].__dict__,
+        "positions": positions_out,
+        "orders": [o.__dict__ for o in snap.get("orders", [])],
+        "hmr_periods": [h.__dict__ for h in hmr_list],
+    }
+
+
+# ------------------------------------------------------------------
+# Manual Terminal Trading Endpoints
+# ------------------------------------------------------------------
+@router.post("/trade/order")
+async def place_terminal_order(
+    payload: schemas.ForexOrderRequest,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    try:
+        res = await forex_engine.execute_order(
+            db=db,
+            user_id=current_user.id,
+            broker_name=payload.broker,
+            broker_account_id=payload.broker_account_id,
+            symbol=payload.symbol,
+            side=payload.side,
+            lot_size=payload.lot_size,
+            order_type=payload.order_type,
+            price=payload.price,
+            sl_pips=payload.stop_loss_pips,
+            tp_pips=payload.take_profit_pips,
+            sl_price=payload.stop_loss_price,
+            tp_price=payload.take_profit_price,
+            max_spread_pips=payload.max_spread_pips,
+            use_news_filter=payload.use_news_filter,
+            use_hmr_guard=payload.use_hmr_guard,
+            is_paper_trading=payload.is_paper_trading,
+            comment=payload.comment or "CosmoForexTerminal",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Order rejected"))
+    return res
+
+
+@router.post("/trade/close")
+async def close_terminal_position(
+    payload: schemas.ForexClosePositionRequest,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    if payload.is_paper_trading:
+        q = db.query(models.ForexTrade).filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.status == "OPEN",
+        )
+        trade = (
+            q.filter(models.ForexTrade.id == payload.trade_id).first()
+            if payload.trade_id
+            else q.filter(models.ForexTrade.external_position_id == payload.position_id).first()
+        )
+        if not trade:
+            raise HTTPException(status_code=404, detail="Open paper position not found")
+
+        tick = forex_ws_manager.get_cached_tick(payload.broker, trade.pair)
+        exit_px = (tick.bid if trade.side == "BUY" else tick.ask) if tick else trade.entry_price
+        diff = (exit_px - trade.entry_price) if trade.side == "BUY" else (trade.entry_price - exit_px)
+        pips = price_diff_to_pips(trade.pair, diff)
+        pnl = round(pips * (trade.lot_size * 10.0), 2)
+
+        trade.exit_price = exit_px
+        trade.pips_gained = pips
+        trade.pnl = pnl
+        trade.status = "CLOSED"
+        trade.closed_at = datetime.now(timezone.utc)
+        db.commit()
+        return {"ok": True, "status": "paper_closed", "exit_price": exit_px, "pips": pips, "pnl": pnl}
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=payload.broker,
+        broker_account_id=payload.broker_account_id,
+        allow_paper_fallback=False,
+    )
+    res = await adapter.close_position(position_id=payload.position_id, lots=payload.lot_size)
+    if not res.ok:
+        raise HTTPException(status_code=400, detail=res.error_message or "Failed to close position")
+
+    # Sync matching DB trade row if tracked
+    db_trade = (
+        db.query(models.ForexTrade)
+        .filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.status == "OPEN",
+            (models.ForexTrade.id == payload.trade_id)
+            if payload.trade_id
+            else (models.ForexTrade.external_position_id == payload.position_id),
+        )
+        .first()
+    )
+    if db_trade and not payload.lot_size:
+        db_trade.status = "CLOSED"
+        if res.fill_price:
+            db_trade.exit_price = res.fill_price
+        db_trade.closed_at = datetime.now(timezone.utc)
+        db.commit()
+    return res.__dict__
+
+
+@router.patch("/trade/modify")
+async def modify_terminal_position_sltp(
+    payload: schemas.ForexModifySltpRequest,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    if payload.is_paper_trading:
+        q = db.query(models.ForexTrade).filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.status == "OPEN",
+        )
+        trade = (
+            q.filter(models.ForexTrade.id == payload.trade_id).first()
+            if payload.trade_id
+            else q.filter(models.ForexTrade.external_position_id == payload.position_id).first()
+        )
+        if not trade:
+            raise HTTPException(status_code=404, detail="Open paper position not found")
+        if payload.stop_loss_price is not None:
+            trade.stop_loss = payload.stop_loss_price if payload.stop_loss_price > 0 else None
+        if payload.take_profit_price is not None:
+            trade.take_profit = payload.take_profit_price if payload.take_profit_price > 0 else None
+        db.commit()
+        return {"ok": True, "status": "paper_modified"}
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=payload.broker,
+        broker_account_id=payload.broker_account_id,
+        allow_paper_fallback=False,
+    )
+    res = await adapter.modify_position_sltp(
+        position_id=payload.position_id,
+        stop_loss_price=payload.stop_loss_price,
+        take_profit_price=payload.take_profit_price,
+        order_id=payload.order_id,
+        symbol=payload.symbol,
+    )
+    if not res.ok:
+        raise HTTPException(status_code=400, detail=res.error_message or "Failed to modify SL/TP")
+
+    db_trade = (
+        db.query(models.ForexTrade)
+        .filter(
+            models.ForexTrade.owner_id == current_user.id,
+            models.ForexTrade.status == "OPEN",
+            (models.ForexTrade.id == payload.trade_id)
+            if payload.trade_id
+            else (models.ForexTrade.external_position_id == payload.position_id),
+        )
+        .first()
+    )
+    if db_trade:
+        if payload.stop_loss_price is not None:
+            db_trade.stop_loss = payload.stop_loss_price if payload.stop_loss_price > 0 else None
+        if payload.take_profit_price is not None:
+            db_trade.take_profit = payload.take_profit_price if payload.take_profit_price > 0 else None
+        db.commit()
+    return res.__dict__
+
+
+@router.delete("/trade/pending/{order_id}")
+async def cancel_terminal_pending_order(
+    order_id: str,
+    broker: str = Query("exness"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=False,
+    )
+    res = await adapter.cancel_order(order_id)
+    if not res.ok:
+        raise HTTPException(status_code=400, detail=res.error_message or "Failed to cancel order")
+    return res.__dict__
+
+
+@router.get("/trades", response_model=List[schemas.ForexTradeResponse])
+def list_forex_trades(
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    q = db.query(models.ForexTrade)
+    if not current_user.is_superuser:
+        q = q.filter(models.ForexTrade.owner_id == current_user.id)
+    return q.order_by(models.ForexTrade.id.desc()).limit(limit).all()
+
+
+@router.get("/calendar")
+async def get_economic_calendar(
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    events = await forex_news_service.fetch_news_feed()
+    return {"events": events}
+
+
+# ------------------------------------------------------------------
+# Forex Bots CRUD + Emergency Stop
+# ------------------------------------------------------------------
+@router.post("/bots", response_model=schemas.ForexBotResponse)
+def create_bot(
+    bot_in: schemas.ForexBotCreate,
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    check_bot_quota(db, current_user)
+    bot_data = bot_in.dict()
+    bot_data["status"] = "active"
+    bot_data["owner_id"] = current_user.id
+    bot_data["pair"] = to_canonical_pair(bot_data["pair"])
+    db_bot = models.ForexBot(**bot_data)
+    db.add(db_bot)
+    db.commit()
+    db.refresh(db_bot)
+    return db_bot
+
+
+@router.get("/bots", response_model=List[schemas.ForexBotResponse])
+def list_bots(
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    q = db.query(models.ForexBot)
+    if not current_user.is_superuser:
+        q = q.filter(models.ForexBot.owner_id == current_user.id)
+    return q.order_by(models.ForexBot.id.desc()).all()
+
 
 @router.patch("/bots/{bot_id}/status", response_model=schemas.ForexBotResponse)
 def update_bot_status(
@@ -112,21 +763,16 @@ def update_bot_status(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
-    """
-    Update the status of a deployed bot (e.g., stop, start).
-    """
     bot = _get_owned_forex_bot(db, bot_id, current_user)
-        
     if status_update.status not in ["active", "stopped", "paused"]:
         raise HTTPException(status_code=400, detail="Invalid status")
-
     if status_update.status == "active" and bot.status != "active":
         check_bot_quota(db, current_user)
-        
     bot.status = status_update.status
     db.commit()
     db.refresh(bot)
     return bot
+
 
 @router.patch("/bots/{bot_id}", response_model=schemas.ForexBotResponse)
 def update_bot_settings(
@@ -135,18 +781,14 @@ def update_bot_settings(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
-    """
-    Update the settings of a deployed bot.
-    """
     bot = _get_owned_forex_bot(db, bot_id, current_user)
-        
     update_data = settings_update.dict(exclude_unset=True)
     for key, value in update_data.items():
         setattr(bot, key, value)
-        
     db.commit()
     db.refresh(bot)
     return bot
+
 
 @router.delete("/bots/{bot_id}")
 def delete_bot(
@@ -154,23 +796,17 @@ def delete_bot(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
-    """
-    Delete a deployed bot permanently.
-    """
     bot = _get_owned_forex_bot(db, bot_id, current_user)
-        
     db.delete(bot)
     db.commit()
     return {"message": "Bot deleted successfully"}
+
 
 @router.post("/bots/emergency-stop")
 def emergency_stop_all(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
-    """
-    Stop active Forex bots owned by the current user (or all for Superuser).
-    """
     q = db.query(models.ForexBot).filter(models.ForexBot.status == "active")
     if not current_user.is_superuser:
         q = q.filter(models.ForexBot.owner_id == current_user.id)
@@ -179,9 +815,9 @@ def emergency_stop_all(
     for bot in active_bots:
         bot.status = "stopped"
         count += 1
-    
     db.commit()
     return {"message": f"Emergency stop executed successfully. {count} bots halted."}
+
 
 @router.post("/execute_test_signal")
 async def execute_test_signal(
@@ -190,21 +826,23 @@ async def execute_test_signal(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
-    """
-    Manually trigger a signal for a bot to test execution.
-    """
     bot = _get_owned_forex_bot(db, bot_id, current_user)
-        
     bot_config = {
+        "id": bot.id,
+        "owner_id": current_user.id,
         "name": bot.name,
         "pair": bot.pair,
+        "broker": bot.broker or "exness",
+        "broker_account_id": bot.broker_account_id,
         "lot_size": bot.lot_size,
+        "default_stop_loss": bot.default_stop_loss,
+        "default_take_profit": bot.default_take_profit,
         "use_news_filter": bot.use_news_filter,
-        "max_spread_pips": bot.max_spread_pips
+        "max_spread_pips": bot.max_spread_pips,
+        "is_paper_trading": bot.is_paper_trading,
+        "config": bot.config or {},
     }
-    
-    result = await engine.execute_strategy_signal(bot_config, signal.upper())
+    result = await forex_engine.execute_strategy_signal(bot_config, signal.upper(), db=db)
     if not result:
-        raise HTTPException(status_code=400, detail="Trade blocked by Risk Manager (Spread/News)")
-        
+        raise HTTPException(status_code=400, detail="Trade blocked by Risk Manager (Spread/News/HMR)")
     return {"message": "Signal executed", "result": result}

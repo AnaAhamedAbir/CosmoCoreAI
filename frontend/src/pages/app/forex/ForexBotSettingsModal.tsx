@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { X, Settings, ShieldAlert, Target } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { ForexBot } from '@/components/features/forex/ForexBotCard';
+import { forexService } from '@/services/forexService';
 
 interface ForexBotSettingsModalProps {
   isOpen: boolean;
@@ -34,29 +35,19 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
   const handleUpdate = async () => {
     setIsUpdating(true);
     try {
-      const payload = {
+      const data = await forexService.updateBotSettings(Number(bot.id), {
         lot_size: lotSize,
         max_drawdown_percent: maxDrawdown,
         default_take_profit: takeProfit,
-        default_stop_loss: stopLoss
-      };
-
-      const res = await fetch(`/api/v1/forex/bots/${bot.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        default_stop_loss: stopLoss,
       });
-      
-      if (!res.ok) throw new Error('Failed to update settings');
-      const data = await res.json();
-      
+
       const updatedBot = {
         ...bot,
         lot_size: data.lot_size,
         max_drawdown: data.max_drawdown_percent,
-        // Since frontend bot doesn't currently display TP/SL in the card, we just pass the rest
       };
-      
+
       onUpdate(updatedBot);
       onClose();
     } catch (error) {

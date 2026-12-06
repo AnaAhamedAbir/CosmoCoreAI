@@ -45,6 +45,10 @@ _beat_schedule = {
         "task": "app.tasks.auto_retrain_models",
         "schedule": crontab(minute=30), # Run every hour at minute 30
     },
+    "run-forex-bots-every-minute": {
+        "task": "run_forex_bots_task",
+        "schedule": 60.0,
+    },
 }
 
 if _ENABLE_DOCKER_LOG_MONITOR:

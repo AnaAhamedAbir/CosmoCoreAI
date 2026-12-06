@@ -397,9 +397,10 @@ class MarketDepthService:
 
     async def get_available_exchanges(self) -> List[str]:
         """
-        Returns a list of all exchanges supported by CCXT + OANDA.
+        Returns a list of all crypto exchanges supported by CCXT.
+        Forex venues (OANDA, Exness) live in the dedicated /api/v1/forex module.
         """
-        popular = ['binance', 'kraken', 'coinbase', 'kucoin', 'bybit', 'okx', 'bitget', 'bitfinex', 'gate', 'htx', 'mexc', 'oanda']
+        popular = ['binance', 'kraken', 'coinbase', 'kucoin', 'bybit', 'okx', 'bitget', 'bitfinex', 'gate', 'htx', 'mexc']
         return popular
 
     @staticmethod

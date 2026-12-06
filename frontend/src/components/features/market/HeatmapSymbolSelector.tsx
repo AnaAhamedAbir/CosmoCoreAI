@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../../services/api';
 import { Search, ChevronDown, Check, Activity, Star, Clock, X, Layers, TrendingUp, TrendingDown, BarChart2, Droplets } from 'lucide-react';
@@ -48,7 +48,6 @@ const EXCHANGE_META: Record<string, { label: string; tag: string; dot: string }>
     bitfinex: { label: 'Bitfinex', tag: 'Spot · Perp', dot: 'bg-lime-400' },
     htx:      { label: 'HTX',      tag: 'Spot · Perp', dot: 'bg-cyan-400' },
     mexc:     { label: 'MEXC',     tag: 'Spot · Perp', dot: 'bg-indigo-400' },
-    oanda:    { label: 'OANDA',    tag: 'Forex FX',    dot: 'bg-emerald-500' },
 };
 
 function loadSavedList(key: string): SavedPairEntry[] {
@@ -135,7 +134,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         ('ontouchstart' in window || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0));
     const thermalGuard = isThermalGuardActive();
 
-    const isForexVenue = browsingExchange.toLowerCase() === 'oanda';
+    const isForexVenue = false;
 
     // Keep browsingExchange synced with active exchange whenever prop changes or dropdown closes
     useEffect(() => {
@@ -149,7 +148,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         }
     }, [isDropdownOpen, exchange]);
 
-    // Reset spot/futures filter & volume sort when switching to OANDA
+    // Reset spot/futures filter & volume sort when switching venues
     useEffect(() => {
         if (isForexVenue && (activeTab === 'spot' || activeTab === 'futures')) {
             setActiveTab('all');
@@ -257,12 +256,9 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         if (!targetExchange) return;
         let isCancelled = false;
 
-        const pickFallbackSymbol = (pairs: string[], ex: string): string | null => {
+        const pickFallbackSymbol = (pairs: string[], _ex: string): string | null => {
             if (!pairs.length) return null;
-            const preferred =
-                ex.toLowerCase() === 'oanda'
-                    ? ['EUR/USD', 'GBP/USD', 'USD/JPY']
-                    : ['BTC/USDT', 'BTC/USDT:USDT', 'BTC/USD', 'ETH/USDT', 'ETH/USD'];
+            const preferred = ['BTC/USDT', 'BTC/USDT:USDT', 'BTC/USD', 'ETH/USDT', 'ETH/USD'];
             for (const cand of preferred) {
                 const match = pairs.find((p) => p.toUpperCase() === cand);
                 if (match) return match;
@@ -484,14 +480,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         return () => document.removeEventListener('keydown', handleKeyDown);
     }, [isDropdownOpen, visibleRows, highlightedIndex, commitPairSelection]);
 
-    const getMarketBadge = (sym: string, ex: string) => {
-        if (ex.toLowerCase() === 'oanda') {
-            return (
-                <span className="text-[8.5px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 font-mono font-black tracking-wider uppercase shrink-0">
-                    FX
-                </span>
-            );
-        }
+    const getMarketBadge = (sym: string, _ex: string) => {
         if (sym.includes(':')) {
             return (
                 <span className="text-[8.5px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25 font-mono font-black tracking-wider uppercase shrink-0">
@@ -884,7 +873,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 const fav = isFavorited(row.exchange, row.symbol);
                                 const cleanLogoSym = row.symbol.replace(/:.*/, '');
                                 const rowTicker = getTicker(row.exchange, row.symbol);
-                                const rowIsFx = row.exchange.toLowerCase() === 'oanda';
+                                const rowIsFx = false;
                                 const rowExLoading = Boolean(loadingExchanges[normalizeExchangeKey(row.exchange)]);
                                 return (
                                     <button

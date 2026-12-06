@@ -1,0 +1,705 @@
+"""
+Exness Trader API v1.0.2 Adapter (REST + WebSocket Events & Ticks).
+Fully conforms to trading.public.yaml (OpenAPI 3.1.1).
+"""
+
+import asyncio
+import json
+import logging
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlencode
+
+import aiohttp
+
+from app.forex.services.base_broker import (
+    BaseForexBroker,
+    BrokerAccountInfo,
+    ForexCandle,
+    ForexInstrumentSpec,
+    ForexPendingOrder,
+    ForexPosition,
+    ForexTick,
+    HmrPeriodInfo,
+    OrderExecutionResult,
+    get_pip_size,
+    to_canonical_pair,
+    to_exness_symbol,
+)
+from app.forex.services.exness_auth import (
+    build_exness_signed_headers,
+    generate_idempotency_key,
+    load_ed25519_private_key,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api-trader.exness.com")
+
+# Map UI chart timeframes -> Exness OpenAPI Candle Timeframes
+EXNESS_TIMEFRAME_MAP: Dict[str, str] = {
+    "1s": "S1",
+    "5s": "S5",
+    "15s": "S15",
+    "1m": "M1",
+    "3m": "M3",
+    "5m": "M5",
+    "10m": "M10",
+    "15m": "M15",
+    "30m": "M30",
+    "1h": "H1",
+    "2h": "H2",
+    "4h": "H4",
+    "1d": "D1",
+    "1w": "W1",
+    "1M": "MN",
+}
+
+TIMEFRAME_SECONDS: Dict[str, int] = {
+    "1s": 1, "5s": 5, "15s": 15,
+    "1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800,
+    "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400, "1w": 604800, "1M": 2592000,
+}
+
+
+class ExnessTraderAdapter(BaseForexBroker):
+    """
+    Production multi-tenant adapter for the official Exness Trader API.
+    """
+
+    broker_name = "exness"
+
+    def __init__(
+        self,
+        account_id: str,
+        api_key: str,
+        private_key: str,
+        environment: str = "demo",
+        base_url: Optional[str] = None,
+    ):
+        self.account_id = str(account_id).strip()
+        self.api_key = str(api_key).strip()
+        self._private_key_raw = str(private_key).strip()
+        self._private_key = load_ed25519_private_key(self._private_key_raw)
+        self.environment = environment or "demo"
+        self.base_url = (base_url or DEFAULT_EXNESS_REST_URL).rstrip("/")
+        self.ws_base_url = (
+            self.base_url.replace("https://", "wss://").replace("http://", "ws://")
+        )
+        self._instrument_cache: Dict[str, ForexInstrumentSpec] = {}
+
+    def _signed_headers(
+        self,
+        method: str,
+        path_with_query: str,
+        body_bytes: Optional[bytes] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, str]:
+        headers = build_exness_signed_headers(
+            api_key=self.api_key,
+            private_key=self._private_key,
+            method=method,
+            path_with_query=path_with_query,
+            body=body_bytes,
+            idempotency_key=idempotency_key,
+        )
+        if body_bytes is not None:
+            headers["Content-Type"] = "application/json"
+        return headers
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        query: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+        timeout_sec: float = 12.0,
+    ) -> Dict[str, Any]:
+        path_with_query = path
+        if query:
+            # Preserve exact query order as transmitted for signature
+            clean_items = [(k, str(v)) for k, v in query.items() if v is not None]
+            if clean_items:
+                path_with_query = f"{path}?{urlencode(clean_items)}"
+
+        body_bytes: Optional[bytes] = None
+        if json_body is not None:
+            body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+        headers = self._signed_headers(
+            method=method,
+            path_with_query=path_with_query,
+            body_bytes=body_bytes,
+            idempotency_key=idempotency_key,
+        )
+        url = f"{self.base_url}{path_with_query}"
+        timeout = aiohttp.ClientTimeout(total=timeout_sec)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.request(
+                method.upper(),
+                url,
+                headers=headers,
+                data=body_bytes,
+            ) as resp:
+                raw_text = await resp.text()
+                try:
+                    data = json.loads(raw_text) if raw_text else {}
+                except json.JSONDecodeError:
+                    data = {"raw": raw_text}
+
+                if resp.status >= 400:
+                    err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                    detail = data.get("message") or data.get("detail") or raw_text[:240]
+                    raise RuntimeError(f"Exness API {resp.status} ({err_code}): {detail}")
+                return data
+
+    async def test_connection(self) -> BrokerAccountInfo:
+        return await self.get_account_info()
+
+    async def get_account_info(self) -> BrokerAccountInfo:
+        details_task = self._request("GET", f"/v1/configuration/accounts/{self.account_id}/account")
+        snap_task = self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
+        details, snap = await asyncio.gather(details_task, snap_task, return_exceptions=True)
+
+        if isinstance(details, Exception):
+            raise details
+
+        settings = details.get("settings") or {}
+        acct_state = (snap.get("account_state") if isinstance(snap, dict) else None) or {}
+
+        balance = float(acct_state.get("balance", 0) or 0)
+        equity = float(acct_state.get("equity", balance) or balance)
+        used_margin = float(acct_state.get("used_margin", 0) or 0)
+        free_margin = max(0.0, equity - used_margin)
+        margin_level = (equity / used_margin * 100.0) if used_margin > 0 else 0.0
+
+        return BrokerAccountInfo(
+            broker="exness",
+            account_id=self.account_id,
+            environment=self.environment,
+            currency=str(settings.get("currency") or "USD"),
+            balance=round(balance, 2),
+            equity=round(equity, 2),
+            used_margin=round(used_margin, 2),
+            free_margin=round(free_margin, 2),
+            margin_level_percent=round(margin_level, 2),
+            leverage=int(float(settings.get("leverage", 100) or 100)),
+            trade_mode=str(settings.get("trade_mode") or "enabled"),
+            account_status=str(settings.get("account_status") or "active"),
+            execution_mode=str(settings.get("execution_mode") or "market"),
+            connected=True,
+            is_simulated=False,
+            extra={
+                "account_name": details.get("account_name"),
+                "margin_call_level": settings.get("margin_call_level"),
+                "stopout_level": settings.get("stopout_level"),
+            },
+        )
+
+    async def get_instruments(self) -> List[str]:
+        data = await self._request("GET", f"/v1/configuration/accounts/{self.account_id}/instruments")
+        raw_list = data.get("instruments") or []
+        return sorted({to_canonical_pair(sym) for sym in raw_list})
+
+    async def get_instrument_spec(self, symbol: str) -> ForexInstrumentSpec:
+        ex_sym = to_exness_symbol(symbol)
+        if ex_sym in self._instrument_cache:
+            return self._instrument_cache[ex_sym]
+
+        data = await self._request(
+            "GET",
+            f"/v1/configuration/accounts/{self.account_id}/instruments/{ex_sym}/conditions",
+        )
+        point_digits = int(data.get("point_digits", 5) or 5)
+        spec = ForexInstrumentSpec(
+            symbol=data.get("international_name") or to_canonical_pair(ex_sym),
+            broker_symbol=ex_sym,
+            category=str(data.get("category") or "Forex"),
+            base_currency=str(data.get("base_currency") or ex_sym[:3]),
+            quote_currency=str(data.get("quote_currency") or ex_sym[3:6]),
+            point_digits=point_digits,
+            pip_size=get_pip_size(ex_sym),
+            contract_size=float(data.get("contract_size", 100000) or 100000),
+            volume_min=float(data.get("volume_min", 0.01) or 0.01),
+            volume_max=float(data.get("volume_max", 200) or 200),
+            volume_step=float(data.get("volume_step", 0.01) or 0.01),
+            swap_long=float(data.get("swap_long", 0) or 0),
+            swap_short=float(data.get("swap_short", 0) or 0),
+            trade_mode=str(data.get("trade_mode") or "enabled"),
+            exec_mode=str(data.get("exec_mode") or "market"),
+        )
+        self._instrument_cache[ex_sym] = spec
+        return spec
+
+    def _format_price(self, price: float, point_digits: int) -> str:
+        return f"{price:.{point_digits}f}"
+
+    def _format_volume(self, lots: float, spec: ForexInstrumentSpec) -> str:
+        clamped = max(spec.volume_min, min(spec.volume_max, lots))
+        steps = round((clamped - spec.volume_min) / spec.volume_step)
+        aligned = spec.volume_min + steps * spec.volume_step
+        return f"{aligned:.2f}".rstrip("0").rstrip(".") or "0.01"
+
+    async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str = "15m",
+        limit: int = 200,
+        before_sec: Optional[int] = None,
+    ) -> List[ForexCandle]:
+        ex_sym = to_exness_symbol(symbol)
+        ex_tf = EXNESS_TIMEFRAME_MAP.get(timeframe, "M15")
+        safe_limit = max(1, min(int(limit or 200), 1000))
+
+        # Exness spec: 'from' is required; negative 'count' fetches `abs(count)` candles strictly ending before `from`
+        end_dt = (
+            datetime.fromtimestamp(before_sec, tz=timezone.utc)
+            if before_sec and before_sec > 0
+            else datetime.now(timezone.utc) + timedelta(seconds=TIMEFRAME_SECONDS.get(timeframe, 900))
+        )
+        query = {
+            "instrument": ex_sym,
+            "price_type": "bid",
+            "timeframe": ex_tf,
+            "from": end_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+            "count": -safe_limit,
+        }
+        data = await self._request(
+            "GET",
+            f"/v1/market-data/accounts/{self.account_id}/candles",
+            query=query,
+        )
+        out: List[ForexCandle] = []
+        for c in data.get("candles") or []:
+            t_raw = c.get("time")
+            ts = int(datetime.fromisoformat(str(t_raw).replace("Z", "+00:00")).timestamp())
+            if before_sec and ts >= before_sec:
+                continue
+            out.append(
+                ForexCandle(
+                    time=ts,
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c.get("volume", 0) or 0),
+                )
+            )
+        return out
+
+    async def get_live_tick(self, symbol: str) -> Optional[ForexTick]:
+        # Fetch latest S1 or M1 candle if no live WS tick is cached externally
+        candles = await self.get_candles(symbol, timeframe="1m", limit=1)
+        if not candles:
+            return None
+        last = candles[-1]
+        pip = get_pip_size(symbol)
+        return ForexTick(
+            symbol=to_canonical_pair(symbol),
+            broker="exness",
+            bid=last.close,
+            ask=last.close,
+            mid=last.close,
+            spread_pips=0.0 if pip <= 0 else 0.0,
+            timestamp=time.time(),
+            is_simulated=False,
+        )
+
+    async def get_trading_snapshot(self) -> Dict[str, Any]:
+        acct_info = await self.get_account_info()
+        snap = await self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
+
+        positions: List[ForexPosition] = []
+        for p in snap.get("positions") or []:
+            positions.append(
+                ForexPosition(
+                    position_id=str(p["position_id"]),
+                    symbol=to_canonical_pair(p["instrument"]),
+                    side=str(p["direction"]).lower(),
+                    volume=float(p.get("volume", 0) or 0),
+                    open_price=float(p.get("open_price", 0) or 0),
+                    swap=float(p.get("swap", 0) or 0),
+                    commission=float(p.get("commission", 0) or 0),
+                    open_time=p.get("create_time"),
+                )
+            )
+
+        orders: List[ForexPendingOrder] = []
+        for o in snap.get("orders") or []:
+            orders.append(
+                ForexPendingOrder(
+                    order_id=str(o["order_id"]),
+                    symbol=to_canonical_pair(o.get("instrument") or ""),
+                    order_type=str(o.get("order_type") or "limit"),
+                    side=str(o.get("direction") or "buy").lower(),
+                    volume=float(o.get("volume", 0) or 0),
+                    price=float(o.get("price", 0) or 0),
+                    stop_loss=float(o["stop_loss_price"]) if o.get("stop_loss_price") else None,
+                    take_profit=float(o["take_profit_price"]) if o.get("take_profit_price") else None,
+                    state=str(o.get("state") or "placed"),
+                    create_time=o.get("create_time"),
+                )
+            )
+
+        return {
+            "account": acct_info,
+            "positions": positions,
+            "orders": orders,
+            "hmr_periods": [],
+        }
+
+    async def get_operation_status(self, operation_id: str) -> Dict[str, Any]:
+        return await self._request(
+            "GET",
+            f"/v1/trading/accounts/{self.account_id}/operations/{operation_id}",
+        )
+
+    async def _poll_operation_result(self, ack: Dict[str, Any], max_wait_sec: float = 3.5) -> Dict[str, Any]:
+        op_id = ack.get("operation_id")
+        if not op_id:
+            return {"status": ack.get("status", "accepted")}
+        deadline = time.monotonic() + max_wait_sec
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.35)
+            try:
+                op = await self.get_operation_status(str(op_id))
+                if op.get("status") in ("confirmed", "rejected", "failed"):
+                    return op
+            except Exception as e:
+                logger.debug(f"Exness operation poll err ({op_id}): {e}")
+                break
+        return {"operation_id": str(op_id), "status": "accepted"}
+
+    async def place_market_order(
+        self,
+        symbol: str,
+        side: str,
+        lots: float,
+        stop_loss_price: Optional[float] = None,
+        take_profit_price: Optional[float] = None,
+        comment: Optional[str] = None,
+    ) -> OrderExecutionResult:
+        ex_sym = to_exness_symbol(symbol)
+        spec = await self.get_instrument_spec(ex_sym)
+        body: Dict[str, Any] = {
+            "instrument": ex_sym,
+            "side": side.lower(),
+            "volume": self._format_volume(lots, spec),
+        }
+        if spec.exec_mode == "instant":
+            tick = await self.get_live_tick(ex_sym)
+            if tick:
+                req_px = tick.ask if side.lower() == "buy" else tick.bid
+                body["price"] = self._format_price(req_px, spec.point_digits)
+                body["deviation"] = "20"
+        if stop_loss_price is not None and stop_loss_price > 0:
+            body["stop_loss_price"] = self._format_price(stop_loss_price, spec.point_digits)
+        if take_profit_price is not None and take_profit_price > 0:
+            body["take_profit_price"] = self._format_price(take_profit_price, spec.point_digits)
+        if comment:
+            body["comment"] = comment[:64]
+
+        idem = generate_idempotency_key("pos")
+        ack = await self._request(
+            "POST",
+            f"/v1/trading/accounts/{self.account_id}/positions",
+            json_body=body,
+            idempotency_key=idem,
+        )
+        op_res = await self._poll_operation_result(ack)
+        op_status = op_res.get("status", "accepted")
+        is_ok = op_status in ("confirmed", "accepted")
+        return OrderExecutionResult(
+            ok=is_ok,
+            broker="exness",
+            status=op_status,
+            operation_id=ack.get("operation_id"),
+            client_request_id=ack.get("client_request_id") or idem,
+            error_code=str(op_res["error_code"]) if op_res.get("error_code") else None,
+            error_message=op_res.get("error_message"),
+            raw={"ack": ack, "operation": op_res},
+        )
+
+    async def place_pending_order(
+        self,
+        symbol: str,
+        order_type: str,
+        side: str,
+        lots: float,
+        price: float,
+        stop_loss_price: Optional[float] = None,
+        take_profit_price: Optional[float] = None,
+        comment: Optional[str] = None,
+    ) -> OrderExecutionResult:
+        ex_sym = to_exness_symbol(symbol)
+        spec = await self.get_instrument_spec(ex_sym)
+        body: Dict[str, Any] = {
+            "instrument": ex_sym,
+            "side": side.lower(),
+            "type": order_type.lower(),  # "limit" | "stop"
+            "volume": self._format_volume(lots, spec),
+            "price": self._format_price(price, spec.point_digits),
+        }
+        if stop_loss_price is not None and stop_loss_price > 0:
+            body["stop_loss_price"] = self._format_price(stop_loss_price, spec.point_digits)
+        if take_profit_price is not None and take_profit_price > 0:
+            body["take_profit_price"] = self._format_price(take_profit_price, spec.point_digits)
+        if comment:
+            body["comment"] = comment[:64]
+
+        idem = generate_idempotency_key("ord")
+        ack = await self._request(
+            "POST",
+            f"/v1/trading/accounts/{self.account_id}/orders",
+            json_body=body,
+            idempotency_key=idem,
+        )
+        op_res = await self._poll_operation_result(ack)
+        op_status = op_res.get("status", "accepted")
+        return OrderExecutionResult(
+            ok=op_status in ("confirmed", "accepted"),
+            broker="exness",
+            status=op_status,
+            operation_id=ack.get("operation_id"),
+            client_request_id=ack.get("client_request_id") or idem,
+            error_code=str(op_res["error_code"]) if op_res.get("error_code") else None,
+            error_message=op_res.get("error_message"),
+            raw={"ack": ack, "operation": op_res},
+        )
+
+    async def close_position(
+        self,
+        position_id: str,
+        lots: Optional[float] = None,
+    ) -> OrderExecutionResult:
+        vol_str = f"{lots:.2f}".rstrip("0").rstrip(".") if lots and lots > 0 else None
+        query = {"volume": vol_str} if vol_str else None
+        idem = generate_idempotency_key("cls")
+        ack = await self._request(
+            "DELETE",
+            f"/v1/trading/accounts/{self.account_id}/positions/{position_id}",
+            query=query,
+            idempotency_key=idem,
+        )
+        op_res = await self._poll_operation_result(ack)
+        op_status = op_res.get("status", "accepted")
+        return OrderExecutionResult(
+            ok=op_status in ("confirmed", "accepted"),
+            broker="exness",
+            status=op_status,
+            position_id=position_id,
+            operation_id=ack.get("operation_id"),
+            client_request_id=ack.get("client_request_id") or idem,
+            error_code=str(op_res["error_code"]) if op_res.get("error_code") else None,
+            error_message=op_res.get("error_message"),
+            raw={"ack": ack, "operation": op_res},
+        )
+
+    async def modify_position_sltp(
+        self,
+        position_id: str,
+        stop_loss_price: Optional[float] = None,
+        take_profit_price: Optional[float] = None,
+        order_id: Optional[str] = None,
+        symbol: Optional[str] = None,
+    ) -> OrderExecutionResult:
+        idem = generate_idempotency_key("sltp")
+        point_digits = 5
+        if symbol:
+            try:
+                spec = await self.get_instrument_spec(symbol)
+                point_digits = spec.point_digits
+            except Exception:
+                pass
+        if order_id:
+            # PATCH existing SLTP / pending order
+            body: Dict[str, Any] = {}
+            if stop_loss_price is not None:
+                body["stop_loss_price"] = (
+                    self._format_price(stop_loss_price, point_digits) if stop_loss_price > 0 else None
+                )
+            if take_profit_price is not None:
+                body["take_profit_price"] = (
+                    self._format_price(take_profit_price, point_digits) if take_profit_price > 0 else None
+                )
+            ack = await self._request(
+                "PATCH",
+                f"/v1/trading/accounts/{self.account_id}/orders/{order_id}",
+                json_body=body,
+                idempotency_key=idem,
+            )
+        else:
+            # POST new SLTP order attached to position_id
+            body = {"position_id": str(position_id), "type": "sltp"}
+            if stop_loss_price is not None and stop_loss_price > 0:
+                body["stop_loss_price"] = self._format_price(stop_loss_price, point_digits)
+            if take_profit_price is not None and take_profit_price > 0:
+                body["take_profit_price"] = self._format_price(take_profit_price, point_digits)
+            ack = await self._request(
+                "POST",
+                f"/v1/trading/accounts/{self.account_id}/orders",
+                json_body=body,
+                idempotency_key=idem,
+            )
+
+        op_res = await self._poll_operation_result(ack)
+        op_status = op_res.get("status", "accepted")
+        return OrderExecutionResult(
+            ok=op_status in ("confirmed", "accepted"),
+            broker="exness",
+            status=op_status,
+            position_id=position_id,
+            operation_id=ack.get("operation_id"),
+            client_request_id=ack.get("client_request_id") or idem,
+            error_code=str(op_res["error_code"]) if op_res.get("error_code") else None,
+            error_message=op_res.get("error_message"),
+            raw={"ack": ack, "operation": op_res},
+        )
+
+    async def cancel_order(self, order_id: str) -> OrderExecutionResult:
+        idem = generate_idempotency_key("cnl")
+        ack = await self._request(
+            "DELETE",
+            f"/v1/trading/accounts/{self.account_id}/orders/{order_id}",
+            idempotency_key=idem,
+        )
+        op_res = await self._poll_operation_result(ack)
+        op_status = op_res.get("status", "accepted")
+        return OrderExecutionResult(
+            ok=op_status in ("confirmed", "accepted"),
+            broker="exness",
+            status=op_status,
+            order_id=order_id,
+            operation_id=ack.get("operation_id"),
+            client_request_id=ack.get("client_request_id") or idem,
+            error_code=str(op_res["error_code"]) if op_res.get("error_code") else None,
+            error_message=op_res.get("error_message"),
+            raw={"ack": ack, "operation": op_res},
+        )
+
+    async def get_trade_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        data = await self._request(
+            "GET",
+            f"/v1/history/accounts/{self.account_id}/deals",
+            query={"from": since, "limit": max(1, min(limit, 200))},
+        )
+        items = data.get("items") or []
+        out = []
+        for item in reversed(items):
+            deal = item.get("deal") or {}
+            profit_obj = deal.get("profit") or {}
+            out.append({
+                "deal_id": deal.get("deal_id"),
+                "order_id": deal.get("order_id"),
+                "position_id": deal.get("position_id"),
+                "type": deal.get("type"),
+                "side": deal.get("direction"),
+                "symbol": to_canonical_pair(deal.get("instrument") or ""),
+                "volume": float(deal.get("volume", 0) or 0),
+                "price": float(deal.get("price", 0) or 0),
+                "profit": float(profit_obj.get("amount", 0) or 0),
+                "currency": profit_obj.get("currency", "USD"),
+                "commission": float(deal.get("commission", 0) or 0),
+                "time": deal.get("create_time") or item.get("event_time"),
+            })
+        return out
+
+    async def stream_ticks_ws(
+        self,
+        instruments: List[str],
+        on_tick: Callable[[ForexTick], Any],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """
+        Connect to Exness `/v1/server-events/accounts/{account_id}/ws/ticks` using signed GET handshake.
+        """
+        path = f"/v1/server-events/accounts/{self.account_id}/ws/ticks"
+        ex_instruments = [to_exness_symbol(s) for s in instruments]
+
+        while not stop_event.is_set():
+            try:
+                headers = self._signed_headers("GET", path)
+                url = f"{self.ws_base_url}{path}"
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
+                        sub_msg = {
+                            "id": f"ticks-{int(time.time() * 1000)}",
+                            "subscribe": {"event": "ticks", "instruments": ex_instruments},
+                        }
+                        await ws.send_json(sub_msg)
+                        async for msg in ws:
+                            if stop_event.is_set():
+                                break
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                payload = json.loads(msg.data)
+                                inst = payload.get("instrument")
+                                if inst and "bid" in payload and "ask" in payload:
+                                    bid = float(payload["bid"])
+                                    ask = float(payload["ask"])
+                                    pip = get_pip_size(inst)
+                                    tick = ForexTick(
+                                        symbol=to_canonical_pair(inst),
+                                        broker="exness",
+                                        bid=bid,
+                                        ask=ask,
+                                        mid=(bid + ask) / 2.0,
+                                        spread_pips=round((ask - bid) / pip, 2) if pip > 0 else 0.0,
+                                        timestamp=time.time(),
+                                        is_simulated=False,
+                                    )
+                                    res = on_tick(tick)
+                                    if asyncio.iscoroutine(res):
+                                        await res
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.warning(f"Exness ticks WS reconnect in 3s: {e}")
+                await asyncio.sleep(3)
+
+    async def stream_events_ws(
+        self,
+        hmr_instruments: List[str],
+        on_event: Callable[[Dict[str, Any]], Any],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """
+        Connect to Exness `/v1/server-events/accounts/{account_id}/ws/events`
+        and subscribe to transactions, account_state, and hmr.
+        """
+        path = f"/v1/server-events/accounts/{self.account_id}/ws/events"
+        ex_instruments = [to_exness_symbol(s) for s in hmr_instruments] if hmr_instruments else ["EURUSD", "XAUUSD"]
+
+        while not stop_event.is_set():
+            try:
+                headers = self._signed_headers("GET", path)
+                url = f"{self.ws_base_url}{path}"
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
+                        await ws.send_json({"id": "sub-tx", "subscribe": {"event": "transactions"}})
+                        await ws.send_json({"id": "sub-acct", "subscribe": {"event": "account_state"}})
+                        await ws.send_json({
+                            "id": "sub-hmr",
+                            "subscribe": {"event": "hmr", "instruments": ex_instruments},
+                        })
+                        async for msg in ws:
+                            if stop_event.is_set():
+                                break
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                data = json.loads(msg.data)
+                                res = on_event(data)
+                                if asyncio.iscoroutine(res):
+                                    await res
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.warning(f"Exness events WS reconnect in 4s: {e}")
+                await asyncio.sleep(4)

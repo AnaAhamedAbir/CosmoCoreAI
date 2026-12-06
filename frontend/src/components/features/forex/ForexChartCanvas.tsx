@@ -391,6 +391,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
     const refPrice = displayBars[displayBars.length - 1]?.close ?? sorted[sorted.length - 1]?.close;
     const { precision, minMove } = getExnessPriceSpec(symbol, refPrice);
+    const prevPrecision = precisionRef.current;
+    const precisionChanged = precision !== prevPrecision;
     precisionRef.current = precision;
 
     const prependedCount =
@@ -403,6 +405,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     isSwappingSeriesRef.current = true;
     try {
       let ps = priceSeriesRef.current;
+      let swappedSeries = false;
       if (!ps || seriesKindRef.current !== desiredKind) {
         if (ps) {
           chart.removeSeries(ps);
@@ -416,6 +419,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
         seriesKindRef.current = desiredKind;
+        swappedSeries = true;
 
         const gapPrimitive = new ForexOffDayGapPrimitive();
         ps.attachPrimitive(gapPrimitive);
@@ -424,27 +428,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         const axisPrimitive = new ForexPriceAxisPrimitive();
         ps.attachPrimitive(axisPrimitive);
         priceAxisPrimitiveRef.current = axisPrimitive;
-      } else {
-        ps.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
       }
 
-      e20.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
-      e50.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
-      chart.applyOptions({
-        localization: {
-          priceFormatter: (price: number) =>
-            Number.isFinite(price) ? price.toFixed(precisionRef.current) : '—',
-        },
-      });
-
-      priceAxisPrimitiveRef.current?.setState({
-        symbol,
-        timeframe,
-        bars: displayBars,
-        anchorPrice: displayBars[displayBars.length - 1]?.close ?? null,
-        wideRange,
-      });
-
+      // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
+      // Calling e20.applyOptions before ps.setData marks e20's pane view dirty ("options" without "data");
+      // when ps.setData re-indexes TimeScale during an active crosshair hover, synchronous hit-testing
+      // evaluates e20._g() against stale time indices and throws "Uncaught Error: Value is null".
       if (chartStyle === 'line') {
         (ps as ISeriesApi<'Line'>).setData(
           displayBars.map((c): LineData<Time> => ({ time: c.time as Time, value: c.close }))
@@ -488,6 +477,28 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           e50.setData([]);
         }
       }
+
+      if (precisionChanged) {
+        if (!swappedSeries) {
+          ps.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
+        }
+        e20.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
+        e50.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
+        chart.applyOptions({
+          localization: {
+            priceFormatter: (price: number) =>
+              Number.isFinite(price) ? price.toFixed(precisionRef.current) : '—',
+          },
+        });
+      }
+
+      priceAxisPrimitiveRef.current?.setState({
+        symbol,
+        timeframe,
+        bars: displayBars,
+        anchorPrice: displayBars[displayBars.length - 1]?.close ?? null,
+        wideRange,
+      });
 
       if (lastCandleCountRef.current === 0 && !preservedRange && sorted.length > 0) {
         chart.timeScale().fitContent();

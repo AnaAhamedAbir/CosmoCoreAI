@@ -260,9 +260,9 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         # --- NEW: Smart Wick S/R ---
         self.enable_wick_sr = self.config.get("enable_wick_sr", False)
         self.wick_sr_modes = self.config.get("wick_sr_modes", ["bounce"])
-        self.wick_sr_timeframe = self.config.get("wick_sr_timeframe", "1m")
+        self.wick_sr_timeframe = self.config.get("wick_sr_timeframe", "15m")
         self.wick_sr_sweep_threshold = self.config.get("wick_sr_sweep_threshold", 3)
-        self.wick_sr_min_touches = self.config.get("wick_sr_min_touches", 10)
+        self.wick_sr_min_touches = self.config.get("wick_sr_min_touches", 3)
         self.wick_sr_lookback = self.config.get("wick_sr_lookback", 300)
         self.wick_sr_atr_period = self.config.get("wick_sr_atr_period", 14)
         self.wick_sr_atr_multiplier = self.config.get("wick_sr_atr_multiplier", 0.5)
@@ -281,7 +281,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             sweep_threshold_candles=self.wick_sr_sweep_threshold,
             min_touches=self.wick_sr_min_touches,
             atr_period=self.wick_sr_atr_period,
-            atr_multiplier=self.wick_sr_atr_multiplier
+            atr_multiplier=self.wick_sr_atr_multiplier,
+            lookback=self.wick_sr_lookback,
         ) if self.enable_wick_sr else None
         
         self.wick_sr_listener = WickSRStandaloneListener(self)

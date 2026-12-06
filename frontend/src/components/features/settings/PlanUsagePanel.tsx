@@ -46,6 +46,7 @@ interface PlanUsageResponse {
         ml_training_enabled: boolean;
         quant_ai_live_context_enabled?: boolean;
         quant_ai_provider_select_enabled?: boolean;
+        smart_sr_pro_enabled?: boolean;
     };
 }
 
@@ -296,6 +297,7 @@ const PlanUsagePanel: React.FC = () => {
         { label: 'Up to 5 Exchange Connections & 10 Bots', unlocked: isProActive },
         { label: '200 Daily Quant AI Copilot, Foundry & Sentiment Calls', unlocked: isProActive },
         { label: 'Quant AI Live Portfolio, Bot & Backtest Context', unlocked: data.limits.quant_ai_live_context_enabled ?? isProActive },
+        { label: 'Smart Support & Resistance (MTF + L2 Wall Confluence)', unlocked: data.limits.smart_sr_pro_enabled ?? isProActive },
         { label: 'Smart Chase SL & Multi-Target TP Engine', unlocked: isProActive },
     ];
 

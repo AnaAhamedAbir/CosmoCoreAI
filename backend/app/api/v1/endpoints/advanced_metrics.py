@@ -8,6 +8,7 @@ from app.core.plans import PLAN_CATALOG, resolve_user_plan_tier
 from app.core.rate_limiter import rate_limit_by_ip
 from app.core.redis import redis_manager
 from app.services.advanced_metrics_service import advanced_metrics_service
+from app.services.smart_sr_service import detect_smart_sr_with_meta
 from app.services.market_depth_service import market_depth_service
 
 router = APIRouter()
@@ -621,4 +622,106 @@ async def get_delta_divergence(
         return payload
     except Exception as e:
         logger.error(f"Failed to detect delta divergence for {symbol}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get(
+    "/smart-sr",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_smart_sr", max_requests=90, window_seconds=60))],
+)
+async def get_smart_support_resistance(
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    timeframe: str = Query("15m", description="Primary S&R timeframe"),
+    lookback: int = Query(300, ge=50, le=1000, description="Candle lookback"),
+    min_touches: int = Query(3, ge=2, le=50, description="Minimum distinct wick rejections"),
+    atr_period: int = Query(14, ge=2, le=100, description="ATR period"),
+    atr_multiplier: float = Query(0.5, ge=0.1, le=3.0, description="ATR band multiplier"),
+    mtf_timeframes: Optional[str] = Query(None, description="Comma-separated MTF overlay timeframes (Pro)"),
+    include_orderbook: bool = Query(True, description="Include L2 Orderbook wall confluence (Pro)"),
+    include_flipped: bool = Query(True, description="Include polarity-flipped R->S / S->R levels (Pro)"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
+):
+    """Get institutional Smart Support & Resistance zones with MTF & L2 Orderbook Confluence."""
+    try:
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "smart_sr_pro_enabled", False))
+
+        eff_tf = timeframe if pro_unlocked else "15m"
+        eff_lookback = lookback if pro_unlocked else min(300, lookback)
+        eff_min_touches = min_touches if pro_unlocked else max(3, min_touches)
+        eff_atr_period = atr_period if pro_unlocked else 14
+        eff_atr_mult = atr_multiplier if pro_unlocked else 0.5
+        eff_mtf: List[str] = []
+        if pro_unlocked and mtf_timeframes:
+            allowed_tfs = {"1m", "5m", "15m", "1h", "4h", "1d"}
+            eff_mtf = [t.strip() for t in mtf_timeframes.split(",") if t.strip() in allowed_tfs][:3]
+        eff_ob = bool(include_orderbook) if pro_unlocked else False
+        eff_flipped = bool(include_flipped) if pro_unlocked else False
+        eff_max_levels = 14 if pro_unlocked else 4
+
+        entitlement_notice = None
+        if not pro_unlocked and (
+            timeframe != "15m"
+            or lookback > 300
+            or mtf_timeframes
+            or include_orderbook
+            or include_flipped
+        ):
+            entitlement_notice = (
+                "Pro plan required for MTF Confluence Overlay, L2 Orderbook Wall Scoring, Polarity Flips & Bot Sync."
+            )
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        mtf_tag = ",".join(eff_mtf) or "none"
+        cache_key = (
+            f"adv_smart_sr:{internal_ex}:{norm_sym}:{eff_tf}:{eff_lookback}:"
+            f"{eff_min_touches}:{eff_atr_period}:{eff_atr_mult:.2f}:{mtf_tag}:"
+            f"{int(eff_ob)}:{int(eff_flipped)}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await detect_smart_sr_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            timeframe=eff_tf,
+            lookback=eff_lookback,
+            min_touches=eff_min_touches,
+            atr_period=eff_atr_period,
+            atr_multiplier=eff_atr_mult,
+            mtf_timeframes=eff_mtf,
+            include_orderbook=eff_ob,
+            include_flipped=eff_flipped,
+            max_levels=eff_max_levels,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("rows", []),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 3, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
+    except Exception as e:
+        logger.error(f"Failed to calculate Smart S&R for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

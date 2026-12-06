@@ -316,7 +316,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         wickSrTimeframe: '15m',
         wickSrSweepThreshold: 3,
         wickSrLookback: 300,
-        wickSrMinTouches: 25,
+        wickSrMinTouches: 3,
         wickSrAtrPeriod: 14,
         wickSrAtrMultiplier: 0.5,
         enableWickSrOib: false,
@@ -597,7 +597,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             wickSrTimeframe: c.wick_sr_timeframe || '15m',
                             wickSrSweepThreshold: c.wick_sr_sweep_threshold || 3,
                             wickSrLookback: c.wick_sr_lookback || 300,
-                            wickSrMinTouches: c.wick_sr_min_touches || 25,
+                            wickSrMinTouches: c.wick_sr_min_touches || 3,
                             wickSrAtrPeriod: c.wick_sr_atr_period || 14,
                             wickSrAtrMultiplier: c.wick_sr_atr_multiplier || 0.5,
                             enableWickSrOib: c.enable_wick_sr_oib !== undefined ? c.enable_wick_sr_oib : false,
@@ -843,6 +843,26 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingDeltaDivergenceSync(null);
                     }
+                    const pendingWickSync = useBotStore.getState().pendingWickSrSync;
+                    if (pendingWickSync && pendingWickSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingWickSync.timestamp < 60000) {
+                        const supportedWickTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+                        setForm(prev => ({
+                            ...prev,
+                            enableWickSr: true,
+                            wickSrModes: pendingWickSync.polarityFlipped ? ['retest', 'bounce'] : ['bounce', 'sweep'],
+                            wickSrTimeframe: supportedWickTfs.includes(pendingWickSync.timeframe) ? pendingWickSync.timeframe : prev.wickSrTimeframe,
+                            wickSrLookback: Math.max(50, Math.min(1000, Number(pendingWickSync.lookback || 300))),
+                            wickSrMinTouches: Math.max(2, Math.min(50, Number(pendingWickSync.minTouches || 3))),
+                            wickSrAtrPeriod: Math.max(2, Math.min(100, Number(pendingWickSync.atrPeriod || 14))),
+                            wickSrAtrMultiplier: Math.max(0.1, Math.min(3.0, Number(pendingWickSync.atrMultiplier || 0.5))),
+                            enableWickSrOib: pendingWickSync.enableOibConfluence,
+                            positionDirection: symbol.includes(':') ? pendingWickSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingWickSync.bias);
+                        }
+                        useBotStore.getState().setPendingWickSrSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -991,6 +1011,30 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingDeltaDivergenceSync(null);
     }, [isOpen, symbol, pendingDivSyncLive]);
+
+    const pendingWickSyncLive = useBotStore(state => state.pendingWickSrSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingWickSyncLive) return;
+        if (pendingWickSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingWickSyncLive.timestamp >= 60000) return;
+        const supportedWickTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+        setForm(prev => ({
+            ...prev,
+            enableWickSr: true,
+            wickSrModes: pendingWickSyncLive.polarityFlipped ? ['retest', 'bounce'] : ['bounce', 'sweep'],
+            wickSrTimeframe: supportedWickTfs.includes(pendingWickSyncLive.timeframe) ? pendingWickSyncLive.timeframe : prev.wickSrTimeframe,
+            wickSrLookback: Math.max(50, Math.min(1000, Number(pendingWickSyncLive.lookback || 300))),
+            wickSrMinTouches: Math.max(2, Math.min(50, Number(pendingWickSyncLive.minTouches || 3))),
+            wickSrAtrPeriod: Math.max(2, Math.min(100, Number(pendingWickSyncLive.atrPeriod || 14))),
+            wickSrAtrMultiplier: Math.max(0.1, Math.min(3.0, Number(pendingWickSyncLive.atrMultiplier || 0.5))),
+            enableWickSrOib: pendingWickSyncLive.enableOibConfluence,
+            positionDirection: symbol.includes(':') ? pendingWickSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingWickSyncLive.bias);
+        }
+        useBotStore.getState().setPendingWickSrSync(null);
+    }, [isOpen, symbol, pendingWickSyncLive]);
 
     useEffect(() => {
         if (isOpen) {
@@ -3656,6 +3700,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                     <option value="15m">15 Minutes (Strong)</option>
                                                     <option value="1h">1 Hour (Ultra)</option>
                                                     <option value="4h">4 Hours</option>
+                                                    <option value="1d">1 Day</option>
                                                 </select>
                                             </div>
 
@@ -3682,7 +3727,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                 </div>
                                                 <div className="bg-black/20 border border-white/10 rounded-lg p-1.5 flex items-center justify-between">
                                                     <label className="text-[10px] font-bold text-gray-400 uppercase">Min</label>
-                                                    <input type="number" className="w-16 bg-transparent text-right text-white font-mono text-[13px] outline-none focus:text-emerald-400" value={form.wickSrMinTouches} onChange={(e) => handleFormChange('wickSrMinTouches', parseInt(e.target.value))} min={3} step={1} />
+                                                    <input type="number" className="w-16 bg-transparent text-right text-white font-mono text-[13px] outline-none focus:text-emerald-400" value={form.wickSrMinTouches} onChange={(e) => handleFormChange('wickSrMinTouches', parseInt(e.target.value) || 3)} min={2} max={50} step={1} />
                                                 </div>
                                                 <div className="bg-black/20 border border-white/10 rounded-lg p-1.5 flex items-center justify-between">
                                                     <label className="text-[10px] font-bold text-gray-400 uppercase">ATR P</label>

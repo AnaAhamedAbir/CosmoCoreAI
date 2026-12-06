@@ -77,6 +77,7 @@ const COMPARISON_FEATURES = [
     { name: 'Backtesting Engine', free: '10 / mo (1h)', pro: 'Unlimited (1m)', ent: 'Unlimited Cluster (Tick)' },
     { name: 'Quant AI Copilot & Foundry', free: '5 / day (Basic)', pro: '200 / day + Live Context', ent: 'Unlimited + All Models' },
     { name: 'ML Training Studio', free: '—', pro: 'Included', ent: 'Dedicated GPU Pool' },
+    { name: 'Smart Support & Resistance', free: 'Top 4 (15m)', pro: 'MTF + L2 Walls + Bot Sync', ent: 'Unlimited + All Venues' },
     { name: 'Connected Exchanges', free: '1 Venue', pro: 'Up to 5 Venues', ent: 'Unlimited + Custom API' },
     { name: 'Support', free: 'Docs & Guides', pro: 'Priority (24h)', ent: 'Dedicated Engineer' },
 ];

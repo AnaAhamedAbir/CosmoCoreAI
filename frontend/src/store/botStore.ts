@@ -148,6 +148,22 @@ export interface DeltaDivergenceSyncPayload {
     timestamp: number;
 }
 
+export interface WickSrSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    bias: 'long' | 'short' | 'auto';
+    levelType: 'resistance' | 'support';
+    polarityFlipped: boolean;
+    lookback: number;
+    minTouches: number;
+    atrPeriod: number;
+    atrMultiplier: number;
+    confluenceScore: number;
+    enableOibConfluence: boolean;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -180,6 +196,8 @@ interface BotState {
     setPendingTpoSync: (payload: TpoSyncPayload | null) => void;
     pendingDeltaDivergenceSync: DeltaDivergenceSyncPayload | null;
     setPendingDeltaDivergenceSync: (payload: DeltaDivergenceSyncPayload | null) => void;
+    pendingWickSrSync: WickSrSyncPayload | null;
+    setPendingWickSrSync: (payload: WickSrSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -319,10 +337,12 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         supertrendMultiplier: Number.isFinite(Number(settings.supertrendMultiplier)) && Number(settings.supertrendMultiplier) > 0 ? Number(settings.supertrendMultiplier) : 3,
         msbObZigzagLen: Math.max(1, Math.floor(Number(settings.msbObZigzagLen) || 9)),
         msbObFibFactor: Number.isFinite(Number(settings.msbObFibFactor)) ? Number(settings.msbObFibFactor) : 0.33,
-        wickSRLookback: Math.max(10, Math.floor(Number(settings.wickSRLookback) || 300)),
-        wickSRMinTouches: Math.max(1, Math.floor(Number(settings.wickSRMinTouches) || 25)),
-        wickSRAtrPeriod: Math.max(1, Math.floor(Number(settings.wickSRAtrPeriod) || 14)),
-        wickSRAtrMultiplier: Number.isFinite(Number(settings.wickSRAtrMultiplier)) && Number(settings.wickSRAtrMultiplier) > 0 ? Number(settings.wickSRAtrMultiplier) : 0.5,
+        wickSRLookback: Math.min(1000, Math.max(50, Math.floor(Number(settings.wickSRLookback) || 300))),
+        wickSRMinTouches: Math.min(50, Math.max(2, Math.floor(Number(settings.wickSRMinTouches) || 3))),
+        wickSRAtrPeriod: Math.min(100, Math.max(2, Math.floor(Number(settings.wickSRAtrPeriod) || 14))),
+        wickSRAtrMultiplier: Number.isFinite(Number(settings.wickSRAtrMultiplier)) && Number(settings.wickSRAtrMultiplier) > 0
+            ? Math.min(3.0, Math.max(0.1, Number(settings.wickSRAtrMultiplier)))
+            : 0.5,
         vwapSDMultiplier1: Number.isFinite(Number(settings.vwapSDMultiplier1)) ? Number(settings.vwapSDMultiplier1) : 1.0,
         vwapSDMultiplier2: Number.isFinite(Number(settings.vwapSDMultiplier2)) ? Number(settings.vwapSDMultiplier2) : 2.0,
         vwapSDMultiplier3: Number.isFinite(Number(settings.vwapSDMultiplier3)) ? Number(settings.vwapSDMultiplier3) : 2.5,
@@ -399,6 +419,12 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
             : '24h') as '24h' | '3d' | '7d',
         liquidationShowDeepWalls: settings.liquidationShowDeepWalls !== false,
         liquidationDeepRangePct: (Number(settings.liquidationDeepRangePct) === 5 ? 5 : 10) as 5 | 10,
+        wickSRMtfTimeframes: Array.isArray(settings.wickSRMtfTimeframes)
+            ? settings.wickSRMtfTimeframes.filter((t): t is string => ['1m', '5m', '15m', '1h', '4h', '1d'].includes(String(t))).slice(0, 3)
+            : [],
+        wickSRShowFlipped: settings.wickSRShowFlipped !== false,
+        wickSRShowHud: settings.wickSRShowHud !== false,
+        wickSROrderbookConfluence: settings.wickSROrderbookConfluence !== false,
     };
 };
 
@@ -669,11 +695,16 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         showWickSR: false,
         wickSRTimeframe: '15m',
         wickSRLookback: 300,
-        wickSRMinTouches: 25,
+        wickSRMinTouches: 3,
         wickSRAtrPeriod: 14,
         wickSRAtrMultiplier: 0.5,
         wickSRShowZones: true,
         wickSRShowLabels: true,
+        wickSRMtfTimeframes: [],
+        wickSRShowFlipped: true,
+        wickSRShowHud: true,
+        wickSROrderbookConfluence: true,
+        wickSRPresetVersion: 2,
         showVWAPSD: false,
         vwapSDMultiplier1: 1.0,
         vwapSDMultiplier2: 2.0,
@@ -777,6 +808,8 @@ export const useBotStore = create<BotState>()(
             setPendingTpoSync: (payload) => set({ pendingTpoSync: payload }),
             pendingDeltaDivergenceSync: null,
             setPendingDeltaDivergenceSync: (payload) => set({ pendingDeltaDivergenceSync: payload }),
+            pendingWickSrSync: null,
+            setPendingWickSrSync: (payload) => set({ pendingWickSrSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -840,11 +873,20 @@ export const useBotStore = create<BotState>()(
                 state.pendingAutoFiboSync = null;
                 state.pendingEmaSync = null;
                 state.pendingSmcSync = null;
+                state.pendingWickSrSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
-                    if (!cfg.utBotPresetVersion || cfg.utBotPresetVersion < 2) {
-                        return { ...cfg, ...PRO_UT_BOT_DEFAULTS };
+                    let next = cfg;
+                    if (!next.utBotPresetVersion || next.utBotPresetVersion < 2) {
+                        next = { ...next, ...PRO_UT_BOT_DEFAULTS };
                     }
-                    return cfg;
+                    if (!next.wickSRPresetVersion || next.wickSRPresetVersion < 2) {
+                        next = {
+                            ...next,
+                            wickSRMinTouches: next.wickSRMinTouches === 25 ? 3 : next.wickSRMinTouches,
+                            wickSRPresetVersion: 2,
+                        };
+                    }
+                    return next;
                 };
                 if (state.indicatorSettings) {
                     state.indicatorSettings = sanitizeIndicatorSettings(

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, HistogramData, createSeriesMarkers, LineStyle, LineType } from 'lightweight-charts';
-import { WickSRRenderer } from '../../components/features/market/WickSRRenderer';
+import { WickSRRenderer, WickSrBotSyncAction } from '../../components/features/market/WickSRRenderer';
+import { useSmartSR } from '../../hooks/useSmartSR';
 import { LiquiditySweepAbsorptionRenderer } from '../../components/features/market/LiquiditySweepAbsorptionRenderer';
 import { useLiquiditySweepAbsorption } from '../../hooks/useLiquiditySweepAbsorption';
 import { useLevel2MarketData, subscribeLiveTradeTicks, subscribeLiveBbo, subscribeLiveMarkPrice, getLatestLiveBbo, getLatestLiveTick, getLatestMarkPrice } from '@/hooks/useLevel2MarketData';
@@ -62,7 +63,7 @@ import { calculateGodModeSignal } from '../../utils/godModeSignal';
 import { safeRemoveChart } from '@/utils/chartLifecycle';
 import { IndicatorSelector, IndicatorSettings } from '../../components/features/market/IndicatorSelector';
 import { MACDRenderer } from '../../components/features/market/MACDRenderer';
-import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calculateMACD, calculateRSI, updateEMA, updateBollingerBands, updateRSI, calculateIchimoku, IchimokuDataPoint, calculateAdaptiveTrendFinder, TrendFinderResult, calculateUTBotAlerts, UTBotDataPoint, calculateSessions, SessionData, calculateSupertrend, SupertrendDataPoint, calculateMsbOb, MsbObResult, calculateWickRejectionSR, WickSRResult, calculateVWAPSD, VWAPSDDataPoint, calculateMTFEMA, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '../../utils/indicators';
+import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calculateMACD, calculateRSI, updateEMA, updateBollingerBands, updateRSI, calculateIchimoku, IchimokuDataPoint, calculateAdaptiveTrendFinder, TrendFinderResult, calculateUTBotAlerts, UTBotDataPoint, calculateSessions, SessionData, calculateSupertrend, SupertrendDataPoint, calculateMsbOb, MsbObResult, calculateVWAPSD, VWAPSDDataPoint, calculateMTFEMA, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '../../utils/indicators';
 import { TrendFinderRenderer } from '../../components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '../../components/features/market/TrendFinderHUD';
 import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, TrendMtfConfluence } from '../../utils/adaptiveTrendPro';
@@ -251,7 +252,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -488,8 +489,22 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const [supertrendData, setSupertrendData] = useState<SupertrendDataPoint[]>([]);
     const [msbObData, setMsbObData] = useState<MsbObResult | null>(null);
     const [patternData, setPatternData] = useState<any[]>([]); // Added for patterns
-    const [wickSRData, setWickSRData] = useState<WickSRResult | null>(null);
-    const [wickSRCandles, setWickSRCandles] = useState<any[]>([]);
+    const {
+        smartSrData: wickSRData,
+        smartSrMeta: wickSRMeta,
+        smartSrLoading: wickSRLoading,
+        smartSrError: wickSRError,
+    } = useSmartSR(symbol, exchange, Boolean(indicatorSettings.showWickSR), {
+        timeframe: indicatorSettings.wickSRTimeframe || '15m',
+        lookback: indicatorSettings.wickSRLookback,
+        minTouches: indicatorSettings.wickSRMinTouches,
+        atrPeriod: indicatorSettings.wickSRAtrPeriod,
+        atrMultiplier: indicatorSettings.wickSRAtrMultiplier,
+        mtfTimeframes: indicatorSettings.wickSRMtfTimeframes,
+        includeOrderbook: indicatorSettings.wickSROrderbookConfluence !== false,
+        includeFlipped: indicatorSettings.wickSRShowFlipped !== false,
+        proUnlocked: isProUser,
+    });
     const [bbData, setBbData] = useState<BollingerBandsDataPoint[]>([]);
     const [vwapSDData, setVwapSDData] = useState<VWAPSDDataPoint[]>([]);
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
@@ -2635,50 +2650,6 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         thermalIntervalScale,
         staggerDelayMs
     ]);
-
-    // ── Wick Rejection S/R Calculation Effect ──
-    useEffect(() => {
-        let isMounted = true;
-        if (!indicatorSettings.showWickSR) {
-            setWickSRData(null);
-            setWickSRCandles([]);
-            return;
-        }
-
-        const runWickSRCalc = async () => {
-            if (document.hidden) return;
-            try {
-                const tf = indicatorSettings.wickSRTimeframe || '15m';
-                // If it's 1m, and chart is 1m, we could reuse allCandlesRef, but for true generic support, we fetch independent data series for Wick SR
-                const data = await marketDepthService.getOHLCV(symbol.toUpperCase(), exchange, tf, 500);
-                if (!isMounted) return;
-
-                const formatted = sanitizeAndSortCandles(Array.isArray(data) ? data : []);
-                setWickSRCandles(formatted);
-
-                const result = calculateWickRejectionSR(
-                    formatted,
-                    indicatorSettings.wickSRLookback,
-                    indicatorSettings.wickSRMinTouches,
-                    indicatorSettings.wickSRAtrPeriod,
-                    indicatorSettings.wickSRAtrMultiplier,
-                );
-                setWickSRData(result);
-            } catch (err) {
-                console.warn('[WickSR] Calculation error:', err);
-            }
-        };
-
-        const cleanup = startStaggeredInterval(
-            runWickSRCalc,
-            Math.round((isThermalGuard ? 15000 : 10000) * thermalIntervalScale),
-            staggerDelayMs
-        );
-        return () => {
-            isMounted = false;
-            cleanup();
-        };
-    }, [indicatorSettings.showWickSR, indicatorSettings.wickSRTimeframe, indicatorSettings.wickSRLookback, indicatorSettings.wickSRMinTouches, indicatorSettings.wickSRAtrPeriod, indicatorSettings.wickSRAtrMultiplier, symbol, exchange, isThermalGuard, thermalIntervalScale, staggerDelayMs]);
 
     const quantumVpvrPoc = useMemo(() => {
         if (!vpvrData || vpvrData.length === 0) return 0;
@@ -6100,9 +6071,25 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             chart={chartRef.current}
                             series={candlestickSeriesRef.current}
                             data={wickSRData}
+                            meta={wickSRMeta}
+                            loading={wickSRLoading}
+                            error={wickSRError}
                             showZones={indicatorSettings.wickSRShowZones}
                             showLabels={indicatorSettings.wickSRShowLabels}
+                            showFlipped={indicatorSettings.wickSRShowFlipped !== false}
+                            showHud={indicatorSettings.wickSRShowHud !== false}
                             visible={indicatorSettings.showWickSR}
+                            isProUser={isProUser}
+                            leftAxisOffset={axisOffsets.left}
+                            currentPrice={currentPrice}
+                            timeframe={indicatorSettings.wickSRTimeframe || '15m'}
+                            lookback={indicatorSettings.wickSRLookback}
+                            minTouches={indicatorSettings.wickSRMinTouches}
+                            atrPeriod={indicatorSettings.wickSRAtrPeriod}
+                            atrMultiplier={indicatorSettings.wickSRAtrMultiplier}
+                            formatPrice={formatDisplayPrice}
+                            onSyncToBot={onSyncWickSrToBot}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
                         />
                     )}
 
@@ -7399,6 +7386,7 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingOibSync = useBotStore(state => state.setPendingOibSync);
     const setPendingTpoSync = useBotStore(state => state.setPendingTpoSync);
     const setPendingDeltaDivSync = useBotStore(state => state.setPendingDeltaDivergenceSync);
+    const setPendingWickSrSync = useBotStore(state => state.setPendingWickSrSync);
     const { userProfile } = useSettings();
     const isProUser = Boolean(
         userProfile?.is_superuser ||
@@ -7607,6 +7595,30 @@ const OrderFlowChartPanel = React.memo<{
         setIsWallHunterOpen(true);
         toast.success(`⚠️ Synced ${action.kind.replace('_', ' ').toUpperCase()} (${action.strength}% @ ${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
     }, [isProUser, config.symbol, config.interval, setPendingDeltaDivSync]);
+
+    const handleSyncWickSrToBot = useCallback((action: WickSrBotSyncAction) => {
+        if (!isProUser) {
+            toast.error('Smart S&R Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        setPendingWickSrSync({
+            symbol: config.symbol,
+            timeframe: action.timeframe || config.interval,
+            targetPrice: action.targetPrice,
+            bias: action.bias,
+            levelType: action.levelType,
+            polarityFlipped: action.polarityFlipped,
+            lookback: action.lookback,
+            minTouches: action.minTouches,
+            atrPeriod: action.atrPeriod,
+            atrMultiplier: action.atrMultiplier,
+            confluenceScore: action.confluenceScore,
+            enableOibConfluence: action.enableOibConfluence,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        toast.success(`🔥 Synced Smart ${action.levelType.toUpperCase()} (${action.timeframe} @ ${formatDisplayPrice(action.targetPrice)}) to WallHunter`);
+    }, [isProUser, config.symbol, config.interval, setPendingWickSrSync]);
 
     const handleCreateDeltaPriceAlert = useCallback(async (price: number, levelLabel: string) => {
         try {
@@ -7915,6 +7927,7 @@ const OrderFlowChartPanel = React.memo<{
                         onSyncOibToBot={handleSyncOibToBot}
                         onSyncTpoToBot={handleSyncTpoToBot}
                         onSyncDeltaDivToBot={handleSyncDeltaDivToBot}
+                        onSyncWickSrToBot={handleSyncWickSrToBot}
                         onPickAnchoredVwapTime={handlePickAnchoredVwapTime}
                         onCreateDeltaPriceAlert={handleCreateDeltaPriceAlert}
                         onToggleDeltaFlipWatch={advancedMetricsData.armDeltaFlipAlert}

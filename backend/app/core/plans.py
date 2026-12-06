@@ -45,6 +45,8 @@ class PlanLimits:
     # Quant AI SaaS Copilot capabilities
     quant_ai_live_context_enabled: bool = False
     quant_ai_provider_select_enabled: bool = False
+    # Institutional Smart Support & Resistance Pro features (MTF Confluence, Polarity Flip, L2 Wall Confluence & Bot Sync)
+    smart_sr_pro_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -72,6 +74,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_divergence_pro_enabled=False,
         quant_ai_live_context_enabled=False,
         quant_ai_provider_select_enabled=False,
+        smart_sr_pro_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -97,6 +100,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_divergence_pro_enabled=True,
         quant_ai_live_context_enabled=True,
         quant_ai_provider_select_enabled=True,
+        smart_sr_pro_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -122,6 +126,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         delta_divergence_pro_enabled=True,
         quant_ai_live_context_enabled=True,
         quant_ai_provider_select_enabled=True,
+        smart_sr_pro_enabled=True,
     ),
 }
 

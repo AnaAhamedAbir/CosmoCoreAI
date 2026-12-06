@@ -1617,8 +1617,19 @@ export const calculateMsbOb = (
 export interface SRLevel {
     price: number;               // cluster average price (the line)
     type: 'resistance' | 'support';
-    touchCount: number;          // how many wick tips landed in this zone
+    originalType?: 'resistance' | 'support';
+    polarityFlipped?: boolean;
+    touchCount: number;          // distinct wick rejection visits in this zone
+    rawTouches?: number;
+    sweepCount?: number;
     strength: 'weak' | 'moderate' | 'strong' | 'ultra';
+    confluenceScore?: number;
+    volumeScore?: number;
+    orderbookScore?: number;
+    restingWallUsd?: number;
+    timeframe?: string;
+    mtfAligned?: boolean;
+    mtfTimeframes?: string[];
     startTime: any;              // time of first wick touch
     endTime: any;                // time of last wick touch
     zone: { top: number; bottom: number }; // ATR-based zone band
@@ -1630,51 +1641,46 @@ export interface WickSRResult {
 }
 
 /**
- * Detects strong support/resistance levels by clustering candle wicks.
- *
- * RESISTANCE: upper wicks (highs) that cluster at the same price repeatedly → price was rejected there.
- * SUPPORT:    lower wicks (lows)  that cluster at the same price repeatedly → price bounced from there.
- *
- * @param data          OHLCV candle array (must include high, low, close)
- * @param lookback      How many recent candles to analyze
- * @param minTouches    Minimum wick touches to qualify as a level (default 10)
- * @param atrPeriod     ATR period for dynamic tolerance zone (default 14)
- * @param atrMultiplier ATR multiplier for clustering tolerance (default 0.5)
+ * Local fallback detector for Smart Support & Resistance levels by clustering candle wicks.
+ * Uses sanitized ATR bounds and distinct rejection visit spacing (minVisitGap = 3 bars).
  */
 export const calculateWickRejectionSR = (
     data: { time: any; open: number; high: number; low: number; close: number }[],
     lookback: number = 300,
-    minTouches: number = 10,
+    minTouches: number = 3,
     atrPeriod: number = 14,
     atrMultiplier: number = 0.5,
 ): WickSRResult => {
-    const ap = Math.max(1, Math.floor(Number(atrPeriod) || 14));
-    const lb = Math.max(ap + 2, Math.floor(Number(lookback) || 300));
+    const ap = Math.max(2, Math.floor(Number(atrPeriod) || 14));
+    const lb = Math.max(ap + 4, Math.min(1500, Math.floor(Number(lookback) || 300)));
+    const mt = Math.max(1, Math.floor(Number(minTouches) || 3));
+    const mult = Math.max(0.05, Math.min(5.0, Number.isFinite(Number(atrMultiplier)) && Number(atrMultiplier) > 0 ? Number(atrMultiplier) : 0.5));
+    const MIN_VISIT_GAP = 3;
+
     const result: WickSRResult = { levels: [] };
-    if (!Array.isArray(data) || data.length < ap + 2) return result;
+    if (!Array.isArray(data) || data.length < ap + 3) return result;
 
-    // ── Step 1: Use the lookback slice ──────────────────────────────────────
-    const slice = data.slice(-Math.min(lookback, data.length));
+    // ── Step 1: Use sanitized lookback slice ────────────────────────────────
+    const slice = data.slice(-Math.min(lb, data.length));
 
-    // ── Step 2: Calculate ATR over the full slice for tolerance ─────────────
-    let atr = 0;
-    {
-        const trs: number[] = [];
-        for (let i = 1; i < slice.length; i++) {
-            const h = slice[i].high, l = slice[i].low, pc = slice[i - 1].close;
-            trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
-        }
-        // Use Wilder's RMA
-        let rma = trs.slice(0, atrPeriod).reduce((s, v) => s + v, 0) / atrPeriod;
-        const alpha = 1 / atrPeriod;
-        for (let i = atrPeriod; i < trs.length; i++) {
-            rma = alpha * trs[i] + (1 - alpha) * rma;
-        }
-        atr = rma;
+    // ── Step 2: Calculate Wilder's RMA ATR over the slice ───────────────────
+    const trs: number[] = [];
+    for (let i = 1; i < slice.length; i++) {
+        const h = slice[i].high;
+        const l = slice[i].low;
+        const pc = slice[i - 1].close;
+        trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
     }
+    if (trs.length < ap) return result;
+    let rma = trs.slice(0, ap).reduce((s, v) => s + v, 0) / ap;
+    const alpha = 1 / ap;
+    for (let i = ap; i < trs.length; i++) {
+        rma = alpha * trs[i] + (1 - alpha) * rma;
+    }
+    const atr = Number.isFinite(rma) ? rma : 0;
     if (atr <= 0) return result;
 
-    const tolerance = atr * atrMultiplier;
+    const tolerance = atr * mult;
 
     // ── Step 3: Extract Pivot Highs/Lows (Swing High/Low) ───────────────────
     const candidateRes: { price: number; time: any }[] = [];
@@ -1682,21 +1688,20 @@ export const calculateWickRejectionSR = (
 
     for (let i = 1; i < slice.length - 1; i++) {
         const h = slice[i].high;
-        if (h > slice[i-1].high && h > slice[i+1].high) {
+        if (h > slice[i - 1].high && h > slice[i + 1].high) {
             candidateRes.push({ price: h, time: slice[i].time });
         }
-        
+
         const l = slice[i].low;
-        if (l < slice[i-1].low && l < slice[i+1].low) {
+        if (l < slice[i - 1].low && l < slice[i + 1].low) {
             candidateSup.push({ price: l, time: slice[i].time });
         }
     }
 
-    // ── Step 4: Cluster pivots and count REAL candlestick touches ────────────
+    // ── Step 4: Cluster pivots and count distinct wick-rejection visits ─────
     type WickPoint = { price: number; time: any };
 
-    const buildClusters = (pivots: WickPoint[], type: 'resistance' | 'support'): SRLevel[] => {
-        // Sort by price to make clustering easier
+    const buildClusters = (pivots: WickPoint[], origType: 'resistance' | 'support'): SRLevel[] => {
         const sorted = [...pivots].sort((a, b) => a.price - b.price);
         const clusters: { prices: number[]; times: any[] }[] = [];
 
@@ -1716,52 +1721,85 @@ export const calculateWickRejectionSR = (
             }
         }
 
-        // Filter and validate clusters
         const levels: SRLevel[] = [];
         for (const cluster of clusters) {
             const avgPrice = cluster.prices.reduce((s, v) => s + v, 0) / cluster.prices.length;
             const topZone = avgPrice + tolerance;
             const bottomZone = avgPrice - tolerance;
-            
-            // Count REAL touches based on candlestick interaction
-            let touches = 0;
-            for (const bar of slice) {
-                if (type === 'resistance') {
-                    // Tested the zone but didn't close strongly above
-                    if (bar.high >= bottomZone && bar.close <= topZone + (tolerance * 0.5)) {
-                        touches++;
+
+            let distinctVisits = 0;
+            let rawTouches = 0;
+            let lastVisitIdx = -999;
+
+            for (let idx = 0; idx < slice.length; idx++) {
+                const bar = slice[idx];
+                const body = Math.abs(bar.close - bar.open);
+                if (origType === 'resistance') {
+                    const upperWick = bar.high - Math.max(bar.open, bar.close);
+                    const inZone = bar.high >= bottomZone && bar.close <= topZone + tolerance * 0.35;
+                    const isRejection =
+                        upperWick >= Math.max(body * 0.25, atr * 0.12) ||
+                        (idx > 0 && bar.high >= slice[idx - 1].high && bar.close < bar.high - atr * 0.1);
+                    if (inZone && isRejection) {
+                        rawTouches++;
+                        if (idx - lastVisitIdx >= MIN_VISIT_GAP) {
+                            distinctVisits++;
+                            lastVisitIdx = idx;
+                        }
                     }
                 } else {
-                    // Tested the zone but didn't close strongly below
-                    if (bar.low <= topZone && bar.close >= bottomZone - (tolerance * 0.5)) {
-                        touches++;
+                    const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+                    const inZone = bar.low <= topZone && bar.close >= bottomZone - tolerance * 0.35;
+                    const isRejection =
+                        lowerWick >= Math.max(body * 0.25, atr * 0.12) ||
+                        (idx > 0 && bar.low <= slice[idx - 1].low && bar.close > bar.low + atr * 0.1);
+                    if (inZone && isRejection) {
+                        rawTouches++;
+                        if (idx - lastVisitIdx >= MIN_VISIT_GAP) {
+                            distinctVisits++;
+                            lastVisitIdx = idx;
+                        }
                     }
                 }
             }
 
-            if (touches < minTouches) continue;
+            if (distinctVisits < mt) continue;
 
             const sortedTimes = [...cluster.times].sort((a, b) => Number(a) - Number(b));
             const startTime = sortedTimes[0];
             const endTime = sortedTimes[sortedTimes.length - 1];
 
-            // Strength classification
             let strength: SRLevel['strength'] = 'weak';
-            if (touches >= minTouches * 3) strength = 'ultra';
-            else if (touches >= minTouches * 2) strength = 'strong';
-            else if (touches >= Math.ceil(minTouches * 1.5)) strength = 'moderate';
+            if (distinctVisits >= Math.max(Math.floor(mt * 2.5), mt + 4)) strength = 'ultra';
+            else if (distinctVisits >= Math.max(Math.floor(mt * 1.7), mt + 2)) strength = 'strong';
+            else if (distinctVisits >= mt + 1) strength = 'moderate';
 
-            // Break detection: did price close beyond this level after formation?
             const lastBar = slice[slice.length - 1];
             let isBroken = false;
-            if (type === 'resistance' && lastBar.close > topZone) isBroken = true;
-            if (type === 'support' && lastBar.close < bottomZone) isBroken = true;
+            let polarityFlipped = false;
+            let activeType: 'resistance' | 'support' = origType;
+            if (origType === 'resistance' && lastBar.close > topZone) {
+                isBroken = true;
+                polarityFlipped = true;
+                activeType = 'support';
+            }
+            if (origType === 'support' && lastBar.close < bottomZone) {
+                isBroken = true;
+                polarityFlipped = true;
+                activeType = 'resistance';
+            }
+
+            const confluenceScore = Math.min(100, Math.round((distinctVisits / Math.max(mt * 2.5, mt + 3)) * 100));
 
             levels.push({
                 price: avgPrice,
-                type,
-                touchCount: touches,
+                type: activeType,
+                originalType: origType,
+                polarityFlipped,
+                touchCount: distinctVisits,
+                rawTouches,
                 strength,
+                confluenceScore,
                 startTime,
                 endTime,
                 zone: { top: topZone, bottom: bottomZone },
@@ -1769,15 +1807,13 @@ export const calculateWickRejectionSR = (
             });
         }
 
-        // Sort by touch count descending (strongest first) then limit to top 10
-        return levels.sort((a, b) => b.touchCount - a.touchCount).slice(0, 10);
+        return levels.sort((a, b) => b.touchCount - a.touchCount).slice(0, 12);
     };
 
     // ── Step 5: Deduplicate overlapping resistance vs support ─────────────────
     const resistanceLevels = buildClusters(candidateRes, 'resistance');
-    const supportLevels    = buildClusters(candidateSup, 'support');
+    const supportLevels = buildClusters(candidateSup, 'support');
 
-    // Merge and remove levels that are within tolerance of each other (keep higher touch count)
     const allLevels = [...resistanceLevels, ...supportLevels].sort((a, b) => b.touchCount - a.touchCount);
     const deduplicated: SRLevel[] = [];
 

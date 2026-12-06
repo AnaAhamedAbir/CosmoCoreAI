@@ -258,5 +258,6 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "max_trader_tasks": limits.max_trader_tasks,
             "quant_ai_live_context_enabled": limits.quant_ai_live_context_enabled,
             "quant_ai_provider_select_enabled": limits.quant_ai_provider_select_enabled,
+            "smart_sr_pro_enabled": limits.smart_sr_pro_enabled,
         },
     }

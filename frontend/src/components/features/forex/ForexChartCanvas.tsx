@@ -219,6 +219,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         borderColor: 'rgba(255,255,255,0.08)',
         timeVisible: true,
         secondsVisible: timeframe.endsWith('s'),
+        rightOffset: 6,
       },
       width: Math.max(el.clientWidth, 320),
       height: Math.max(el.clientHeight, 460),
@@ -501,7 +502,21 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       });
 
       if (lastCandleCountRef.current === 0 && !preservedRange && sorted.length > 0) {
-        chart.timeScale().fitContent();
+        const DEFAULT_VISIBLE_CANDLES = 200;
+        if (sorted.length > DEFAULT_VISIBLE_CANDLES) {
+          const defaultRange = {
+            from: sorted.length - DEFAULT_VISIBLE_CANDLES,
+            to: sorted.length - 1 + 6,
+          };
+          chart.timeScale().setVisibleLogicalRange(defaultRange);
+          savedLogicalRangeRef.current = defaultRange;
+        } else {
+          chart.timeScale().fitContent();
+          const fitted = chart.timeScale().getVisibleLogicalRange();
+          if (fitted) {
+            savedLogicalRangeRef.current = { from: fitted.from, to: fitted.to };
+          }
+        }
       } else if (preservedRange) {
         const nextRange =
           prependedCount > 0

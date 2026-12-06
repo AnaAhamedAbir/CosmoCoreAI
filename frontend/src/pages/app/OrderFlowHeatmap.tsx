@@ -2680,6 +2680,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         };
     }, [indicatorSettings.showWickSR, indicatorSettings.wickSRTimeframe, indicatorSettings.wickSRLookback, indicatorSettings.wickSRMinTouches, indicatorSettings.wickSRAtrPeriod, indicatorSettings.wickSRAtrMultiplier, symbol, exchange, isThermalGuard, thermalIntervalScale, staggerDelayMs]);
 
+    const quantumVpvrPoc = useMemo(() => {
+        if (!vpvrData || vpvrData.length === 0) return 0;
+        return vpvrData.reduce((max, row) => (row.volume > max.volume ? row : max), vpvrData[0]).price || 0;
+    }, [vpvrData]);
+
     // ── Quantum AI v8 Calculation Effect ──
     useEffect(() => {
         if (!indicatorSettings.showQuantumAI) {
@@ -2688,20 +2693,21 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         }
 
         let lastVersion = -1;
+        let lastPoc = -1;
         const runQuantumCalc = () => {
             if (document.hidden) return;
             const candles = allCandlesRef.current;
-            if (!candles || candles.length < 50) return;
-            if (lastVersion === candlesVersionRef.current) return;
+            if (!candles || candles.length < 100) return;
+            if (lastVersion === candlesVersionRef.current && lastPoc === quantumVpvrPoc) return;
             lastVersion = candlesVersionRef.current;
+            lastPoc = quantumVpvrPoc;
             try {
-                const pocPrice = vpvrData && vpvrData.length > 0 ? vpvrData.reduce((max, row) => (row.volume > max.volume ? row : max), vpvrData[0]).price : 0;
                 const results = calculateQuantumAi(candles, {
                     showQuantumAI: indicatorSettings.showQuantumAI,
                     quantumMinConf: indicatorSettings.quantumMinConf,
                     quantumVolatilityFilter: indicatorSettings.quantumVolatilityFilter,
                     quantumVolThreshold: indicatorSettings.quantumVolThreshold,
-                }, pocPrice);
+                }, quantumVpvrPoc);
                 setQuantumAiData(results);
             } catch (err) {
                 console.warn('Quantum AI calculation error:', err);
@@ -2718,6 +2724,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.quantumMinConf,
         indicatorSettings.quantumVolatilityFilter,
         indicatorSettings.quantumVolThreshold,
+        quantumVpvrPoc,
         symbol,
         interval,
         isThermalGuard,
@@ -6315,7 +6322,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
 
                                     {/* Volume Profile Section */}
                                     <HudSectionHeader label="VOLUME PROFILE" color="#d97706" />
-                                    <HudRow label="POC" value={`${last.close.toFixed(5)}`} valColor="#64748b" />
+                                    <HudRow
+                                        label="POC"
+                                        value={last.pocPrice !== null ? last.pocPrice.toFixed(last.pocPrice < 10 ? 5 : 2) : 'N/A (VPVR off)'}
+                                        valColor={last.pocPrice !== null ? '#06b6d4' : '#64748b'}
+                                    />
 
                                     {/* Active Patterns Section */}
                                     <HudSectionHeader label="ACTIVE PATTERNS" color="#7c3aed" />

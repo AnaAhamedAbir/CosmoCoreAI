@@ -18,6 +18,7 @@ export interface QuantumAiResult {
     bearEntry: boolean;
     stopLossValue: number;
     takeProfitValue: number;
+    pocPrice: number | null;
     signalReason: string;
     // Phase 3 Extensions
     htfTrend: string;
@@ -66,7 +67,8 @@ const calculateRSI = (data: number[], period: number): number[] => {
             if (i === period) {
                 avgGain /= period;
                 avgLoss /= period;
-                rsi.push(100 - 100 / (1 + avgGain / avgLoss));
+                const val = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
+                rsi.push(val);
             } else {
                 rsi.push(50); // placeholder
             }
@@ -75,7 +77,8 @@ const calculateRSI = (data: number[], period: number): number[] => {
             const loss = Math.max(0, -change);
             avgGain = (avgGain * (period - 1) + gain) / period;
             avgLoss = (avgLoss * (period - 1) + loss) / period;
-            rsi.push(100 - 100 / (1 + avgGain / avgLoss));
+            const val = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
+            rsi.push(val);
         }
     }
     while (rsi.length < data.length) rsi.unshift(50);
@@ -95,6 +98,23 @@ export const calculateQuantumAi = (
     const highs = candles.map(c => c.high);
     const lows = candles.map(c => c.low);
     const opens = candles.map(c => c.open);
+    const volumes = candles.map(c => Math.max(0, Number(c.volume ?? 0)));
+
+    // Rolling cumulative VWAP across loaded window
+    const vwapSeries: number[] = [];
+    let cumPV = 0;
+    let cumVol = 0;
+    for (let i = 0; i < candles.length; i++) {
+        const typical = (highs[i] + lows[i] + closes[i]) / 3;
+        const vol = volumes[i];
+        if (vol > 0) {
+            cumPV += typical * vol;
+            cumVol += vol;
+            vwapSeries.push(cumPV / cumVol);
+        } else {
+            vwapSeries.push(cumVol > 0 ? cumPV / cumVol : typical);
+        }
+    }
 
     // 1. Technical Indicators
     const ema8 = calculateEMAArray(closes, 8);
@@ -139,6 +159,11 @@ export const calculateQuantumAi = (
     const htfLookback = 200, mtfLookback = 50;
 
     const results: QuantumAiResult[] = [];
+    let lastBullSignalIdx = -10;
+    let lastBearSignalIdx = -10;
+    let prevBullCondition = false;
+    let prevBearCondition = false;
+    const SIGNAL_COOLDOWN_BARS = 4;
 
     // Main Loop
     for (let i = 0; i < candles.length; i++) {
@@ -193,17 +218,16 @@ export const calculateQuantumAi = (
             }
             // 4. Ichimoku - 15 pts
             if (isBull && ichimokuStatus === "🟢 Bullish") score += 15; else if (!isBull && ichimokuStatus === "🔴 Bearish") score += 15;
-            // 5. POC Proximity - 10 pts
+            // 5. POC Proximity - 10 pts (only scored when VPVR POC is available)
             if (vp_poc_price > 0) {
                 if (isBull && close > vp_poc_price) score += 10; else if (!isBull && close < vp_poc_price) score += 10;
-            } else {
-                score += 10; // Default if POC not available
             }
-            // 6. VWAP (Close vs average of bar) - 10 pts
-            const vwapPlaceholder = (opens[i] + highs[i] + lows[i] + close) / 4;
-            if (isBull && close > vwapPlaceholder) score += 10; else if (!isBull && close < vwapPlaceholder) score += 10;
-            
-            return Math.min(score, 100);
+            // 6. Real VWAP Alignment - 10 pts
+            const vwapVal = vwapSeries[i];
+            if (isBull && close > vwapVal) score += 10; else if (!isBull && close < vwapVal) score += 10;
+
+            const maxScore = vp_poc_price > 0 ? 100 : 90;
+            return Math.min((score / maxScore) * 100, 100);
         };
 
         const bullConf = calcConf(true);
@@ -224,9 +248,15 @@ export const calculateQuantumAi = (
         if (close > opens[i] && (highs[i] - close) < bodySize * 0.5 && (opens[i] - lows[i]) > bodySize * 2) activePattern = "🕯️ Hammer";
         else if (close < opens[i] && (highs[i] - opens[i]) > bodySize * 2 && (close - lows[i]) < bodySize * 0.5) activePattern = "🕯️ S.Star";
 
-        // Entry Logic
-        const bullEntry = bullConf >= settings.quantumMinConf && (isEmaBull || activePattern === "🕯️ Hammer") && isVolatile;
-        const bearEntry = bearConf >= settings.quantumMinConf && (isEmaBear || activePattern === "🕯️ S.Star") && isVolatile;
+        // Entry Logic with edge-trigger & cooldown debounce to avoid candle-by-candle arrow spam
+        const rawBullCond = bullConf >= settings.quantumMinConf && (isEmaBull || activePattern === "🕯️ Hammer") && isVolatile;
+        const rawBearCond = bearConf >= settings.quantumMinConf && (isEmaBear || activePattern === "🕯️ S.Star") && isVolatile;
+        const bullEntry = rawBullCond && (!prevBullCondition || (i - lastBullSignalIdx) >= SIGNAL_COOLDOWN_BARS);
+        const bearEntry = rawBearCond && (!prevBearCondition || (i - lastBearSignalIdx) >= SIGNAL_COOLDOWN_BARS);
+        if (bullEntry) lastBullSignalIdx = i;
+        if (bearEntry) lastBearSignalIdx = i;
+        prevBullCondition = rawBullCond;
+        prevBearCondition = rawBearCond;
 
         // Reason Builder
         let reason = "No Signal";
@@ -252,6 +282,7 @@ export const calculateQuantumAi = (
             bearEntry,
             stopLossValue: sl,
             takeProfitValue: tp,
+            pocPrice: vp_poc_price > 0 ? vp_poc_price : null,
             signalReason: reason,
             htfTrend: htfTrendStr,
             mtfTrend: mtfTrendStr,

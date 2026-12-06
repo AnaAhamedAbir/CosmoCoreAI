@@ -902,6 +902,18 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
         navigate(path);
     }, [navigate]);
 
+    // Global Ctrl+K / Cmd+K shortcut to toggle Quant AI Copilot
+    useEffect(() => {
+        const handleGlobalShortcut = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                setIsAssistantOpen((prev) => !prev);
+            }
+        };
+        window.addEventListener('keydown', handleGlobalShortcut);
+        return () => window.removeEventListener('keydown', handleGlobalShortcut);
+    }, []);
+
     useEffect(() => {
         if (window.location.pathname === '/alpha-engine/market-depth') {
             handleNavigate(AppView.MARKET_DEPTH);
@@ -993,9 +1005,9 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                             <SystemNotificationWidget />
                                             <button
                                                 type="button"
-                                                onClick={() => setIsAssistantOpen(true)}
-                                                title="Open AI Quant Copilot"
-                                                aria-label="Open AI Quant Copilot"
+                                                onClick={() => setIsAssistantOpen((v) => !v)}
+                                                title="Open Quant AI Copilot (Ctrl+K)"
+                                                aria-label="Open Quant AI Copilot"
                                                 className="w-9 h-9 rounded-xl flex items-center justify-center bg-gradient-to-r from-cyan-500/15 to-indigo-500/15 border border-cyan-500/35 text-cyan-600 dark:text-cyan-300 cursor-pointer"
                                             >
                                                 <Sparkles className="w-4 h-4" />
@@ -1108,8 +1120,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                         {/* AI Copilot & Theme */}
                                         <button
                                             type="button"
-                                            onClick={() => setIsAssistantOpen(true)}
-                                            title="Open AI Quant Copilot"
+                                            onClick={() => setIsAssistantOpen((v) => !v)}
+                                            title="Open Quant AI Copilot (Ctrl+K)"
                                             className="flex items-center gap-1.5 px-2.5 xl:px-3 h-9 rounded-xl bg-gradient-to-r from-cyan-500/15 to-indigo-500/15 hover:from-cyan-500/25 hover:to-indigo-500/25 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
                                         >
                                             <Sparkles className="w-3.5 h-3.5" />
@@ -1139,7 +1151,12 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                             </Suspense>
                         </main>
                     </div>
-                    <AIAssistantModal isOpen={isAssistantOpen} onClose={() => setIsAssistantOpen(false)} currentView={viewToRender} />
+                    <AIAssistantModal
+                        isOpen={isAssistantOpen}
+                        onClose={() => setIsAssistantOpen(false)}
+                        currentView={viewToRender}
+                        onNavigate={handleNavigate}
+                    />
             </div>
         </BacktestProvider>
         </LatencyGuardProvider>

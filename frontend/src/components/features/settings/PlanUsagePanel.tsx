@@ -44,6 +44,8 @@ interface PlanUsageResponse {
         max_backtests_per_month: number | null;
         max_ai_calls_per_day: number | null;
         ml_training_enabled: boolean;
+        quant_ai_live_context_enabled?: boolean;
+        quant_ai_provider_select_enabled?: boolean;
     };
 }
 
@@ -292,7 +294,8 @@ const PlanUsagePanel: React.FC = () => {
         { label: 'WallHunter & Full Depth OrderFlow', unlocked: isProActive },
         { label: 'Unlimited Parallel 1m Backtests', unlocked: isProActive },
         { label: 'Up to 5 Exchange Connections & 10 Bots', unlocked: isProActive },
-        { label: '200 Daily AI Strategy & Sentiment Calls', unlocked: isProActive },
+        { label: '200 Daily Quant AI Copilot, Foundry & Sentiment Calls', unlocked: isProActive },
+        { label: 'Quant AI Live Portfolio, Bot & Backtest Context', unlocked: data.limits.quant_ai_live_context_enabled ?? isProActive },
         { label: 'Smart Chase SL & Multi-Target TP Engine', unlocked: isProActive },
     ];
 

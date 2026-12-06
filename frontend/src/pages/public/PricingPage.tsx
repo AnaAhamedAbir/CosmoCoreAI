@@ -43,7 +43,7 @@ const PRICING_TIERS: PricingTier[] = [
         features: [
             'Up to 5 Connected Exchanges',
             'Full WallHunter & OrderFlow Heatmap',
-            'AI Strategy Foundry (200 / day) + ML Studio',
+            'AI Foundry & Quant AI Copilot (200 / day + Live Context)',
             'Unlimited Parallel Backtests',
             '10 Concurrent Live / Paper Bots',
             'Priority Desk Support',
@@ -75,7 +75,7 @@ const COMPARISON_FEATURES = [
     { name: 'WallHunter & OrderFlow Heatmap', free: 'Preview', pro: 'Real-Time Full Depth', ent: 'Multi-Venue Dedicated' },
     { name: 'Concurrent Automated Bots', free: '1 Active Bot', pro: '10 Concurrent Bots', ent: 'Unlimited Bots' },
     { name: 'Backtesting Engine', free: '10 / mo (1h)', pro: 'Unlimited (1m)', ent: 'Unlimited Cluster (Tick)' },
-    { name: 'AI Strategy Foundry', free: '5 Prompts / day', pro: '200 Prompts / day', ent: 'Unlimited + Private Models' },
+    { name: 'Quant AI Copilot & Foundry', free: '5 / day (Basic)', pro: '200 / day + Live Context', ent: 'Unlimited + All Models' },
     { name: 'ML Training Studio', free: '—', pro: 'Included', ent: 'Dedicated GPU Pool' },
     { name: 'Connected Exchanges', free: '1 Venue', pro: 'Up to 5 Venues', ent: 'Unlimited + Custom API' },
     { name: 'Support', free: 'Docs & Guides', pro: 'Priority (24h)', ent: 'Dedicated Engineer' },

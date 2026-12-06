@@ -63,6 +63,8 @@ def list_billing_plans() -> Dict[str, Any]:
                 "max_backtests_per_month": v.max_backtests_per_month,
                 "max_ai_calls_per_day": v.max_ai_calls_per_day,
                 "ml_training_enabled": v.ml_training_enabled,
+                "quant_ai_live_context_enabled": v.quant_ai_live_context_enabled,
+                "quant_ai_provider_select_enabled": v.quant_ai_provider_select_enabled,
             }
             for k, v in PLAN_CATALOG.items()
         },

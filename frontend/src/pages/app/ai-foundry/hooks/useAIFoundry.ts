@@ -59,7 +59,34 @@ export const useAIFoundry = () => {
     const { lastMessage } = useBacktestSocket();
 
     // Composer & Generation State
-    const [prompt, setPrompt] = useState('');
+    const [prompt, setPrompt] = useState(() => {
+        try {
+            const handoff = sessionStorage.getItem('quant_ai_foundry_prompt');
+            if (handoff) {
+                sessionStorage.removeItem('quant_ai_foundry_prompt');
+                return handoff;
+            }
+        } catch {
+            // ignore storage errors
+        }
+        return '';
+    });
+
+    useEffect(() => {
+        const handleFoundryHandoff = (e: Event) => {
+            const detail = (e as CustomEvent<{ prompt?: string }>)?.detail;
+            if (detail?.prompt) {
+                setPrompt(detail.prompt);
+                try {
+                    sessionStorage.removeItem('quant_ai_foundry_prompt');
+                } catch {
+                    // ignore
+                }
+            }
+        };
+        window.addEventListener('quant-ai:foundry-prompt', handleFoundryHandoff);
+        return () => window.removeEventListener('quant-ai:foundry-prompt', handleFoundryHandoff);
+    }, []);
     const [strategyName, setStrategyName] = useState('AIFoundryStrategy');
     const [generatedCode, setGeneratedCode] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);

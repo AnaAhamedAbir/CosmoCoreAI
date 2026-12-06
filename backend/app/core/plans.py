@@ -42,6 +42,9 @@ class PlanLimits:
     tpo_profile_pro_enabled: bool = False
     # Institutional Delta Divergence Pro features (Hidden Div, Candle Exhaustion/Absorption, Trendlines & Bot Sync)
     delta_divergence_pro_enabled: bool = False
+    # Quant AI SaaS Copilot capabilities
+    quant_ai_live_context_enabled: bool = False
+    quant_ai_provider_select_enabled: bool = False
 
 
 PLAN_CATALOG: Dict[str, PlanLimits] = {
@@ -67,6 +70,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         oib_oscillator_pro_enabled=False,
         tpo_profile_pro_enabled=False,
         delta_divergence_pro_enabled=False,
+        quant_ai_live_context_enabled=False,
+        quant_ai_provider_select_enabled=False,
     ),
     "pro": PlanLimits(
         tier="pro",
@@ -90,6 +95,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         oib_oscillator_pro_enabled=True,
         tpo_profile_pro_enabled=True,
         delta_divergence_pro_enabled=True,
+        quant_ai_live_context_enabled=True,
+        quant_ai_provider_select_enabled=True,
     ),
     "enterprise": PlanLimits(
         tier="enterprise",
@@ -113,6 +120,8 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         oib_oscillator_pro_enabled=True,
         tpo_profile_pro_enabled=True,
         delta_divergence_pro_enabled=True,
+        quant_ai_live_context_enabled=True,
+        quant_ai_provider_select_enabled=True,
     ),
 }
 

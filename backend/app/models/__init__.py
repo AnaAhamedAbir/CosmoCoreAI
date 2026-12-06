@@ -123,3 +123,4 @@ from .training_preset import TrainingPreset
 from .manual_trade_monitor import ManualTradeMonitor
 from .sentinel import SentinelWatchlist, SentinelWatchlistItem, SentinelAlert, SentinelAlertEvent
 from .trader_task import TraderTask
+from .quant_ai import QuantAISession, QuantAIMessage

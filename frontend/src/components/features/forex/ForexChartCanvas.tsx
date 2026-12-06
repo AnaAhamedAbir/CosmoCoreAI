@@ -82,6 +82,46 @@ function getPricePrecision(symbol: string): { precision: number; minMove: number
   return { precision: 5, minMove: 0.00001 };
 }
 
+type MainSeriesKind = 'candlestick' | 'bar' | 'line';
+
+function getSeriesKind(style: ForexChartStyle): MainSeriesKind {
+  if (style === 'bars') return 'bar';
+  if (style === 'line') return 'line';
+  return 'candlestick';
+}
+
+function createMainSeries(
+  chart: IChartApi,
+  kind: MainSeriesKind,
+  precision: number,
+  minMove: number
+): ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Line'> {
+  if (kind === 'bar') {
+    return chart.addSeries(BarSeries, {
+      upColor: '#10b981',
+      downColor: '#ef4444',
+      thinBars: false,
+      priceFormat: { type: 'price', precision, minMove },
+    });
+  }
+  if (kind === 'line') {
+    return chart.addSeries(LineSeries, {
+      color: '#D4AF37',
+      lineWidth: 2,
+      priceFormat: { type: 'price', precision, minMove },
+    });
+  }
+  return chart.addSeries(CandlestickSeries, {
+    upColor: '#10b981',
+    downColor: '#ef4444',
+    borderUpColor: '#10b981',
+    borderDownColor: '#ef4444',
+    wickUpColor: '#10b981',
+    wickDownColor: '#ef4444',
+    priceFormat: { type: 'price', precision, minMove },
+  });
+}
+
 function getSessionLabel(utcHour: number): { name: string; color: string } {
   if (utcHour >= 7 && utcHour < 12) return { name: 'London Session', color: 'text-sky-400 border-sky-500/30 bg-sky-500/10' };
   if (utcHour >= 12 && utcHour < 16) return { name: 'London / NY Overlap (Killzone)', color: 'text-[#D4AF37] border-[#D4AF37]/40 bg-[#D4AF37]/15' };
@@ -106,6 +146,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const priceSeriesRef = useRef<ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Line'> | null>(null);
+  const seriesKindRef = useRef<MainSeriesKind | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null);
@@ -118,6 +159,10 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const lastCandleCountRef = useRef<number>(0);
   const lastRawCandleRef = useRef<ForexCandleItem | null>(null);
   const lastHaCandleRef = useRef<ForexCandleItem | null>(null);
+  const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const isSwappingSeriesRef = useRef<boolean>(false);
+  const chartStyleRef = useRef<ForexChartStyle>(chartStyle);
+  chartStyleRef.current = chartStyle;
   const onLoadOlderRef = useRef(onLoadOlderCandles);
 
   useEffect(() => {
@@ -127,7 +172,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
 
-  // Initialize Lightweight Charts v5 instance
+  // Initialize Lightweight Charts v5 instance (only recreated on symbol/timeframe change so style switches keep pan & zoom!)
   useEffect(() => {
     if (!containerRef.current) return;
     const el = containerRef.current;
@@ -135,6 +180,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     lastRawCandleRef.current = null;
     lastHaCandleRef.current = null;
     oldestLoadedRef.current = null;
+    savedLogicalRangeRef.current = null;
+    isSwappingSeriesRef.current = false;
 
     const chart = createChart(el, {
       layout: {
@@ -165,32 +212,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     const { precision, minMove } = getPricePrecision(symbol);
-    let mainSeries: ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Line'>;
-
-    if (chartStyle === 'bars') {
-      mainSeries = chart.addSeries(BarSeries, {
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        thinBars: false,
-        priceFormat: { type: 'price', precision, minMove },
-      });
-    } else if (chartStyle === 'line') {
-      mainSeries = chart.addSeries(LineSeries, {
-        color: '#D4AF37',
-        lineWidth: 2,
-        priceFormat: { type: 'price', precision, minMove },
-      });
-    } else {
-      mainSeries = chart.addSeries(CandlestickSeries, {
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        borderUpColor: '#10b981',
-        borderDownColor: '#ef4444',
-        wickUpColor: '#10b981',
-        wickDownColor: '#ef4444',
-        priceFormat: { type: 'price', precision, minMove },
-      });
-    }
+    const initialKind = getSeriesKind(chartStyleRef.current);
+    const mainSeries = createMainSeries(chart, initialKind, precision, minMove);
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       color: 'rgba(56, 189, 248, 0.25)',
@@ -216,6 +239,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
     chartRef.current = chart;
     priceSeriesRef.current = mainSeries;
+    seriesKindRef.current = initialKind;
     volumeSeriesRef.current = volumeSeries;
     ema20Ref.current = ema20;
     ema50Ref.current = ema50;
@@ -265,6 +289,10 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (isSwappingSeriesRef.current) return;
+      if (range && lastCandleCountRef.current > 0) {
+        savedLogicalRangeRef.current = { from: range.from, to: range.to };
+      }
       if (range && range.from < 2 && lastCandleCountRef.current > 0 && oldestLoadedRef.current && onLoadOlderRef.current) {
         onLoadOlderRef.current(oldestLoadedRef.current);
       }
@@ -275,6 +303,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       chart.remove();
       chartRef.current = null;
       priceSeriesRef.current = null;
+      seriesKindRef.current = null;
       volumeSeriesRef.current = null;
       ema20Ref.current = null;
       ema50Ref.current = null;
@@ -282,16 +311,24 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       bidLineRef.current = null;
       askLineRef.current = null;
       posLinesRef.current = [];
+      savedLogicalRangeRef.current = null;
     };
-  }, [symbol, timeframe, chartStyle]);
+  }, [symbol, timeframe]);
 
-  // Update candles & EMA series
+  // Update candles, EMA series & seamlessly swap price series style without resetting zoom/pan
   useEffect(() => {
-    const ps = priceSeriesRef.current;
+    const chart = chartRef.current;
     const vs = volumeSeriesRef.current;
     const e20 = ema20Ref.current;
     const e50 = ema50Ref.current;
-    if (!ps || !vs || !candles.length) return;
+    if (!chart || !vs || !candles.length) return;
+
+    // Capture the user's exact visible candle window (e.g. 50 zoomed candles) BEFORE any series swap or setData
+    const liveRange = chart.timeScale().getVisibleLogicalRange();
+    const preservedRange =
+      lastCandleCountRef.current > 0
+        ? (liveRange ? { from: liveRange.from, to: liveRange.to } : savedLogicalRangeRef.current)
+        : null;
 
     // Deduplicate & sort strictly ascending by timestamp (required by lightweight-charts v5)
     const dedupMap = new Map<number, ForexCandleItem>();
@@ -308,77 +345,119 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     }
     const sorted = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
     if (!sorted.length) return;
+
+    // Preserve active live-tick bar progress when toggling chart styles mid-candle
+    const prevLiveBar = lastRawCandleRef.current;
+    if (prevLiveBar && prevLiveBar.time >= sorted[sorted.length - 1].time) {
+      if (prevLiveBar.time === sorted[sorted.length - 1].time) {
+        sorted[sorted.length - 1] = prevLiveBar;
+      } else {
+        sorted.push(prevLiveBar);
+      }
+    }
+
     oldestLoadedRef.current = sorted[0]?.time ?? null;
     lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
 
     const displayBars = chartStyle === 'heikin_ashi' ? toHeikinAshi(sorted) : sorted;
     lastHaCandleRef.current = displayBars[displayBars.length - 1] ?? null;
 
-    const savedRange = lastCandleCountRef.current > 0 ? chartRef.current?.timeScale().getVisibleLogicalRange() : null;
     const prependedCount =
       lastCandleCountRef.current > 0 && sorted.length > lastCandleCountRef.current
         ? sorted.length - lastCandleCountRef.current
         : 0;
 
-    if (chartStyle === 'line') {
-      (ps as ISeriesApi<'Line'>).setData(
-        displayBars.map((c): LineData<Time> => ({ time: c.time as Time, value: c.close }))
-      );
-    } else if (chartStyle === 'bars') {
-      (ps as ISeriesApi<'Bar'>).setData(
-        displayBars.map((c): BarData<Time> => ({
-          time: c.time as Time,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
-    } else {
-      (ps as ISeriesApi<'Candlestick'>).setData(
-        displayBars.map((c): CandlestickData<Time> => ({
-          time: c.time as Time,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
-    }
+    // Swap only the main price series if switching between Candlestick/HA <-> Bars <-> Line
+    const desiredKind = getSeriesKind(chartStyle);
+    isSwappingSeriesRef.current = true;
+    try {
+      let ps = priceSeriesRef.current;
+      if (!ps || seriesKindRef.current !== desiredKind) {
+        if (ps) {
+          chart.removeSeries(ps);
+        }
+        bidLineRef.current = null;
+        askLineRef.current = null;
+        posLinesRef.current = [];
+        offGapPrimitiveRef.current = null;
 
-    vs.setData(
-      sorted.map((c) => ({
-        time: c.time as Time,
-        value: c.volume,
-        color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
-      }))
-    );
+        const { precision, minMove } = getPricePrecision(symbol);
+        ps = createMainSeries(chart, desiredKind, precision, minMove);
+        priceSeriesRef.current = ps;
+        seriesKindRef.current = desiredKind;
 
-    if (e20 && e50) {
-      if (showEma) {
-        e20.setData(calcEma(sorted, 20));
-        e50.setData(calcEma(sorted, 50));
-      } else {
-        e20.setData([]);
-        e50.setData([]);
+        const gapPrimitive = new ForexOffDayGapPrimitive();
+        ps.attachPrimitive(gapPrimitive);
+        offGapPrimitiveRef.current = gapPrimitive;
       }
-    }
 
-    if (lastCandleCountRef.current === 0 && sorted.length > 0) {
-      chartRef.current?.timeScale().fitContent();
-    } else if (savedRange && prependedCount > 0) {
-      chartRef.current?.timeScale().setVisibleLogicalRange({
-        from: savedRange.from + prependedCount,
-        to: savedRange.to + prependedCount,
-      });
-    }
-    lastCandleCountRef.current = sorted.length;
+      if (chartStyle === 'line') {
+        (ps as ISeriesApi<'Line'>).setData(
+          displayBars.map((c): LineData<Time> => ({ time: c.time as Time, value: c.close }))
+        );
+      } else if (chartStyle === 'bars') {
+        (ps as ISeriesApi<'Bar'>).setData(
+          displayBars.map((c): BarData<Time> => ({
+            time: c.time as Time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }))
+        );
+      } else {
+        (ps as ISeriesApi<'Candlestick'>).setData(
+          displayBars.map((c): CandlestickData<Time> => ({
+            time: c.time as Time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }))
+        );
+      }
 
-    // Update Smart Off-Day / Weekend Gap markers & canvas dividers
-    const gaps = detectMarketOffGaps(sorted, timeframe, symbol);
-    setOffGapCount(gaps.length);
-    if (offGapPrimitiveRef.current) {
-      offGapPrimitiveRef.current.update(gaps, showOffDayGaps);
+      vs.setData(
+        sorted.map((c) => ({
+          time: c.time as Time,
+          value: c.volume,
+          color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
+        }))
+      );
+
+      if (e20 && e50) {
+        if (showEma) {
+          e20.setData(calcEma(sorted, 20));
+          e50.setData(calcEma(sorted, 50));
+        } else {
+          e20.setData([]);
+          e50.setData([]);
+        }
+      }
+
+      if (lastCandleCountRef.current === 0 && !preservedRange && sorted.length > 0) {
+        chart.timeScale().fitContent();
+      } else if (preservedRange) {
+        const nextRange =
+          prependedCount > 0
+            ? {
+                from: preservedRange.from + prependedCount,
+                to: preservedRange.to + prependedCount,
+              }
+            : preservedRange;
+        chart.timeScale().setVisibleLogicalRange(nextRange);
+        savedLogicalRangeRef.current = nextRange;
+      }
+      lastCandleCountRef.current = sorted.length;
+
+      // Update Smart Off-Day / Weekend Gap markers & canvas dividers
+      const gaps = detectMarketOffGaps(sorted, timeframe, symbol);
+      setOffGapCount(gaps.length);
+      if (offGapPrimitiveRef.current) {
+        offGapPrimitiveRef.current.update(gaps, showOffDayGaps);
+      }
+    } finally {
+      isSwappingSeriesRef.current = false;
     }
   }, [candles, showEma, chartStyle, showOffDayGaps, timeframe, symbol]);
 

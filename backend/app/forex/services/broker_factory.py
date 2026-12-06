@@ -114,7 +114,9 @@ class PaperForexBroker(BaseForexBroker):
         if live_candles:
             return live_candles
 
-        # 2. Offline fallback only when upstream market feed is unreachable
+        # 2. Offline fallback only when upstream market feed is unreachable (5-day FX week aware)
+        from app.forex.services.risk_guard import is_fx_weekend_closed
+
         tf_sec = TIMEFRAME_SECONDS.get(timeframe, 900)
         count = max(1, min(int(limit or 200), 500))
         now_sec = int(before_sec if before_sec and before_sec > 0 else time.time())
@@ -124,11 +126,17 @@ class PaperForexBroker(BaseForexBroker):
         pip = get_pip_size(sym)
         step_vol = pip * (18.0 if "XAU" in sym else 8.0)
 
-        # Deterministic seed based on symbol + bucket so scrollback matches smoothly
         candles: List[ForexCandle] = []
         price = base_px
-        for i in range(count, 0, -1):
-            t = end_bucket - i * tf_sec
+        cursor_bucket = end_bucket - tf_sec
+        attempts = 0
+        while len(candles) < count and attempts < count * 3:
+            attempts += 1
+            t = cursor_bucket
+            cursor_bucket -= tf_sec
+            dt_utc = datetime.fromtimestamp(t, tz=timezone.utc)
+            if is_fx_weekend_closed(sym, dt_utc):
+                continue
             wave = math.sin(t / (tf_sec * 12.0)) * step_vol * 2.2
             jitter = math.cos(t / (tf_sec * 3.7)) * step_vol * 0.9
             open_p = price + wave * 0.1
@@ -147,6 +155,7 @@ class PaperForexBroker(BaseForexBroker):
                 )
             )
             price = close_p
+        candles.reverse()
         return candles
 
     async def get_live_tick(self, symbol: str) -> Optional[ForexTick]:

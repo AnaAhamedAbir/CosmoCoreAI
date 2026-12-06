@@ -50,6 +50,7 @@ const ForexPairs: React.FC = () => {
   const [showEma, setShowEma] = useState<boolean>(true);
   const [showBidAskLines, setShowBidAskLines] = useState<boolean>(true);
   const [showSessions, setShowSessions] = useState<boolean>(true);
+  const [showOffDayGaps, setShowOffDayGaps] = useState<boolean>(true);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -488,6 +489,7 @@ const ForexPairs: React.FC = () => {
                 showEma={showEma}
                 showBidAskLines={showBidAskLines}
                 showSessions={showSessions}
+                showOffDayGaps={showOffDayGaps}
                 onLoadOlderCandles={handleLoadOlderCandles}
               />
             )}
@@ -517,6 +519,8 @@ const ForexPairs: React.FC = () => {
         onToggleBidAskLines={() => setShowBidAskLines((v) => !v)}
         showSessions={showSessions}
         onToggleSessions={() => setShowSessions((v) => !v)}
+        showOffDayGaps={showOffDayGaps}
+        onToggleOffDayGaps={() => setShowOffDayGaps((v) => !v)}
       />
 
       <ForexManualTradeModal

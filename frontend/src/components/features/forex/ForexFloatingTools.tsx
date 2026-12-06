@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, Bot, Crosshair, Layers, ShieldAlert, Wrench } from 'lucide-react';
+import { Activity, Bot, CalendarOff, Crosshair, Layers, ShieldAlert, Wrench } from 'lucide-react';
 
 interface ForexFloatingToolsProps {
   onOpenManualTrade: () => void;
@@ -11,6 +11,8 @@ interface ForexFloatingToolsProps {
   onToggleBidAskLines: () => void;
   showSessions: boolean;
   onToggleSessions: () => void;
+  showOffDayGaps: boolean;
+  onToggleOffDayGaps: () => void;
 }
 
 export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
@@ -23,6 +25,8 @@ export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
   onToggleBidAskLines,
   showSessions,
   onToggleSessions,
+  showOffDayGaps,
+  onToggleOffDayGaps,
 }) => {
   const [isOpen, setIsOpen] = useState(true);
 
@@ -102,6 +106,22 @@ export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
               <span className="text-[10px] font-mono font-black">KZ</span>
             </button>
             <span className="text-[9px] font-mono text-slate-400">Session</span>
+          </div>
+
+          <div className="flex flex-col items-center gap-1">
+            <button
+              type="button"
+              onClick={onToggleOffDayGaps}
+              title="Toggle Smart Weekend / Off-Day Gap Dividers"
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                showOffDayGaps
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
+                  : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+              }`}
+            >
+              <CalendarOff className="w-4 h-4" />
+            </button>
+            <span className="text-[9px] font-mono text-slate-400">Off-Day</span>
           </div>
 
           <div className="w-px h-7 bg-white/10" />

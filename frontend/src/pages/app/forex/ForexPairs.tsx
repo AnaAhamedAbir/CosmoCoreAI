@@ -13,6 +13,7 @@ import { TradingViewWidget } from '@/components/features/market/TradingViewWidge
 import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
 import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
 import { ForexChartCanvas, ForexChartStyle } from '@/components/features/forex/ForexChartCanvas';
+import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
 import { ForexDeployBotModal } from '@/components/features/forex/ForexDeployBotModal';
 import { ForexFloatingTools } from '@/components/features/forex/ForexFloatingTools';
@@ -453,8 +454,8 @@ const ForexPairs: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[11px] font-mono mt-1">
-                      <span className="text-rose-400">{tick ? tick.bid : '—'}</span>
-                      <span className="text-emerald-400">{tick ? tick.ask : '—'}</span>
+                      <span className="text-rose-400">{tick ? formatExnessPrice(tick.bid, pair) : '—'}</span>
+                      <span className="text-emerald-400">{tick ? formatExnessPrice(tick.ask, pair) : '—'}</span>
                     </div>
                   </button>
                 ))}

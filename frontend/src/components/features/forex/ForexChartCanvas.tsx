@@ -569,6 +569,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
       if (chartStyle === 'line') {
         (ps as ISeriesApi<'Line'>).update({ time: updatedRaw.time as Time, value: updatedRaw.close });
+        const curBars = displayBarsRef.current;
+        if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
+          curBars[curBars.length - 1] = updatedRaw;
+        } else {
+          curBars.push(updatedRaw);
+        }
       } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
         const prevHa = lastHaCandleRef.current;
         const haOpen = isNewBar ? (prevHa.open + prevHa.close) / 2 : prevHa.open;
@@ -582,6 +588,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           volume: updatedRaw.volume,
         };
         lastHaCandleRef.current = updatedHa;
+        const curBars = displayBarsRef.current;
+        if (curBars.length && curBars[curBars.length - 1].time === updatedHa.time) {
+          curBars[curBars.length - 1] = updatedHa;
+        } else {
+          curBars.push(updatedHa);
+        }
         (ps as ISeriesApi<'Candlestick'>).update({
           time: updatedHa.time as Time,
           open: updatedHa.open,
@@ -590,6 +602,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           close: updatedHa.close,
         });
       } else {
+        const curBars = displayBarsRef.current;
+        if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
+          curBars[curBars.length - 1] = updatedRaw;
+        } else {
+          curBars.push(updatedRaw);
+        }
         (ps as ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'>).update({
           time: updatedRaw.time as Time,
           open: updatedRaw.open,

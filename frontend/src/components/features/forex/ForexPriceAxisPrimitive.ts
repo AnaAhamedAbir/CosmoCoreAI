@@ -227,8 +227,8 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
       return;
     }
 
-    // Place 20px directly below the live BID / Last-Price label on the right price axis
-    this.cachedCoord = y + 20;
+    // Place 22px directly below the live BID / Last-Price label on the right price axis
+    this.cachedCoord = y + 22;
   }
 
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {

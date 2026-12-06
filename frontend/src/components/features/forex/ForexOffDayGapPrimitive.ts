@@ -132,6 +132,7 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
 
       const ctx = scope.context;
       ctx.save();
+      let lastPillRight = -Infinity;
 
       for (const gap of p.gaps) {
         const x1Media = timeScale.timeToCoordinate(gap.closeTime as Time);
@@ -162,7 +163,7 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Top pill badge showing off-day duration & price gap
+        // Top pill badge showing off-day duration & price gap (skip if it overlaps neighbor when zoomed out)
         const text = gap.pipGapLabel ? `${gap.label} · ${gap.pipGapLabel}` : gap.label;
         const fontPx = Math.round(9 * vRatio);
         ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
@@ -173,17 +174,20 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
         const pillX = Math.max(4 * hRatio, Math.min(width - pillW - 4 * hRatio, xMid - pillW / 2));
         const pillY = Math.round(36 * vRatio);
 
-        ctx.fillStyle = 'rgba(10, 16, 29, 0.88)';
-        ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
-        ctx.lineWidth = Math.max(1, hRatio);
-        ctx.beginPath();
-        ctx.roundRect(pillX, pillY, pillW, pillH, 4 * hRatio);
-        ctx.fill();
-        ctx.stroke();
+        if (pillX >= lastPillRight + 6 * hRatio) {
+          ctx.fillStyle = 'rgba(10, 16, 29, 0.88)';
+          ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
+          ctx.lineWidth = Math.max(1, hRatio);
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 4 * hRatio);
+          ctx.fill();
+          ctx.stroke();
 
-        ctx.fillStyle = '#fbbf24';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text, pillX + padX, pillY + pillH / 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, pillX + padX, pillY + pillH / 2);
+          lastPillRight = pillX + pillW;
+        }
       }
 
       ctx.restore();

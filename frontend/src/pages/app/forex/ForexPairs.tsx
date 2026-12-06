@@ -124,6 +124,7 @@ const ForexPairs: React.FC = () => {
   // Fetch OHLC candles for Lightweight Charts v5
   useEffect(() => {
     let cancelled = false;
+    setCandles([]);
     setLoadingChart(true);
     forexService
       .getCandles({

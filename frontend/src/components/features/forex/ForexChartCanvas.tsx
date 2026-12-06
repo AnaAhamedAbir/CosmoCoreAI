@@ -126,6 +126,9 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     if (!containerRef.current) return;
     const el = containerRef.current;
     lastCandleCountRef.current = 0;
+    lastRawCandleRef.current = null;
+    lastHaCandleRef.current = null;
+    oldestLoadedRef.current = null;
 
     const chart = createChart(el, {
       layout: {
@@ -374,12 +377,14 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     const rawLast = lastRawCandleRef.current;
     if (rawLast && Number.isFinite(mid) && !marketClosed) {
       const isNewBar = bucketSec > rawLast.time;
+      const hadGap = isNewBar && (bucketSec - rawLast.time) > tfSec;
+      const newOpen = hadGap ? mid : rawLast.close;
       const updatedRaw: ForexCandleItem = isNewBar
         ? {
             time: bucketSec,
-            open: rawLast.close,
-            high: Math.max(rawLast.close, mid),
-            low: Math.min(rawLast.close, mid),
+            open: newOpen,
+            high: Math.max(newOpen, mid),
+            low: Math.min(newOpen, mid),
             close: mid,
             volume: 1,
           }
@@ -391,6 +396,13 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
             volume: (rawLast.volume || 0) + 1,
           };
       lastRawCandleRef.current = updatedRaw;
+
+      if (hadGap && offGapPrimitiveRef.current && showOffDayGaps) {
+        const liveGap = detectMarketOffGaps([rawLast, updatedRaw], timeframe, symbol);
+        if (liveGap.length > 0) {
+          offGapPrimitiveRef.current.update([...offGapPrimitiveRef.current.gaps, ...liveGap], true);
+        }
+      }
 
       if (vs) {
         vs.update({

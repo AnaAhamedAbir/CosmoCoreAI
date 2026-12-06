@@ -28,6 +28,7 @@ from app.forex.services.base_broker import (
 )
 from app.forex.services.exness_adapter import ExnessTraderAdapter
 from app.forex.services.oanda_adapter import OandaV20Adapter
+from app.forex.services.public_market_feed import public_forex_feed
 
 DEFAULT_FOREX_INSTRUMENTS = [
     "EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD",
@@ -103,6 +104,17 @@ class PaperForexBroker(BaseForexBroker):
         before_sec: Optional[int] = None,
     ) -> List[ForexCandle]:
         sym = to_canonical_pair(symbol)
+        # 1. Try real live public Forex/Metals market data first!
+        live_candles = await public_forex_feed.get_candles(
+            symbol=sym,
+            timeframe=timeframe,
+            limit=limit,
+            before_sec=before_sec,
+        )
+        if live_candles:
+            return live_candles
+
+        # 2. Offline fallback only when upstream market feed is unreachable
         tf_sec = TIMEFRAME_SECONDS.get(timeframe, 900)
         count = max(1, min(int(limit or 200), 500))
         now_sec = int(before_sec if before_sec and before_sec > 0 else time.time())
@@ -139,6 +151,11 @@ class PaperForexBroker(BaseForexBroker):
 
     async def get_live_tick(self, symbol: str) -> Optional[ForexTick]:
         sym = to_canonical_pair(symbol)
+        live_tick = await public_forex_feed.get_live_tick(sym, broker_name=self.broker_name)
+        if live_tick:
+            self._prices[sym] = live_tick.mid
+            return live_tick
+
         base_px = self._prices.get(sym, 1.0924)
         pip = get_pip_size(sym)
         drift = random.uniform(-pip * 1.2, pip * 1.2)

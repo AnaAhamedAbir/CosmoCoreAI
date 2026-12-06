@@ -407,22 +407,25 @@ async def get_terminal_candles(
         allow_paper_fallback=True,
     )
     is_sim = isinstance(adapter, PaperForexBroker)
+    feed_source = "paper_live_feed" if is_sim else f"{broker.lower()}_live"
     try:
         candles = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before)
         if not candles:
             raise ValueError("Empty candle response")
     except Exception as e:
-        logger.debug(f"Falling back to simulated candles for {broker}:{symbol} ({e})")
+        logger.debug(f"Falling back to public/simulated candles for {broker}:{symbol} ({e})")
         candles = await PaperForexBroker(broker).get_candles(
             symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
         )
         is_sim = True
+        feed_source = "paper_live_feed"
 
     return {
         "broker": broker.lower(),
         "symbol": to_canonical_pair(symbol),
         "timeframe": timeframe,
         "is_simulated": is_sim,
+        "feed_source": feed_source,
         "candles": [c.__dict__ for c in candles],
     }
 

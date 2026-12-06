@@ -12,7 +12,7 @@ import {
 import { TradingViewWidget } from '@/components/features/market/TradingViewWidget';
 import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
 import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
-import { ForexChartCanvas } from '@/components/features/forex/ForexChartCanvas';
+import { ForexChartCanvas, ForexChartStyle } from '@/components/features/forex/ForexChartCanvas';
 import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
 import { ForexDeployBotModal } from '@/components/features/forex/ForexDeployBotModal';
 import { ForexFloatingTools } from '@/components/features/forex/ForexFloatingTools';
@@ -41,6 +41,7 @@ const ForexPairs: React.FC = () => {
   const [broker, setBroker] = useState<string>('exness');
   const [symbol, setSymbol] = useState<string>('EUR/USD');
   const [timeframe, setTimeframe] = useState<string>('15m');
+  const [chartStyle, setChartStyle] = useState<ForexChartStyle>('candles');
   const [isTradingViewMode, setIsTradingViewMode] = useState<boolean>(false);
   const [showWatchlist, setShowWatchlist] = useState<boolean>(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -313,6 +314,33 @@ const ForexPairs: React.FC = () => {
               📈 TradingView
             </button>
           </div>
+
+          {/* Chart Style Switcher (Candles / Heikin Ashi / Bars / Line) */}
+          {!isTradingViewMode && (
+            <div className="flex items-center gap-0.5 p-1 rounded-xl bg-black/40 border border-white/10">
+              {(
+                [
+                  ['candles', 'Candles'],
+                  ['heikin_ashi', 'Heikin Ashi'],
+                  ['bars', 'Bars'],
+                  ['line', 'Line'],
+                ] as [ForexChartStyle, string][]
+              ).map(([styleId, label]) => (
+                <button
+                  key={styleId}
+                  type="button"
+                  onClick={() => setChartStyle(styleId)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                    chartStyle === styleId
+                      ? 'bg-[#D4AF37]/25 text-[#D4AF37] border border-[#D4AF37]/40'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Right Status & Broker Vault */}
@@ -446,6 +474,7 @@ const ForexPairs: React.FC = () => {
                 broker={broker}
                 symbol={symbol}
                 timeframe={timeframe}
+                chartStyle={chartStyle}
                 candles={candles}
                 liveTick={currentTick}
                 openPositions={positions}

@@ -1,0 +1,212 @@
+"""
+Real-time Public Forex / Metals / Crypto CFD Market Data Feed (Yahoo Finance v8 Async).
+Provides genuine live market OHLC candles and latest quotes for Paper Trading &
+unconnected terminal previews so charts never rely on synthetic sine-wave mock data
+unless the host is completely offline.
+"""
+
+import logging
+import time
+from typing import Dict, List, Optional, Tuple
+
+import aiohttp
+
+from app.forex.services.base_broker import (
+    ForexCandle,
+    ForexTick,
+    get_pip_size,
+    get_price_decimals,
+    to_canonical_pair,
+)
+
+logger = logging.getLogger(__name__)
+
+# UI timeframe -> (Yahoo interval, Yahoo range)
+_YF_INTERVAL_MAP: Dict[str, Tuple[str, str]] = {
+    "1s": ("1m", "1d"),
+    "5s": ("1m", "1d"),
+    "15s": ("1m", "1d"),
+    "1m": ("1m", "5d"),
+    "3m": ("2m", "5d"),
+    "5m": ("5m", "1mo"),
+    "10m": ("5m", "1mo"),
+    "15m": ("15m", "1mo"),
+    "30m": ("30m", "1mo"),
+    "1h": ("1h", "3mo"),
+    "2h": ("1h", "6mo"),
+    "4h": ("1h", "6mo"),
+    "1d": ("1d", "2y"),
+    "1w": ("1wk", "5y"),
+    "1M": ("1mo", "10y"),
+}
+
+_SYMBOL_OVERRIDE: Dict[str, str] = {
+    "XAU/USD": "GC=F",
+    "XAG/USD": "SI=F",
+    "BTC/USD": "BTC-USD",
+    "ETH/USD": "ETH-USD",
+    "US30/USD": "^DJI",
+    "NAS100/USD": "^NDX",
+}
+
+
+def to_yahoo_fx_symbol(symbol: str) -> str:
+    canon = to_canonical_pair(symbol)
+    if canon in _SYMBOL_OVERRIDE:
+        return _SYMBOL_OVERRIDE[canon]
+    clean = canon.replace("/", "").replace("_", "")
+    return f"{clean}=X"
+
+
+class PublicForexFeed:
+    def __init__(self):
+        self._candle_cache: Dict[str, Tuple[float, List[ForexCandle]]] = {}
+        self._quote_cache: Dict[str, Tuple[float, ForexTick]] = {}
+
+    async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str = "15m",
+        limit: int = 250,
+        before_sec: Optional[int] = None,
+    ) -> List[ForexCandle]:
+        canon = to_canonical_pair(symbol)
+        yf_sym = to_yahoo_fx_symbol(canon)
+        yf_interval, yf_range = _YF_INTERVAL_MAP.get(timeframe, ("15m", "1mo"))
+
+        cache_key = f"{yf_sym}:{timeframe}:{before_sec or 0}"
+        now = time.monotonic()
+        cached = self._candle_cache.get(cache_key)
+        ttl = 12.0 if not before_sec else 120.0
+        if cached and (now - cached[0]) < ttl:
+            return cached[1][-limit:]
+
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}"
+        params: Dict[str, str] = {"interval": yf_interval}
+        if before_sec and before_sec > 0:
+            span_sec = 7 * 86400 if yf_interval in ("1m", "2m", "5m") else 45 * 86400
+            params["period1"] = str(max(0, int(before_sec) - span_sec))
+            params["period2"] = str(int(before_sec))
+        else:
+            params["range"] = yf_range
+
+        headers = {"User-Agent": "Mozilla/5.0 (CosmoCoreAI Forex Terminal)"}
+        timeout = aiohttp.ClientTimeout(total=8.0)
+
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, params=params, headers=headers) as resp:
+                    if resp.status != 200:
+                        return []
+                    payload = await resp.json()
+
+            result = (payload.get("chart") or {}).get("result") or []
+            if not result:
+                return []
+            node = result[0]
+            timestamps = node.get("timestamp") or []
+            quote = ((node.get("indicators") or {}).get("quote") or [{}])[0]
+            opens = quote.get("open") or []
+            highs = quote.get("high") or []
+            lows = quote.get("low") or []
+            closes = quote.get("close") or []
+            volumes = quote.get("volume") or []
+
+            dec = get_price_decimals(canon)
+            candles: List[ForexCandle] = []
+            for i, ts in enumerate(timestamps):
+                if before_sec and int(ts) >= before_sec:
+                    continue
+                o = opens[i] if i < len(opens) else None
+                h = highs[i] if i < len(highs) else None
+                l = lows[i] if i < len(lows) else None
+                c = closes[i] if i < len(closes) else None
+                v = volumes[i] if i < len(volumes) else 0
+                if o is None or h is None or l is None or c is None:
+                    continue
+                candles.append(
+                    ForexCandle(
+                        time=int(ts),
+                        open=round(float(o), dec),
+                        high=round(float(h), dec),
+                        low=round(float(l), dec),
+                        close=round(float(c), dec),
+                        volume=float(v or 0),
+                    )
+                )
+
+            if timeframe in ("4h", "2h", "10m", "3m") and candles:
+                bucket_sec = {"3m": 180, "10m": 600, "2h": 7200, "4h": 14400}[timeframe]
+                candles = self._resample(candles, bucket_sec)
+
+            if candles:
+                self._candle_cache[cache_key] = (now, candles)
+            return candles[-limit:]
+        except Exception as e:
+            logger.debug(f"PublicForexFeed candles err ({canon}): {e}")
+            return []
+
+    @staticmethod
+    def _resample(candles: List[ForexCandle], bucket_sec: int) -> List[ForexCandle]:
+        grouped: Dict[int, ForexCandle] = {}
+        for c in candles:
+            b = (c.time // bucket_sec) * bucket_sec
+            if b not in grouped:
+                grouped[b] = ForexCandle(time=b, open=c.open, high=c.high, low=c.low, close=c.close, volume=c.volume)
+            else:
+                g = grouped[b]
+                g.high = max(g.high, c.high)
+                g.low = min(g.low, c.low)
+                g.close = c.close
+                g.volume += c.volume
+        return [grouped[k] for k in sorted(grouped.keys())]
+
+    async def get_live_tick(self, symbol: str, broker_name: str = "exness") -> Optional[ForexTick]:
+        canon = to_canonical_pair(symbol)
+        cache_key = f"{broker_name}:{canon}"
+        now = time.monotonic()
+        cached = self._quote_cache.get(cache_key)
+        if cached and (now - cached[0]) < 2.5:
+            return cached[1]
+
+        yf_sym = to_yahoo_fx_symbol(canon)
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}"
+        headers = {"User-Agent": "Mozilla/5.0 (CosmoCoreAI Forex Terminal)"}
+        timeout = aiohttp.ClientTimeout(total=5.0)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, params={"interval": "1m", "range": "1d"}, headers=headers) as resp:
+                    if resp.status != 200:
+                        return None
+                    payload = await resp.json()
+
+            result = (payload.get("chart") or {}).get("result") or []
+            if not result:
+                return None
+            meta = result[0].get("meta") or {}
+            mid = float(meta.get("regularMarketPrice") or 0)
+            if mid <= 0:
+                return None
+
+            pip = get_pip_size(canon)
+            spread_pips = 0.2 if broker_name == "exness" else 0.8
+            half = (spread_pips * pip) / 2.0
+            dec = get_price_decimals(canon)
+            tick = ForexTick(
+                symbol=canon,
+                broker=broker_name,
+                bid=round(mid - half, dec),
+                ask=round(mid + half, dec),
+                mid=round(mid, dec),
+                spread_pips=spread_pips,
+                timestamp=time.time(),
+                is_simulated=False,
+            )
+            self._quote_cache[cache_key] = (now, tick)
+            return tick
+        except Exception as e:
+            logger.debug(f"PublicForexFeed tick err ({canon}): {e}")
+            return None
+
+
+public_forex_feed = PublicForexFeed()

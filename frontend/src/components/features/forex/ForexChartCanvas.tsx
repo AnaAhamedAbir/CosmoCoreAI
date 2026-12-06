@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BarData,
+  BarSeries,
   CandlestickData,
   CandlestickSeries,
   ColorType,
@@ -8,16 +10,20 @@ import {
   IChartApi,
   IPriceLine,
   ISeriesApi,
+  LineData,
   LineSeries,
   LineStyle,
   Time,
 } from 'lightweight-charts';
 import { ForexCandleItem, ForexLiveTick, ForexPositionItem } from '@/services/forexService';
 
+export type ForexChartStyle = 'candles' | 'heikin_ashi' | 'bars' | 'line';
+
 interface ForexChartCanvasProps {
   broker: string;
   symbol: string;
   timeframe: string;
+  chartStyle?: ForexChartStyle;
   candles: ForexCandleItem[];
   liveTick?: ForexLiveTick | null;
   openPositions?: ForexPositionItem[];
@@ -35,6 +41,27 @@ function calcEma(candles: ForexCandleItem[], period: number) {
   for (let i = period; i < candles.length; i++) {
     ema = candles[i].close * k + ema * (1 - k);
     out.push({ time: candles[i].time as Time, value: ema });
+  }
+  return out;
+}
+
+function toHeikinAshi(candles: ForexCandleItem[]): ForexCandleItem[] {
+  if (!candles.length) return [];
+  const out: ForexCandleItem[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const haClose = (c.open + c.high + c.low + c.close) / 4;
+    const haOpen = i === 0 ? (c.open + c.close) / 2 : (out[i - 1].open + out[i - 1].close) / 2;
+    const haHigh = Math.max(c.high, haOpen, haClose);
+    const haLow = Math.min(c.low, haOpen, haClose);
+    out.push({
+      time: c.time,
+      open: haOpen,
+      high: haHigh,
+      low: haLow,
+      close: haClose,
+      volume: c.volume,
+    });
   }
   return out;
 }
@@ -59,6 +86,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   broker,
   symbol,
   timeframe,
+  chartStyle = 'candles',
   candles,
   liveTick,
   openPositions = [],
@@ -69,7 +97,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const priceSeriesRef = useRef<ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Line'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null);
@@ -79,7 +107,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const posLinesRef = useRef<IPriceLine[]>([]);
   const oldestLoadedRef = useRef<number | null>(null);
   const lastCandleCountRef = useRef<number>(0);
-  const lastCandleRef = useRef<ForexCandleItem | null>(null);
+  const lastRawCandleRef = useRef<ForexCandleItem | null>(null);
+  const lastHaCandleRef = useRef<ForexCandleItem | null>(null);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
 
@@ -87,6 +116,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   useEffect(() => {
     if (!containerRef.current) return;
     const el = containerRef.current;
+    lastCandleCountRef.current = 0;
 
     const chart = createChart(el, {
       layout: {
@@ -117,15 +147,32 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     const { precision, minMove } = getPricePrecision(symbol);
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#10b981',
-      downColor: '#ef4444',
-      borderUpColor: '#10b981',
-      borderDownColor: '#ef4444',
-      wickUpColor: '#10b981',
-      wickDownColor: '#ef4444',
-      priceFormat: { type: 'price', precision, minMove },
-    });
+    let mainSeries: ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Line'>;
+
+    if (chartStyle === 'bars') {
+      mainSeries = chart.addSeries(BarSeries, {
+        upColor: '#10b981',
+        downColor: '#ef4444',
+        thinBars: false,
+        priceFormat: { type: 'price', precision, minMove },
+      });
+    } else if (chartStyle === 'line') {
+      mainSeries = chart.addSeries(LineSeries, {
+        color: '#D4AF37',
+        lineWidth: 2,
+        priceFormat: { type: 'price', precision, minMove },
+      });
+    } else {
+      mainSeries = chart.addSeries(CandlestickSeries, {
+        upColor: '#10b981',
+        downColor: '#ef4444',
+        borderUpColor: '#10b981',
+        borderDownColor: '#ef4444',
+        wickUpColor: '#10b981',
+        wickDownColor: '#ef4444',
+        priceFormat: { type: 'price', precision, minMove },
+      });
+    }
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       color: 'rgba(56, 189, 248, 0.25)',
@@ -150,7 +197,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     chartRef.current = chart;
-    candleSeriesRef.current = candleSeries;
+    priceSeriesRef.current = mainSeries;
     volumeSeriesRef.current = volumeSeries;
     ema20Ref.current = ema20;
     ema50Ref.current = ema50;
@@ -166,20 +213,31 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     ro.observe(el);
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time || !candleSeriesRef.current) {
+      if (!param.time || !priceSeriesRef.current) {
         setHoverBar(null);
         return;
       }
-      const d = param.seriesData.get(candleSeriesRef.current) as CandlestickData<Time> | undefined;
+      const d = param.seriesData.get(priceSeriesRef.current) as any;
       if (d) {
-        setHoverBar({
-          time: Number(d.time),
-          open: d.open,
-          high: d.high,
-          low: d.low,
-          close: d.close,
-          volume: 0,
-        });
+        if ('open' in d) {
+          setHoverBar({
+            time: Number(d.time),
+            open: d.open,
+            high: d.high,
+            low: d.low,
+            close: d.close,
+            volume: 0,
+          });
+        } else if ('value' in d) {
+          setHoverBar({
+            time: Number(d.time),
+            open: d.value,
+            high: d.value,
+            low: d.value,
+            close: d.value,
+            volume: 0,
+          });
+        }
       }
     });
 
@@ -193,7 +251,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
-      candleSeriesRef.current = null;
+      priceSeriesRef.current = null;
       volumeSeriesRef.current = null;
       ema20Ref.current = null;
       ema50Ref.current = null;
@@ -201,19 +259,22 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       askLineRef.current = null;
       posLinesRef.current = [];
     };
-  }, [symbol, timeframe]);
+  }, [symbol, timeframe, chartStyle]);
 
   // Update candles & EMA series
   useEffect(() => {
-    const cs = candleSeriesRef.current;
+    const ps = priceSeriesRef.current;
     const vs = volumeSeriesRef.current;
     const e20 = ema20Ref.current;
     const e50 = ema50Ref.current;
-    if (!cs || !vs || !candles.length) return;
+    if (!ps || !vs || !candles.length) return;
 
     const sorted = [...candles].sort((a, b) => a.time - b.time);
     oldestLoadedRef.current = sorted[0]?.time ?? null;
-    lastCandleRef.current = sorted[sorted.length - 1] ?? null;
+    lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
+
+    const displayBars = chartStyle === 'heikin_ashi' ? toHeikinAshi(sorted) : sorted;
+    lastHaCandleRef.current = displayBars[displayBars.length - 1] ?? null;
 
     const savedRange = lastCandleCountRef.current > 0 ? chartRef.current?.timeScale().getVisibleLogicalRange() : null;
     const prependedCount =
@@ -221,15 +282,31 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         ? sorted.length - lastCandleCountRef.current
         : 0;
 
-    cs.setData(
-      sorted.map((c) => ({
-        time: c.time as Time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }))
-    );
+    if (chartStyle === 'line') {
+      (ps as ISeriesApi<'Line'>).setData(
+        displayBars.map((c): LineData<Time> => ({ time: c.time as Time, value: c.close }))
+      );
+    } else if (chartStyle === 'bars') {
+      (ps as ISeriesApi<'Bar'>).setData(
+        displayBars.map((c): BarData<Time> => ({
+          time: c.time as Time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+    } else {
+      (ps as ISeriesApi<'Candlestick'>).setData(
+        displayBars.map((c): CandlestickData<Time> => ({
+          time: c.time as Time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+    }
 
     vs.setData(
       sorted.map((c) => ({
@@ -258,46 +335,68 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       });
     }
     lastCandleCountRef.current = sorted.length;
-  }, [candles, showEma]);
+  }, [candles, showEma, chartStyle]);
 
-  // Update live tick into last candle + Bid/Ask lines
+  // Update live tick into last bar + Bid/Ask lines
   useEffect(() => {
-    const cs = candleSeriesRef.current;
-    if (!cs || !liveTick) return;
+    const ps = priceSeriesRef.current;
+    if (!ps || !liveTick) return;
 
     const mid = liveTick.mid ?? (parseFloat(liveTick.bid) + parseFloat(liveTick.ask)) / 2;
     const bid = parseFloat(liveTick.bid);
     const ask = parseFloat(liveTick.ask);
 
-    const last = lastCandleRef.current;
-    if (last && Number.isFinite(mid)) {
-      const updated = {
-        ...last,
-        high: Math.max(last.high, mid),
-        low: Math.min(last.low, mid),
+    const rawLast = lastRawCandleRef.current;
+    if (rawLast && Number.isFinite(mid)) {
+      const updatedRaw = {
+        ...rawLast,
+        high: Math.max(rawLast.high, mid),
+        low: Math.min(rawLast.low, mid),
         close: mid,
       };
-      lastCandleRef.current = updated;
-      cs.update({
-        time: updated.time as Time,
-        open: updated.open,
-        high: updated.high,
-        low: updated.low,
-        close: updated.close,
-      });
+      lastRawCandleRef.current = updatedRaw;
+
+      if (chartStyle === 'line') {
+        (ps as ISeriesApi<'Line'>).update({ time: updatedRaw.time as Time, value: updatedRaw.close });
+      } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
+        const haLast = lastHaCandleRef.current;
+        const haClose = (updatedRaw.open + updatedRaw.high + updatedRaw.low + updatedRaw.close) / 4;
+        const updatedHa = {
+          ...haLast,
+          high: Math.max(updatedRaw.high, haLast.open, haClose),
+          low: Math.min(updatedRaw.low, haLast.open, haClose),
+          close: haClose,
+        };
+        lastHaCandleRef.current = updatedHa;
+        (ps as ISeriesApi<'Candlestick'>).update({
+          time: updatedHa.time as Time,
+          open: updatedHa.open,
+          high: updatedHa.high,
+          low: updatedHa.low,
+          close: updatedHa.close,
+        });
+      } else {
+        (ps as ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'>).update({
+          time: updatedRaw.time as Time,
+          open: updatedRaw.open,
+          high: updatedRaw.high,
+          low: updatedRaw.low,
+          close: updatedRaw.close,
+        });
+      }
     }
 
     if (bidLineRef.current) {
-      cs.removePriceLine(bidLineRef.current);
+      ps.removePriceLine(bidLineRef.current);
       bidLineRef.current = null;
     }
     if (askLineRef.current) {
-      cs.removePriceLine(askLineRef.current);
+      ps.removePriceLine(askLineRef.current);
       askLineRef.current = null;
     }
 
     if (showBidAskLines && Number.isFinite(bid) && Number.isFinite(ask)) {
-      bidLineRef.current = cs.createPriceLine({
+      bidLineRef.current = ps.createPriceLine({
         price: bid,
         color: '#ef4444',
         lineWidth: 1,
@@ -305,7 +404,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         axisLabelVisible: true,
         title: 'BID',
       });
-      askLineRef.current = cs.createPriceLine({
+      askLineRef.current = ps.createPriceLine({
         price: ask,
         color: '#10b981',
         lineWidth: 1,
@@ -314,19 +413,19 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         title: `ASK (${liveTick.spread}p)`,
       });
     }
-  }, [liveTick, showBidAskLines]);
+  }, [liveTick, showBidAskLines, chartStyle]);
 
   // Render active Entry / SL / TP price lines on chart
   useEffect(() => {
-    const cs = candleSeriesRef.current;
-    if (!cs) return;
-    posLinesRef.current.forEach((line) => cs.removePriceLine(line));
+    const ps = priceSeriesRef.current;
+    if (!ps) return;
+    posLinesRef.current.forEach((line) => ps.removePriceLine(line));
     posLinesRef.current = [];
 
     const matching = openPositions.filter((p) => p.symbol.toUpperCase() === symbol.toUpperCase());
     for (const pos of matching) {
       posLinesRef.current.push(
-        cs.createPriceLine({
+        ps.createPriceLine({
           price: pos.open_price,
           color: pos.side.toLowerCase() === 'buy' ? '#38bdf8' : '#fb923c',
           lineWidth: 2,
@@ -337,7 +436,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       );
       if (pos.stop_loss && pos.stop_loss > 0) {
         posLinesRef.current.push(
-          cs.createPriceLine({
+          ps.createPriceLine({
             price: pos.stop_loss,
             color: '#ef4444',
             lineWidth: 1,
@@ -349,7 +448,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       }
       if (pos.take_profit && pos.take_profit > 0) {
         posLinesRef.current.push(
-          cs.createPriceLine({
+          ps.createPriceLine({
             price: pos.take_profit,
             color: '#10b981',
             lineWidth: 1,
@@ -360,7 +459,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         );
       }
     }
-  }, [openPositions, symbol]);
+  }, [openPositions, symbol, chartStyle]);
 
   const latestBar = hoverBar || (candles.length ? candles[candles.length - 1] : null);
   const utcHour = new Date().getUTCHours();
@@ -374,6 +473,9 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           <span className="font-black text-[#D4AF37] uppercase">{broker}</span>
           <span className="text-white font-bold">{symbol}</span>
           <span className="text-slate-400">{timeframe}</span>
+          <span className="text-cyan-400 uppercase text-[10px]">
+            {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle}
+          </span>
           {latestBar && (
             <span className="hidden md:inline-flex items-center gap-2 text-slate-300 border-l border-white/10 pl-2">
               <span>O <b className="text-white">{latestBar.open}</b></span>

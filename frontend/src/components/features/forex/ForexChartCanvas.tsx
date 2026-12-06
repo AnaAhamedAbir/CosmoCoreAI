@@ -22,6 +22,11 @@ import {
   getTimeframeSeconds,
   isFxMarketClosedUtc,
 } from './ForexOffDayGapPrimitive';
+import {
+  formatExnessPrice,
+  ForexPriceAxisPrimitive,
+  getExnessPriceSpec,
+} from './ForexPriceAxisPrimitive';
 
 export type ForexChartStyle = 'candles' | 'heikin_ashi' | 'bars' | 'line';
 
@@ -71,15 +76,6 @@ function toHeikinAshi(candles: ForexCandleItem[]): ForexCandleItem[] {
     });
   }
   return out;
-}
-
-function getPricePrecision(symbol: string): { precision: number; minMove: number } {
-  const s = symbol.toUpperCase();
-  if (s.includes('JPY')) return { precision: 3, minMove: 0.001 };
-  if (s.includes('XAU') || s.includes('XAG') || s.includes('BTC') || s.includes('ETH')) {
-    return { precision: 2, minMove: 0.01 };
-  }
-  return { precision: 5, minMove: 0.00001 };
 }
 
 type MainSeriesKind = 'candlestick' | 'bar' | 'line';
@@ -151,6 +147,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const offGapPrimitiveRef = useRef<ForexOffDayGapPrimitive | null>(null);
+  const priceAxisPrimitiveRef = useRef<ForexPriceAxisPrimitive | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
@@ -159,10 +156,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const lastCandleCountRef = useRef<number>(0);
   const lastRawCandleRef = useRef<ForexCandleItem | null>(null);
   const lastHaCandleRef = useRef<ForexCandleItem | null>(null);
+  const displayBarsRef = useRef<ForexCandleItem[]>([]);
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
   const isSwappingSeriesRef = useRef<boolean>(false);
   const chartStyleRef = useRef<ForexChartStyle>(chartStyle);
   chartStyleRef.current = chartStyle;
+  const precisionRef = useRef<number>(getExnessPriceSpec(symbol).precision);
   const onLoadOlderRef = useRef(onLoadOlderCandles);
 
   useEffect(() => {
@@ -171,6 +170,9 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
+  const [wideRange, setWideRange] = useState<boolean>(true);
+  const wideRangeRef = useRef<boolean>(wideRange);
+  wideRangeRef.current = wideRange;
 
   // Initialize Lightweight Charts v5 instance (only recreated on symbol/timeframe change so style switches keep pan & zoom!)
   useEffect(() => {
@@ -182,6 +184,9 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     oldestLoadedRef.current = null;
     savedLogicalRangeRef.current = null;
     isSwappingSeriesRef.current = false;
+
+    const initialSpec = getExnessPriceSpec(symbol);
+    precisionRef.current = initialSpec.precision;
 
     const chart = createChart(el, {
       layout: {
@@ -199,8 +204,16 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         horzLine: { color: 'rgba(212, 175, 55, 0.45)', style: LineStyle.Dashed },
       },
       rightPriceScale: {
-        borderColor: 'rgba(255,255,255,0.08)',
-        scaleMargins: { top: 0.1, bottom: 0.18 },
+        borderColor: 'rgba(255,255,255,0.10)',
+        scaleMargins: { top: 0.14, bottom: 0.20 },
+        minimumWidth: 96,
+        ticksVisible: true,
+        ensureEdgeTickMarksVisible: true,
+        alignLabels: true,
+      },
+      localization: {
+        priceFormatter: (price: number) =>
+          Number.isFinite(price) ? price.toFixed(precisionRef.current) : '—',
       },
       timeScale: {
         borderColor: 'rgba(255,255,255,0.08)',
@@ -211,7 +224,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       height: Math.max(el.clientHeight, 460),
     });
 
-    const { precision, minMove } = getPricePrecision(symbol);
+    const { precision, minMove } = initialSpec;
     const initialKind = getSeriesKind(chartStyleRef.current);
     const mainSeries = createMainSeries(chart, initialKind, precision, minMove);
 
@@ -229,12 +242,14 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: { type: 'price', precision, minMove },
     });
     const ema50 = chart.addSeries(LineSeries, {
       color: '#38bdf8',
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: { type: 'price', precision, minMove },
     });
 
     chartRef.current = chart;
@@ -247,6 +262,15 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     const gapPrimitive = new ForexOffDayGapPrimitive();
     mainSeries.attachPrimitive(gapPrimitive);
     offGapPrimitiveRef.current = gapPrimitive;
+
+    const axisPrimitive = new ForexPriceAxisPrimitive();
+    axisPrimitive.setState({ symbol, timeframe, wideRange: wideRangeRef.current });
+    mainSeries.attachPrimitive(axisPrimitive);
+    priceAxisPrimitiveRef.current = axisPrimitive;
+
+    const countdownInterval = window.setInterval(() => {
+      priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
+    }, 1000);
 
     const handleResize = () => {
       if (!containerRef.current || !chartRef.current) return;
@@ -299,6 +323,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     return () => {
+      window.clearInterval(countdownInterval);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -308,6 +333,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
       ema20Ref.current = null;
       ema50Ref.current = null;
       offGapPrimitiveRef.current = null;
+      priceAxisPrimitiveRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
       posLinesRef.current = [];
@@ -360,7 +386,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
 
     const displayBars = chartStyle === 'heikin_ashi' ? toHeikinAshi(sorted) : sorted;
+    displayBarsRef.current = displayBars;
     lastHaCandleRef.current = displayBars[displayBars.length - 1] ?? null;
+
+    const refPrice = displayBars[displayBars.length - 1]?.close ?? sorted[sorted.length - 1]?.close;
+    const { precision, minMove } = getExnessPriceSpec(symbol, refPrice);
+    precisionRef.current = precision;
 
     const prependedCount =
       lastCandleCountRef.current > 0 && sorted.length > lastCandleCountRef.current
@@ -380,8 +411,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         askLineRef.current = null;
         posLinesRef.current = [];
         offGapPrimitiveRef.current = null;
+        priceAxisPrimitiveRef.current = null;
 
-        const { precision, minMove } = getPricePrecision(symbol);
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
         seriesKindRef.current = desiredKind;
@@ -389,7 +420,30 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         const gapPrimitive = new ForexOffDayGapPrimitive();
         ps.attachPrimitive(gapPrimitive);
         offGapPrimitiveRef.current = gapPrimitive;
+
+        const axisPrimitive = new ForexPriceAxisPrimitive();
+        ps.attachPrimitive(axisPrimitive);
+        priceAxisPrimitiveRef.current = axisPrimitive;
+      } else {
+        ps.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
       }
+
+      e20.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
+      e50.applyOptions({ priceFormat: { type: 'price', precision, minMove } });
+      chart.applyOptions({
+        localization: {
+          priceFormatter: (price: number) =>
+            Number.isFinite(price) ? price.toFixed(precisionRef.current) : '—',
+        },
+      });
+
+      priceAxisPrimitiveRef.current?.setState({
+        symbol,
+        timeframe,
+        bars: displayBars,
+        anchorPrice: displayBars[displayBars.length - 1]?.close ?? null,
+        wideRange,
+      });
 
       if (chartStyle === 'line') {
         (ps as ISeriesApi<'Line'>).setData(
@@ -459,7 +513,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     } finally {
       isSwappingSeriesRef.current = false;
     }
-  }, [candles, showEma, chartStyle, showOffDayGaps, timeframe, symbol]);
+  }, [candles, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol]);
 
   // Update live tick: auto-rollover new candles on timeframe boundary (5-day FX week aware) + Bid/Ask lines
   useEffect(() => {
@@ -573,6 +627,16 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         title: `ASK (${liveTick.spread}p)`,
       });
     }
+
+    priceAxisPrimitiveRef.current?.setState({
+      symbol,
+      timeframe,
+      bars: displayBarsRef.current,
+      anchorPrice: lastHaCandleRef.current?.close ?? lastRawCandleRef.current?.close ?? null,
+      bidPrice: showBidAskLines && Number.isFinite(bid) ? bid : null,
+      askPrice: showBidAskLines && Number.isFinite(ask) ? ask : null,
+      wideRange: wideRangeRef.current,
+    });
   }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol]);
 
   // Render active Entry / SL / TP price lines on chart
@@ -641,13 +705,29 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           </span>
           {latestBar && (
             <span className="hidden md:inline-flex items-center gap-2 text-slate-300 border-l border-white/10 pl-2">
-              <span>O <b className="text-white">{latestBar.open}</b></span>
-              <span>H <b className="text-emerald-400">{latestBar.high}</b></span>
-              <span>L <b className="text-rose-400">{latestBar.low}</b></span>
-              <span>C <b className="text-white">{latestBar.close}</b></span>
+              <span>O <b className="text-white">{formatExnessPrice(latestBar.open, symbol, latestBar.close)}</b></span>
+              <span>H <b className="text-emerald-400">{formatExnessPrice(latestBar.high, symbol, latestBar.close)}</b></span>
+              <span>L <b className="text-rose-400">{formatExnessPrice(latestBar.low, symbol, latestBar.close)}</b></span>
+              <span>C <b className="text-white">{formatExnessPrice(latestBar.close, symbol, latestBar.close)}</b></span>
             </span>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setWideRange((v) => !v);
+            chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+          }}
+          className={`pointer-events-auto px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+            wideRange
+              ? 'text-cyan-300 border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25'
+              : 'text-slate-300 border-white/15 bg-black/60 hover:text-white'
+          }`}
+          title="Toggle Exness Wide Price Scale Range & 7+ Digit Precision"
+        >
+          {wideRange ? 'Range: Wide · 7D+' : 'Range: Tight · 7D+'}
+        </button>
 
         <span
           className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 ${
@@ -686,10 +766,10 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
       {/* Live Bid / Ask Spread Pill Top-Right */}
       {liveTick && (
-        <div className="absolute top-2.5 right-16 z-20 px-2.5 py-1 rounded-lg bg-black/70 border border-white/10 backdrop-blur-md flex items-center gap-2 text-[11px] font-mono pointer-events-none">
-          <span className="text-rose-400">B {liveTick.bid}</span>
+        <div className="absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-black/70 border border-white/10 backdrop-blur-md flex items-center gap-2 text-[11px] font-mono pointer-events-none">
+          <span className="text-rose-400">B {formatExnessPrice(liveTick.bid, symbol)}</span>
           <span className="text-slate-600">|</span>
-          <span className="text-emerald-400">A {liveTick.ask}</span>
+          <span className="text-emerald-400">A {formatExnessPrice(liveTick.ask, symbol)}</span>
           <span className="px-1.5 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] text-[10px] font-bold">
             {liveTick.spread} pips
           </span>

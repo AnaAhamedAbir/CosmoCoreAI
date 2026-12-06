@@ -32,15 +32,15 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      className={`relative p-5 rounded-3xl border backdrop-blur-xl transition-all duration-300 group ${
+      className={`relative p-5 rounded-3xl border transition-colors duration-200 group ${
         isRunning 
-          ? 'bg-[#0A101D]/90 border-[#D4AF37]/30 shadow-[0_0_20px_rgba(212,175,55,0.05)]' 
-          : 'bg-white/5 dark:bg-[#0A101D]/60 border-gray-200 dark:border-white/10 hover:border-white/20'
+          ? 'bg-[#0A101D]/95 border-[#D4AF37]/30 shadow-[0_0_20px_rgba(212,175,55,0.05)]' 
+          : 'bg-white/5 dark:bg-[#0A101D]/85 border-gray-200 dark:border-white/10 hover:border-white/20'
       }`}
     >
-      {/* Decorative Glow if Running */}
+      {/* Static Active Indicator Dot (low mobile GPU cost) */}
       {isRunning && (
-        <div className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-500 animate-ping opacity-75" />
+        <div className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.85)]" />
       )}
 
       {/* Header: Name, Pair, Status */}
@@ -48,7 +48,7 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
         <div className="cursor-pointer">
           <h3 className="text-lg font-extrabold text-slate-900 dark:text-white group-hover:text-[#D4AF37] transition-colors flex items-center gap-2">
             {bot.name}
-            {isRunning && <Activity size={16} className="text-emerald-500 animate-pulse" />}
+            {isRunning && <Activity size={16} className="text-emerald-500" />}
           </h3>
           <div className="flex flex-wrap gap-2 mt-1">
             <span className="text-xs font-mono font-bold px-2 py-0.5 bg-white/10 rounded-md text-gray-300 border border-white/5">

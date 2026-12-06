@@ -196,9 +196,24 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
   }
 
   tickNow(nowSec: number): void {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const prevText = this.cachedCountdown.text;
+    const prevUrgent = this.cachedCountdown.urgent;
+    const prevClosed = this.cachedCountdown.closed;
+    const prevCoord = this.cachedCoord;
+
     this._nowSec = nowSec;
     this.updateAllViews();
-    this._attached?.requestUpdate();
+
+    // Avoid forcing full canvas repaints when nothing changed (e.g. WKD OFF on weekends)
+    if (
+      this.cachedCountdown.text !== prevText ||
+      this.cachedCountdown.urgent !== prevUrgent ||
+      this.cachedCountdown.closed !== prevClosed ||
+      Math.abs(this.cachedCoord - prevCoord) >= 0.5
+    ) {
+      this._attached?.requestUpdate();
+    }
   }
 
   updateAllViews(): void {

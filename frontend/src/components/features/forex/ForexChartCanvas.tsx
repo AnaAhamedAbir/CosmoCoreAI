@@ -125,7 +125,7 @@ function getSessionLabel(utcHour: number): { name: string; color: string } {
   return { name: 'Asian / Sydney Session', color: 'text-violet-400 border-violet-500/30 bg-violet-500/10' };
 }
 
-export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
+const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   broker,
   symbol,
   timeframe,
@@ -270,8 +270,16 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     priceAxisPrimitiveRef.current = axisPrimitive;
 
     const countdownInterval = window.setInterval(() => {
+      if (document.hidden) return;
       priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
     }, 1000);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     const handleResize = () => {
       if (!containerRef.current || !chartRef.current) return;
@@ -325,6 +333,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
     return () => {
       window.clearInterval(countdownInterval);
+      document.removeEventListener('visibilitychange', onVisibility);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -558,118 +567,130 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     const rawLast = lastRawCandleRef.current;
     if (rawLast && Number.isFinite(mid) && !marketClosed) {
       const isNewBar = bucketSec > rawLast.time;
-      const hadGap = isNewBar && (bucketSec - rawLast.time) > tfSec;
-      const newOpen = hadGap ? mid : rawLast.close;
-      const updatedRaw: ForexCandleItem = isNewBar
-        ? {
-            time: bucketSec,
-            open: newOpen,
-            high: Math.max(newOpen, mid),
-            low: Math.min(newOpen, mid),
-            close: mid,
-            volume: 1,
+      const priceChanged = isNewBar || mid !== rawLast.close;
+      if (priceChanged) {
+        const hadGap = isNewBar && (bucketSec - rawLast.time) > tfSec;
+        const newOpen = hadGap ? mid : rawLast.close;
+        const updatedRaw: ForexCandleItem = isNewBar
+          ? {
+              time: bucketSec,
+              open: newOpen,
+              high: Math.max(newOpen, mid),
+              low: Math.min(newOpen, mid),
+              close: mid,
+              volume: 1,
+            }
+          : {
+              ...rawLast,
+              high: Math.max(rawLast.high, mid),
+              low: Math.min(rawLast.low, mid),
+              close: mid,
+              volume: (rawLast.volume || 0) + 1,
+            };
+        lastRawCandleRef.current = updatedRaw;
+
+        if (hadGap && offGapPrimitiveRef.current && showOffDayGaps) {
+          const liveGap = detectMarketOffGaps([rawLast, updatedRaw], timeframe, symbol);
+          if (liveGap.length > 0) {
+            offGapPrimitiveRef.current.update([...offGapPrimitiveRef.current.gaps, ...liveGap], true);
           }
-        : {
-            ...rawLast,
-            high: Math.max(rawLast.high, mid),
-            low: Math.min(rawLast.low, mid),
-            close: mid,
-            volume: (rawLast.volume || 0) + 1,
+        }
+
+        if (vs) {
+          vs.update({
+            time: updatedRaw.time as Time,
+            value: updatedRaw.volume,
+            color: updatedRaw.close >= updatedRaw.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
+          });
+        }
+
+        if (chartStyle === 'line') {
+          (ps as ISeriesApi<'Line'>).update({ time: updatedRaw.time as Time, value: updatedRaw.close });
+          const curBars = displayBarsRef.current;
+          if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
+            curBars[curBars.length - 1] = updatedRaw;
+          } else {
+            curBars.push(updatedRaw);
+          }
+        } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
+          const prevHa = lastHaCandleRef.current;
+          const haOpen = isNewBar ? (prevHa.open + prevHa.close) / 2 : prevHa.open;
+          const haClose = (updatedRaw.open + updatedRaw.high + updatedRaw.low + updatedRaw.close) / 4;
+          const updatedHa: ForexCandleItem = {
+            time: updatedRaw.time,
+            open: haOpen,
+            high: Math.max(updatedRaw.high, haOpen, haClose),
+            low: Math.min(updatedRaw.low, haOpen, haClose),
+            close: haClose,
+            volume: updatedRaw.volume,
           };
-      lastRawCandleRef.current = updatedRaw;
-
-      if (hadGap && offGapPrimitiveRef.current && showOffDayGaps) {
-        const liveGap = detectMarketOffGaps([rawLast, updatedRaw], timeframe, symbol);
-        if (liveGap.length > 0) {
-          offGapPrimitiveRef.current.update([...offGapPrimitiveRef.current.gaps, ...liveGap], true);
-        }
-      }
-
-      if (vs) {
-        vs.update({
-          time: updatedRaw.time as Time,
-          value: updatedRaw.volume,
-          color: updatedRaw.close >= updatedRaw.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
-        });
-      }
-
-      if (chartStyle === 'line') {
-        (ps as ISeriesApi<'Line'>).update({ time: updatedRaw.time as Time, value: updatedRaw.close });
-        const curBars = displayBarsRef.current;
-        if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
-          curBars[curBars.length - 1] = updatedRaw;
+          lastHaCandleRef.current = updatedHa;
+          const curBars = displayBarsRef.current;
+          if (curBars.length && curBars[curBars.length - 1].time === updatedHa.time) {
+            curBars[curBars.length - 1] = updatedHa;
+          } else {
+            curBars.push(updatedHa);
+          }
+          (ps as ISeriesApi<'Candlestick'>).update({
+            time: updatedHa.time as Time,
+            open: updatedHa.open,
+            high: updatedHa.high,
+            low: updatedHa.low,
+            close: updatedHa.close,
+          });
         } else {
-          curBars.push(updatedRaw);
+          const curBars = displayBarsRef.current;
+          if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
+            curBars[curBars.length - 1] = updatedRaw;
+          } else {
+            curBars.push(updatedRaw);
+          }
+          (ps as ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'>).update({
+            time: updatedRaw.time as Time,
+            open: updatedRaw.open,
+            high: updatedRaw.high,
+            low: updatedRaw.low,
+            close: updatedRaw.close,
+          });
         }
-      } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
-        const prevHa = lastHaCandleRef.current;
-        const haOpen = isNewBar ? (prevHa.open + prevHa.close) / 2 : prevHa.open;
-        const haClose = (updatedRaw.open + updatedRaw.high + updatedRaw.low + updatedRaw.close) / 4;
-        const updatedHa: ForexCandleItem = {
-          time: updatedRaw.time,
-          open: haOpen,
-          high: Math.max(updatedRaw.high, haOpen, haClose),
-          low: Math.min(updatedRaw.low, haOpen, haClose),
-          close: haClose,
-          volume: updatedRaw.volume,
-        };
-        lastHaCandleRef.current = updatedHa;
-        const curBars = displayBarsRef.current;
-        if (curBars.length && curBars[curBars.length - 1].time === updatedHa.time) {
-          curBars[curBars.length - 1] = updatedHa;
-        } else {
-          curBars.push(updatedHa);
-        }
-        (ps as ISeriesApi<'Candlestick'>).update({
-          time: updatedHa.time as Time,
-          open: updatedHa.open,
-          high: updatedHa.high,
-          low: updatedHa.low,
-          close: updatedHa.close,
-        });
-      } else {
-        const curBars = displayBarsRef.current;
-        if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
-          curBars[curBars.length - 1] = updatedRaw;
-        } else {
-          curBars.push(updatedRaw);
-        }
-        (ps as ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'>).update({
-          time: updatedRaw.time as Time,
-          open: updatedRaw.open,
-          high: updatedRaw.high,
-          low: updatedRaw.low,
-          close: updatedRaw.close,
-        });
       }
     }
 
-    if (bidLineRef.current) {
-      ps.removePriceLine(bidLineRef.current);
-      bidLineRef.current = null;
-    }
-    if (askLineRef.current) {
-      ps.removePriceLine(askLineRef.current);
-      askLineRef.current = null;
-    }
-
+    // Reuse existing Bid/Ask price lines via applyOptions (zero allocations per tick for cooler mobile GPU/CPU)
     if (showBidAskLines && Number.isFinite(bid) && Number.isFinite(ask)) {
-      bidLineRef.current = ps.createPriceLine({
-        price: bid,
-        color: '#ef4444',
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: 'BID',
-      });
-      askLineRef.current = ps.createPriceLine({
-        price: ask,
-        color: '#10b981',
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: `ASK (${liveTick.spread}p)`,
-      });
+      if (bidLineRef.current) {
+        bidLineRef.current.applyOptions({ price: bid });
+      } else {
+        bidLineRef.current = ps.createPriceLine({
+          price: bid,
+          color: '#ef4444',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'BID',
+        });
+      }
+      if (askLineRef.current) {
+        askLineRef.current.applyOptions({ price: ask, title: `ASK (${liveTick.spread}p)` });
+      } else {
+        askLineRef.current = ps.createPriceLine({
+          price: ask,
+          color: '#10b981',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: `ASK (${liveTick.spread}p)`,
+        });
+      }
+    } else {
+      if (bidLineRef.current) {
+        ps.removePriceLine(bidLineRef.current);
+        bidLineRef.current = null;
+      }
+      if (askLineRef.current) {
+        ps.removePriceLine(askLineRef.current);
+        askLineRef.current = null;
+      }
     }
 
     priceAxisPrimitiveRef.current?.setState({
@@ -740,7 +761,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     <div className="relative flex-1 w-full h-full min-h-[460px] bg-[#050811] select-none">
       {/* Top-Left Pro HUD Overlay */}
       <div className="absolute top-2.5 left-3 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded-lg bg-black/65 border border-white/10 backdrop-blur-md flex items-center gap-2 text-[11px] font-mono">
+        <div className="px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-2 text-[11px] font-mono">
           <span className="font-black text-[#D4AF37] uppercase">{broker}</span>
           <span className="text-white font-bold">{symbol}</span>
           <span className="text-slate-400">{timeframe}</span>
@@ -780,7 +801,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
               : 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
           }`}
         >
-          <span className={`w-1.5 h-1.5 rounded-full ${isClosed ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
+          <span className={`w-1.5 h-1.5 rounded-full ${isClosed ? 'bg-amber-400' : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'}`} />
           {isCryptoCfd
             ? '24/7 CRYPTO CFD'
             : isClosed
@@ -810,7 +831,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
       {/* Live Bid / Ask Spread Pill Top-Right */}
       {liveTick && (
-        <div className="absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-black/70 border border-white/10 backdrop-blur-md flex items-center gap-2 text-[11px] font-mono pointer-events-none">
+        <div className="absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-2 text-[11px] font-mono pointer-events-none">
           <span className="text-rose-400">B {formatExnessPrice(liveTick.bid, symbol)}</span>
           <span className="text-slate-600">|</span>
           <span className="text-emerald-400">A {formatExnessPrice(liveTick.ask, symbol)}</span>
@@ -824,3 +845,5 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     </div>
   );
 };
+
+export const ForexChartCanvas = React.memo(ForexChartCanvasInner);

@@ -71,7 +71,7 @@ const ForexCalendar: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-4 bg-red-500/5 border border-red-500/20 px-4 py-2 rounded-xl">
-          <Clock className="text-red-500 animate-pulse" size={20} />
+          <Clock className="text-red-500" size={20} />
           <div>
             <p className="text-[10px] text-red-400 font-bold uppercase">Next High Impact Release</p>
             <p className="text-sm font-mono text-white font-bold">

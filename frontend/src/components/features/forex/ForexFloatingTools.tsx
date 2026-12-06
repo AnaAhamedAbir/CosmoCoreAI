@@ -15,7 +15,7 @@ interface ForexFloatingToolsProps {
   onToggleOffDayGaps: () => void;
 }
 
-export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
+const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onOpenManualTrade,
   onOpenDeployBot,
   onEmergencyStop,
@@ -33,7 +33,7 @@ export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
   return (
     <div className="fixed bottom-5 right-5 z-[9000] flex flex-col items-end gap-2">
       {isOpen && (
-        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#070b14]/90 border border-white/15 backdrop-blur-xl shadow-2xl">
+        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#070b14]/95 border border-white/15 shadow-2xl">
           <div className="flex flex-col items-center gap-1">
             <button
               type="button"
@@ -151,3 +151,5 @@ export const ForexFloatingTools: React.FC<ForexFloatingToolsProps> = ({
     </div>
   );
 };
+
+export const ForexFloatingTools = React.memo(ForexFloatingToolsInner);

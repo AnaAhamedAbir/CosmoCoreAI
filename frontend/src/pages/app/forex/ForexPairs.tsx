@@ -122,8 +122,21 @@ const ForexPairs: React.FC = () => {
 
   useEffect(() => {
     loadBrokerAndTerminalState();
-    const timer = setInterval(loadBrokerAndTerminalState, 12000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        loadBrokerAndTerminalState();
+      }
+    }, 15000);
+    const onVisChange = () => {
+      if (!document.hidden) {
+        loadBrokerAndTerminalState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [loadBrokerAndTerminalState]);
 
   // Fetch broker instruments
@@ -201,10 +214,60 @@ const ForexPairs: React.FC = () => {
     [broker, symbol, timeframe, activeBrokerAccount?.id]
   );
 
-  // Authenticated Forex WebSocket stream (waits for broker list load and closes safely without mid-handshake warnings)
+  // Authenticated Forex WebSocket stream (batched & visibility-aware for low mobile/tablet CPU & heat)
   useEffect(() => {
     if (!brokersLoaded) return;
     let disposed = false;
+    const pendingTicks: Record<string, ForexLiveTick> = {};
+    let pendingSimFlag: boolean | null = null;
+    let flushTimer: number | null = null;
+    const isTouchOrCompact =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 1280);
+    const flushIntervalMs = isTouchOrCompact ? 450 : 250;
+
+    const flushPendingTicks = () => {
+      flushTimer = null;
+      if (disposed || document.hidden) return;
+      const keys = Object.keys(pendingTicks);
+      if (keys.length === 0) return;
+      const batch = { ...pendingTicks };
+      for (const k of keys) delete pendingTicks[k];
+      if (pendingSimFlag !== null) {
+        setIsSimulatedFeed(pendingSimFlag);
+        pendingSimFlag = null;
+      }
+      setTicksBySymbol((prev) => {
+        const next = { ...prev };
+        for (const symKey of Object.keys(batch)) {
+          const item = batch[symKey];
+          const prevBid = prev[symKey] ? parseFloat(prev[symKey].bid) : parseFloat(item.bid);
+          const curBid = parseFloat(item.bid);
+          next[symKey] = {
+            ...item,
+            flashClass:
+              curBid > prevBid
+                ? 'bg-emerald-500/15'
+                : curBid < prevBid
+                  ? 'bg-rose-500/15'
+                  : '',
+          };
+        }
+        return next;
+      });
+    };
+
+    const scheduleFlush = () => {
+      if (flushTimer !== null || document.hidden) return;
+      flushTimer = window.setTimeout(flushPendingTicks, flushIntervalMs);
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden && Object.keys(pendingTicks).length > 0) {
+        flushPendingTicks();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     const closeSocketSafely = (sock: WebSocket | null) => {
       if (!sock) return;
@@ -229,24 +292,11 @@ const ForexPairs: React.FC = () => {
           try {
             const payload = JSON.parse(ev.data);
             if (payload.type === 'tick_update' && Array.isArray(payload.data)) {
-              setIsSimulatedFeed(Boolean(payload.is_simulated));
-              setTicksBySymbol((prev) => {
-                const next = { ...prev };
-                for (const item of payload.data as ForexLiveTick[]) {
-                  const prevBid = prev[item.symbol] ? parseFloat(prev[item.symbol].bid) : parseFloat(item.bid);
-                  const curBid = parseFloat(item.bid);
-                  next[item.symbol] = {
-                    ...item,
-                    flashClass:
-                      curBid > prevBid
-                        ? 'bg-emerald-500/15'
-                        : curBid < prevBid
-                          ? 'bg-rose-500/15'
-                          : '',
-                  };
-                }
-                return next;
-              });
+              pendingSimFlag = Boolean(payload.is_simulated);
+              for (const item of payload.data as ForexLiveTick[]) {
+                pendingTicks[item.symbol] = item;
+              }
+              scheduleFlush();
             } else if (payload.type === 'broker_event') {
               const evType = payload.event?.event_type;
               if (evType === 'hmr_snapshot' && Array.isArray(payload.event?.periods)) {
@@ -262,6 +312,8 @@ const ForexPairs: React.FC = () => {
 
     return () => {
       disposed = true;
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
       closeSocketSafely(wsRef.current);
       wsRef.current = null;
     };
@@ -469,7 +521,7 @@ const ForexPairs: React.FC = () => {
                 <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5 text-[#D4AF37]" /> Watchlist ({broker.toUpperCase()})
                 </h3>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
               </div>
               <input
                 type="text"

@@ -26,10 +26,10 @@ import {
 const MetricCard = ({ title, value, subtext, icon, trend, isWarning = false }: any) => (
   <motion.div
     whileHover={{ y: -4 }}
-    className={`p-6 rounded-2xl border backdrop-blur-xl ${
+    className={`p-6 rounded-2xl border ${
       isWarning
         ? 'bg-red-500/10 border-red-500/20'
-        : 'bg-white/5 dark:bg-[#0A101D]/80 border-gray-200 dark:border-white/10'
+        : 'bg-white/5 dark:bg-[#0A101D]/92 border-gray-200 dark:border-white/10'
     }`}
   >
     <div className="flex justify-between items-start mb-4">
@@ -128,8 +128,17 @@ const ForexDashboard: React.FC = () => {
 
   useEffect(() => {
     loadAll();
-    const timer = setInterval(loadAll, 12000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) loadAll();
+    }, 15000);
+    const onVisChange = () => {
+      if (!document.hidden) loadAll();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [loadAll]);
 
   const handleEmergencyStop = async () => {
@@ -234,7 +243,7 @@ const ForexDashboard: React.FC = () => {
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className={`w-2 h-2 rounded-full ${bot.status === 'active' ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
+                      <div className={`w-2 h-2 rounded-full ${bot.status === 'active' ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]' : 'bg-red-500'}`} />
                       <div>
                         <p className="text-sm font-bold text-slate-900 dark:text-white">{bot.name}</p>
                         <p className="text-xs text-gray-500">

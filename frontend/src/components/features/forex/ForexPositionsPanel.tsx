@@ -22,7 +22,7 @@ interface ForexPositionsPanelProps {
 
 type TabId = 'positions' | 'orders' | 'bots' | 'history' | 'hmr';
 
-export const ForexPositionsPanel: React.FC<ForexPositionsPanelProps> = ({
+const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
   broker,
   brokerAccountId,
   positions,
@@ -322,3 +322,5 @@ export const ForexPositionsPanel: React.FC<ForexPositionsPanelProps> = ({
     </div>
   );
 };
+
+export const ForexPositionsPanel = React.memo(ForexPositionsPanelInner);

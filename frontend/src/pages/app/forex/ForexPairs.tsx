@@ -33,6 +33,12 @@ import {
 
 const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 
+const CORE_WATCHLIST_PAIRS = [
+  'EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD',
+  'AUD/USD', 'USD/CAD', 'USD/CHF', 'NZD/USD',
+  'EUR/GBP', 'EUR/JPY', 'GBP/JPY', 'BTC/USD',
+];
+
 const TV_EXCHANGE_MAP: Record<string, string> = {
   oanda: 'OANDA',
   exness: 'FX_IDC',
@@ -76,6 +82,7 @@ const ForexPairs: React.FC = () => {
   const [bots, setBots] = useState<ForexBotRecord[]>([]);
   const [tradeHistory, setTradeHistory] = useState<ForexTradeRecord[]>([]);
   const [loadingChart, setLoadingChart] = useState<boolean>(false);
+  const [watchlistSearch, setWatchlistSearch] = useState<string>('');
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadingOlderRef = useRef<boolean>(false);
@@ -125,7 +132,14 @@ const ForexPairs: React.FC = () => {
     forexService
       .getInstruments(broker, activeBrokerAccount?.id)
       .then((list) => {
-        if (list.length > 0) setInstruments(list);
+        if (Array.isArray(list)) {
+          const cleaned = list
+            .map((s) => String(s || '').trim())
+            .filter(Boolean);
+          if (cleaned.length > 0) {
+            setInstruments(cleaned);
+          }
+        }
       })
       .catch(() => {});
   }, [brokersLoaded, broker, activeBrokerAccount?.id]);
@@ -260,7 +274,31 @@ const ForexPairs: React.FC = () => {
   };
 
   const currentTick = ticksBySymbol[symbol] || null;
-  const watchlistEntries = instruments.slice(0, 12).map((sym) => ({
+  const normalizedSearch = watchlistSearch.trim().toUpperCase().replace(/[^A-Z0-9/]/g, '');
+  const prioritizedWatchlistSymbols = (() => {
+    const allPool = Array.from(new Set([...CORE_WATCHLIST_PAIRS, ...instruments]));
+    if (normalizedSearch) {
+      const compact = normalizedSearch.replace('/', '');
+      return allPool
+        .filter((s) => {
+          const u = s.toUpperCase();
+          return u.includes(normalizedSearch) || u.replace('/', '').includes(compact);
+        })
+        .slice(0, 24);
+    }
+    const base: string[] = [];
+    if (symbol && !base.includes(symbol)) base.push(symbol);
+    for (const pair of CORE_WATCHLIST_PAIRS) {
+      if (!base.includes(pair)) base.push(pair);
+    }
+    for (const pair of instruments) {
+      if (base.length >= 14) break;
+      if (!base.includes(pair)) base.push(pair);
+    }
+    return base.slice(0, 14);
+  })();
+
+  const watchlistEntries = prioritizedWatchlistSymbols.map((sym) => ({
     symbol: sym,
     tick: ticksBySymbol[sym] || null,
   }));
@@ -433,32 +471,45 @@ const ForexPairs: React.FC = () => {
                 </h3>
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               </div>
+              <input
+                type="text"
+                value={watchlistSearch}
+                onChange={(e) => setWatchlistSearch(e.target.value)}
+                placeholder={`Filter ${instruments.length} pairs...`}
+                className="w-full mb-2 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-[11px] font-mono text-white placeholder:text-slate-500 focus:border-[#D4AF37]/60 outline-none"
+              />
               <div className="space-y-1">
-                {watchlistEntries.map(({ symbol: pair, tick }) => (
-                  <button
-                    key={pair}
-                    type="button"
-                    onClick={() => setSymbol(pair)}
-                    className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
-                      pair === symbol
-                        ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40'
-                        : 'bg-white/[0.02] border-transparent hover:bg-white/5'
-                    } ${tick?.flashClass || ''}`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className={`text-xs font-mono font-bold ${pair === symbol ? 'text-[#D4AF37]' : 'text-white'}`}>
-                        {pair}
-                      </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
-                        {tick ? `${tick.spread}p` : '-'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] font-mono mt-1">
-                      <span className="text-rose-400">{tick ? formatExnessPrice(tick.bid, pair) : '—'}</span>
-                      <span className="text-emerald-400">{tick ? formatExnessPrice(tick.ask, pair) : '—'}</span>
-                    </div>
-                  </button>
-                ))}
+                {watchlistEntries.length === 0 ? (
+                  <div className="py-6 text-center text-[11px] font-mono text-slate-500">
+                    No matching pairs found
+                  </div>
+                ) : (
+                  watchlistEntries.map(({ symbol: pair, tick }) => (
+                    <button
+                      key={pair}
+                      type="button"
+                      onClick={() => setSymbol(pair)}
+                      className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                        pair === symbol
+                          ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40'
+                          : 'bg-white/[0.02] border-transparent hover:bg-white/5'
+                      } ${tick?.flashClass || ''}`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={`text-xs font-mono font-bold ${pair === symbol ? 'text-[#D4AF37]' : 'text-white'}`}>
+                          {pair}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
+                          {tick ? `${tick.spread}p` : '-'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono mt-1">
+                        <span className="text-rose-400">{tick ? formatExnessPrice(tick.bid, pair) : '—'}</span>
+                        <span className="text-emerald-400">{tick ? formatExnessPrice(tick.ask, pair) : '—'}</span>
+                      </div>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
 

@@ -41,6 +41,16 @@ _DEPRECATED_GATEWAY_HOSTS = {"api.exness.com"}
 # Module-level cache: (gateway_url, account_id, api_key) -> (access_point_url, expires_at_monotonic)
 _ACCESS_POINT_CACHE: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
 _ACCESS_POINT_TTL_SEC = 3600.0
+# Module-level cache: (gateway_url, account_id, api_key) -> (canonical_to_native_map, ordered_canonical_list, expires_at)
+_ACCOUNT_INSTRUMENTS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, str], List[str], float]] = {}
+_ACCOUNT_INSTRUMENTS_TTL_SEC = 600.0
+
+PRIORITY_EXNESS_PAIRS: List[str] = [
+    "EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD",
+    "AUD/USD", "USD/CAD", "USD/CHF", "NZD/USD",
+    "EUR/GBP", "EUR/JPY", "GBP/JPY", "BTC/USD",
+    "ETH/USD", "XAG/USD",
+]
 
 
 def normalize_exness_base_url(raw_url: Optional[str]) -> str:
@@ -343,13 +353,66 @@ class ExnessTraderAdapter(BaseForexBroker):
             },
         )
 
-    async def get_instruments(self) -> List[str]:
+    async def _ensure_symbol_map(self) -> Dict[str, str]:
+        """
+        Fetch and cache the account's native Exness instrument names (e.g. 'EURUSDm' on Standard,
+        'EURUSDc' on Cent, 'EURUSD' on Raw/Pro) mapped by canonical UI pair ('EUR/USD').
+        """
+        cache_key = self._cache_key()
+        now_mono = time.monotonic()
+        cached = _ACCOUNT_INSTRUMENTS_CACHE.get(cache_key)
+        if cached and cached[2] > now_mono:
+            return cached[0]
+
         data = await self._request("GET", f"/v1/configuration/accounts/{self.account_id}/instruments")
-        raw_list = data.get("instruments") or []
-        return sorted({to_canonical_pair(sym) for sym in raw_list})
+        raw_list = data.get("instruments") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        raw_list = raw_list or []
+
+        sym_map: Dict[str, str] = {}
+        for item in raw_list:
+            native = (
+                str(item.get("instrument") or item.get("name") or "").strip()
+                if isinstance(item, dict)
+                else str(item or "").strip()
+            )
+            if not native:
+                continue
+            canon = to_canonical_pair(native)
+            if not canon:
+                continue
+            # Prefer exact unsuffixed variant if duplicates exist
+            if canon not in sym_map or native.upper() == to_exness_symbol(canon):
+                sym_map[canon] = native
+
+        priority_set = set(PRIORITY_EXNESS_PAIRS)
+        ordered = [p for p in PRIORITY_EXNESS_PAIRS if p in sym_map]
+        ordered.extend(sorted(c for c in sym_map.keys() if c not in priority_set))
+        if not ordered:
+            ordered = list(PRIORITY_EXNESS_PAIRS[:12])
+
+        _ACCOUNT_INSTRUMENTS_CACHE[cache_key] = (sym_map, ordered, now_mono + _ACCOUNT_INSTRUMENTS_TTL_SEC)
+        return sym_map
+
+    async def resolve_broker_symbol(self, symbol: str) -> str:
+        """Resolve UI pair ('EUR/USD') to the exact native instrument string on this Exness account."""
+        canon = to_canonical_pair(symbol)
+        try:
+            sym_map = await self._ensure_symbol_map()
+            if canon in sym_map:
+                return sym_map[canon]
+        except Exception:
+            pass
+        return to_exness_symbol(symbol)
+
+    async def get_instruments(self) -> List[str]:
+        await self._ensure_symbol_map()
+        cached = _ACCOUNT_INSTRUMENTS_CACHE.get(self._cache_key())
+        if cached and cached[1]:
+            return list(cached[1])
+        return list(PRIORITY_EXNESS_PAIRS[:12])
 
     async def get_instrument_spec(self, symbol: str) -> ForexInstrumentSpec:
-        ex_sym = to_exness_symbol(symbol)
+        ex_sym = await self.resolve_broker_symbol(symbol)
         if ex_sym in self._instrument_cache:
             return self._instrument_cache[ex_sym]
 
@@ -394,7 +457,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         limit: int = 200,
         before_sec: Optional[int] = None,
     ) -> List[ForexCandle]:
-        ex_sym = to_exness_symbol(symbol)
+        ex_sym = await self.resolve_broker_symbol(symbol)
         ex_tf = EXNESS_TIMEFRAME_MAP.get(timeframe, "M15")
         safe_limit = max(1, min(int(limit or 200), 1000))
 
@@ -526,7 +589,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         take_profit_price: Optional[float] = None,
         comment: Optional[str] = None,
     ) -> OrderExecutionResult:
-        ex_sym = to_exness_symbol(symbol)
+        ex_sym = await self.resolve_broker_symbol(symbol)
         spec = await self.get_instrument_spec(ex_sym)
         body: Dict[str, Any] = {
             "instrument": ex_sym,
@@ -578,7 +641,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         take_profit_price: Optional[float] = None,
         comment: Optional[str] = None,
     ) -> OrderExecutionResult:
-        ex_sym = to_exness_symbol(symbol)
+        ex_sym = await self.resolve_broker_symbol(symbol)
         spec = await self.get_instrument_spec(ex_sym)
         body: Dict[str, Any] = {
             "instrument": ex_sym,
@@ -762,12 +825,27 @@ class ExnessTraderAdapter(BaseForexBroker):
         Connect to Exness `/v1/server-events/accounts/{account_id}/ws/ticks` using signed GET handshake.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/ticks"
-        ex_instruments = [to_exness_symbol(s) for s in instruments]
         backoff = 3.0
 
         while not stop_event.is_set():
             try:
                 target_base = await self._resolve_access_point()
+                # Resolve exact account-native instrument names (e.g. EURUSDm vs EURUSD) & drop unsupported pairs
+                ex_instruments: List[str] = []
+                try:
+                    sym_map = await self._ensure_symbol_map()
+                    for s in instruments:
+                        canon = to_canonical_pair(s)
+                        if canon in sym_map and sym_map[canon] not in ex_instruments:
+                            ex_instruments.append(sym_map[canon])
+                    if not ex_instruments and sym_map:
+                        ex_instruments = list(sym_map.values())[:12]
+                except Exception:
+                    ex_instruments = [to_exness_symbol(s) for s in instruments]
+
+                if not ex_instruments:
+                    ex_instruments = [to_exness_symbol(s) for s in instruments]
+
                 ws_prefix = urlparse(target_base).path.rstrip("/")
                 ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
                 headers = self._signed_headers("GET", f"{ws_prefix}{path}")
@@ -788,10 +866,15 @@ class ExnessTraderAdapter(BaseForexBroker):
                                 if payload.get("error_message"):
                                     logger.warning(f"Exness ticks WS error: {payload}")
                                     continue
-                                inst = payload.get("instrument")
-                                if inst and "bid" in payload and "ask" in payload:
-                                    bid = float(payload["bid"])
-                                    ask = float(payload["ask"])
+                                tick_obj = (
+                                    payload.get("tick")
+                                    if isinstance(payload.get("tick"), dict)
+                                    else (payload.get("data") if isinstance(payload.get("data"), dict) else payload)
+                                )
+                                inst = tick_obj.get("instrument")
+                                if inst and "bid" in tick_obj and "ask" in tick_obj:
+                                    bid = float(tick_obj["bid"])
+                                    ask = float(tick_obj["ask"])
                                     pip = get_pip_size(inst)
                                     tick = ForexTick(
                                         symbol=to_canonical_pair(inst),
@@ -832,12 +915,21 @@ class ExnessTraderAdapter(BaseForexBroker):
         and subscribe to transactions, account_state, and hmr.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/events"
-        ex_instruments = [to_exness_symbol(s) for s in hmr_instruments] if hmr_instruments else ["EURUSD", "XAUUSD"]
         backoff = 4.0
 
         while not stop_event.is_set():
             try:
                 target_base = await self._resolve_access_point()
+                ex_instruments: List[str] = []
+                try:
+                    sym_map = await self._ensure_symbol_map()
+                    for s in (hmr_instruments or ["EUR/USD", "XAU/USD"]):
+                        canon = to_canonical_pair(s)
+                        if canon in sym_map and sym_map[canon] not in ex_instruments:
+                            ex_instruments.append(sym_map[canon])
+                except Exception:
+                    ex_instruments = [to_exness_symbol(s) for s in (hmr_instruments or ["EUR/USD", "XAU/USD"])]
+
                 ws_prefix = urlparse(target_base).path.rstrip("/")
                 ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
                 headers = self._signed_headers("GET", f"{ws_prefix}{path}")
@@ -847,10 +939,11 @@ class ExnessTraderAdapter(BaseForexBroker):
                         backoff = 4.0
                         await ws.send_json({"id": "sub-tx", "subscribe": {"event": "transactions"}})
                         await ws.send_json({"id": "sub-acct", "subscribe": {"event": "account_state"}})
-                        await ws.send_json({
-                            "id": "sub-hmr",
-                            "subscribe": {"event": "hmr", "instruments": ex_instruments},
-                        })
+                        if ex_instruments:
+                            await ws.send_json({
+                                "id": "sub-hmr",
+                                "subscribe": {"event": "hmr", "instruments": ex_instruments},
+                            })
                         async for msg in ws:
                             if stop_event.is_set():
                                 break

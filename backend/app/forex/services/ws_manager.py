@@ -7,12 +7,14 @@ to the Forex Pro Terminal frontend, and caches live ticks & Exness HMR periods f
 import asyncio
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import WebSocket
 
 from app.forex.services.base_broker import ForexTick, HmrPeriodInfo, get_price_decimals, to_canonical_pair
-from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory
+from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory, PaperForexBroker
+from app.forex.services.public_market_feed import public_forex_feed
 
 logger = logging.getLogger(__name__)
 
@@ -146,14 +148,17 @@ class ForexWebSocketManager:
         finally:
             db.close()
 
-        watchlist = list(DEFAULT_FOREX_INSTRUMENTS[:8])
+        watchlist = list(DEFAULT_FOREX_INSTRUMENTS[:12])
         if focus_symbol not in watchlist:
             watchlist.insert(0, focus_symbol)
 
         if isinstance(adapter, ExnessTraderAdapter):
             stop_event = asyncio.Event()
+            last_exness_tick_ts: Dict[str, float] = {}
+            paper_fallback = PaperForexBroker("exness")
 
             async def on_exness_tick(tick: ForexTick):
+                last_exness_tick_ts[tick.symbol] = time.monotonic()
                 self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
                 dec = get_price_decimals(tick.symbol)
                 await self._broadcast_payload(
@@ -190,8 +195,51 @@ class ForexWebSocketManager:
             ticks_task = asyncio.create_task(adapter.stream_ticks_ws(watchlist, on_exness_tick, stop_event))
             events_task = asyncio.create_task(adapter.stream_events_ws(watchlist, on_exness_event, stop_event))
             try:
+                # Immediately seed & keep Watchlist populated via live public feed whenever Exness WS
+                # hasn't delivered a tick for a pair yet (initial load, weekend closed, or reconnecting).
+                first_pass = True
                 while channel_key in self.active_connections:
-                    await asyncio.sleep(1.0)
+                    now_mono = time.monotonic()
+                    stale_syms = [
+                        sym for sym in watchlist
+                        if first_pass or (now_mono - last_exness_tick_ts.get(sym, 0.0)) > 8.0
+                    ]
+                    first_pass = False
+                    if stale_syms:
+                        ticks_out = []
+                        any_sim = False
+                        for sym in stale_syms:
+                            try:
+                                tick = await public_forex_feed.get_live_tick(sym, broker_name="exness")
+                                if not tick:
+                                    tick = await paper_fallback.get_live_tick(sym)
+                                if tick:
+                                    if tick.is_simulated:
+                                        any_sim = True
+                                    self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                                    dec = get_price_decimals(tick.symbol)
+                                    ticks_out.append({
+                                        "symbol": tick.symbol,
+                                        "bid": f"{tick.bid:.{dec}f}",
+                                        "ask": f"{tick.ask:.{dec}f}",
+                                        "mid": tick.mid,
+                                        "spread": f"{tick.spread_pips:.1f}",
+                                        "timestamp": tick.timestamp,
+                                        "broker": "Exness",
+                                    })
+                            except Exception:
+                                continue
+                        if ticks_out and channel_key in self.active_connections:
+                            await self._broadcast_payload(
+                                channel_key,
+                                {
+                                    "type": "tick_update",
+                                    "broker": broker_name,
+                                    "is_simulated": any_sim,
+                                    "data": ticks_out,
+                                },
+                            )
+                    await asyncio.sleep(2.5)
             except asyncio.CancelledError:
                 pass
             finally:

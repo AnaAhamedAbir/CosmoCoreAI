@@ -374,6 +374,8 @@ async def get_terminal_instruments(
     )
     try:
         instruments = await adapter.get_instruments()
+        if not instruments:
+            instruments = await PaperForexBroker(broker).get_instruments()
     except Exception:
         instruments = await PaperForexBroker(broker).get_instruments()
     return {"broker": adapter.broker_name, "instruments": instruments}

@@ -125,15 +125,19 @@ class OrderExecutionResult:
     raw: Dict[str, Any] = field(default_factory=dict)
 
 
-def to_canonical_pair(symbol: str) -> str:
-    """Normalize 'EURUSD', 'EUR_USD', 'EUR/USD' -> 'EUR/USD'."""
+def to_canonical_pair(symbol: Any) -> str:
+    """Normalize 'EURUSD', 'EURUSDm', 'EURUSDc', 'EUR_USD', 'EUR/USD' -> 'EUR/USD'."""
+    if isinstance(symbol, dict):
+        symbol = symbol.get("instrument") or symbol.get("name") or symbol.get("symbol") or ""
     s = str(symbol or "").strip().upper()
+    if not s:
+        return ""
     if "/" in s:
         return s
     if "_" in s:
         return s.replace("_", "/")
-    # 6-char FX/Metal/Crypto symbols e.g. EURUSD, XAUUSD, BTCUSD
-    clean = s.rstrip("M") if len(s) == 7 and s.endswith("M") else s
+    # Strip common Exness account-type suffix (m=Standard, c=Cent, r=Raw, z=Zero, p=Pro) on 7-char symbols
+    clean = s[:-1] if len(s) == 7 and s[-1] in ("M", "C", "R", "Z", "P") and s[:6].isalpha() else s
     if len(clean) == 6 and clean.isalpha():
         return f"{clean[:3]}/{clean[3:]}"
     return s

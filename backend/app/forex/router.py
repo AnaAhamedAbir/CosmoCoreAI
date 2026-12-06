@@ -250,7 +250,7 @@ def delete_broker_account(
 # ------------------------------------------------------------------
 @router.get("/dashboard", response_model=schemas.DashboardMetricsResponse)
 async def get_dashboard_metrics(
-    broker: str = Query("exness"),
+    broker: Optional[str] = Query(None),
     broker_account_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
@@ -267,8 +267,17 @@ async def get_dashboard_metrics(
             models.ForexBrokerAccount.owner_id == current_user.id,
             models.ForexBrokerAccount.is_active.is_(True),
         )
+        .order_by(models.ForexBrokerAccount.is_default.desc(), models.ForexBrokerAccount.id.desc())
         .all()
     )
+
+    resolved_broker = broker
+    resolved_acct_id = broker_account_id
+    if not resolved_broker and connected_brokers:
+        resolved_broker = connected_brokers[0].broker
+        if not resolved_acct_id:
+            resolved_acct_id = connected_brokers[0].id
+    resolved_broker = (resolved_broker or "exness").lower()
 
     open_trades = (
         db.query(models.ForexTrade)
@@ -285,14 +294,14 @@ async def get_dashboard_metrics(
     adapter = ForexBrokerFactory.resolve_for_user(
         db=db,
         user_id=current_user.id,
-        broker=broker,
-        broker_account_id=broker_account_id,
+        broker=resolved_broker,
+        broker_account_id=resolved_acct_id,
         allow_paper_fallback=True,
     )
     try:
         acct_info = await adapter.get_account_info()
     except Exception:
-        acct_info = await PaperForexBroker(broker).get_account_info()
+        acct_info = await PaperForexBroker(resolved_broker).get_account_info()
 
     if acct_info.is_simulated:
         closed_paper = (
@@ -311,7 +320,7 @@ async def get_dashboard_metrics(
         for t in open_trades:
             if not t.is_paper:
                 continue
-            tick = forex_ws_manager.get_cached_tick(broker, t.pair)
+            tick = forex_ws_manager.get_cached_tick(resolved_broker, t.pair)
             cur_px = (tick.bid if t.side == "BUY" else tick.ask) if tick else t.entry_price
             diff = (cur_px - t.entry_price) if t.side == "BUY" else (t.entry_price - cur_px)
             pips = price_diff_to_pips(t.pair, diff)
@@ -476,7 +485,7 @@ async def get_terminal_snapshot(
         floating_paper_pnl = 0.0
         used_paper_margin = 0.0
         for t in paper_open_trades:
-            tick = forex_ws_manager.get_cached_tick(broker, t.pair)
+            tick = forex_ws_manager.get_cached_tick(resolved_broker, t.pair)
             cur_px = (tick.bid if t.side == "BUY" else tick.ask) if tick else t.entry_price
             diff = (cur_px - t.entry_price) if t.side == "BUY" else (t.entry_price - cur_px)
             pips = price_diff_to_pips(t.pair, diff)

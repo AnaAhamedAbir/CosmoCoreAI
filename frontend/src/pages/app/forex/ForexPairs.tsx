@@ -267,7 +267,10 @@ const ForexPairs: React.FC = () => {
             symbol={symbol}
             instruments={instruments}
             ticksBySymbol={ticksBySymbol}
-            onBrokerChange={setBroker}
+            onBrokerChange={(nextBroker) => {
+              setTicksBySymbol({});
+              setBroker(nextBroker);
+            }}
             onSymbolChange={setSymbol}
           />
 
@@ -466,7 +469,11 @@ const ForexPairs: React.FC = () => {
               <TradingViewWidget
                 symbol={symbol.replace('/', '')}
                 interval={timeframe}
-                exchange={TV_EXCHANGE_MAP[broker.toLowerCase()] || 'FX_IDC'}
+                exchange={
+                  symbol.startsWith('BTC/') || symbol.startsWith('ETH/')
+                    ? 'COINBASE'
+                    : TV_EXCHANGE_MAP[broker.toLowerCase()] || 'FX_IDC'
+                }
                 theme="dark"
               />
             ) : (

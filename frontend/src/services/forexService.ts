@@ -175,9 +175,12 @@ export interface ForexDashboardMetrics {
 }
 
 export const forexService = {
-  async getDashboardMetrics(broker = 'exness', brokerAccountId?: number | null): Promise<ForexDashboardMetrics> {
+  async getDashboardMetrics(broker?: string, brokerAccountId?: number | null): Promise<ForexDashboardMetrics> {
     const res = await apiClient.get('/forex/dashboard', {
-      params: { broker, ...(brokerAccountId ? { broker_account_id: brokerAccountId } : {}) },
+      params: {
+        ...(broker ? { broker } : {}),
+        ...(brokerAccountId ? { broker_account_id: brokerAccountId } : {}),
+      },
     });
     return res.data;
   },

@@ -118,8 +118,14 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const lastCandleCountRef = useRef<number>(0);
   const lastRawCandleRef = useRef<ForexCandleItem | null>(null);
   const lastHaCandleRef = useRef<ForexCandleItem | null>(null);
+  const onLoadOlderRef = useRef(onLoadOlderCandles);
+
+  useEffect(() => {
+    onLoadOlderRef.current = onLoadOlderCandles;
+  }, [onLoadOlderCandles]);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
+  const [offGapCount, setOffGapCount] = useState<number>(0);
 
   // Initialize Lightweight Charts v5 instance
   useEffect(() => {
@@ -154,8 +160,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         timeVisible: true,
         secondsVisible: timeframe.endsWith('s'),
       },
-      width: el.clientWidth,
-      height: el.clientHeight,
+      width: Math.max(el.clientWidth, 320),
+      height: Math.max(el.clientHeight, 460),
     });
 
     const { precision, minMove } = getPricePrecision(symbol);
@@ -220,10 +226,11 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
 
     const handleResize = () => {
       if (!containerRef.current || !chartRef.current) return;
-      chartRef.current.applyOptions({
-        width: containerRef.current.clientWidth,
-        height: containerRef.current.clientHeight,
-      });
+      const w = containerRef.current.clientWidth;
+      const h = containerRef.current.clientHeight;
+      if (w > 0 && h > 0) {
+        chartRef.current.applyOptions({ width: w, height: h });
+      }
     };
     const ro = new ResizeObserver(handleResize);
     ro.observe(el);
@@ -258,8 +265,8 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (range && range.from < 5 && oldestLoadedRef.current && onLoadOlderCandles) {
-        onLoadOlderCandles(oldestLoadedRef.current);
+      if (range && range.from < 2 && lastCandleCountRef.current > 0 && oldestLoadedRef.current && onLoadOlderRef.current) {
+        onLoadOlderRef.current(oldestLoadedRef.current);
       }
     });
 
@@ -286,7 +293,21 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     const e50 = ema50Ref.current;
     if (!ps || !vs || !candles.length) return;
 
-    const sorted = [...candles].sort((a, b) => a.time - b.time);
+    // Deduplicate & sort strictly ascending by timestamp (required by lightweight-charts v5)
+    const dedupMap = new Map<number, ForexCandleItem>();
+    for (const c of candles) {
+      if (
+        Number.isFinite(c.time) &&
+        Number.isFinite(c.open) &&
+        Number.isFinite(c.high) &&
+        Number.isFinite(c.low) &&
+        Number.isFinite(c.close)
+      ) {
+        dedupMap.set(Math.floor(c.time), { ...c, time: Math.floor(c.time) });
+      }
+    }
+    const sorted = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
+    if (!sorted.length) return;
     oldestLoadedRef.current = sorted[0]?.time ?? null;
     lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
 
@@ -354,8 +375,9 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
     lastCandleCountRef.current = sorted.length;
 
     // Update Smart Off-Day / Weekend Gap markers & canvas dividers
+    const gaps = detectMarketOffGaps(sorted, timeframe, symbol);
+    setOffGapCount(gaps.length);
     if (offGapPrimitiveRef.current) {
-      const gaps = detectMarketOffGaps(sorted, timeframe, symbol);
       offGapPrimitiveRef.current.update(gaps, showOffDayGaps);
     }
   }, [candles, showEma, chartStyle, showOffDayGaps, timeframe, symbol]);
@@ -528,7 +550,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
   const session = getSessionLabel(utcHour);
 
   return (
-    <div className="relative w-full h-full bg-[#050811] select-none">
+    <div className="relative flex-1 w-full h-full min-h-[460px] bg-[#050811] select-none">
       {/* Top-Left Pro HUD Overlay */}
       <div className="absolute top-2.5 left-3 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
         <div className="px-2.5 py-1 rounded-lg bg-black/65 border border-white/10 backdrop-blur-md flex items-center gap-2 text-[11px] font-mono">
@@ -569,6 +591,12 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
           </span>
         )}
 
+        {showOffDayGaps && offGapCount > 0 && (
+          <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300">
+            {offGapCount} Off-Day Gap{offGapCount > 1 ? 's' : ''}
+          </span>
+        )}
+
         {showEma && (
           <span className="px-2 py-1 rounded-lg bg-black/55 border border-white/10 text-[10px] font-mono text-slate-300 flex items-center gap-2">
             <span className="text-[#D4AF37]">EMA20</span>
@@ -589,7 +617,7 @@ export const ForexChartCanvas: React.FC<ForexChartCanvasProps> = ({
         </div>
       )}
 
-      <div ref={containerRef} className="w-full h-full" />
+      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
     </div>
   );
 };

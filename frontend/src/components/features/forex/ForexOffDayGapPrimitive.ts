@@ -93,10 +93,13 @@ export function detectMarketOffGaps(
     const pipGapLabel =
       Math.abs(pipGap) >= 1.0 ? `${pipGap >= 0 ? '+' : ''}${pipGap.toFixed(1)}p` : '';
 
-    const label =
-      closeDay === 'Fri' && (openDay === 'Sun' || openDay === 'Mon')
-        ? `OFF · WKD (${hours}h)`
-        : `OFF · ${dateStr} (${hours}h)`;
+    // Show exact off-day date(s) so traders immediately see when the market was closed
+    const offStartDt = new Date((prev.time + 86400) * 1000);
+    const offStartStr = offStartDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const isWeekend = closeDay === 'Fri' && (openDay === 'Sun' || openDay === 'Mon');
+    const label = isWeekend
+      ? `WKD OFF · ${offStartStr} (${hours}h)`
+      : `OFF · ${dateStr} (${hours}h)`;
 
     gaps.push({
       closeTime: prev.time,
@@ -150,12 +153,12 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
         const bandLeft = Math.round(xMid - bandW / 2);
 
         // Soft vertical off-day band
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.065)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.095)';
         ctx.fillRect(bandLeft, 0, Math.max(4, bandW), height);
 
         // Dashed amber market-break divider line
-        ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
-        ctx.lineWidth = Math.max(1, Math.round(1 * hRatio));
+        ctx.strokeStyle = 'rgba(212, 175, 55, 0.58)';
+        ctx.lineWidth = Math.max(1, Math.round(1.2 * hRatio));
         ctx.setLineDash([4 * vRatio, 4 * vRatio]);
         ctx.beginPath();
         ctx.moveTo(xMid, 0);
@@ -163,23 +166,27 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Top pill badge showing off-day duration & price gap (skip if it overlaps neighbor when zoomed out)
+        // Bottom pill badge right above the time axis showing off-day date, duration & price gap
         const text = gap.pipGapLabel ? `${gap.label} · ${gap.pipGapLabel}` : gap.label;
-        const fontPx = Math.round(9 * vRatio);
+        const fontPx = Math.round(9.5 * vRatio);
         ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
         const textW = ctx.measureText(text).width;
         const padX = Math.round(6 * hRatio);
         const pillW = textW + padX * 2;
-        const pillH = Math.round(16 * vRatio);
+        const pillH = Math.round(17 * vRatio);
         const pillX = Math.max(4 * hRatio, Math.min(width - pillW - 4 * hRatio, xMid - pillW / 2));
-        const pillY = Math.round(36 * vRatio);
+        const pillY = Math.max(42 * vRatio, height - pillH - Math.round(8 * vRatio));
 
         if (pillX >= lastPillRight + 6 * hRatio) {
-          ctx.fillStyle = 'rgba(10, 16, 29, 0.88)';
-          ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
+          ctx.fillStyle = 'rgba(10, 16, 29, 0.92)';
+          ctx.strokeStyle = 'rgba(212, 175, 55, 0.6)';
           ctx.lineWidth = Math.max(1, hRatio);
           ctx.beginPath();
-          ctx.roundRect(pillX, pillY, pillW, pillH, 4 * hRatio);
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect(pillX, pillY, pillW, pillH, 4 * hRatio);
+          } else {
+            ctx.rect(pillX, pillY, pillW, pillH);
+          }
           ctx.fill();
           ctx.stroke();
 

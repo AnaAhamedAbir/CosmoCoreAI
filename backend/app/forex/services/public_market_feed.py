@@ -113,9 +113,10 @@ class PublicForexFeed:
             volumes = quote.get("volume") or []
 
             dec = get_price_decimals(canon)
-            candles: List[ForexCandle] = []
+            by_ts: Dict[int, ForexCandle] = {}
             for i, ts in enumerate(timestamps):
-                if before_sec and int(ts) >= before_sec:
+                ts_int = int(ts)
+                if before_sec and ts_int >= before_sec:
                     continue
                 o = opens[i] if i < len(opens) else None
                 h = highs[i] if i < len(highs) else None
@@ -124,16 +125,15 @@ class PublicForexFeed:
                 v = volumes[i] if i < len(volumes) else 0
                 if o is None or h is None or l is None or c is None:
                     continue
-                candles.append(
-                    ForexCandle(
-                        time=int(ts),
-                        open=round(float(o), dec),
-                        high=round(float(h), dec),
-                        low=round(float(l), dec),
-                        close=round(float(c), dec),
-                        volume=float(v or 0),
-                    )
+                by_ts[ts_int] = ForexCandle(
+                    time=ts_int,
+                    open=round(float(o), dec),
+                    high=round(float(h), dec),
+                    low=round(float(l), dec),
+                    close=round(float(c), dec),
+                    volume=float(v or 0),
                 )
+            candles: List[ForexCandle] = [by_ts[k] for k in sorted(by_ts.keys())]
 
             if timeframe in ("4h", "2h", "10m", "3m") and candles:
                 bucket_sec = {"3m": 180, "10m": 600, "2h": 7200, "4h": 14400}[timeframe]

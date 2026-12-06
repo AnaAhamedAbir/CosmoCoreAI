@@ -59,6 +59,7 @@ const ForexPairs: React.FC = () => {
 
   // Data State
   const [brokerAccounts, setBrokerAccounts] = useState<ForexBrokerAccount[]>([]);
+  const [brokersLoaded, setBrokersLoaded] = useState<boolean>(false);
   const [instruments, setInstruments] = useState<string[]>([
     'EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD',
     'AUD/USD', 'USD/CAD', 'USD/CHF', 'NZD/USD',
@@ -77,6 +78,7 @@ const ForexPairs: React.FC = () => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadingOlderRef = useRef<boolean>(false);
+  const loadStateRef = useRef<() => Promise<void>>(async () => {});
 
   const activeBrokerAccount =
     brokerAccounts.find((a) => a.broker.toLowerCase() === broker.toLowerCase() && a.is_default) ||
@@ -92,6 +94,7 @@ const ForexPairs: React.FC = () => {
         forexService.listTrades(40).catch(() => []),
       ]);
       setBrokerAccounts(accts);
+      setBrokersLoaded(true);
       if (snap) {
         setAccountSnap(snap.account);
         setPositions(snap.positions || []);
@@ -106,6 +109,10 @@ const ForexPairs: React.FC = () => {
   }, [broker, activeBrokerAccount?.id]);
 
   useEffect(() => {
+    loadStateRef.current = loadBrokerAndTerminalState;
+  }, [loadBrokerAndTerminalState]);
+
+  useEffect(() => {
     loadBrokerAndTerminalState();
     const timer = setInterval(loadBrokerAndTerminalState, 12000);
     return () => clearInterval(timer);
@@ -113,25 +120,28 @@ const ForexPairs: React.FC = () => {
 
   // Fetch broker instruments
   useEffect(() => {
+    if (!brokersLoaded) return;
     forexService
       .getInstruments(broker, activeBrokerAccount?.id)
       .then((list) => {
         if (list.length > 0) setInstruments(list);
       })
       .catch(() => {});
-  }, [broker, activeBrokerAccount?.id]);
+  }, [brokersLoaded, broker, activeBrokerAccount?.id]);
 
-  // Fetch OHLC candles for Lightweight Charts v5
+  // Fetch OHLC candles for Lightweight Charts v5 (span >= 1 full FX week on intraday timeframes so off-day gaps show immediately)
   useEffect(() => {
+    if (!brokersLoaded) return;
     let cancelled = false;
     setCandles([]);
     setLoadingChart(true);
+    const initialLimit = ['1m', '5m', '15m'].includes(timeframe) ? 550 : 300;
     forexService
       .getCandles({
         broker,
         symbol,
         timeframe,
-        limit: 250,
+        limit: initialLimit,
         broker_account_id: activeBrokerAccount?.id,
       })
       .then((res) => {
@@ -146,7 +156,7 @@ const ForexPairs: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [broker, symbol, timeframe, activeBrokerAccount?.id]);
+  }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id]);
 
   const handleLoadOlderCandles = useCallback(
     async (oldestTimeSec: number) => {
@@ -176,13 +186,23 @@ const ForexPairs: React.FC = () => {
     [broker, symbol, timeframe, activeBrokerAccount?.id]
   );
 
-  // Authenticated Forex WebSocket stream
+  // Authenticated Forex WebSocket stream (waits for broker list load and closes safely without mid-handshake warnings)
   useEffect(() => {
+    if (!brokersLoaded) return;
     let disposed = false;
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
+
+    const closeSocketSafely = (sock: WebSocket | null) => {
+      if (!sock) return;
+      sock.onmessage = null;
+      if (sock.readyState === WebSocket.CONNECTING) {
+        sock.onopen = () => sock.close();
+      } else if (sock.readyState === WebSocket.OPEN) {
+        sock.close();
+      }
+    };
+
+    closeSocketSafely(wsRef.current);
+    wsRef.current = null;
 
     forexService
       .buildMarketWsUrl(broker, symbol, activeBrokerAccount?.id)
@@ -217,7 +237,7 @@ const ForexPairs: React.FC = () => {
               if (evType === 'hmr_snapshot' && Array.isArray(payload.event?.periods)) {
                 setHmrPeriods(payload.event.periods);
               } else if (evType === 'transaction_event') {
-                loadBrokerAndTerminalState();
+                loadStateRef.current();
               }
             }
           } catch {}
@@ -227,12 +247,10 @@ const ForexPairs: React.FC = () => {
 
     return () => {
       disposed = true;
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      closeSocketSafely(wsRef.current);
+      wsRef.current = null;
     };
-  }, [broker, symbol, activeBrokerAccount?.id, loadBrokerAndTerminalState]);
+  }, [brokersLoaded, broker, symbol, activeBrokerAccount?.id]);
 
   const handleEmergencyStop = async () => {
     if (!window.confirm('Halt all active Forex bots immediately?')) return;
@@ -461,7 +479,7 @@ const ForexPairs: React.FC = () => {
 
         {/* Chart + Positions Stack */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-3">
-          <div className="flex-1 min-h-[420px] rounded-2xl border border-white/10 overflow-hidden relative bg-[#050811]">
+          <div className="flex-1 min-h-[460px] flex flex-col rounded-2xl border border-white/10 overflow-hidden relative bg-[#050811]">
             {loadingChart && !isTradingViewMode && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono text-[#D4AF37]">
                 Loading {broker.toUpperCase()} {symbol} candles...

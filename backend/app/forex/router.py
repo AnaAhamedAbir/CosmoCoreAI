@@ -20,7 +20,7 @@ from app.forex import models, schemas
 from app.forex.services.base_broker import price_diff_to_pips, to_canonical_pair
 from app.forex.services.broker_factory import ForexBrokerFactory, PaperForexBroker
 from app.forex.services.engine import forex_engine
-from app.forex.services.exness_adapter import ExnessTraderAdapter
+from app.forex.services.exness_adapter import ExnessTraderAdapter, normalize_exness_base_url
 from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.ws_manager import forex_ws_manager
@@ -174,7 +174,7 @@ async def test_broker_connection(
     except HTTPException:
         raise
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
 @router.post("/brokers", response_model=schemas.ForexBrokerResponse)
@@ -205,7 +205,11 @@ def save_broker_account(
         secret_or_private_key_encrypted=(
             encrypt_key(payload.private_key.strip()) if payload.private_key else None
         ),
-        base_url=payload.base_url.strip() if payload.base_url else None,
+        base_url=(
+            normalize_exness_base_url(payload.base_url)
+            if broker == "exness" and payload.base_url and payload.base_url.strip()
+            else (payload.base_url.strip() if payload.base_url else None)
+        ),
         is_default=payload.is_default,
         is_active=True,
         last_status="connected",

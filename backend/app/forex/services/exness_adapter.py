@@ -10,7 +10,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import aiohttp
 
@@ -36,7 +36,21 @@ from app.forex.services.exness_auth import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api-trader.exness.com")
+DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api.exness.com")
+
+
+def normalize_exness_base_url(raw_url: Optional[str]) -> str:
+    """Ensure base_url always has an explicit http(s):// scheme and no trailing slash."""
+    val = str(raw_url or "").strip().rstrip("/")
+    if not val:
+        return DEFAULT_EXNESS_REST_URL.rstrip("/")
+    if val.startswith("wss://"):
+        val = "https://" + val[6:]
+    elif val.startswith("ws://"):
+        val = "http://" + val[5:]
+    elif not val.startswith(("http://", "https://")):
+        val = "https://" + val.lstrip("/")
+    return val.rstrip("/")
 
 # Map UI chart timeframes -> Exness OpenAPI Candle Timeframes
 EXNESS_TIMEFRAME_MAP: Dict[str, str] = {
@@ -84,9 +98,11 @@ class ExnessTraderAdapter(BaseForexBroker):
         self._private_key_raw = str(private_key).strip()
         self._private_key = load_ed25519_private_key(self._private_key_raw)
         self.environment = environment or "demo"
-        self.base_url = (base_url or DEFAULT_EXNESS_REST_URL).rstrip("/")
+        self.base_url = normalize_exness_base_url(base_url)
+        parsed = urlparse(self.base_url)
+        self._base_path_prefix = parsed.path.rstrip("/")
         self.ws_base_url = (
-            self.base_url.replace("https://", "wss://").replace("http://", "ws://")
+            self.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
         )
         self._instrument_cache: Dict[str, ForexInstrumentSpec] = {}
 
@@ -131,7 +147,7 @@ class ExnessTraderAdapter(BaseForexBroker):
 
         headers = self._signed_headers(
             method=method,
-            path_with_query=path_with_query,
+            path_with_query=f"{self._base_path_prefix}{path_with_query}",
             body_bytes=body_bytes,
             idempotency_key=idempotency_key,
         )
@@ -619,14 +635,17 @@ class ExnessTraderAdapter(BaseForexBroker):
         Connect to Exness `/v1/server-events/accounts/{account_id}/ws/ticks` using signed GET handshake.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/ticks"
+        signed_path = f"{self._base_path_prefix}{path}"
         ex_instruments = [to_exness_symbol(s) for s in instruments]
+        backoff = 3.0
 
         while not stop_event.is_set():
             try:
-                headers = self._signed_headers("GET", path)
+                headers = self._signed_headers("GET", signed_path)
                 url = f"{self.ws_base_url}{path}"
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
+                        backoff = 3.0
                         sub_msg = {
                             "id": f"ticks-{int(time.time() * 1000)}",
                             "subscribe": {"event": "ticks", "instruments": ex_instruments},
@@ -637,6 +656,9 @@ class ExnessTraderAdapter(BaseForexBroker):
                                 break
                             if msg.type == aiohttp.WSMsgType.TEXT:
                                 payload = json.loads(msg.data)
+                                if payload.get("error_message"):
+                                    logger.warning(f"Exness ticks WS error: {payload}")
+                                    continue
                                 inst = payload.get("instrument")
                                 if inst and "bid" in payload and "ask" in payload:
                                     bid = float(payload["bid"])
@@ -660,8 +682,9 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.warning(f"Exness ticks WS reconnect in 3s: {e}")
-                await asyncio.sleep(3)
+                logger.warning(f"Exness ticks WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)
 
     async def stream_events_ws(
         self,
@@ -674,14 +697,17 @@ class ExnessTraderAdapter(BaseForexBroker):
         and subscribe to transactions, account_state, and hmr.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/events"
+        signed_path = f"{self._base_path_prefix}{path}"
         ex_instruments = [to_exness_symbol(s) for s in hmr_instruments] if hmr_instruments else ["EURUSD", "XAUUSD"]
+        backoff = 4.0
 
         while not stop_event.is_set():
             try:
-                headers = self._signed_headers("GET", path)
+                headers = self._signed_headers("GET", signed_path)
                 url = f"{self.ws_base_url}{path}"
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
+                        backoff = 4.0
                         await ws.send_json({"id": "sub-tx", "subscribe": {"event": "transactions"}})
                         await ws.send_json({"id": "sub-acct", "subscribe": {"event": "account_state"}})
                         await ws.send_json({
@@ -693,6 +719,8 @@ class ExnessTraderAdapter(BaseForexBroker):
                                 break
                             if msg.type == aiohttp.WSMsgType.TEXT:
                                 data = json.loads(msg.data)
+                                if data.get("error_message"):
+                                    logger.warning(f"Exness events WS error: {data}")
                                 res = on_event(data)
                                 if asyncio.iscoroutine(res):
                                     await res
@@ -701,5 +729,6 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.warning(f"Exness events WS reconnect in 4s: {e}")
-                await asyncio.sleep(4)
+                logger.warning(f"Exness events WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)

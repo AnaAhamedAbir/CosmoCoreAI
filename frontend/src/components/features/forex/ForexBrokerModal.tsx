@@ -357,7 +357,7 @@ export const ForexBrokerModal: React.FC<ForexBrokerModalProps> = ({
                 onChange={(e) => setBaseUrl(e.target.value)}
                 placeholder={
                   broker === 'exness'
-                    ? 'Leave blank for default or paste host from Exness Developer Portal'
+                    ? 'https://api.exness.com (leave blank for default)'
                     : 'Default fxpractice / fxtrade'
                 }
                 className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs font-mono text-white focus:border-[#D4AF37] outline-none"

@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlencode, urlparse
 
 import aiohttp
@@ -36,21 +36,44 @@ from app.forex.services.exness_auth import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api.exness.com")
+DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api.exness-api.com")
+_DEPRECATED_GATEWAY_HOSTS = {"api.exness.com"}
+# Module-level cache: (gateway_url, account_id, api_key) -> (access_point_url, expires_at_monotonic)
+_ACCESS_POINT_CACHE: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
+_ACCESS_POINT_TTL_SEC = 3600.0
 
 
 def normalize_exness_base_url(raw_url: Optional[str]) -> str:
-    """Ensure base_url always has an explicit http(s):// scheme and no trailing slash."""
+    """Ensure base_url always has an explicit http(s):// scheme, no trailing slash, and valid gateway host."""
+    default_url = DEFAULT_EXNESS_REST_URL.rstrip("/")
     val = str(raw_url or "").strip().rstrip("/")
     if not val:
-        return DEFAULT_EXNESS_REST_URL.rstrip("/")
+        return default_url
     if val.startswith("wss://"):
         val = "https://" + val[6:]
     elif val.startswith("ws://"):
         val = "http://" + val[5:]
     elif not val.startswith(("http://", "https://")):
         val = "https://" + val.lstrip("/")
+
+    parsed = urlparse(val)
+    if (parsed.netloc or "").lower() in _DEPRECATED_GATEWAY_HOSTS and parsed.path in ("", "/"):
+        return default_url
     return val.rstrip("/")
+
+
+def _parse_leverage(raw_lev: Any, default: int = 100) -> int:
+    """Parse Exness leverage strings like '100', '1:2000', or numeric values into an int."""
+    if raw_lev is None or raw_lev == "":
+        return default
+    text = str(raw_lev).strip()
+    if ":" in text:
+        text = text.split(":")[-1].strip()
+    try:
+        val = int(float(text))
+        return val if val > 0 else default
+    except (TypeError, ValueError):
+        return default
 
 # Map UI chart timeframes -> Exness OpenAPI Candle Timeframes
 EXNESS_TIMEFRAME_MAP: Dict[str, str] = {
@@ -101,10 +124,88 @@ class ExnessTraderAdapter(BaseForexBroker):
         self.base_url = normalize_exness_base_url(base_url)
         parsed = urlparse(self.base_url)
         self._base_path_prefix = parsed.path.rstrip("/")
-        self.ws_base_url = (
-            self.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        self._resolved_access_point: Optional[str] = (
+            self.base_url if (parsed.netloc or "").lower().startswith("ap-") else None
         )
+        self.ws_base_url = (
+            (self._resolved_access_point or self.base_url)
+            .replace("https://", "wss://", 1)
+            .replace("http://", "ws://", 1)
+        )
+        self._ap_lock: Optional[asyncio.Lock] = None
         self._instrument_cache: Dict[str, ForexInstrumentSpec] = {}
+
+    def _cache_key(self) -> Tuple[str, str, str]:
+        return (self.base_url, self.account_id, self.api_key)
+
+    async def _resolve_access_point(self, force_refresh: bool = False) -> str:
+        """
+        Resolve and cache the account-specific Exness Access Point via Gateway
+        (`GET /v1/trading/access-point?account_id=...`) before any Trader API REST or WS call.
+        """
+        parsed_gateway = urlparse(self.base_url)
+        if (parsed_gateway.netloc or "").lower().startswith("ap-"):
+            self._resolved_access_point = self.base_url
+            return self.base_url
+
+        if self._ap_lock is None:
+            self._ap_lock = asyncio.Lock()
+
+        async with self._ap_lock:
+            cache_key = self._cache_key()
+            now_mono = time.monotonic()
+
+            if not force_refresh:
+                if self._resolved_access_point:
+                    return self._resolved_access_point
+                cached = _ACCESS_POINT_CACHE.get(cache_key)
+                if cached and cached[1] > now_mono:
+                    self._resolved_access_point = cached[0]
+                    self.ws_base_url = (
+                        cached[0].replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                    )
+                    return cached[0]
+
+            discovery_path = f"/v1/trading/access-point?account_id={self.account_id}"
+            signed_path = f"{self._base_path_prefix}{discovery_path}"
+            headers = self._signed_headers("GET", signed_path)
+            url = f"{self.base_url}{discovery_path}"
+            timeout = aiohttp.ClientTimeout(total=12.0)
+
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, headers=headers, allow_redirects=False) as resp:
+                    raw_text = await resp.text()
+                    try:
+                        data = json.loads(raw_text) if raw_text else {}
+                    except json.JSONDecodeError:
+                        data = {"raw": raw_text}
+
+                    if resp.status >= 400:
+                        err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                        detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
+                        if resp.status == 404 and "exness-api.com" not in (parsed_gateway.netloc or "").lower():
+                            logger.warning(
+                                "Custom Exness host %s returned 404 on access-point discovery; using it directly.",
+                                self.base_url,
+                            )
+                            self._resolved_access_point = self.base_url
+                            return self.base_url
+                        raise RuntimeError(f"Exness Access Point Discovery {resp.status} ({err_code}): {detail}")
+
+                    ap_raw = data.get("access_point") if isinstance(data, dict) else None
+                    if not isinstance(ap_raw, str) or not ap_raw.strip():
+                        raise RuntimeError(
+                            f"Exness Access Point Discovery returned no access_point: {raw_text[:200]}"
+                        )
+
+                    ap_url = normalize_exness_base_url(ap_raw)
+                    _ACCESS_POINT_CACHE[cache_key] = (ap_url, now_mono + _ACCESS_POINT_TTL_SEC)
+                    self._resolved_access_point = ap_url
+                    self.ws_base_url = (
+                        ap_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                    )
+                    logger.info("Resolved Exness Access Point for %s -> %s", self.account_id, ap_url)
+                    return ap_url
 
     def _signed_headers(
         self,
@@ -145,33 +246,52 @@ class ExnessTraderAdapter(BaseForexBroker):
         if json_body is not None:
             body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
-        headers = self._signed_headers(
-            method=method,
-            path_with_query=f"{self._base_path_prefix}{path_with_query}",
-            body_bytes=body_bytes,
-            idempotency_key=idempotency_key,
-        )
-        url = f"{self.base_url}{path_with_query}"
-        timeout = aiohttp.ClientTimeout(total=timeout_sec)
+        upper_method = method.upper()
+        for attempt in range(2):
+            target_base = await self._resolve_access_point(force_refresh=(attempt > 0))
+            target_prefix = urlparse(target_base).path.rstrip("/")
+            headers = self._signed_headers(
+                method=upper_method,
+                path_with_query=f"{target_prefix}{path_with_query}",
+                body_bytes=body_bytes,
+                idempotency_key=idempotency_key,
+            )
+            url = f"{target_base}{path_with_query}"
+            timeout = aiohttp.ClientTimeout(total=timeout_sec)
 
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.request(
-                method.upper(),
-                url,
-                headers=headers,
-                data=body_bytes,
-            ) as resp:
-                raw_text = await resp.text()
-                try:
-                    data = json.loads(raw_text) if raw_text else {}
-                except json.JSONDecodeError:
-                    data = {"raw": raw_text}
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.request(
+                        upper_method,
+                        url,
+                        headers=headers,
+                        data=body_bytes,
+                        allow_redirects=False,
+                    ) as resp:
+                        raw_text = await resp.text()
+                        try:
+                            data = json.loads(raw_text) if raw_text else {}
+                        except json.JSONDecodeError:
+                            data = {"raw": raw_text}
 
-                if resp.status >= 400:
-                    err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
-                    detail = data.get("message") or data.get("detail") or raw_text[:240]
-                    raise RuntimeError(f"Exness API {resp.status} ({err_code}): {detail}")
-                return data
+                        if resp.status == 404 and attempt == 0 and upper_method == "GET":
+                            _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+                            self._resolved_access_point = None
+                            continue
+
+                        if resp.status >= 400:
+                            err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                            detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
+                            raise RuntimeError(f"Exness API {resp.status} ({err_code}): {detail}")
+                        return data
+            except aiohttp.ClientError:
+                if attempt == 0 and upper_method == "GET":
+                    _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+                    self._resolved_access_point = None
+                    continue
+                raise
+
+        raise RuntimeError("Exness API request failed after Access Point refresh.")
 
     async def test_connection(self) -> BrokerAccountInfo:
         return await self.get_account_info()
@@ -193,26 +313,33 @@ class ExnessTraderAdapter(BaseForexBroker):
         free_margin = max(0.0, equity - used_margin)
         margin_level = (equity / used_margin * 100.0) if used_margin > 0 else 0.0
 
+        currency = str(settings.get("currency") or details.get("currency") or "USD")
+        leverage = _parse_leverage(settings.get("leverage") or details.get("leverage"), 100)
+        trade_mode = str(settings.get("trade_mode") or details.get("trade_mode") or "enabled")
+        account_status = str(settings.get("account_status") or details.get("account_status") or "active")
+        execution_mode = str(settings.get("execution_mode") or details.get("execution_mode") or "market")
+
         return BrokerAccountInfo(
             broker="exness",
             account_id=self.account_id,
             environment=self.environment,
-            currency=str(settings.get("currency") or "USD"),
+            currency=currency,
             balance=round(balance, 2),
             equity=round(equity, 2),
             used_margin=round(used_margin, 2),
             free_margin=round(free_margin, 2),
             margin_level_percent=round(margin_level, 2),
-            leverage=int(float(settings.get("leverage", 100) or 100)),
-            trade_mode=str(settings.get("trade_mode") or "enabled"),
-            account_status=str(settings.get("account_status") or "active"),
-            execution_mode=str(settings.get("execution_mode") or "market"),
+            leverage=leverage,
+            trade_mode=trade_mode,
+            account_status=account_status,
+            execution_mode=execution_mode,
             connected=True,
             is_simulated=False,
             extra={
                 "account_name": details.get("account_name"),
-                "margin_call_level": settings.get("margin_call_level"),
-                "stopout_level": settings.get("stopout_level"),
+                "access_point": self._resolved_access_point,
+                "margin_call_level": settings.get("margin_call_level") or details.get("margin_call_level"),
+                "stopout_level": settings.get("stopout_level") or details.get("stop_out_level"),
             },
         )
 
@@ -635,14 +762,16 @@ class ExnessTraderAdapter(BaseForexBroker):
         Connect to Exness `/v1/server-events/accounts/{account_id}/ws/ticks` using signed GET handshake.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/ticks"
-        signed_path = f"{self._base_path_prefix}{path}"
         ex_instruments = [to_exness_symbol(s) for s in instruments]
         backoff = 3.0
 
         while not stop_event.is_set():
             try:
-                headers = self._signed_headers("GET", signed_path)
-                url = f"{self.ws_base_url}{path}"
+                target_base = await self._resolve_access_point()
+                ws_prefix = urlparse(target_base).path.rstrip("/")
+                ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                headers = self._signed_headers("GET", f"{ws_prefix}{path}")
+                url = f"{ws_base}{path}"
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
                         backoff = 3.0
@@ -682,9 +811,15 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                err_str = str(e)
+                if "404" in err_str:
+                    _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+                    self._resolved_access_point = None
+                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID")):
+                    backoff = max(backoff, 20.0)
                 logger.warning(f"Exness ticks WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)
-                backoff = min(30.0, backoff * 2.0)
+                backoff = min(60.0, backoff * 2.0)
 
     async def stream_events_ws(
         self,
@@ -697,14 +832,16 @@ class ExnessTraderAdapter(BaseForexBroker):
         and subscribe to transactions, account_state, and hmr.
         """
         path = f"/v1/server-events/accounts/{self.account_id}/ws/events"
-        signed_path = f"{self._base_path_prefix}{path}"
         ex_instruments = [to_exness_symbol(s) for s in hmr_instruments] if hmr_instruments else ["EURUSD", "XAUUSD"]
         backoff = 4.0
 
         while not stop_event.is_set():
             try:
-                headers = self._signed_headers("GET", signed_path)
-                url = f"{self.ws_base_url}{path}"
+                target_base = await self._resolve_access_point()
+                ws_prefix = urlparse(target_base).path.rstrip("/")
+                ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                headers = self._signed_headers("GET", f"{ws_prefix}{path}")
+                url = f"{ws_base}{path}"
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
                         backoff = 4.0
@@ -729,6 +866,12 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                err_str = str(e)
+                if "404" in err_str:
+                    _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+                    self._resolved_access_point = None
+                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID")):
+                    backoff = max(backoff, 20.0)
                 logger.warning(f"Exness events WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)
-                backoff = min(30.0, backoff * 2.0)
+                backoff = min(60.0, backoff * 2.0)

@@ -349,7 +349,7 @@ export const ForexBrokerModal: React.FC<ForexBrokerModalProps> = ({
 
             <div>
               <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
-                Custom API Host URL (Optional)
+                Gateway / Custom API Host URL (Optional)
               </label>
               <input
                 type="text"
@@ -357,7 +357,7 @@ export const ForexBrokerModal: React.FC<ForexBrokerModalProps> = ({
                 onChange={(e) => setBaseUrl(e.target.value)}
                 placeholder={
                   broker === 'exness'
-                    ? 'https://api.exness.com (leave blank for default)'
+                    ? 'https://api.exness-api.com (Gateway · auto-discovers Access Point)'
                     : 'Default fxpractice / fxtrade'
                 }
                 className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs font-mono text-white focus:border-[#D4AF37] outline-none"

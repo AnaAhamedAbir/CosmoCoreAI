@@ -319,11 +319,18 @@ const ForexPairs: React.FC = () => {
     };
   }, [brokersLoaded, broker, symbol, activeBrokerAccount?.id]);
 
-  const handleEmergencyStop = async () => {
+  const handleEmergencyStop = useCallback(async () => {
     if (!window.confirm('Halt all active Forex bots immediately?')) return;
     await forexService.emergencyStopAll();
-    loadBrokerAndTerminalState();
-  };
+    loadStateRef.current();
+  }, []);
+
+  const handleOpenManualTrade = useCallback(() => setIsManualTradeOpen(true), []);
+  const handleOpenDeployBot = useCallback(() => setIsDeployBotOpen(true), []);
+  const handleToggleEma = useCallback(() => setShowEma((v) => !v), []);
+  const handleToggleBidAskLines = useCallback(() => setShowBidAskLines((v) => !v), []);
+  const handleToggleSessions = useCallback(() => setShowSessions((v) => !v), []);
+  const handleToggleOffDayGaps = useCallback(() => setShowOffDayGaps((v) => !v), []);
 
   const currentTick = ticksBySymbol[symbol] || null;
   const normalizedSearch = watchlistSearch.trim().toUpperCase().replace(/[^A-Z0-9/]/g, '');
@@ -633,17 +640,17 @@ const ForexPairs: React.FC = () => {
 
       {/* Floating Dock & Draggable Modals */}
       <ForexFloatingTools
-        onOpenManualTrade={() => setIsManualTradeOpen(true)}
-        onOpenDeployBot={() => setIsDeployBotOpen(true)}
+        onOpenManualTrade={handleOpenManualTrade}
+        onOpenDeployBot={handleOpenDeployBot}
         onEmergencyStop={handleEmergencyStop}
         showEma={showEma}
-        onToggleEma={() => setShowEma((v) => !v)}
+        onToggleEma={handleToggleEma}
         showBidAskLines={showBidAskLines}
-        onToggleBidAskLines={() => setShowBidAskLines((v) => !v)}
+        onToggleBidAskLines={handleToggleBidAskLines}
         showSessions={showSessions}
-        onToggleSessions={() => setShowSessions((v) => !v)}
+        onToggleSessions={handleToggleSessions}
         showOffDayGaps={showOffDayGaps}
-        onToggleOffDayGaps={() => setShowOffDayGaps((v) => !v)}
+        onToggleOffDayGaps={handleToggleOffDayGaps}
       />
 
       <ForexManualTradeModal

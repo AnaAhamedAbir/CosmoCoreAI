@@ -9,6 +9,7 @@ import VersionUpdateBanner from '@/components/common/VersionUpdateBanner';
 import {
   clearAuthTokens,
   getStoredAccessToken,
+  notifyServerLogout,
   startSessionKeepAlive,
   syncTabSessionTokens,
 } from '@/utils/authSession';
@@ -106,6 +107,8 @@ function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
+    const activeToken = getStoredAccessToken();
+    notifyServerLogout(activeToken);
     clearAuthTokens();
     clearPortfolioSessionCache();
     

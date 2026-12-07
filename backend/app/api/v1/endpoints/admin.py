@@ -15,7 +15,15 @@ from sqlalchemy import func
 from app import models, utils
 from app.api import deps
 from app.core.audit import record_admin_action
+from app.core.middleware import invalidate_user_acl_cache
 from app.core.plans import resolve_user_plan_tier
+from app.core.presence import (
+    ONLINE_TTL_SECONDS,
+    get_online_user_count_sync,
+    get_online_user_ids_sync,
+    get_users_presence_sync,
+    mark_user_offline_sync,
+)
 from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
 from app.services.autopilot_service import (
     admin_reset_user_2fa,
@@ -101,6 +109,7 @@ def get_admin_overview(
     active_users = db.query(models.User).filter(models.User.is_active == True).count()
     superuser_count = db.query(models.User).filter(models.User.is_superuser == True).count()
     pro_users = db.query(models.User).filter(models.User.is_pro == True, models.User.is_superuser == False).count()
+    online_users = get_online_user_count_sync()
     total_exchanges = db.query(models.ApiKey).count()
 
     std_active = db.query(models.Bot).filter(models.Bot.status == "active").count()
@@ -132,6 +141,7 @@ def get_admin_overview(
             "suspended": max(0, total_users - active_users),
             "pro": pro_users,
             "free": max(0, total_users - pro_users - superuser_count),
+            "online": online_users,
         },
         "bots": {
             "total_active": std_active + grid_active + ll_active + arb_active + forex_active,
@@ -155,27 +165,56 @@ def get_admin_overview(
     }
 
 
+@router.get("/users/presence-summary")
+def get_users_presence_summary(
+    db: Session = Depends(deps.get_db),
+    current_owner: models.User = Depends(deps.get_current_active_superuser),
+) -> Dict[str, Any]:
+    """Return real-time overall online/offline user counts for the Owner Console."""
+    total_users = db.query(models.User).count()
+    online_users = get_online_user_count_sync()
+    return {
+        "online": online_users,
+        "offline": max(0, total_users - online_users),
+        "total": total_users,
+        "ttl_seconds": ONLINE_TTL_SECONDS,
+    }
+
+
 @router.get("/users")
 def list_all_users(
     search: Optional[str] = Query(default=None),
+    presence: Optional[str] = Query(default=None),
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(deps.get_db),
     current_owner: models.User = Depends(deps.get_current_active_superuser),
 ) -> List[Dict[str, Any]]:
-    """List users with plan, status, bot count, and zero-trust exchange count (no secret keys)."""
+    """List users with plan, status, real-time online presence, bot count, and exchange count."""
     q = db.query(models.User)
     if search and search.strip():
         term = f"%{search.strip()}%"
         q = q.filter((models.User.email.ilike(term)) | (models.User.full_name.ilike(term)))
 
+    presence_filter = (presence or "").strip().lower()
+    if presence_filter in ("online", "offline"):
+        online_ids = get_online_user_ids_sync()
+        if presence_filter == "online":
+            if not online_ids:
+                return []
+            q = q.filter(models.User.id.in_(list(online_ids)))
+        elif online_ids:
+            q = q.filter(~models.User.id.in_(list(online_ids)))
+
     users = q.order_by(models.User.id.desc()).offset(skip).limit(min(limit, 250)).all()
+    presence_map = get_users_presence_sync([u.id for u in users])
     result = []
     for u in users:
         bot_count = db.query(models.Bot).filter(models.Bot.owner_id == u.id).count()
         active_bot_count = db.query(models.Bot).filter(models.Bot.owner_id == u.id, models.Bot.status == "active").count()
         key_count = db.query(models.ApiKey).filter(models.ApiKey.user_id == u.id).count()
         sub = db.query(Subscription).filter(Subscription.user_id == u.id).first()
+        p_info = presence_map.get(u.id, {"is_online": False, "last_seen_at": None})
 
         result.append({
             "id": u.id,
@@ -186,6 +225,8 @@ def list_all_users(
             "is_superuser": bool(u.is_superuser),
             "is_email_verified": bool(getattr(u, "is_email_verified", False)),
             "is_2fa_enabled": bool(getattr(u, "is_2fa_enabled", False)),
+            "is_online": bool(p_info["is_online"]),
+            "last_seen_at": p_info["last_seen_at"],
             "plan_tier": resolve_user_plan_tier(u),
             "subscription_status": sub.status if sub else "free",
             "subscription_provider": sub.provider if sub else "none",
@@ -215,6 +256,9 @@ def update_user_status(
 
     target.is_active = bool(payload.is_active)
     db.commit()
+    invalidate_user_acl_cache(target.email)
+    if not target.is_active:
+        mark_user_offline_sync(target.id)
 
     record_admin_action(
         db=db,

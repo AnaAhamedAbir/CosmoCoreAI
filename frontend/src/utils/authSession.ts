@@ -30,10 +30,14 @@ const ACCESS_TOKEN_KEY = 'accessToken';
 const REFRESH_TOKEN_KEY = 'refreshToken';
 const AUTH_SYNC_CHANNEL = 'cosmo_auth_token_sync_v1';
 const REFRESH_ENDPOINT = '/api/v1/auth/refresh-token';
+const HEARTBEAT_ENDPOINT = '/api/v1/auth/heartbeat';
+const LOGOUT_ENDPOINT = '/api/v1/auth/logout';
 const REFRESH_TIMEOUT_MS = 15000;
 const PROACTIVE_REFRESH_SKEW_SEC = 90;
 const KEEPALIVE_REFRESH_SKEW_SEC = 180;
 const KEEPALIVE_CHECK_INTERVAL_MS = 60000;
+const HEARTBEAT_INTERVAL_MS = 45000;
+const MIN_HEARTBEAT_GAP_MS = 15000;
 const MIN_PROACTIVE_REFRESH_GAP_MS = 120000; // Prevents proactive loop even if client clock is skewed
 const TRANSIENT_COOLDOWN_MS = 4000;
 const LOGOUT_DEBOUNCE_MS = 1500;
@@ -45,6 +49,7 @@ let nativeFetchImpl: typeof fetch | null = null;
 let inflightRefresh: Promise<RefreshResult> | null = null;
 let transientCooldownUntil = 0;
 let lastRefreshSucceededAt = 0;
+let lastHeartbeatSentAt = 0;
 let lastLogoutDispatchAt = 0;
 let serverClockOffsetMs = 0; // serverNowMs - clientNowMs
 let broadcastChannel: BroadcastChannel | null = null;
@@ -272,7 +277,59 @@ export function clearAuthTokens(): void {
     // ignore storage errors
   }
   lastRefreshSucceededAt = 0;
+  lastHeartbeatSentAt = 0;
   notifyTokenListeners(null);
+}
+
+/**
+ * Notify the backend immediately on explicit user logout so presence switches
+ * to Offline without waiting for the heartbeat TTL to expire.
+ */
+export function notifyServerLogout(accessToken?: string | null): void {
+  if (typeof window === 'undefined') return;
+  const token = accessToken || getStoredAccessToken();
+  if (!token) return;
+  try {
+    void getNativeFetch()(LOGOUT_ENDPOINT, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ access_token: token }),
+    }).catch(() => {
+      // Best-effort presence cleanup; never block client logout
+    });
+  } catch {
+    // ignore network errors during logout
+  }
+}
+
+async function sendPresenceHeartbeat(force = false): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  const now = Date.now();
+  if (!force && now - lastHeartbeatSentAt < MIN_HEARTBEAT_GAP_MS) {
+    return;
+  }
+
+  const token = (await getValidAccessToken(KEEPALIVE_REFRESH_SKEW_SEC)) || getStoredAccessToken();
+  if (!token) return;
+
+  lastHeartbeatSentAt = now;
+  try {
+    await getNativeFetch()(HEARTBEAT_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: 'no-store',
+    });
+  } catch {
+    // Ignore transient network errors; next heartbeat tick will retry
+  }
 }
 
 export function isJwtExpired(token: string, skewSeconds = 15): boolean {
@@ -533,24 +590,31 @@ export function startSessionKeepAlive(): () => void {
   };
 
   const timer = window.setInterval(checkAndRefresh, KEEPALIVE_CHECK_INTERVAL_MS);
+  const heartbeatTimer = window.setInterval(() => {
+    void sendPresenceHeartbeat(false);
+  }, HEARTBEAT_INTERVAL_MS);
 
   const onVisibilityChange = () => {
     if (typeof document !== 'undefined' && !document.hidden) {
       checkAndRefresh();
+      void sendPresenceHeartbeat(false);
     }
   };
   const onOnline = () => {
     checkAndRefresh();
+    void sendPresenceHeartbeat(false);
   };
 
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('online', onOnline);
 
-  // Immediate check in case the user just resumed an older tab
+  // Immediate check & presence beat when entering dashboard / resuming tab
   checkAndRefresh();
+  void sendPresenceHeartbeat(true);
 
   return () => {
     window.clearInterval(timer);
+    window.clearInterval(heartbeatTimer);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('online', onOnline);
   };

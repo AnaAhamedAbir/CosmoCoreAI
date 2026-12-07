@@ -10,6 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app import utils
 from app.core.config import settings
 from app.core.network import get_real_client_ip
+from app.core.presence import touch_user_presence_async
 from app.core.redis import redis_manager
 from app.core.security import verify_token
 from app.db.session import SessionLocal
@@ -23,9 +24,14 @@ _maint_cache_ts: float = 0.0
 _maint_cache_val: Tuple[bool, str] = (False, "")
 
 _USER_ACL_CACHE_TTL_SEC = 5.0
-# email -> (monotonic_ts, is_ip_whitelist_enabled, tuple(allowed_ips), is_superuser)
-_user_acl_cache: dict[str, Tuple[float, bool, Tuple[str, ...], bool]] = {}
+# email -> (monotonic_ts, is_ip_whitelist_enabled, tuple(allowed_ips), is_superuser, is_active)
+_user_acl_cache: dict[str, Tuple[float, bool, Tuple[str, ...], bool, bool]] = {}
 _USER_ACL_CACHE_MAX = 1024
+
+
+def invalidate_user_acl_cache(email: Optional[str]) -> None:
+    if email:
+        _user_acl_cache.pop(email.strip().lower(), None)
 
 
 def is_maintenance_exempt_path(path: str) -> bool:
@@ -106,7 +112,7 @@ async def _get_maintenance_banner_async() -> tuple[bool, str]:
     return result
 
 
-def _fetch_user_acl_sync(email: str) -> Optional[Tuple[bool, Tuple[str, ...], bool]]:
+def _fetch_user_acl_sync(email: str) -> Optional[Tuple[bool, Tuple[str, ...], bool, bool]]:
     """Run short-lived DB query in a worker thread to avoid blocking the asyncio event loop."""
     db = SessionLocal()
     try:
@@ -118,22 +124,23 @@ def _fetch_user_acl_sync(email: str) -> Optional[Tuple[bool, Tuple[str, ...], bo
             bool(getattr(user, "is_ip_whitelist_enabled", False)),
             allowed,
             bool(getattr(user, "is_superuser", False)),
+            bool(getattr(user, "is_active", True)),
         )
     finally:
         db.close()
 
 
-async def _get_user_acl(email: str) -> Optional[Tuple[bool, Tuple[str, ...], bool]]:
+async def _get_user_acl(email: str) -> Optional[Tuple[bool, Tuple[str, ...], bool, bool]]:
     now = time.monotonic()
     cached = _user_acl_cache.get(email)
     if cached is not None and (now - cached[0]) < _USER_ACL_CACHE_TTL_SEC:
-        return (cached[1], cached[2], cached[3])
+        return (cached[1], cached[2], cached[3], cached[4])
 
     acl = await asyncio.to_thread(_fetch_user_acl_sync, email)
     if acl is not None:
         if len(_user_acl_cache) >= _USER_ACL_CACHE_MAX:
             _user_acl_cache.clear()
-        _user_acl_cache[email] = (now, acl[0], acl[1], acl[2])
+        _user_acl_cache[email] = (now, acl[0], acl[1], acl[2], acl[3])
     return acl
 
 
@@ -153,6 +160,7 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
         client_ip = get_real_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS)
         auth_header = request.headers.get("Authorization")
         is_superuser = False
+        active_presence_uid: Optional[int] = None
 
         if auth_header:
             try:
@@ -165,7 +173,7 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
                         email = payload["sub"]
                         acl = await _get_user_acl(email)
                         if acl is not None:
-                            ip_whitelist_enabled, allowed_ips, is_superuser = acl
+                            ip_whitelist_enabled, allowed_ips, is_superuser, is_active_user = acl
                             if ip_whitelist_enabled and client_ip not in allowed_ips:
                                 logger.warning(f"BLOCKED IP {client_ip} for user {email}")
                                 return JSONResponse(
@@ -177,6 +185,8 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
                                         )
                                     },
                                 )
+                            if is_active_user and payload.get("type") in (None, "access") and payload.get("user_id"):
+                                active_presence_uid = payload.get("user_id")
             except Exception:
                 # Let auth dependencies handle invalid/expired tokens normally
                 pass
@@ -188,5 +198,8 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     content={"detail": maintenance_msg, "maintenance_mode": True},
                 )
+
+        if active_presence_uid is not None:
+            await touch_user_presence_async(active_presence_uid)
 
         return await call_next(request)

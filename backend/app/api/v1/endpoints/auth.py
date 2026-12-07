@@ -4,7 +4,7 @@ from typing import Any, Optional
 import logging
 import uuid
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Header, Form, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Form, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -14,6 +14,11 @@ from app import crud, models, schemas
 from app.api import deps
 from app.core import security
 from app.core.config import settings
+from app.core.presence import (
+    ONLINE_TTL_SECONDS,
+    mark_user_offline_sync,
+    touch_user_presence_sync,
+)
 from app.core.rate_limiter import enforce_rate_limit, rate_limit_by_ip
 from app.core.totp import (
     build_otpauth_uri,
@@ -183,6 +188,7 @@ def login(
         data={"sub": user.email, "user_id": user.id, "is_superuser": bool(user.is_superuser)}
     )
     refresh_token = security.create_refresh_token(data={"sub": user.email})
+    touch_user_presence_sync(user.id, force=True)
 
     return {
         "access_token": access_token,
@@ -196,6 +202,7 @@ def _issue_session_tokens(user: models.User) -> dict:
         data={"sub": user.email, "user_id": user.id, "is_superuser": bool(user.is_superuser)}
     )
     refresh_token = security.create_refresh_token(data={"sub": user.email})
+    touch_user_presence_sync(user.id, force=True)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -514,12 +521,55 @@ def refresh_access_token(token_data: dict, response: Response, db: Session = Dep
     new_access_token = security.create_access_token(
         data={"sub": user.email, "user_id": user.id, "is_superuser": bool(user.is_superuser)}
     )
+    touch_user_presence_sync(user.id, force=True)
 
     return {
         "access_token": new_access_token,
         "refresh_token": refresh_token,
         "token_type": "bearer",
     }
+
+
+@router.post("/heartbeat")
+def session_heartbeat(current_user: models.User = Depends(deps.get_current_user)):
+    """Lightweight authenticated keep-alive endpoint to track real-time user online presence."""
+    enforce_rate_limit("auth_heartbeat_user", str(current_user.id), max_requests=30, window_seconds=60)
+    touch_user_presence_sync(current_user.id, force=True)
+    return {
+        "status": "online",
+        "user_id": current_user.id,
+        "ttl_seconds": ONLINE_TTL_SECONDS,
+    }
+
+
+@router.post("/logout")
+def logout_session(
+    authorization: Optional[str] = Header(default=None),
+    payload_body: Optional[dict] = Body(default=None),
+    db: Session = Depends(deps.get_db),
+):
+    """Mark the current user offline immediately on explicit logout (idempotent)."""
+    raw_token: Optional[str] = None
+    if authorization:
+        parts = authorization.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            raw_token = parts[1].strip()
+    if not raw_token and isinstance(payload_body, dict):
+        body_tok = payload_body.get("access_token")
+        if isinstance(body_tok, str) and body_tok.strip():
+            raw_token = body_tok.strip()
+
+    if raw_token:
+        decoded = security.verify_token(raw_token)
+        if decoded:
+            uid = decoded.get("user_id")
+            if uid is None and decoded.get("sub"):
+                u = crud.get_user_by_email(db, email=str(decoded["sub"]).strip().lower())
+                uid = u.id if u else None
+            if uid is not None:
+                mark_user_offline_sync(uid)
+
+    return {"status": "logged_out"}
 
 
 @router.post(

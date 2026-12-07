@@ -7,6 +7,7 @@ export interface AdminOverviewData {
     suspended: number;
     pro: number;
     free: number;
+    online?: number;
   };
   bots: {
     total_active: number;
@@ -38,6 +39,8 @@ export interface AdminUserItem {
   is_superuser: boolean;
   is_email_verified: boolean;
   is_2fa_enabled: boolean;
+  is_online?: boolean;
+  last_seen_at?: string | null;
   plan_tier: string;
   subscription_status: string;
   subscription_provider: string;
@@ -106,13 +109,27 @@ export interface PlatformNoCodeConfig {
   announcement_type: 'info' | 'warning' | 'success';
 }
 
+export interface AdminPresenceSummary {
+  online: number;
+  offline: number;
+  total: number;
+  ttl_seconds: number;
+}
+
 export const adminService = {
   getOverview: async (): Promise<AdminOverviewData> => {
     const res = await apiClient.get('/admin/overview');
     return res.data;
   },
-  listUsers: async (search?: string): Promise<AdminUserItem[]> => {
-    const res = await apiClient.get('/admin/users', { params: search ? { search } : {} });
+  getPresenceSummary: async (): Promise<AdminPresenceSummary> => {
+    const res = await apiClient.get('/admin/users/presence-summary');
+    return res.data;
+  },
+  listUsers: async (search?: string, presence?: 'all' | 'online' | 'offline'): Promise<AdminUserItem[]> => {
+    const params: Record<string, string> = {};
+    if (search) params.search = search;
+    if (presence && presence !== 'all') params.presence = presence;
+    const res = await apiClient.get('/admin/users', { params });
     return res.data;
   },
   updateUserStatus: async (userId: number, is_active: boolean, reason?: string) => {

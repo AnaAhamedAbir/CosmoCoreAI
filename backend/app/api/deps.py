@@ -5,6 +5,7 @@ from jose import jwt, JWTError
 from sqlalchemy.orm import Session
 from app.core import security
 from app.core.config import settings
+from app.core.presence import touch_user_presence_sync
 from app.db.session import SessionLocal
 from app import models, crud
 
@@ -51,6 +52,7 @@ def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Inactive or suspended user",
         )
+    touch_user_presence_sync(user.id)
     return user
 
 def get_current_active_user(

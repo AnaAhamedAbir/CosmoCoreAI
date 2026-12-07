@@ -9,6 +9,7 @@ import {
   type AdminBotItem,
   type AdminOverviewData,
   type AdminPaymentItem,
+  type AdminPresenceSummary,
   type AdminUserItem,
   type PlatformNoCodeConfig,
 } from '@/services/adminService';
@@ -35,6 +36,21 @@ import {
 } from 'lucide-react';
 
 type AdminTab = 'overview' | 'payments' | 'users' | 'nocode' | 'bots' | 'audit';
+type PresenceFilter = 'all' | 'online' | 'offline';
+
+function formatRelativeLastSeen(iso?: string | null): string {
+  if (!iso) return 'Never';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 'Never';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
 
 const OwnerAdminConsole: React.FC = () => {
   const { userProfile } = useSettings();
@@ -47,6 +63,8 @@ const OwnerAdminConsole: React.FC = () => {
   const [payments, setPayments] = useState<AdminPaymentItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogItem[]>([]);
   const [platformCfg, setPlatformCfg] = useState<PlatformNoCodeConfig | null>(null);
+  const [presenceSummary, setPresenceSummary] = useState<AdminPresenceSummary | null>(null);
+  const [presenceFilter, setPresenceFilter] = useState<PresenceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -57,9 +75,10 @@ const OwnerAdminConsole: React.FC = () => {
     if (!userProfile.is_superuser) return;
     setLoading(true);
     try {
-      const [ov, usr, bt, logs, pmt, cfg] = await Promise.all([
+      const [ov, usr, prs, bt, logs, pmt, cfg] = await Promise.all([
         adminService.getOverview(),
-        adminService.listUsers(searchQuery || undefined),
+        adminService.listUsers(searchQuery || undefined, presenceFilter),
+        adminService.getPresenceSummary(),
         adminService.listBots(false),
         adminService.getAuditLogs(),
         adminService.listPayments(),
@@ -67,6 +86,7 @@ const OwnerAdminConsole: React.FC = () => {
       ]);
       setOverview(ov);
       setUsers(usr);
+      setPresenceSummary(prs);
       setBots(bt);
       setAuditLogs(logs);
       setPayments(pmt);
@@ -77,11 +97,32 @@ const OwnerAdminConsole: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [userProfile.is_superuser, searchQuery, showToast]);
+  }, [userProfile.is_superuser, searchQuery, presenceFilter, showToast]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Silently poll real-time online count and user presence every 15s while on the console
+  useEffect(() => {
+    if (!userProfile.is_superuser) return;
+    const timer = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const [prs, usr] = await Promise.all([
+          adminService.getPresenceSummary(),
+          activeTab === 'users'
+            ? adminService.listUsers(searchQuery || undefined, presenceFilter)
+            : Promise.resolve(null),
+        ]);
+        setPresenceSummary(prs);
+        if (usr) setUsers(usr);
+      } catch {
+        // Silent background poll; manual refresh / main loadData surfaces errors
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [userProfile.is_superuser, activeTab, searchQuery, presenceFilter]);
 
   if (!userProfile.is_superuser) {
     return (
@@ -96,6 +137,9 @@ const OwnerAdminConsole: React.FC = () => {
   }
 
   const pendingPaymentsCount = payments.filter((p) => p.status === 'pending_approval').length;
+  const totalUsersCount = presenceSummary?.total ?? overview?.users?.total ?? users.length;
+  const onlineUsersCount = presenceSummary?.online ?? overview?.users?.online ?? users.filter((u) => u.is_online).length;
+  const offlineUsersCount = presenceSummary?.offline ?? Math.max(0, totalUsersCount - onlineUsersCount);
 
   const handleToggleUserStatus = async (u: AdminUserItem) => {
     setBusyId(`status_${u.id}`);
@@ -337,29 +381,63 @@ const OwnerAdminConsole: React.FC = () => {
             icon: <CreditCard className="w-4 h-4" />,
             badge: pendingPaymentsCount > 0 ? pendingPaymentsCount : undefined,
           },
-          { id: 'users' as const, label: `Users & Support (${users.length})`, icon: <Users className="w-4 h-4" /> },
+          { id: 'users' as const, label: `Users & Support (${totalUsersCount})`, icon: <Users className="w-4 h-4" /> },
           { id: 'nocode' as const, label: 'No-Code Settings & Notice', icon: <Settings className="w-4 h-4" /> },
           { id: 'bots' as const, label: `Bot Fleet (${bots.length})`, icon: <Bot className="w-4 h-4" /> },
           { id: 'audit' as const, label: 'Audit Logs', icon: <FileText className="w-4 h-4" /> },
-        ].map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setActiveTab(t.id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
-              activeTab === t.id
-                ? 'bg-brand-primary text-white shadow-md'
-                : 'bg-white dark:bg-white/5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/10'
-            }`}
-          >
-            {t.icon}
-            {t.label}
-            {t.badge && (
-              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-black">
-                {t.badge}
-              </span>
-            )}
-          </button>
-        ))}
+        ].map((t) => {
+          const isTabActive =
+            t.id === 'users'
+              ? activeTab === 'users' && presenceFilter !== 'online'
+              : activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => {
+                if (t.id === 'users' && presenceFilter === 'online') {
+                  setPresenceFilter('all');
+                }
+                setActiveTab(t.id);
+              }}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
+                isTabActive
+                  ? 'bg-brand-primary text-white shadow-md'
+                  : 'bg-white dark:bg-white/5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/10'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+              {t.badge && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-black">
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {/* Dedicated Compact Online Users Tab */}
+        <button
+          type="button"
+          onClick={() => {
+            setPresenceFilter('online');
+            setActiveTab('users');
+          }}
+          title="Click to view currently logged-in online users"
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold border transition-all ${
+            activeTab === 'users' && presenceFilter === 'online'
+              ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 shadow-sm'
+              : 'bg-emerald-500/10 text-emerald-500 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+          }`}
+        >
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+          </span>
+          <span>Online Now</span>
+          <span className="px-2 py-0.5 text-xs font-extrabold rounded-full bg-emerald-500 text-black">
+            {onlineUsersCount}
+          </span>
+        </button>
       </div>
 
       {/* Overview Tab */}
@@ -384,7 +462,7 @@ const OwnerAdminConsole: React.FC = () => {
               </div>
               <p className="text-3xl font-extrabold text-slate-900 dark:text-white mt-2">{overview.users.total}</p>
               <p className="text-xs text-gray-500 mt-1">
-                {overview.users.pro} Pro • {overview.users.free} Free • {overview.users.suspended} Suspended
+                <span className="text-emerald-500 font-semibold">{onlineUsersCount} Online</span> • {overview.users.pro} Pro • {overview.users.free} Free • {overview.users.suspended} Suspended
               </p>
             </Card>
             <Card>
@@ -598,22 +676,56 @@ const OwnerAdminConsole: React.FC = () => {
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Registered Accounts & 1-Click Support</h2>
               <p className="text-xs text-gray-500">
                 ইউজারের পাসওয়ার্ড রিসেট, 2FA রিসেট, +৩০ দিন মেয়াদ বাড়ানো বা প্ল্যান পরিবর্তন—সব ১ ক্লিকে এখান থেকেই করুন।
               </p>
             </div>
-            <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search email or name..."
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-gray-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 text-slate-900 dark:text-white"
-              />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="inline-flex rounded-xl p-1 bg-gray-100 dark:bg-black/40 border border-gray-200 dark:border-white/10 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPresenceFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors ${
+                    presenceFilter === 'all' ? 'bg-cyan-500 text-white' : 'text-gray-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  All ({totalUsersCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPresenceFilter('online')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors ${
+                    presenceFilter === 'online'
+                      ? 'bg-emerald-500 text-black font-bold'
+                      : 'text-emerald-500 hover:bg-emerald-500/10'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${presenceFilter === 'online' ? 'bg-black' : 'bg-emerald-500'}`} />
+                  Online ({onlineUsersCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPresenceFilter('offline')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors ${
+                    presenceFilter === 'offline' ? 'bg-slate-600 text-white' : 'text-gray-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Offline ({offlineUsersCount})
+                </button>
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search email or name..."
+                  className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-gray-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 text-slate-900 dark:text-white"
+                />
+              </div>
             </div>
           </div>
 
@@ -626,103 +738,136 @@ const OwnerAdminConsole: React.FC = () => {
                   <th className="py-3 px-3">Security</th>
                   <th className="py-3 px-3">Bots / Keys</th>
                   <th className="py-3 px-3">Status</th>
+                  <th className="py-3 px-3">Online Status</th>
                   <th className="py-3 px-3 text-right">1-Click Support Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-white/5">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-gray-50 dark:hover:bg-white/[0.02]">
-                    <td className="py-3 px-3">
-                      <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                        {u.full_name || 'Trader'}
-                        {u.is_superuser && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-400">
-                            OWNER
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-gray-500">{u.email}</div>
-                    </td>
-                    <td className="py-3 px-3">
-                      {u.is_superuser ? (
-                        <span className="text-xs font-mono font-bold text-violet-400">ENTERPRISE (OWNER)</span>
-                      ) : (
-                        <div className="space-y-1">
-                          <select
-                            value={u.plan_tier}
-                            disabled={busyId === `plan_${u.id}`}
-                            onChange={(e) => handlePlanChange(u, e.target.value)}
-                            className="text-xs font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-black/50 border border-gray-200 dark:border-white/10 text-slate-900 dark:text-white"
-                          >
-                            <option value="free">Free</option>
-                            <option value="pro">Pro</option>
-                            <option value="enterprise">Enterprise</option>
-                          </select>
-                          {u.subscription_expires_at && (
-                            <div className="text-[10px] text-gray-500">
-                              Exp: {new Date(u.subscription_expires_at).toLocaleDateString()}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-xs text-gray-500">
-                      {u.is_2fa_enabled ? '2FA On' : '2FA Off'} • {u.is_email_verified ? 'Verified' : 'Unverified'}
-                    </td>
-                    <td className="py-3 px-3 text-xs font-mono text-gray-500">
-                      {u.active_bot_count}/{u.bot_count} bots • {u.api_key_count} keys
-                    </td>
-                    <td className="py-3 px-3">
-                      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                        u.is_active ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
-                      }`}>
-                        {u.is_active ? 'Active' : 'Suspended'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      {!u.is_superuser && (
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <Button
-                            variant="secondary"
-                            disabled={busyId === `ext_${u.id}`}
-                            onClick={() => handleExtend30Days(u)}
-                          >
-                            <span className="flex items-center gap-1 text-xs" title="Add 30 Days Pro">
-                              <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
-                              +30d Pro
-                            </span>
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            disabled={busyId === `pwd_${u.id}`}
-                            onClick={() => handleResetPassword(u)}
-                          >
-                            <span className="flex items-center gap-1 text-xs" title="Generate temporary password">
-                              <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                              Reset Pass
-                            </span>
-                          </Button>
-                          {u.is_2fa_enabled && (
-                            <Button
-                              variant="secondary"
-                              disabled={busyId === `2fa_${u.id}`}
-                              onClick={() => handleReset2FA(u)}
-                            >
-                              <span className="text-xs text-violet-400">Reset 2FA</span>
-                            </Button>
-                          )}
-                          <Button
-                            variant="secondary"
-                            disabled={busyId === `status_${u.id}`}
-                            onClick={() => handleToggleUserStatus(u)}
-                          >
-                            <span className="text-xs">{u.is_active ? 'Suspend' : 'Activate'}</span>
-                          </Button>
-                        </div>
-                      )}
+                {users.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-sm text-gray-500">
+                      No matching {presenceFilter !== 'all' ? `${presenceFilter} ` : ''}users found.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  users.map((u) => (
+                    <tr key={u.id} className="hover:bg-gray-50 dark:hover:bg-white/[0.02]">
+                      <td className="py-3 px-3">
+                        <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                          {u.full_name || 'Trader'}
+                          {u.is_superuser && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-400">
+                              OWNER
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-gray-500">{u.email}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        {u.is_superuser ? (
+                          <span className="text-xs font-mono font-bold text-violet-400">ENTERPRISE (OWNER)</span>
+                        ) : (
+                          <div className="space-y-1">
+                            <select
+                              value={u.plan_tier}
+                              disabled={busyId === `plan_${u.id}`}
+                              onChange={(e) => handlePlanChange(u, e.target.value)}
+                              className="text-xs font-semibold rounded-lg px-2 py-1 bg-gray-100 dark:bg-black/50 border border-gray-200 dark:border-white/10 text-slate-900 dark:text-white"
+                            >
+                              <option value="free">Free</option>
+                              <option value="pro">Pro</option>
+                              <option value="enterprise">Enterprise</option>
+                            </select>
+                            {u.subscription_expires_at && (
+                              <div className="text-[10px] text-gray-500">
+                                Exp: {new Date(u.subscription_expires_at).toLocaleDateString()}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-xs text-gray-500">
+                        {u.is_2fa_enabled ? '2FA On' : '2FA Off'} • {u.is_email_verified ? 'Verified' : 'Unverified'}
+                      </td>
+                      <td className="py-3 px-3 text-xs font-mono text-gray-500">
+                        {u.active_bot_count}/{u.bot_count} bots • {u.api_key_count} keys
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                          u.is_active ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
+                        }`}>
+                          {u.is_active ? 'Active' : 'Suspended'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3">
+                        {u.is_online ? (
+                          <div className="inline-flex flex-col">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 w-fit">
+                              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                              Online
+                            </span>
+                            <span className="text-[10px] text-emerald-500/80 mt-0.5 pl-1">Logged in</span>
+                          </div>
+                        ) : (
+                          <div className="inline-flex flex-col">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-gray-500/15 text-gray-400 border border-gray-500/20 w-fit">
+                              <span className="w-2 h-2 rounded-full bg-gray-400" />
+                              Offline
+                            </span>
+                            <span
+                              className="text-[10px] text-gray-500 mt-0.5 pl-1"
+                              title={u.last_seen_at ? new Date(u.last_seen_at).toLocaleString() : 'No recent session'}
+                            >
+                              {u.last_seen_at ? `Seen ${formatRelativeLastSeen(u.last_seen_at)}` : 'Not logged in'}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right">
+                        {!u.is_superuser && (
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <Button
+                              variant="secondary"
+                              disabled={busyId === `ext_${u.id}`}
+                              onClick={() => handleExtend30Days(u)}
+                            >
+                              <span className="flex items-center gap-1 text-xs" title="Add 30 Days Pro">
+                                <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
+                                +30d Pro
+                              </span>
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              disabled={busyId === `pwd_${u.id}`}
+                              onClick={() => handleResetPassword(u)}
+                            >
+                              <span className="flex items-center gap-1 text-xs" title="Generate temporary password">
+                                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                                Reset Pass
+                              </span>
+                            </Button>
+                            {u.is_2fa_enabled && (
+                              <Button
+                                variant="secondary"
+                                disabled={busyId === `2fa_${u.id}`}
+                                onClick={() => handleReset2FA(u)}
+                              >
+                                <span className="text-xs text-violet-400">Reset 2FA</span>
+                              </Button>
+                            )}
+                            <Button
+                              variant="secondary"
+                              disabled={busyId === `status_${u.id}`}
+                              onClick={() => handleToggleUserStatus(u)}
+                            >
+                              <span className="text-xs">{u.is_active ? 'Suspend' : 'Activate'}</span>
+                            </Button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

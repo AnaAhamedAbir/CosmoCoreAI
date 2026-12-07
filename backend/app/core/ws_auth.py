@@ -10,6 +10,7 @@ from fastapi import WebSocket
 from sqlalchemy.orm import Session
 
 from app.core import security
+from app.core.presence import touch_user_presence_sync
 from app import crud, models
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ async def authenticate_websocket(
         await websocket.close(code=4003, reason="Owner/Superuser privileges required")
         return None
 
+    touch_user_presence_sync(user.id)
     return user
 
 

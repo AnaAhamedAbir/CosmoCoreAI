@@ -3289,6 +3289,7 @@ class ManualTradeService:
             raise HTTPException(status_code=404, detail="API Key not found or inactive")
 
         is_futures = ':' in symbol
+        tp_edit_guarded_sl_ids = []
 
         try:
             # 1. Use unthrottled dedicated order connection pool instance
@@ -3398,7 +3399,27 @@ class ManualTradeService:
 
             try:
                 from app.services.user_order_stream import mark_order_replaced
-                mark_order_replaced(str(order_id))
+                mark_order_replaced(str(order_id), ttl_seconds=12.0, api_key_id=api_key_id, symbol=symbol)
+            except Exception:
+                pass
+
+            # Race-condition shield: pause linked SL monitor's canceled-TP clearing while cancelReplace is in-flight
+            try:
+                eb_entry_ids_for_tp = set()
+                for eb_data in list(bracket_order_service.ACTIVE_ENTRY_BRACKETS.values()):
+                    if isinstance(eb_data, dict) and not eb_data.get('cancelled'):
+                        if str(eb_data.get('tp_order_id') or '') == oid_str:
+                            eb_ent = str(eb_data.get('entry_order_id') or '')
+                            if eb_ent:
+                                eb_entry_ids_for_tp.add(eb_ent)
+                for sid, s_data in list(bracket_order_service.ACTIVE_SOFTWARE_SL.items()):
+                    if not isinstance(s_data, dict) or s_data.get('cancelled'):
+                        continue
+                    s_tp = str(s_data.get('tp_order_id') or '')
+                    s_ent = str(s_data.get('entry_order_id') or '')
+                    if s_tp == oid_str or (s_ent and s_ent in eb_entry_ids_for_tp):
+                        s_data['tp_edit_in_progress'] = int(s_data.get('tp_edit_in_progress') or 0) + 1
+                        tp_edit_guarded_sl_ids.append(sid)
             except Exception:
                 pass
 
@@ -3550,6 +3571,11 @@ class ManualTradeService:
                     schedule_update_monitor,
                 )
                 if resolved_order_id != str(order_id):
+                    try:
+                        from app.services.user_order_stream import record_order_replacement
+                        record_order_replacement(str(order_id), resolved_order_id, ttl_seconds=180.0, api_key_id=api_key_id, symbol=symbol)
+                    except Exception:
+                        pass
                     old_mon = bracket_order_service.ACTIVE_ENTRY_MONITORS.get(str(order_id))
                     if isinstance(old_mon, dict):
                         old_mon['replaced_by'] = resolved_order_id
@@ -3561,14 +3587,40 @@ class ManualTradeService:
                 if str(order_id) in bracket_order_service.KNOWN_TP_ORDER_IDS and resolved_order_id != str(order_id):
                     bracket_order_service.KNOWN_TP_ORDER_IDS.discard(str(order_id))
                     bracket_order_service.KNOWN_TP_ORDER_IDS.add(resolved_order_id)
+
+                matched_tp_entry_ids = set()
+                for eb_id, eb_data in list(bracket_order_service.ACTIVE_ENTRY_BRACKETS.items()):
+                    if eb_data.get('cancelled'):
+                        continue
+                    if str(eb_data.get('entry_order_id') or '') == str(order_id):
+                        eb_data['entry_order_id'] = resolved_order_id
+                    if str(eb_data.get('tp_order_id') or '') == str(order_id):
+                        eb_data['tp_order_id'] = resolved_order_id
+                        eb_data['tp_price'] = float(new_price)
+                        eb_ent = str(eb_data.get('entry_order_id') or '')
+                        if eb_ent:
+                            matched_tp_entry_ids.add(eb_ent)
+                        bracket_order_service.KNOWN_TP_ORDER_IDS.add(resolved_order_id)
+                        logger.info(f"🔄 Updated active entry bracket {eb_id} tp_order_id: {order_id} -> {resolved_order_id} @ {new_price}")
+
+                guarded_set = set(tp_edit_guarded_sl_ids)
                 for sid, s_data in list(bracket_order_service.ACTIVE_SOFTWARE_SL.items()):
                     upd = {}
                     if str(s_data.get('entry_order_id') or '') == str(order_id):
                         s_data['entry_order_id'] = resolved_order_id
                         upd['entry_order_id'] = resolved_order_id
-                    if str(s_data.get('tp_order_id') or '') == str(order_id):
+                    s_ent = str(s_data.get('entry_order_id') or '')
+                    is_tp_match = (
+                        str(s_data.get('tp_order_id') or '') == str(order_id)
+                        or sid in guarded_set
+                        or (s_ent and s_ent in matched_tp_entry_ids)
+                    )
+                    if is_tp_match:
                         s_data['tp_order_id'] = resolved_order_id
                         s_data['tp_price'] = float(new_price)
+                        s_data.pop('tp_explicitly_cleared', None)
+                        s_data.pop('ws_tp_filled_order', None)
+                        bracket_order_service.KNOWN_TP_ORDER_IDS.add(resolved_order_id)
                         upd['tp_order_id'] = resolved_order_id
                         upd['tp_price'] = float(new_price)
                         logger.info(f"🔄 Updated active bracket tp_order_id: {order_id} -> {resolved_order_id} @ {new_price}")
@@ -3581,17 +3633,14 @@ class ManualTradeService:
                         logger.info(f"🔄 Updated active bracket disaster_sl_order_id: {order_id} -> {resolved_order_id} @ {new_price}")
                     if upd:
                         schedule_update_monitor(str(sid), fields=upd)
-                for eb_id, eb_data in list(bracket_order_service.ACTIVE_ENTRY_BRACKETS.items()):
-                    if eb_data.get('cancelled'):
-                        continue
-                    if str(eb_data.get('entry_order_id') or '') == str(order_id):
-                        eb_data['entry_order_id'] = resolved_order_id
-                    if str(eb_data.get('tp_order_id') or '') == str(order_id):
-                        eb_data['tp_order_id'] = resolved_order_id
-                        eb_data['tp_price'] = float(new_price)
-                        logger.info(f"🔄 Updated active entry bracket {eb_id} tp_order_id: {order_id} -> {resolved_order_id} @ {new_price}")
             except Exception as sync_err:
                 logger.debug(f"Bracket ID sync notice: {sync_err}")
+            finally:
+                for sid in tp_edit_guarded_sl_ids:
+                    s_data = bracket_order_service.ACTIVE_SOFTWARE_SL.get(sid)
+                    if isinstance(s_data, dict):
+                        s_data['tp_edit_in_progress'] = max(0, int(s_data.get('tp_edit_in_progress') or 1) - 1)
+                tp_edit_guarded_sl_ids.clear()
 
             total_ms = int((time.perf_counter() - t0) * 1000)
             logger.info(f"⚡ [EXEC TIMING] Order Modified | Total={total_ms}ms | BinanceAPI={api_ms}ms")
@@ -3656,6 +3705,13 @@ class ManualTradeService:
 
             logger.error(f"Internal order edit error: {e}")
             raise HTTPException(status_code=500, detail=f"Order Edit Failed: {err_str}")
+        finally:
+            if tp_edit_guarded_sl_ids:
+                for sid in tp_edit_guarded_sl_ids:
+                    s_data = bracket_order_service.ACTIVE_SOFTWARE_SL.get(sid)
+                    if isinstance(s_data, dict):
+                        s_data['tp_edit_in_progress'] = max(0, int(s_data.get('tp_edit_in_progress') or 1) - 1)
+                tp_edit_guarded_sl_ids.clear()
 
     @staticmethod
     async def execute_emergency_force_order(

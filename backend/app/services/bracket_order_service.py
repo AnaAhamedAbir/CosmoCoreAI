@@ -2219,6 +2219,64 @@ class BracketOrderService:
                 BracketOrderService.ACTIVE_ENTRY_BRACKETS.pop(eb_key, None)
 
     @staticmethod
+    def _sync_live_tp_id(sl_meta: Optional[dict]) -> Optional[str]:
+        """
+        Single source of truth for a software SL monitor's active TP order ID:
+        1. Follows any recorded cancelReplace/consolidation chain (`A -> B -> C`).
+        2. Self-heals from `ACTIVE_ENTRY_BRACKETS` (same `entry_order_id`) if `sl_meta['tp_order_id']`
+           is temporarily missing while a live entry bracket still tracks the active TP.
+        3. Returns `None` cleanly once a TP has been genuinely canceled/cleared (never resurrecting dead IDs).
+        """
+        if not isinstance(sl_meta, dict):
+            return None
+        curr_tp = sl_meta.get('tp_order_id')
+        curr_tp_s = str(curr_tp) if curr_tp else None
+
+        if curr_tp_s:
+            try:
+                from app.services.user_order_stream import resolve_replaced_order_id
+                resolved = resolve_replaced_order_id(
+                    curr_tp_s,
+                    api_key_id=sl_meta.get('api_key_id'),
+                    symbol=sl_meta.get('symbol'),
+                )
+                if resolved and resolved != curr_tp_s:
+                    sl_meta['tp_order_id'] = resolved
+                    sl_meta.pop('tp_explicitly_cleared', None)
+                    BracketOrderService.KNOWN_TP_ORDER_IDS.add(resolved)
+                    curr_tp_s = resolved
+            except Exception:
+                pass
+            return curr_tp_s
+
+        if not sl_meta.get('tp_explicitly_cleared'):
+            ent_id = str(sl_meta.get('entry_order_id') or '')
+            if ent_id:
+                api_key_id = sl_meta.get('api_key_id')
+                for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+                    if not isinstance(eb_data, dict) or eb_data.get('cancelled'):
+                        continue
+                    eb_km = api_key_id is None or eb_data.get('api_key_id') is None or int(eb_data.get('api_key_id')) == int(api_key_id)
+                    if eb_km and str(eb_data.get('entry_order_id') or '') == ent_id:
+                        eb_tp = str(eb_data.get('tp_order_id') or '')
+                        if eb_tp:
+                            try:
+                                from app.services.user_order_stream import resolve_replaced_order_id
+                                eb_tp = resolve_replaced_order_id(
+                                    eb_tp,
+                                    api_key_id=api_key_id,
+                                    symbol=sl_meta.get('symbol') or eb_data.get('symbol'),
+                                ) or eb_tp
+                            except Exception:
+                                pass
+                            sl_meta['tp_order_id'] = eb_tp
+                            if eb_data.get('tp_price'):
+                                sl_meta['tp_price'] = float(eb_data['tp_price'])
+                            BracketOrderService.KNOWN_TP_ORDER_IDS.add(eb_tp)
+                            return eb_tp
+        return None
+
+    @staticmethod
     async def _check_linked_tp_filled(
         exchange,
         symbol: str,
@@ -2231,16 +2289,30 @@ class BracketOrderService:
         default_amount: float = 0.0,
         context_label: str = "SL monitor",
     ) -> bool:
-        curr_tp_id = sl_meta.get('tp_order_id') or fallback_tp_order_id
+        if isinstance(sl_meta, dict) and int(sl_meta.get('tp_edit_in_progress') or 0) > 0:
+            return False
+
+        curr_tp_id = BracketOrderService._sync_live_tp_id(sl_meta) if isinstance(sl_meta, dict) else None
+        if not curr_tp_id and (not isinstance(sl_meta, dict) or 'tp_order_id' not in sl_meta):
+            curr_tp_id = fallback_tp_order_id
         if not curr_tp_id:
             return False
+        curr_tp_id = str(curr_tp_id)
+
         try:
-            tp_chk = (
-                await BracketOrderService._fetch_futures_order_universal(
-                    exchange, curr_tp_id, symbol, is_conditional=False
+            tp_chk = None
+            ws_filled = sl_meta.pop('ws_tp_filled_order', None) if isinstance(sl_meta, dict) else None
+            if isinstance(ws_filled, dict) and str(ws_filled.get('id') or '') == curr_tp_id:
+                if str(ws_filled.get('status', '')).lower() in ('closed', 'filled'):
+                    tp_chk = ws_filled
+
+            if tp_chk is None:
+                tp_chk = (
+                    await BracketOrderService._fetch_futures_order_universal(
+                        exchange, curr_tp_id, symbol, is_conditional=False
+                    )
+                    if is_futures else await exchange.fetch_order(curr_tp_id, symbol)
                 )
-                if is_futures else await exchange.fetch_order(curr_tp_id, symbol)
-            )
             tp_status = str(tp_chk.get('status', '')).lower() if tp_chk else ''
             api_key_id = sl_meta.get('api_key_id')
 
@@ -2269,7 +2341,8 @@ class BracketOrderService:
                     BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(curr_tp_id))
                     sl_meta['tp_closed_amount'] = float(sl_meta.get('tp_closed_amount') or 0.0) + float(fill_amt or 0.0)
                     sl_meta['amount'] = uncovered_rem
-                    sl_meta['tp_order_id'] = None
+                    if str(sl_meta.get('tp_order_id') or '') == str(curr_tp_id):
+                        sl_meta['tp_order_id'] = None
 
                     eb_entry_id = sl_meta.get('entry_order_id')
                     for eb_key, eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.items()):
@@ -2320,7 +2393,19 @@ class BracketOrderService:
                                 rearmed_tp_px = float(new_tp_px or rearmed_tp_px)
                                 sl_meta['tp_order_id'] = rearmed_tp_id
                                 sl_meta['tp_price'] = rearmed_tp_px
+                                sl_meta.pop('tp_explicitly_cleared', None)
                                 BracketOrderService.KNOWN_TP_ORDER_IDS.add(rearmed_tp_id)
+                                try:
+                                    from app.services.user_order_stream import record_order_replacement
+                                    record_order_replacement(
+                                        str(curr_tp_id),
+                                        rearmed_tp_id,
+                                        ttl_seconds=180.0,
+                                        api_key_id=api_key_id,
+                                        symbol=symbol,
+                                    )
+                                except Exception:
+                                    pass
                                 for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
                                     if isinstance(eb_data, dict) and eb_entry_id and str(eb_data.get('entry_order_id') or '') == str(eb_entry_id):
                                         eb_data['tp_order_id'] = rearmed_tp_id
@@ -2436,6 +2521,25 @@ class BracketOrderService:
                 return True
 
             if tp_chk and tp_status in ('canceled', 'cancelled', 'expired', 'rejected'):
+                # Race-condition guard #1: if TP edit/consolidation is in flight or `curr_tp_id` was replaced,
+                # NEVER clobber `sl_meta['tp_order_id']` (which may already point to the brand-new TP ID!).
+                if int(sl_meta.get('tp_edit_in_progress') or 0) > 0:
+                    return False
+                try:
+                    from app.services.user_order_stream import is_order_replaced, resolve_replaced_order_id
+                    if is_order_replaced(curr_tp_id, api_key_id=api_key_id, symbol=symbol):
+                        rep_id = resolve_replaced_order_id(curr_tp_id, api_key_id=api_key_id, symbol=symbol)
+                        if rep_id and rep_id != curr_tp_id:
+                            sl_meta['tp_order_id'] = rep_id
+                            sl_meta.pop('tp_explicitly_cleared', None)
+                            BracketOrderService.KNOWN_TP_ORDER_IDS.add(rep_id)
+                        return False
+                except Exception:
+                    pass
+                latest_tp_now = BracketOrderService._sync_live_tp_id(sl_meta)
+                if latest_tp_now and str(latest_tp_now) != str(curr_tp_id):
+                    return False
+
                 uncovered_rem = await BracketOrderService._compute_uncovered_residual(
                     exchange=exchange,
                     symbol=symbol,
@@ -2446,6 +2550,24 @@ class BracketOrderService:
                     fill_amt=0.0,
                     default_amount=default_amount,
                 )
+
+                # Race-condition guard #2 (post-await): verify TP wasn't edited/replaced while balance lookup ran
+                if int(sl_meta.get('tp_edit_in_progress') or 0) > 0:
+                    return False
+                try:
+                    from app.services.user_order_stream import is_order_replaced, resolve_replaced_order_id
+                    if is_order_replaced(curr_tp_id, api_key_id=api_key_id, symbol=symbol):
+                        rep_id = resolve_replaced_order_id(curr_tp_id, api_key_id=api_key_id, symbol=symbol)
+                        if rep_id and rep_id != curr_tp_id:
+                            sl_meta['tp_order_id'] = rep_id
+                            sl_meta.pop('tp_explicitly_cleared', None)
+                            BracketOrderService.KNOWN_TP_ORDER_IDS.add(rep_id)
+                        return False
+                except Exception:
+                    pass
+                if str(sl_meta.get('tp_order_id') or '') != str(curr_tp_id):
+                    return False
+
                 if uncovered_rem is not None and uncovered_rem > 0:
                     logger.warning(
                         f"⚠️ Linked TP {curr_tp_id} became '{tp_status}' while {uncovered_rem} remains open on {symbol}. "
@@ -2453,7 +2575,27 @@ class BracketOrderService:
                     )
                     BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(curr_tp_id))
                     sl_meta['tp_order_id'] = None
+                    sl_meta['tp_explicitly_cleared'] = True
                     sl_meta['amount'] = uncovered_rem
+                    eb_entry_id = sl_meta.get('entry_order_id')
+                    for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+                        if not isinstance(eb_data, dict):
+                            continue
+                        if str(eb_data.get('tp_order_id') or '') == str(curr_tp_id) or (
+                            eb_entry_id and str(eb_data.get('entry_order_id') or '') == str(eb_entry_id) and str(eb_data.get('tp_order_id') or '') == str(curr_tp_id)
+                        ):
+                            eb_data['tp_order_id'] = None
+                    if sl_meta.get('id'):
+                        try:
+                            from app.services.manual_trade_persistence import schedule_update_monitor
+                            schedule_update_monitor(str(sl_meta['id']), fields={'tp_order_id': None, 'amount': float(uncovered_rem)})
+                        except Exception:
+                            pass
+                    return False
+                if uncovered_rem is not None and uncovered_rem <= 0:
+                    BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(curr_tp_id))
+                    sl_meta['tp_order_id'] = None
+                    sl_meta['tp_explicitly_cleared'] = True
                     return False
 
             if tp_chk and not sl_meta.get('tp_price'):
@@ -2480,6 +2622,7 @@ class BracketOrderService:
         if lock_key:
             entry_lock = BracketOrderService.ENTRY_BRACKET_LOCKS.setdefault(lock_key, asyncio.Lock())
             await entry_lock.acquire()
+        _cons_guard_refs = []
         try:
             # Resolve dedicated unthrottled order exchange instance (0ms credential & pool cache hit)
             order_ex = exchange
@@ -2631,9 +2774,19 @@ class BracketOrderService:
                         if not old_tp_already_closed:
                             try:
                                 from app.services.user_order_stream import mark_order_replaced
-                                mark_order_replaced(str(old_tp_id), ttl_seconds=6.0)
+                                mark_order_replaced(str(old_tp_id), ttl_seconds=12.0, api_key_id=api_key_id, symbol=symbol)
                             except Exception:
                                 pass
+                            existing_sl['tp_edit_in_progress'] = int(existing_sl.get('tp_edit_in_progress') or 0) + 1
+                            _cons_guard_refs.append(existing_sl)
+                            for _gsid, _gsdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
+                                if isinstance(_gsdata, dict) and not _gsdata.get('cancelled') and _gsdata is not existing_sl:
+                                    if (
+                                        (old_tp_id and str(_gsdata.get('tp_order_id') or '') == str(old_tp_id))
+                                        or (target_id_str and BracketOrderService._matches_bracket_ref(_gsid, _gsdata, target_id_str))
+                                    ):
+                                        _gsdata['tp_edit_in_progress'] = int(_gsdata.get('tp_edit_in_progress') or 0) + 1
+                                        _cons_guard_refs.append(_gsdata)
                             c_tp_res = None
                             if is_futures:
                                 c_tp_res = await BracketOrderService._cancel_futures_order_universal(exchange, old_tp_id, symbol)
@@ -2698,10 +2851,23 @@ class BracketOrderService:
                                     existing_sl['amount'] = tp_target_amt
                                 if old_tp_id and str(old_tp_id) != new_tp_id:
                                     BracketOrderService.KNOWN_TP_ORDER_IDS.discard(str(old_tp_id))
+                                    try:
+                                        from app.services.user_order_stream import record_order_replacement
+                                        record_order_replacement(
+                                            str(old_tp_id),
+                                            new_tp_id,
+                                            ttl_seconds=180.0,
+                                            api_key_id=api_key_id,
+                                            symbol=symbol,
+                                        )
+                                    except Exception:
+                                        pass
                                 tp_order_id = new_tp_id
                                 resolved_tp_price = float(final_tp_price)
                                 existing_sl['tp_order_id'] = new_tp_id
                                 existing_sl['tp_price'] = resolved_tp_price
+                                existing_sl.pop('tp_explicitly_cleared', None)
+                                existing_sl.pop('ws_tp_filled_order', None)
                                 if matched_eb_key and matched_eb_key in BracketOrderService.ACTIVE_ENTRY_BRACKETS:
                                     BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_order_id'] = new_tp_id
                                     BracketOrderService.ACTIVE_ENTRY_BRACKETS[matched_eb_key]['tp_price'] = resolved_tp_price
@@ -2724,6 +2890,8 @@ class BracketOrderService:
                                             sdata['tp_price'] = resolved_tp_price
                                             sdata['tp_config'] = dict(tp_config)
                                             sdata['amount'] = new_total_amt
+                                            sdata.pop('tp_explicitly_cleared', None)
+                                            sdata.pop('ws_tp_filled_order', None)
                                 if user_id and api_key_id is not None:
                                     try:
                                         from app.services.user_order_stream import publish_order_sync_event
@@ -2802,6 +2970,10 @@ class BracketOrderService:
                                         user_id, symbol, "Consolidated Take-Profit (TP) Replacement", str(tp_cons_err)
                                     )
                                 )
+                    if _cons_guard_refs:
+                        for _gref in _cons_guard_refs:
+                            _gref['tp_edit_in_progress'] = max(0, int(_gref.get('tp_edit_in_progress') or 1) - 1)
+                        _cons_guard_refs.clear()
 
                 # Check if an active software SL monitor is running for this bracket
                 has_active_sl_loop = False
@@ -3511,6 +3683,8 @@ class BracketOrderService:
                             tp_linked = True
                         if resolved_tp_id and not sdata.get('tp_order_id'):
                             sdata['tp_order_id'] = str(resolved_tp_id)
+                            sdata.pop('tp_explicitly_cleared', None)
+                            sdata.pop('ws_tp_filled_order', None)
                             tp_linked = True
                         if resolved_tp_price and not sdata.get('tp_price'):
                             sdata['tp_price'] = float(resolved_tp_price)
@@ -3576,6 +3750,10 @@ class BracketOrderService:
         except Exception as chunk_e:
             logger.error(f"Failed to spawn bracket for chunk: {chunk_e}")
         finally:
+            if _cons_guard_refs:
+                for _gref in _cons_guard_refs:
+                    _gref['tp_edit_in_progress'] = max(0, int(_gref.get('tp_edit_in_progress') or 1) - 1)
+                _cons_guard_refs.clear()
             if entry_lock is not None and entry_lock.locked():
                 entry_lock.release()
 
@@ -3798,8 +3976,10 @@ class BracketOrderService:
                 entry_price = float(sl_meta['entry_price'])
             if sl_meta.get('amount') is not None:
                 amount = float(sl_meta['amount'])
-            if sl_meta.get('tp_order_id'):
-                tp_order_id = sl_meta['tp_order_id']
+            live_trail_tp_id = BracketOrderService._sync_live_tp_id(sl_meta)
+            if str(live_trail_tp_id or '') != str(tp_order_id or ''):
+                was_tp_touched = False
+            tp_order_id = live_trail_tp_id
             if sl_meta.get('max_attempts') is not None:
                 max_attempts = int(sl_meta['max_attempts'])
             if sl_meta.get('chase_delay_ms'):
@@ -3853,7 +4033,8 @@ class BracketOrderService:
                 # Security Check: Time-paced (~3.6s) REST cadence keeps SaaS rate-limit constant even at 40ms RAM BBO poll
                 now_t_mono = time.monotonic()
                 trail_rest_due = (now_t_mono - last_trail_rest_mono) >= 3.6
-                if was_tp_touched or not curr_tp_price or trail_rest_due:
+                has_ws_trail_tp_fill = bool(sl_meta.get('ws_tp_filled_order'))
+                if tp_order_id and (has_ws_trail_tp_fill or was_tp_touched or not curr_tp_price or trail_rest_due):
                     if trail_rest_due:
                         last_trail_rest_mono = now_t_mono
                     tp_filled = await BracketOrderService._check_linked_tp_filled(
@@ -3861,7 +4042,7 @@ class BracketOrderService:
                         symbol=symbol,
                         is_futures=is_futures,
                         sl_meta=sl_meta,
-                        fallback_tp_order_id=tp_order_id,
+                        fallback_tp_order_id=None,
                         user_id=user_id,
                         entry_price=entry_price,
                         opposite_side=opposite_side,
@@ -3871,6 +4052,7 @@ class BracketOrderService:
 
                     if tp_filled:
                         break
+                    tp_order_id = BracketOrderService._sync_live_tp_id(sl_meta)
 
                 if loop_tick > 5 and loop_tick % trail_rest_mod == 0:
                     try:
@@ -4014,12 +4196,12 @@ class BracketOrderService:
                         disaster_bypass_pct=anti_wick_disaster_pct,
                     )
                     if long_aw_triggered:
-                        if (was_tp_touched or not curr_tp_price) and await BracketOrderService._check_linked_tp_filled(
+                        if (was_tp_touched or not curr_tp_price or bool(sl_meta.get('ws_tp_filled_order'))) and await BracketOrderService._check_linked_tp_filled(
                             exchange=exchange,
                             symbol=symbol,
                             is_futures=is_futures,
                             sl_meta=sl_meta,
-                            fallback_tp_order_id=tp_order_id,
+                            fallback_tp_order_id=None,
                             user_id=user_id,
                             entry_price=entry_price,
                             opposite_side=opposite_side,
@@ -4071,12 +4253,12 @@ class BracketOrderService:
                         disaster_bypass_pct=anti_wick_disaster_pct,
                     )
                     if short_aw_triggered:
-                        if (was_tp_touched or not curr_tp_price) and await BracketOrderService._check_linked_tp_filled(
+                        if (was_tp_touched or not curr_tp_price or bool(sl_meta.get('ws_tp_filled_order'))) and await BracketOrderService._check_linked_tp_filled(
                             exchange=exchange,
                             symbol=symbol,
                             is_futures=is_futures,
                             sl_meta=sl_meta,
-                            fallback_tp_order_id=tp_order_id,
+                            fallback_tp_order_id=None,
                             user_id=user_id,
                             entry_price=entry_price,
                             opposite_side=opposite_side,
@@ -4329,21 +4511,21 @@ class BracketOrderService:
                         entry_price = float(sl_meta['entry_price'])
                     if sl_meta.get('amount') is not None:
                         amount = float(sl_meta['amount'])
-                    if sl_meta.get('tp_order_id'):
-                        tp_order_id = sl_meta['tp_order_id']
+                    tp_order_id = BracketOrderService._sync_live_tp_id(sl_meta)
                     if sl_meta.get('disaster_sl_order_id'):
                         disaster_sl_order_id = sl_meta['disaster_sl_order_id']
 
                     should_poll_rest = (not aw_active_pre) or (loop_tick % 4 == 1)
+                    has_ws_fixed_tp_fill = bool(sl_meta.get('ws_tp_filled_order'))
                     # 1. Check if TP order filled on exchange (with Post-TP residual position reconciliation)
-                    curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
-                    if curr_tp_id and should_poll_rest:
+                    curr_tp_id = tp_order_id
+                    if curr_tp_id and (should_poll_rest or has_ws_fixed_tp_fill):
                         if await BracketOrderService._check_linked_tp_filled(
                             exchange=exchange,
                             symbol=symbol,
                             is_futures=is_futures,
                             sl_meta=sl_meta,
-                            fallback_tp_order_id=tp_order_id,
+                            fallback_tp_order_id=None,
                             user_id=user_id,
                             entry_price=entry_price,
                             opposite_side=opposite_side,
@@ -4357,7 +4539,8 @@ class BracketOrderService:
                             if curr_disaster:
                                 await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                             return
-                        curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
+                        tp_order_id = BracketOrderService._sync_live_tp_id(sl_meta)
+                        curr_tp_id = tp_order_id
                         if sl_meta.get('amount') is not None:
                             amount = float(sl_meta['amount'])
 
@@ -4493,7 +4676,7 @@ class BracketOrderService:
                                 symbol=symbol,
                                 is_futures=is_futures,
                                 sl_meta=sl_meta,
-                                fallback_tp_order_id=tp_order_id,
+                                fallback_tp_order_id=None,
                                 user_id=user_id,
                                 entry_price=entry_price,
                                 opposite_side=opposite_side,
@@ -4581,11 +4764,13 @@ class BracketOrderService:
             if sl_id in BracketOrderService.ACTIVE_SOFTWARE_SL:
                 del BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id]
             if should_mark_terminal:
+                curr_final_tp_id = (curr_meta.get('tp_order_id') if curr_meta else None) or tp_order_id
                 await BracketOrderService._emit_sl_chart_removal(
                     user_id=user_id,
                     api_key_id=getattr(api_key_record, 'id', None),
                     symbol=symbol,
                     sl_id=sl_id,
+                    extra_ids=[curr_final_tp_id] if curr_final_tp_id else None,
                     status='canceled' if terminal_status == 'cancelled' else 'closed',
                 )
 
@@ -4748,11 +4933,11 @@ class BracketOrderService:
             # Keep dynamic entry_price, TP, disaster SL, and amount synchronized from sl_meta (e.g. if edited via chart drag or partial fill)
             if sl_meta.get('entry_price'):
                 entry_price = float(sl_meta['entry_price'])
-            if sl_meta.get('tp_order_id'):
-                if str(sl_meta['tp_order_id']) != str(tp_order_id or ''):
-                    was_tp_touched = False
-                    tp_touch_grace = 0
-                tp_order_id = sl_meta['tp_order_id']
+            live_sc_tp_id = BracketOrderService._sync_live_tp_id(sl_meta)
+            if str(live_sc_tp_id or '') != str(tp_order_id or ''):
+                was_tp_touched = False
+                tp_touch_grace = 0
+            tp_order_id = live_sc_tp_id
             if sl_meta.get('tp_price'):
                 tp_price = float(sl_meta['tp_price'])
             if sl_meta.get('disaster_sl_order_id'):
@@ -4873,12 +5058,12 @@ class BracketOrderService:
                         # Only make a pre-trigger REST call to check TP if price previously touched TP or TP price is unknown.
                         # When price moved toward SL without ever touching TP, skipping this saves ~150-250ms on trigger!
                         known_tp_price = float(sl_meta.get('tp_price') or tp_price or 0.0)
-                        if (was_tp_touched or tp_touch_grace > 0 or not known_tp_price) and await BracketOrderService._check_linked_tp_filled(
+                        if (was_tp_touched or tp_touch_grace > 0 or not known_tp_price or bool(sl_meta.get('ws_tp_filled_order'))) and await BracketOrderService._check_linked_tp_filled(
                             exchange=exchange,
                             symbol=symbol,
                             is_futures=is_futures,
                             sl_meta=sl_meta,
-                            fallback_tp_order_id=tp_order_id,
+                            fallback_tp_order_id=None,
                             user_id=user_id,
                             entry_price=entry_price,
                             opposite_side=opposite_side,
@@ -4924,7 +5109,8 @@ class BracketOrderService:
                 # BBO SL-trigger polling accelerates to 40ms near the SL line!
                 loop_tick += 1
                 now_mon = time.monotonic()
-                curr_tp_id = sl_meta.get('tp_order_id') or tp_order_id
+                curr_tp_id = BracketOrderService._sync_live_tp_id(sl_meta)
+                tp_order_id = curr_tp_id
                 curr_tp_price = float(sl_meta.get('tp_price') or tp_price or 0.0)
                 active_sl_count = sum(
                     1 for s in BracketOrderService.ACTIVE_SOFTWARE_SL.values()
@@ -4954,9 +5140,11 @@ class BracketOrderService:
                 was_tp_touched = tp_touched
 
                 should_run_periodic = (now_mon - last_periodic_check_mono) >= periodic_interval_sec
+                has_ws_sc_tp_fill = bool(sl_meta.get('ws_tp_filled_order'))
                 should_run_tp_check = bool(
                     curr_tp_id and (
-                        first_touch
+                        has_ws_sc_tp_fill
+                        or first_touch
                         or ((tp_touched or tp_near or tp_touch_grace > 0) and (now_mon - last_tp_touch_check_mono) >= 0.5)
                         or should_run_periodic
                     )
@@ -4976,13 +5164,15 @@ class BracketOrderService:
                                 symbol=symbol,
                                 is_futures=is_futures,
                                 sl_meta=sl_meta,
-                                fallback_tp_order_id=tp_order_id,
+                                fallback_tp_order_id=None,
                                 user_id=user_id,
                                 entry_price=entry_price,
                                 opposite_side=opposite_side,
                                 default_amount=curr_amount,
                                 context_label="Smart Chase monitor",
                             )
+                            curr_tp_id = BracketOrderService._sync_live_tp_id(sl_meta)
+                            tp_order_id = curr_tp_id
 
                         # Check if Disaster SL already filled on exchange
                         curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id

@@ -1328,91 +1328,129 @@ async def place_drag_bracket_endpoint(
                     else:
                         resolved_entry_id = target_ref
 
+            # Race-condition shield: guard linked SL monitors while prior TP is canceled & replaced by new Drag TP
+            drag_guarded_sl_ids = []
+            for sid in linked_sl_ids:
+                sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
+                if isinstance(sdata, dict) and not sdata.get('cancelled'):
+                    sdata['tp_edit_in_progress'] = int(sdata.get('tp_edit_in_progress') or 0) + 1
+                    drag_guarded_sl_ids.append(sid)
+
             # Clean up prior TP orders on exchange cleanly without double-cancelling
             cancelled_tp_ids = set()
             cancelled_any_prior = False
             try:
-                for old_tp_id in direct_old_tp_ids:
-                    if await _cancel_exchange_order_safe(exchange, old_tp_id, req.symbol, is_futures, cancelled_tp_ids):
-                        logger.info(f"Cancelling target prior TP {old_tp_id} before setting new drag TP")
-                        cancelled_any_prior = True
+                try:
+                    from app.services.user_order_stream import mark_order_replaced, record_order_replacement
+                except Exception:
+                    mark_order_replaced = None
+                    record_order_replacement = None
 
-                for eb_id, eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.items()):
-                    if not _drag_matches_scope(eb_data, req.api_key_id, req.symbol, opposite_side):
-                        continue
-                    eb_tp = eb_data.get('tp_order_id')
-                    id_match = (
-                        (target_ref and (str(eb_id) == target_ref or str(eb_tp or '') == target_ref))
-                        or (resolved_entry_id and str(eb_id) == resolved_entry_id)
-                        or (not target_ref and _drag_amounts_close(float(eb_data.get('amount') or 0.0), final_amount))
-                    )
-                    if id_match and eb_tp:
-                        if await _cancel_exchange_order_safe(exchange, eb_tp, req.symbol, is_futures, cancelled_tp_ids):
-                            logger.info(f"Cancelling prior bracket TP {eb_tp} before setting new drag TP")
+                try:
+                    for old_tp_id in direct_old_tp_ids:
+                        if mark_order_replaced:
+                            mark_order_replaced(str(old_tp_id), ttl_seconds=12.0, api_key_id=req.api_key_id, symbol=req.symbol)
+                        if await _cancel_exchange_order_safe(exchange, old_tp_id, req.symbol, is_futures, cancelled_tp_ids):
+                            logger.info(f"Cancelling target prior TP {old_tp_id} before setting new drag TP")
                             cancelled_any_prior = True
-                        eb_data['tp_order_id'] = None
-                        if str(eb_id).startswith("tp:"):
-                            BracketOrderService.ACTIVE_ENTRY_BRACKETS.pop(eb_id, None)
 
-                for sid in linked_sl_ids:
-                    sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
-                    if not sdata or sdata.get('cancelled') or sdata.get('status') != 'monitoring':
-                        continue
-                    sl_old_tp = sdata.get('tp_order_id')
-                    if sl_old_tp:
-                        if await _cancel_exchange_order_safe(exchange, sl_old_tp, req.symbol, is_futures, cancelled_tp_ids):
-                            logger.info(f"Cancelling SL-linked TP {sl_old_tp} before setting new drag TP")
-                            cancelled_any_prior = True
-                        sdata['tp_order_id'] = None
+                    for eb_id, eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.items()):
+                        if not _drag_matches_scope(eb_data, req.api_key_id, req.symbol, opposite_side):
+                            continue
+                        eb_tp = eb_data.get('tp_order_id')
+                        id_match = (
+                            (target_ref and (str(eb_id) == target_ref or str(eb_tp or '') == target_ref))
+                            or (resolved_entry_id and str(eb_id) == resolved_entry_id)
+                            or (not target_ref and _drag_amounts_close(float(eb_data.get('amount') or 0.0), final_amount))
+                        )
+                        if id_match and eb_tp:
+                            if mark_order_replaced:
+                                mark_order_replaced(str(eb_tp), ttl_seconds=12.0, api_key_id=req.api_key_id, symbol=req.symbol)
+                            if await _cancel_exchange_order_safe(exchange, eb_tp, req.symbol, is_futures, cancelled_tp_ids):
+                                logger.info(f"Cancelling prior bracket TP {eb_tp} before setting new drag TP")
+                                cancelled_any_prior = True
+                            eb_data['tp_order_id'] = None
+                            if str(eb_id).startswith("tp:"):
+                                BracketOrderService.ACTIVE_ENTRY_BRACKETS.pop(eb_id, None)
 
-                if cancelled_any_prior:
-                    await asyncio.sleep(0.15)
-            except Exception as tp_c_err:
-                logger.debug(f"Non-fatal prior TP cleanup notice: {tp_c_err}")
+                    for sid in linked_sl_ids:
+                        sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
+                        if not sdata or sdata.get('cancelled') or sdata.get('status') != 'monitoring':
+                            continue
+                        sl_old_tp = sdata.get('tp_order_id')
+                        if sl_old_tp:
+                            if mark_order_replaced:
+                                mark_order_replaced(str(sl_old_tp), ttl_seconds=12.0, api_key_id=req.api_key_id, symbol=req.symbol)
+                            if await _cancel_exchange_order_safe(exchange, sl_old_tp, req.symbol, is_futures, cancelled_tp_ids):
+                                logger.info(f"Cancelling SL-linked TP {sl_old_tp} before setting new drag TP")
+                                cancelled_any_prior = True
+                            sdata['tp_order_id'] = None
 
-            tp_cfg = dict(req.tp_config or {})
-            tp_cfg['enabled'] = True
-            tp_cfg['mode'] = 'absolute'
-            tp_cfg['value'] = final_price
-            if 'orderType' in tp_cfg:
-                tp_cfg['order_type'] = tp_cfg['orderType']
-            if 'order_type' not in tp_cfg:
-                tp_cfg['order_type'] = 'Limit'
+                    if cancelled_any_prior:
+                        await asyncio.sleep(0.15)
+                except Exception as tp_c_err:
+                    logger.debug(f"Non-fatal prior TP cleanup notice: {tp_c_err}")
 
-            # Spawn TP synchronously and re-link any active software SL monitors
-            tp_spawn_res = await BracketOrderService._spawn_bracket_for_amount(
-                exchange=exchange,
-                symbol=req.symbol,
-                side=entry_side,
-                filled_amount=final_amount,
-                average_price=current_px,
-                is_futures=is_futures,
-                tp_config=tp_cfg,
-                sl_config=None,
-                user_id=current_user.id,
-                api_key_record=api_key_record,
-                entry_order_id=resolved_entry_id,
-                is_consolidation_chunk=False,
-            )
-            new_tp_id = tp_spawn_res.get('tp_order_id') if isinstance(tp_spawn_res, dict) else None
-            new_tp_price = tp_spawn_res.get('tp_price') if isinstance(tp_spawn_res, dict) else None
-            if new_tp_id:
-                resolved_tp_px = float(new_tp_price or final_price)
-                final_price = resolved_tp_px
-                for sid in linked_sl_ids:
-                    sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
-                    if sdata and not sdata.get('cancelled'):
-                        sdata['tp_order_id'] = str(new_tp_id)
-                        sdata['tp_price'] = resolved_tp_px
-                        try:
-                            from app.services.manual_trade_persistence import schedule_update_monitor
-                            schedule_update_monitor(
-                                str(sid),
-                                fields={'tp_order_id': str(new_tp_id), 'tp_price': resolved_tp_px},
+                tp_cfg = dict(req.tp_config or {})
+                tp_cfg['enabled'] = True
+                tp_cfg['mode'] = 'absolute'
+                tp_cfg['value'] = final_price
+                if 'orderType' in tp_cfg:
+                    tp_cfg['order_type'] = tp_cfg['orderType']
+                if 'order_type' not in tp_cfg:
+                    tp_cfg['order_type'] = 'Limit'
+
+                # Spawn TP synchronously and re-link any active software SL monitors
+                tp_spawn_res = await BracketOrderService._spawn_bracket_for_amount(
+                    exchange=exchange,
+                    symbol=req.symbol,
+                    side=entry_side,
+                    filled_amount=final_amount,
+                    average_price=current_px,
+                    is_futures=is_futures,
+                    tp_config=tp_cfg,
+                    sl_config=None,
+                    user_id=current_user.id,
+                    api_key_record=api_key_record,
+                    entry_order_id=resolved_entry_id,
+                    is_consolidation_chunk=False,
+                )
+                new_tp_id = tp_spawn_res.get('tp_order_id') if isinstance(tp_spawn_res, dict) else None
+                new_tp_price = tp_spawn_res.get('tp_price') if isinstance(tp_spawn_res, dict) else None
+                if new_tp_id:
+                    if record_order_replacement:
+                        for old_c_id in cancelled_tp_ids:
+                            record_order_replacement(
+                                str(old_c_id),
+                                str(new_tp_id),
+                                ttl_seconds=180.0,
+                                api_key_id=req.api_key_id,
+                                symbol=req.symbol,
                             )
-                        except Exception:
-                            pass
-                        logger.info(f"🔗 Linked Drag TP {new_tp_id} to active SL monitor {sid} on {req.symbol}")
+                    resolved_tp_px = float(new_tp_price or final_price)
+                    final_price = resolved_tp_px
+                    for sid in linked_sl_ids:
+                        sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
+                        if sdata and not sdata.get('cancelled'):
+                            sdata['tp_order_id'] = str(new_tp_id)
+                            sdata['tp_price'] = resolved_tp_px
+                            sdata.pop('tp_explicitly_cleared', None)
+                            sdata.pop('ws_tp_filled_order', None)
+                            BracketOrderService.KNOWN_TP_ORDER_IDS.add(str(new_tp_id))
+                            try:
+                                from app.services.manual_trade_persistence import schedule_update_monitor
+                                schedule_update_monitor(
+                                    str(sid),
+                                    fields={'tp_order_id': str(new_tp_id), 'tp_price': resolved_tp_px},
+                                )
+                            except Exception:
+                                pass
+                            logger.info(f"🔗 Linked Drag TP {new_tp_id} to active SL monitor {sid} on {req.symbol}")
+            finally:
+                for sid in drag_guarded_sl_ids:
+                    sdata = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
+                    if isinstance(sdata, dict):
+                        sdata['tp_edit_in_progress'] = max(0, int(sdata.get('tp_edit_in_progress') or 1) - 1)
             tp_buyback_tag = " (Dip Buy-Back)" if opposite_side == 'buy' else ""
             msg = f"🎯 Take Profit{tp_buyback_tag} placed at {final_price} for {final_amount} {req.symbol}"
 

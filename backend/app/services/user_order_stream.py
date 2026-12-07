@@ -26,13 +26,183 @@ OPEN_STATUSES = {"open", "new"}
 # Key: (api_key_id, market_mode) -> {"task": asyncio.Task, "last_active": float, "user_id": int, "symbol": str | None}
 _active_streams: Dict[Tuple[int, str], Dict[str, Any]] = {}
 _redis_pub: Optional[aioredis.Redis] = None
-# Order IDs recently replaced by edit_order (cancelReplace) — suppress false WS removal flicker for 4s
-_replaced_order_ttl: Dict[str, float] = {}
+# Order IDs recently replaced by edit_order (cancelReplace) or TP consolidation — suppress false WS removal flicker
+# `_replaced_order_ttl` preserves plain `oid` keys for legacy callers/tests; `_scoped_replaced_ttl` & `_unscoped_replaced_ttl`
+# enforce strict multi-tenant (api_key_id, symbol) isolation so User A's edit never masks User B's cancel!
+_replaced_order_ttl: Dict[Any, float] = {}
+_scoped_replaced_ttl: Dict[Tuple[Optional[int], Optional[str], str], float] = {}
+_unscoped_replaced_ttl: Dict[str, float] = {}
+# Replacement mapping: (api_key_id, symbol_norm, old_order_id) -> (new_order_id, expire_ts)
+_replaced_order_map: Dict[Any, Tuple[str, float]] = {}
 
 
-def mark_order_replaced(old_order_id: Optional[str], ttl_seconds: float = 4.0) -> None:
+def _norm_rep_sym(symbol: Optional[str]) -> Optional[str]:
+    return str(symbol).strip().upper() if symbol else None
+
+
+def _rep_lookup_keys(order_id: str, api_key_id: Optional[int] = None, symbol: Optional[str] = None) -> List[Any]:
+    oid_s = str(order_id)
+    ak = int(api_key_id) if api_key_id is not None else None
+    sym = _norm_rep_sym(symbol)
+    keys: List[Any] = []
+    if ak is not None and sym is not None:
+        keys.append((ak, sym, oid_s))
+    if ak is not None:
+        keys.append((ak, None, oid_s))
+    if sym is not None:
+        keys.append((None, sym, oid_s))
+    keys.append(oid_s)
+    return keys
+
+
+def mark_order_replaced(
+    old_order_id: Optional[str],
+    ttl_seconds: float = 10.0,
+    api_key_id: Optional[int] = None,
+    symbol: Optional[str] = None,
+) -> None:
     if old_order_id:
-        _replaced_order_ttl[str(old_order_id)] = time.time() + ttl_seconds
+        now = time.time()
+        oid_s = str(old_order_id)
+        exp_ts = now + float(ttl_seconds)
+        ak = int(api_key_id) if api_key_id is not None else None
+        sym = _norm_rep_sym(symbol)
+        _replaced_order_ttl[oid_s] = max(_replaced_order_ttl.get(oid_s, 0.0), exp_ts)
+        if ak is not None or sym is not None:
+            key = (ak, sym, oid_s)
+            _scoped_replaced_ttl[key] = max(_scoped_replaced_ttl.get(key, 0.0), exp_ts)
+            if ak is not None and sym is not None:
+                key_ak = (ak, None, oid_s)
+                _scoped_replaced_ttl[key_ak] = max(_scoped_replaced_ttl.get(key_ak, 0.0), exp_ts)
+        else:
+            _unscoped_replaced_ttl[oid_s] = max(_unscoped_replaced_ttl.get(oid_s, 0.0), exp_ts)
+        if len(_replaced_order_ttl) > 2000:
+            for k, exp in list(_replaced_order_ttl.items()):
+                if exp <= now:
+                    _replaced_order_ttl.pop(k, None)
+        if len(_scoped_replaced_ttl) > 2000:
+            for k, exp in list(_scoped_replaced_ttl.items()):
+                if exp <= now:
+                    _scoped_replaced_ttl.pop(k, None)
+        if len(_unscoped_replaced_ttl) > 2000:
+            for k, exp in list(_unscoped_replaced_ttl.items()):
+                if exp <= now:
+                    _unscoped_replaced_ttl.pop(k, None)
+
+
+def is_order_replaced(
+    order_id: Optional[str],
+    api_key_id: Optional[int] = None,
+    symbol: Optional[str] = None,
+) -> bool:
+    """Non-destructive multi-tenant check whether `order_id` was recently canceled as part of an edit/consolidation replace."""
+    if not order_id:
+        return False
+    oid_s = str(order_id)
+    now = time.time()
+    ak = int(api_key_id) if api_key_id is not None else None
+    sym = _norm_rep_sym(symbol)
+
+    scoped_keys = []
+    if ak is not None and sym is not None:
+        scoped_keys.append((ak, sym, oid_s))
+    if ak is not None:
+        scoped_keys.append((ak, None, oid_s))
+    if sym is not None:
+        scoped_keys.append((None, sym, oid_s))
+
+    for skey in scoped_keys:
+        exp = _scoped_replaced_ttl.get(skey, 0.0)
+        if exp > now:
+            return True
+        if exp:
+            _scoped_replaced_ttl.pop(skey, None)
+        mapped = _replaced_order_map.get(skey)
+        if mapped and mapped[1] > now:
+            return True
+        if mapped:
+            _replaced_order_map.pop(skey, None)
+
+    # Check explicitly unscoped marks (callers that didn't pass api_key_id/symbol)
+    u_exp = _unscoped_replaced_ttl.get(oid_s, 0.0)
+    if u_exp > now:
+        return True
+    if u_exp:
+        _unscoped_replaced_ttl.pop(oid_s, None)
+    u_map = _replaced_order_map.get(oid_s)
+    if u_map and u_map[1] > now:
+        return True
+    if u_map:
+        _replaced_order_map.pop(oid_s, None)
+
+    # Only check unscoped legacy dict when caller itself passed no tenant scope
+    if ak is None and sym is None:
+        leg_exp = _replaced_order_ttl.get(oid_s, 0.0)
+        if leg_exp > now:
+            return True
+        if leg_exp:
+            _replaced_order_ttl.pop(oid_s, None)
+    return False
+
+
+def record_order_replacement(
+    old_order_id: Optional[str],
+    new_order_id: Optional[str],
+    ttl_seconds: float = 180.0,
+    api_key_id: Optional[int] = None,
+    symbol: Optional[str] = None,
+) -> None:
+    """Record `old_order_id -> new_order_id` replacement scoped to (api_key_id, symbol) for multi-tenant safety."""
+    if not old_order_id or not new_order_id:
+        return
+    old_s, new_s = str(old_order_id), str(new_order_id)
+    if old_s == new_s:
+        return
+    now = time.time()
+    ak = int(api_key_id) if api_key_id is not None else None
+    sym = _norm_rep_sym(symbol)
+    key: Any = (ak, sym, old_s) if (ak is not None or sym is not None) else old_s
+    _replaced_order_map[key] = (new_s, now + float(ttl_seconds))
+    ttl_short = min(float(ttl_seconds), 15.0)
+    if ak is not None or sym is not None:
+        _scoped_replaced_ttl[(ak, sym, old_s)] = max(_scoped_replaced_ttl.get((ak, sym, old_s), 0.0), now + ttl_short)
+    else:
+        _unscoped_replaced_ttl[old_s] = max(_unscoped_replaced_ttl.get(old_s, 0.0), now + ttl_short)
+    _replaced_order_ttl[old_s] = max(_replaced_order_ttl.get(old_s, 0.0), now + ttl_short)
+    if len(_replaced_order_map) > 2000:
+        for k, (_, exp) in list(_replaced_order_map.items()):
+            if exp <= now:
+                _replaced_order_map.pop(k, None)
+
+
+def resolve_replaced_order_id(
+    order_id: Optional[str],
+    api_key_id: Optional[int] = None,
+    symbol: Optional[str] = None,
+) -> Optional[str]:
+    """Follow any recorded replacement chain (`A -> B -> C`) for this (api_key_id, symbol) and return the latest order ID."""
+    if not order_id:
+        return None
+    curr = str(order_id)
+    now = time.time()
+    visited = {curr}
+    while True:
+        found_next = None
+        for key in _rep_lookup_keys(curr, api_key_id=api_key_id, symbol=symbol):
+            mapped = _replaced_order_map.get(key)
+            if not mapped:
+                continue
+            nxt, exp = mapped
+            if exp <= now:
+                _replaced_order_map.pop(key, None)
+                continue
+            found_next = nxt
+            break
+        if not found_next or found_next in visited:
+            break
+        visited.add(found_next)
+        curr = found_next
+    return curr
 
 
 async def _get_redis_pub() -> Optional[aioredis.Redis]:
@@ -144,21 +314,29 @@ def _has_live_sl_or_entry_for_tp(api_key_id: int, oid: str) -> bool:
     try:
         from app.services.bracket_order_service import BracketOrderService
 
-        for sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.values()):
-            if not isinstance(sdata, dict) or sdata.get("cancelled") or sdata.get("status") != "monitoring":
-                continue
-            km = sdata.get("api_key_id") is None or int(sdata.get("api_key_id")) == int(api_key_id)
-            if km and str(sdata.get("tp_order_id") or "") == oid_s:
-                return True
-
+        matched_entry_ids = set()
         for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
             if not isinstance(eb_data, dict) or eb_data.get("cancelled"):
                 continue
             km = eb_data.get("api_key_id") is None or int(eb_data.get("api_key_id")) == int(api_key_id)
             if km and str(eb_data.get("tp_order_id") or "") == oid_s:
                 eb_entry = str(eb_data.get("entry_order_id") or "")
+                if eb_entry:
+                    matched_entry_ids.add(eb_entry)
                 if eb_entry and BracketOrderService._has_active_entry_fill_pending(api_key_id, eb_data.get("symbol", ""), eb_entry):
                     return True
+
+        for sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.values()):
+            if not isinstance(sdata, dict) or sdata.get("cancelled") or sdata.get("status") != "monitoring":
+                continue
+            km = sdata.get("api_key_id") is None or int(sdata.get("api_key_id")) == int(api_key_id)
+            if not km:
+                continue
+            s_tp = str(sdata.get("tp_order_id") or "")
+            s_tp_resolved = resolve_replaced_order_id(s_tp, api_key_id=api_key_id, symbol=sdata.get("symbol")) if s_tp else None
+            s_entry = str(sdata.get("entry_order_id") or "")
+            if s_tp == oid_s or s_tp_resolved == oid_s or (s_entry and s_entry in matched_entry_ids):
+                return True
     except Exception:
         pass
     return False
@@ -355,14 +533,41 @@ async def _stream_worker(
                             ManualTradeService.invalidate_position_cache(api_key_id, sym or None)
 
                         if status in TERMINAL_STATUSES:
-                            rep_exp = _replaced_order_ttl.pop(oid, 0.0)
-                            if rep_exp and rep_exp > time.time() and status in ("canceled", "cancelled", "expired"):
+                            if is_order_replaced(oid, api_key_id=api_key_id, symbol=sym) and status in ("canceled", "cancelled", "expired"):
                                 continue
                             # Cancelling/replacing a hidden backup Disaster SL must NEVER remove active TP or Smart Chase SL chart lines
                             if status in ("canceled", "cancelled", "expired", "rejected") and _is_internal_disaster_sl_id(
                                 api_key_id, oid, symbol=sym, side=o.get("side"), raw_type=o.get("type")
                             ):
                                 continue
+                            # Instant (<50ms) WS TP-Fill signal to any linked Software SL monitor (including self-heal via entry_order_id)
+                            if status in ("closed", "filled"):
+                                try:
+                                    from app.services.bracket_order_service import BracketOrderService
+                                    matched_eb_entries = set()
+                                    for eb_data in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+                                        if not isinstance(eb_data, dict) or eb_data.get("cancelled"):
+                                            continue
+                                        eb_km = eb_data.get("api_key_id") is None or int(eb_data.get("api_key_id")) == int(api_key_id)
+                                        if eb_km and str(eb_data.get("tp_order_id") or "") == oid:
+                                            eb_ent = str(eb_data.get("entry_order_id") or "")
+                                            if eb_ent:
+                                                matched_eb_entries.add(eb_ent)
+                                    for sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.values()):
+                                        if not isinstance(sdata, dict) or sdata.get("cancelled") or sdata.get("status") != "monitoring":
+                                            continue
+                                        s_km = sdata.get("api_key_id") is None or int(sdata.get("api_key_id")) == int(api_key_id)
+                                        if not s_km:
+                                            continue
+                                        s_tp = str(sdata.get("tp_order_id") or "")
+                                        s_tp_res = resolve_replaced_order_id(s_tp, api_key_id=api_key_id, symbol=sdata.get("symbol") or sym) if s_tp else None
+                                        s_ent = str(sdata.get("entry_order_id") or "")
+                                        if s_tp == oid or s_tp_res == oid or (s_ent and s_ent in matched_eb_entries):
+                                            sdata["tp_order_id"] = oid
+                                            sdata.pop("tp_explicitly_cleared", None)
+                                            sdata["ws_tp_filled_order"] = o
+                                except Exception:
+                                    pass
                             if _has_live_sl_or_entry_for_tp(api_key_id, oid):
                                 related_ids = [oid]
                             else:

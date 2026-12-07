@@ -13,6 +13,7 @@ import httpx
 import json
 import logging
 import asyncio
+import time
 from typing import Dict, Any, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -20,11 +21,119 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 STABLE_COINS = {"USDT", "USDC", "DAI", "BUSD", "FDUSD", "TUSD"}
-PORTFOLIO_CACHE_TTL = 30  # seconds
-PRICE_CACHE_TTL = 15      # seconds
+PORTFOLIO_CACHE_TTL = 60         # seconds (fresh live cache)
+PORTFOLIO_LAST_KNOWN_TTL = 86400 # 24 hours (durable stale fallback so equity never drops to $0 on TTL expiry)
+PRICE_CACHE_TTL = 15             # seconds
+FUTURES_NEGATIVE_CACHE_TTL = 600 # 10 min skip for Spot-only Binance keys lacking Futures permission
 
 _http_client: Optional[httpx.AsyncClient] = None
 _inflight_fetches: Dict[Tuple[int, bool], asyncio.Task] = {}
+# In-memory two-tier fallback so Redis blips/restarts NEVER cause $0 equity or 8s API storms
+_mem_fresh_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+_mem_last_known_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+_user_cache_epoch: Dict[int, int] = {}
+_futures_disabled_until: Dict[int, float] = {}
+
+
+def portfolio_fresh_cache_key(user_id: int) -> str:
+    return f"portfolio:balances:fresh:{user_id}"
+
+
+def portfolio_last_known_cache_key(user_id: int) -> str:
+    return f"portfolio:balances:last_known:{user_id}"
+
+
+async def invalidate_user_portfolio_cache(user_id: int, api_key_id: Optional[int] = None) -> None:
+    """
+    Invalidate both Redis and in-memory portfolio caches and bump the user's cache epoch
+    so any in-flight balance fetch started prior to key add/delete cannot resurrect stale data.
+    """
+    _user_cache_epoch[user_id] = _user_cache_epoch.get(user_id, 0) + 1
+    _mem_fresh_cache.pop(user_id, None)
+    _mem_last_known_cache.pop(user_id, None)
+    if api_key_id is not None:
+        _futures_disabled_until.pop(api_key_id, None)
+
+    redis = redis_manager.get_redis()
+    if redis:
+        try:
+            await redis.delete(
+                portfolio_fresh_cache_key(user_id),
+                portfolio_last_known_cache_key(user_id),
+            )
+        except Exception as exc:
+            logger.debug(f"Redis portfolio cache invalidation skipped for user={user_id}: {exc}")
+
+
+async def read_cached_portfolio(
+    user_id: int,
+    allow_last_known: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Read portfolio payload from Redis with automatic in-memory fallback.
+    Returns (payload_or_None, is_fresh).
+    """
+    now = time.monotonic()
+    redis = redis_manager.get_redis()
+
+    if redis:
+        try:
+            cached = await redis.get(portfolio_fresh_cache_key(user_id))
+            if cached:
+                parsed = json.loads(cached)
+                if isinstance(parsed, dict) and isinstance(parsed.get("assets"), list):
+                    return parsed, True
+        except Exception as exc:
+            logger.debug(f"Redis fresh portfolio cache read skipped: {exc}")
+
+    # In-memory fresh fallback (protects against Redis outage/restart)
+    mem_fresh = _mem_fresh_cache.get(user_id)
+    if mem_fresh is not None:
+        exp_ts, payload = mem_fresh
+        if now < exp_ts:
+            return payload, True
+        _mem_fresh_cache.pop(user_id, None)
+
+    if allow_last_known:
+        if redis:
+            try:
+                stale = await redis.get(portfolio_last_known_cache_key(user_id))
+                if stale:
+                    parsed = json.loads(stale)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("assets"), list):
+                        return parsed, False
+            except Exception as exc:
+                logger.debug(f"Redis last_known portfolio cache read skipped: {exc}")
+
+        mem_stale = _mem_last_known_cache.get(user_id)
+        if mem_stale is not None:
+            exp_ts, payload = mem_stale
+            if now < exp_ts:
+                return payload, False
+            _mem_last_known_cache.pop(user_id, None)
+
+    return None, False
+
+
+def _persist_user_synced_balance_sync(user_id: int, total_value: float, allow_zero: bool = False) -> None:
+    """Persist verified live equity into User.balance using a short-lived DB session."""
+    if total_value < 0 or (total_value == 0 and not allow_zero):
+        return
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if user is not None:
+            rounded = round(float(total_value), 2)
+            if user.balance is None or abs(float(user.balance) - rounded) >= 0.01:
+                user.balance = rounded
+                db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.debug(f"[Portfolio] User.balance sync skipped for user={user_id}: {exc}")
+    finally:
+        db.close()
 
 
 def _get_http_client() -> httpx.AsyncClient:
@@ -53,7 +162,7 @@ async def _fetch_key_balance(
     enc_secret: str,
     enc_passphrase: Optional[str],
 ) -> Tuple[str, Optional[Dict[str, float]], Optional[Any]]:
-    exchange_id = exchange_name.lower()
+    exchange_id = ccxt_service.normalize_exchange_id(exchange_name)
     if exchange_id not in ccxt.exchanges:
         logger.warning(f"Exchange {exchange_id} not supported by CCXT")
         return exchange_id, None, None
@@ -76,17 +185,62 @@ async def _fetch_key_balance(
         logger.error(f"Failed to init pooled exchange for {exchange_id} (key={key_id}): {init_error}")
         return exchange_id, None, None
 
-    try:
-        balance = await asyncio.wait_for(api.fetch_balance(), timeout=8.0)
-        total = balance.get("total", {}) if isinstance(balance, dict) else {}
-        non_zero: Dict[str, float] = {}
-        for symbol, amount in total.items():
-            if isinstance(amount, (int, float)) and amount > 0:
-                non_zero[symbol] = float(amount)
-        return exchange_id, non_zero, api
-    except Exception as e:
-        logger.error(f"Error fetching balance from {exchange_id} for key {key_id}: {e}")
+    async def _fetch_spot() -> Dict[str, Any]:
+        return await asyncio.wait_for(api.fetch_balance(), timeout=8.0)
+
+    should_try_binance_futures = (
+        exchange_id == "binance"
+        and time.monotonic() >= _futures_disabled_until.get(key_id, 0.0)
+    )
+
+    async def _fetch_binance_futures() -> Optional[Dict[str, Any]]:
+        if not should_try_binance_futures:
+            return None
+        return await asyncio.wait_for(api.fetch_balance({"type": "future"}), timeout=5.0)
+
+    # Run Spot + optional Binance USDT-M Futures IN PARALLEL on the same pooled exchange (zero extra load_markets!)
+    spot_res, fut_res = await asyncio.gather(
+        _fetch_spot(),
+        _fetch_binance_futures(),
+        return_exceptions=True,
+    )
+
+    non_zero: Dict[str, float] = {}
+    spot_ok = False
+    futures_ok = False
+
+    if isinstance(spot_res, dict):
+        spot_ok = True
+        total = spot_res.get("total", {})
+        if isinstance(total, dict):
+            for symbol, amount in total.items():
+                if isinstance(amount, (int, float)) and amount > 0:
+                    non_zero[symbol] = non_zero.get(symbol, 0.0) + float(amount)
+    elif isinstance(spot_res, Exception):
+        logger.error(f"Error fetching spot balance from {exchange_id} for key {key_id}: {spot_res}")
+
+    if isinstance(fut_res, dict):
+        futures_ok = True
+        fut_total = fut_res.get("total", {})
+        if isinstance(fut_total, dict):
+            for symbol, amount in fut_total.items():
+                if isinstance(amount, (int, float)) and amount > 0:
+                    non_zero[symbol] = non_zero.get(symbol, 0.0) + float(amount)
+    elif isinstance(fut_res, Exception):
+        err_text = str(fut_res)
+        # Cache negative permission result for Spot-only keys so we never waste latency/weight on Futures
+        if (
+            isinstance(fut_res, (ccxt.AuthenticationError, ccxt.PermissionDenied))
+            or "-2015" in err_text
+            or "Invalid API-key" in err_text
+            or "permissions" in err_text.lower()
+        ):
+            _futures_disabled_until[key_id] = time.monotonic() + FUTURES_NEGATIVE_CACHE_TTL
+        logger.debug(f"Optional Binance futures balance skipped for key {key_id}: {fut_res}")
+
+    if not spot_ok and not futures_ok:
         return exchange_id, None, api
+    return exchange_id, non_zero, api
 
 
 async def _fetch_usdt_prices(
@@ -226,6 +380,8 @@ async def _compute_portfolio_balances(
     if not key_specs:
         return {"status": "success", "total_portfolio_value": 0.0, "assets": []}
 
+    start_epoch = _user_cache_epoch.get(user_id, 0)
+
     fetch_results = await asyncio.gather(
         *[_fetch_key_balance(*spec) for spec in key_specs],
         return_exceptions=True,
@@ -270,12 +426,17 @@ async def _compute_portfolio_balances(
                 "amount": amount,
             })
 
+    non_stable_symbols = [sym for sym in assets.keys() if sym not in STABLE_COINS]
+    price_lookup_failed = False
+
     if assets:
         price_map = await _fetch_usdt_prices(
             list(assets.keys()),
             exchange_clients=exchange_clients,
             asset_primary_exchange=asset_primary_exchange,
         )
+        if non_stable_symbols and not price_map:
+            price_lookup_failed = True
         for symbol, data in assets.items():
             if symbol in STABLE_COINS:
                 price, price24h = 1.0, 1.0
@@ -293,21 +454,143 @@ async def _compute_portfolio_balances(
 
     total_portfolio_value = sum(item["value"] for item in assets.values())
     sorted_assets = sorted(assets.values(), key=lambda x: x["value"], reverse=True)
+    expected_exchanges = len(key_specs)
+    partial_failure = successful_exchanges < expected_exchanges
+
+    # If every exchange fetch failed, avoid poisoning cache and serve last_known if available
+    if successful_exchanges == 0:
+        stale_payload, _ = await read_cached_portfolio(user_id, allow_last_known=True)
+        if stale_payload is not None:
+            return {
+                **stale_payload,
+                "is_stale": True,
+                "successful_exchanges": 0,
+                "expected_exchanges": expected_exchanges,
+            }
+        return {
+            "status": "degraded",
+            "total_portfolio_value": 0.0,
+            "assets": [],
+            "successful_exchanges": 0,
+            "expected_exchanges": expected_exchanges,
+        }
 
     payload = {
         "status": "success",
         "total_portfolio_value": round(total_portfolio_value, 2),
         "assets": sorted_assets,
+        "successful_exchanges": successful_exchanges,
+        "expected_exchanges": expected_exchanges,
     }
 
+    # Abort cache/DB writes if user's API keys changed while this fetch was in flight
+    if _user_cache_epoch.get(user_id, 0) != start_epoch:
+        return payload
+
+    # Prevent cache poisoning on partial outage returning $0 or total price-feed outage
+    should_cache_fresh = not price_lookup_failed and not (partial_failure and total_portfolio_value <= 0)
+    should_cache_last_known = (
+        not price_lookup_failed
+        and (total_portfolio_value > 0 or (not partial_failure and successful_exchanges == expected_exchanges))
+    )
+
+    now_mono = time.monotonic()
+    if should_cache_fresh:
+        _mem_fresh_cache[user_id] = (now_mono + PORTFOLIO_CACHE_TTL, payload)
+    if should_cache_last_known:
+        _mem_last_known_cache[user_id] = (now_mono + PORTFOLIO_LAST_KNOWN_TTL, payload)
+
     redis = redis_manager.get_redis()
-    if redis and successful_exchanges > 0:
+    if redis:
+        serialized = json.dumps(payload)
+        if should_cache_fresh:
+            try:
+                await redis.set(portfolio_fresh_cache_key(user_id), serialized, ex=PORTFOLIO_CACHE_TTL)
+            except Exception as e:
+                logger.debug(f"Redis fresh portfolio cache write skipped: {e}")
+        if should_cache_last_known:
+            try:
+                await redis.set(portfolio_last_known_cache_key(user_id), serialized, ex=PORTFOLIO_LAST_KNOWN_TTL)
+            except Exception as e:
+                logger.debug(f"Redis last_known portfolio cache write skipped: {e}")
+
+    # Persist verified live equity to User.balance (including verified $0 withdrawal when all exchanges succeeded)
+    if not price_lookup_failed and not partial_failure:
         try:
-            await redis.set(f"portfolio:balances:fresh:{user_id}", json.dumps(payload), ex=PORTFOLIO_CACHE_TTL)
+            await asyncio.to_thread(
+                _persist_user_synced_balance_sync,
+                user_id,
+                total_portfolio_value,
+                True,
+            )
         except Exception as e:
-            logger.debug(f"Redis portfolio cache write skipped: {e}")
+            logger.debug(f"Background User.balance sync skipped: {e}")
 
     return payload
+
+
+def _start_or_get_inflight_portfolio_task(
+    user_id: int,
+    key_specs: List[Tuple[int, str, str, str, Optional[str]]],
+    force_refresh: bool = False,
+) -> asyncio.Task:
+    inflight_key = (user_id, force_refresh)
+    task = _inflight_fetches.get(inflight_key)
+    if task is None or task.done():
+        # Reuse an already-running non-forced fetch if one exists and caller didn't force refresh
+        if not force_refresh:
+            forced_task = _inflight_fetches.get((user_id, True))
+            if forced_task is not None and not forced_task.done():
+                return forced_task
+        task = asyncio.create_task(_compute_portfolio_balances(user_id, key_specs))
+        _inflight_fetches[inflight_key] = task
+
+        def _cleanup(done_task: asyncio.Task, key: Tuple[int, bool] = inflight_key) -> None:
+            if _inflight_fetches.get(key) is done_task:
+                _inflight_fetches.pop(key, None)
+            if not done_task.cancelled():
+                exc = done_task.exception()
+                if exc is not None:
+                    logger.debug(f"[Portfolio] Background balance task error for user={user_id}: {exc}")
+
+        task.add_done_callback(_cleanup)
+    return task
+
+
+async def get_or_compute_portfolio_balances(
+    user_id: int,
+    key_specs: List[Tuple[int, str, str, str, Optional[str]]],
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """
+    Shared single-flight, shielded portfolio balance fetch used by BOTH
+    /portfolio/balances and /dashboard/summary.
+    Because the underlying task is shielded, a caller-side timeout will NOT cancel
+    the exchange fetch mid-flight; it finishes in the background and warms Redis + DB.
+    """
+    if not force_refresh:
+        cached, is_fresh = await read_cached_portfolio(user_id, allow_last_known=False)
+        if cached is not None and is_fresh:
+            return cached
+
+    if not key_specs:
+        return {"status": "success", "assets": [], "total_portfolio_value": 0.0}
+
+    task = _start_or_get_inflight_portfolio_task(user_id, key_specs, force_refresh=force_refresh)
+    return await asyncio.shield(task)
+
+
+def trigger_background_portfolio_refresh(
+    user_id: int,
+    key_specs: List[Tuple[int, str, str, str, Optional[str]]],
+) -> None:
+    """Non-blocking refresh trigger for WebSocket ticks when fresh Redis cache expires."""
+    if not key_specs:
+        return
+    try:
+        _start_or_get_inflight_portfolio_task(user_id, key_specs, force_refresh=False)
+    except Exception as exc:
+        logger.debug(f"[Portfolio] Failed to schedule background refresh for user={user_id}: {exc}")
 
 
 @router.get("/balances")
@@ -316,16 +599,10 @@ async def get_portfolio_balances(
     current_user: models.User = Depends(deps.get_current_user),
     db: Session = Depends(deps.get_db)
 ):
-    cache_key = f"portfolio:balances:fresh:{current_user.id}"
-    redis = redis_manager.get_redis()
-
-    if not force_refresh and redis:
-        try:
-            cached = await redis.get(cache_key)
-            if cached:
-                return json.loads(cached)
-        except Exception as e:
-            logger.debug(f"Redis portfolio cache read skipped: {e}")
+    if not force_refresh:
+        cached, is_fresh = await read_cached_portfolio(current_user.id, allow_last_known=False)
+        if cached is not None and is_fresh:
+            return cached
 
     api_keys = crud.get_user_api_keys(db=db, user_id=current_user.id)
     enabled_keys = [k for k in api_keys if getattr(k, "is_enabled", True)]
@@ -338,14 +615,11 @@ async def get_portfolio_balances(
         for k in enabled_keys
     ]
 
-    inflight_key = (current_user.id, force_refresh)
-    task = _inflight_fetches.get(inflight_key)
-    if task is None or task.done():
-        task = asyncio.create_task(_compute_portfolio_balances(current_user.id, key_specs))
-        _inflight_fetches[inflight_key] = task
-        task.add_done_callback(lambda t, k=inflight_key: _inflight_fetches.pop(k, None) if _inflight_fetches.get(k) is t else None)
-
-    return await asyncio.shield(task)
+    return await get_or_compute_portfolio_balances(
+        user_id=current_user.id,
+        key_specs=key_specs,
+        force_refresh=force_refresh,
+    )
 
 @router.get("/fee/{key_id}")
 async def get_fee(

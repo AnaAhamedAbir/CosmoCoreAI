@@ -77,8 +77,9 @@ const LiveMarketPulseBar: React.FC = () => {
 
     if (activeMarket !== 'crypto') return null;
 
-    const fng = pulse?.fear_greed;
-    const fngVal = fng ? Number(fng.value || 50) : 50;
+    const fng = pulse?.fear_greed && !pulse.fear_greed.error ? pulse.fear_greed : null;
+    const hasFng = fng !== null && Number.isFinite(Number(fng.value));
+    const fngVal = hasFng ? Number(fng.value) : 50;
     const fngStyle = getFngColor(fngVal);
     const derivatives = pulse?.derivatives || [];
     const tickers = pulse?.tickers || [];
@@ -113,15 +114,15 @@ const LiveMarketPulseBar: React.FC = () => {
                                 </p>
                             </div>
                         </div>
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black uppercase ${fngStyle.badge}`}>
-                            {fng?.value_classification || (loading ? 'Loading...' : 'Neutral')}
+                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black uppercase ${hasFng ? fngStyle.badge : 'bg-slate-200/80 dark:bg-white/10 border-slate-300 dark:border-white/15 text-slate-500 dark:text-gray-400'}`}>
+                            {hasFng ? fng!.value_classification : (loading ? 'Loading...' : 'Unavailable')}
                         </span>
                     </div>
 
                     <div className="space-y-2">
                         <div className="flex items-baseline justify-between font-mono">
-                            <span className={`text-2xl font-black tabular-nums ${fngStyle.text}`}>
-                                {loading && !fng ? '--' : fngVal}
+                            <span className={`text-2xl font-black tabular-nums ${hasFng ? fngStyle.text : 'text-slate-400 dark:text-gray-500'}`}>
+                                {hasFng ? fngVal : '--'}
                                 <span className="text-xs text-slate-400 font-bold ml-1">/ 100</span>
                             </span>
                             <span className="text-[10px] text-cyan-600 dark:text-cyan-400 font-bold flex items-center gap-0.5">
@@ -199,11 +200,15 @@ const LiveMarketPulseBar: React.FC = () => {
                                 );
                             })}
                         </div>
-                    ) : (
+                    ) : loading ? (
                         <div className="space-y-1.5 animate-pulse">
                             {[1, 2, 3].map((i) => (
                                 <div key={i} className="h-7 rounded-lg bg-slate-100 dark:bg-[#0a101d]" />
                             ))}
+                        </div>
+                    ) : (
+                        <div className="rounded-lg bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 px-3 py-4 text-center text-[11px] font-mono text-slate-500 dark:text-gray-400">
+                            Perpetual funding feed temporarily unavailable
                         </div>
                     )}
                 </div>
@@ -338,11 +343,15 @@ const LiveMarketPulseBar: React.FC = () => {
                             );
                         })}
                     </div>
-                ) : (
+                ) : loading ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 animate-pulse">
                         {[1, 2, 3, 4, 5, 6].map((i) => (
                             <div key={i} className="h-12 rounded-xl bg-slate-100 dark:bg-[#0a101d]" />
                         ))}
+                    </div>
+                ) : (
+                    <div className="rounded-xl bg-slate-50 dark:bg-[#0a101d]/70 border border-dashed border-slate-200 dark:border-white/10 px-3 py-3 text-center text-[11px] font-mono text-slate-500 dark:text-gray-400">
+                        Live benchmark prices temporarily unavailable. Click Refresh to retry.
                     </div>
                 )}
             </div>

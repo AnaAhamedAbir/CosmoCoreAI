@@ -40,49 +40,44 @@ class AnalyticsService:
             )
 
             
-        # 1. Win Rate
-        winning_trades = [t for t in trades if t.pnl > 0]
-        win_rate = (len(winning_trades) / len(trades)) * 100
-        
+        # 1. Win Rate (null-safe)
+        pnl_values = [float(t.pnl or 0.0) for t in trades]
+        winning_trades = [p for p in pnl_values if p > 0.0]
+        win_rate = (len(winning_trades) / len(trades)) * 100.0
+
         # 2. Total PnL
-        total_pnl = sum([t.pnl for t in trades])
-        
-        # 3. Max Drawdown
-        # Simulate equity curve starting at 100
+        total_pnl = sum(pnl_values)
+
+        # 3. Max Drawdown (null-safe and clamped so leveraged -100% never inverts sign)
         equity_curve = [100.0]
         current_equity = 100.0
-        
+        returns = []
+
         for trade in trades:
-            # Assuming pnl_percent is in percentage (e.g., 5.0 for 5%)
-            # return is pnl_percent / 100
-            ret = trade.pnl_percent / 100.0
-            current_equity = current_equity * (1 + ret)
+            pct = float(trade.pnl_percent or 0.0)
+            returns.append(pct)
+            ret = max(-1.0, pct / 100.0)
+            current_equity = max(0.0, current_equity * (1.0 + ret))
             equity_curve.append(current_equity)
-            
+
         max_drawdown = 0.0
         peak = equity_curve[0]
-        
+
         for value in equity_curve:
             if value > peak:
                 peak = value
-            drawdown = (value - peak) / peak
-            if drawdown < max_drawdown:
-                max_drawdown = drawdown
-                
-        # Convert to positive percentage for display (e.g., 15.5%)
-        # Drawdown is usually negative, so we take absolute if we want "Max Drawdown: 15%"
-        # But usually kept as negative or positive magnitude. Let's return positive magnitude.
-        max_drawdown_percent = abs(max_drawdown) * 100
-        
-        # 4. Sharpe Ratio
-        # Simplified: Mean Return / Std Dev of Returns
-        # Note: This is a "Trade-based Sharpe", not Time-based (Annualized).
-        returns = [t.pnl_percent for t in trades]
-        
+            if peak > 0:
+                drawdown = (value - peak) / peak
+                if drawdown < max_drawdown:
+                    max_drawdown = drawdown
+
+        max_drawdown_percent = min(100.0, abs(max_drawdown) * 100.0)
+
+        # 4. Sharpe Ratio (Trade-based: Mean Return / Std Dev of Returns)
         if len(returns) > 1:
             mean_return = statistics.mean(returns)
             std_dev = statistics.stdev(returns)
-            
+
             if std_dev != 0:
                 sharpe_ratio = mean_return / std_dev
             else:

@@ -291,7 +291,8 @@ async def get_or_create_exchange(
         # Cache Miss — নতুন Exchange তৈরি করুন
         logger.info(f"[ExchangePool] 🆕 Cache MISS — creating new exchange instance for key={api_key_id} purpose={purpose}")
 
-        ex_id = exchange_name.lower()
+        from app.services.ccxt_service import CcxtService
+        ex_id = CcxtService.normalize_exchange_id(exchange_name)
         exchange_class = getattr(ccxtpro, ex_id, None) if ccxtpro else None
         if not exchange_class:
             exchange_class = getattr(ccxt_async, ex_id, None)
@@ -307,7 +308,7 @@ async def get_or_create_exchange(
             'timeout': 15000 if is_order_purpose else 20000,
             'options': {
                 'adjustForTimeDifference': True,
-                'recvWindow': 60000 if exchange_name.lower() == 'mexc' else 10000,
+                'recvWindow': 60000 if ex_id == 'mexc' else 10000,
             }
         }
 
@@ -320,13 +321,16 @@ async def get_or_create_exchange(
 
         if is_futures:
             config['options']['defaultType'] = 'swap'
-            if exchange_name.lower() == 'binance':
+            if ex_id == 'binance':
                 config['options']['fetchMarkets'] = {'types': ['linear', 'inverse']}
-        elif exchange_name.lower() == 'binance':
+        elif ex_id == 'binance':
             config['options']['defaultType'] = 'spot'
             config['options']['fetchMarkets'] = {'types': ['spot']}
 
         exchange = exchange_class(config)
+        if shared_sess is not None:
+            # Never allow one user's exchange.close() to close the shared multi-tenant aiohttp session
+            exchange.own_session = False
 
         # Markets লোড করে রাখুন — general instance এর markets থাকলে 0ms event-loop block-এ দ্রুত কপি করে নিন
         general_key = _make_cache_key(api_key_id, is_futures, purpose="general")

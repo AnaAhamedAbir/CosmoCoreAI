@@ -102,12 +102,8 @@ async def add_api_key(
 ):
     check_exchange_quota(db, current_user)
     created = crud.create_user_api_key(db=db, api_key=api_key_data, user_id=current_user.id)
-    redis = redis_manager.get_redis()
-    if redis:
-        try:
-            await redis.delete(f"portfolio:balances:fresh:{current_user.id}")
-        except Exception:
-            pass
+    from app.api.v1.endpoints.portfolio import invalidate_user_portfolio_cache
+    await invalidate_user_portfolio_cache(current_user.id, api_key_id=getattr(created, "id", None))
     return created
 
 @router.get("/api-keys", response_model=List[schemas.ApiKeyResponse])
@@ -190,12 +186,8 @@ async def delete_api_key(
         await invalidate_exchange_pool(key_id)
     except Exception:
         pass
-    redis = redis_manager.get_redis()
-    if redis:
-        try:
-            await redis.delete(f"portfolio:balances:fresh:{current_user.id}")
-        except Exception:
-            pass
+    from app.api.v1.endpoints.portfolio import invalidate_user_portfolio_cache
+    await invalidate_user_portfolio_cache(current_user.id, api_key_id=key_id)
     return {"message": "API Key deleted successfully"}
 
 

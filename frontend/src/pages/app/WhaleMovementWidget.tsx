@@ -51,7 +51,10 @@ const WhaleMovementWidget: React.FC<{ limit?: number }> = ({ limit = 6 }) => {
 
     useEffect(() => {
         fetchAlerts(false);
-        const interval = setInterval(() => fetchAlerts(false), 30000);
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            fetchAlerts(false);
+        }, 30000);
         return () => clearInterval(interval);
     }, [fetchAlerts]);
 

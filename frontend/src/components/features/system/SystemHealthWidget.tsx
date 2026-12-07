@@ -26,7 +26,10 @@ const SystemHealthWidget: React.FC = () => {
 
     useEffect(() => {
         fetchHealth();
-        const interval = setInterval(fetchHealth, 30000); // Poll every 30s
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            fetchHealth();
+        }, 30000); // Poll every 30s while visible
         return () => clearInterval(interval);
     }, []);
 
@@ -50,11 +53,11 @@ const SystemHealthWidget: React.FC = () => {
         );
     }
 
-    // Determine overall display state
+    // Determine overall display state (defensive optional chaining prevents runtime crash)
     const overallStatus = error ? 'unhealthy' : (health?.status || 'unhealthy');
-    const dbStatus = error ? 'offline' : (health?.services.database || 'offline');
-    const redisStatus = error ? 'offline' : (health?.services.redis || 'offline');
-    const celeryStatus = error ? 'offline' : (health?.services.celery_worker || 'offline');
+    const dbStatus = error ? 'offline' : (health?.services?.database || 'offline');
+    const redisStatus = error ? 'offline' : (health?.services?.redis || 'offline');
+    const celeryStatus = error ? 'offline' : (health?.services?.celery_worker || 'offline');
 
     return (
         <div className="h-full flex flex-col rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-4 lg:p-5 shadow-sm dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">

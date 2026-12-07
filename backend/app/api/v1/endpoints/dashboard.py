@@ -11,7 +11,7 @@ from app.api import deps
 from app import crud, models
 from app.core.quotas import get_user_quota_summary
 from app.core.redis import redis_manager
-from app.core.security import verify_token
+from app.core.ws_auth import authenticate_websocket
 from app.db.session import SessionLocal
 from app.models.arbitrage import ArbitrageBot
 from app.models.backtest import Backtest
@@ -45,6 +45,8 @@ _pulse_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
 _FNG_TTL_SEC = 600.0
 _PULSE_TTL_SEC = 20.0
 _SNAPSHOT_MIN_INTERVAL_SEC = 900.0  # 15 min between persisted equity snapshots
+_STABLE_COINS = {"USDT", "USDC", "DAI", "BUSD", "FDUSD", "TUSD"}
+_LEGACY_DEFAULT_BALANCE = 25000.0
 
 
 def _to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -55,83 +57,238 @@ def _to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
+def _is_legacy_placeholder_snapshot(
+    snap: PortfolioSnapshot,
+    current_equity: float = 0.0,
+) -> bool:
+    """Detect legacy auto-seeded fake $25,000 snapshots (zero invested, zero PnL)."""
+    eq = float(snap.total_equity or 0.0)
+    if abs(eq - _LEGACY_DEFAULT_BALANCE) >= 0.01:
+        return False
+    invested = float(snap.invested_amount or 0.0)
+    pnl = float(snap.total_pnl or 0.0)
+    # If live equity is materially different from 25k and snapshot looks auto-seeded, exclude it
+    if invested == 0.0 and pnl == 0.0 and (current_equity <= 0 or abs(current_equity - _LEGACY_DEFAULT_BALANCE) > 500.0):
+        return True
+    return False
+
+
+def _extract_live_portfolio_metrics(
+    live_portfolio: Optional[Dict[str, Any]],
+) -> Tuple[float, float, float, float, List[AllocationPoint], bool]:
+    """
+    Extract (exchange_equity, cash_value, live_24h_asset_delta, live_24h_prev_value,
+    portfolio_allocation, has_live_assets) from a portfolio payload.
+    """
+    exchange_equity = 0.0
+    cash_value = 0.0
+    live_24h_asset_delta = 0.0
+    live_24h_prev_value = 0.0
+    portfolio_allocation: List[AllocationPoint] = []
+
+    if not live_portfolio or not isinstance(live_portfolio.get("assets"), list):
+        return 0.0, 0.0, 0.0, 0.0, [], False
+
+    assets = live_portfolio["assets"]
+    exchange_equity = round(float(live_portfolio.get("total_portfolio_value") or 0.0), 2)
+
+    for a in assets:
+        val = float(a.get("value") or 0.0)
+        amt = float(a.get("amount") or 0.0)
+        price = float(a.get("price") or 0.0)
+        price24h = float(a.get("price24h") or price)
+        sym = str(a.get("symbol") or "UNKNOWN").upper()
+
+        if sym in _STABLE_COINS:
+            cash_value += val
+        prev_val = amt * (price24h if price24h > 0 else price)
+        live_24h_prev_value += prev_val
+        live_24h_asset_delta += (val - prev_val)
+
+        if val >= 0.50:
+            chg_pct = ((price - price24h) / price24h * 100.0) if price24h > 0 else 0.0
+            portfolio_allocation.append(
+                AllocationPoint(
+                    name=sym,
+                    value=round(val, 2),
+                    amount=round(amt, 6),
+                    change_24h=round(chg_pct, 2),
+                    exchange=str(a.get("exchange") or ""),
+                )
+            )
+
+    has_live_assets = bool(exchange_equity > 0 or len(assets) > 0)
+    return (
+        exchange_equity,
+        cash_value,
+        live_24h_asset_delta,
+        live_24h_prev_value,
+        portfolio_allocation,
+        has_live_assets,
+    )
+
+
+def _resolve_equity_and_source(
+    *,
+    connected_exchanges_count: int,
+    live_portfolio: Optional[Dict[str, Any]],
+    is_fresh_live: bool,
+    has_live_assets: bool,
+    exchange_equity: float,
+    latest_snapshot_equity: float,
+    synced_user_balance: float,
+    paper_equity: float,
+    total_active_invested: float,
+    total_active_pnl: float,
+) -> Tuple[str, float]:
+    """
+    Unified equity source resolution shared by REST /summary and WS /ws.
+    Never drops a connected user's equity to $0 on transient Redis TTL expiry.
+    """
+    if has_live_assets:
+        source = "live_exchange" if is_fresh_live else "synced_balance"
+        return source, round(exchange_equity, 2)
+
+    if connected_exchanges_count > 0:
+        # Verified live empty wallet (all connected exchanges succeeded with $0)
+        if (
+            live_portfolio is not None
+            and is_fresh_live
+            and live_portfolio.get("status") == "success"
+            and int(live_portfolio.get("successful_exchanges") or 0) >= int(live_portfolio.get("expected_exchanges") or 1)
+        ):
+            return "live_exchange", 0.0
+
+        # Durable DB fallbacks when live fetch timed out or cache expired
+        if latest_snapshot_equity > 0 and abs(latest_snapshot_equity - _LEGACY_DEFAULT_BALANCE) >= 0.01:
+            return "synced_balance", round(latest_snapshot_equity, 2)
+        if synced_user_balance > 0 and abs(synced_user_balance - _LEGACY_DEFAULT_BALANCE) >= 0.01:
+            return "synced_balance", round(synced_user_balance, 2)
+
+    if paper_equity > 0 or total_active_invested > 0:
+        val = paper_equity if paper_equity > 0 else max(0.0, total_active_invested + total_active_pnl)
+        return "paper_wallet", round(val, 2)
+
+    return "none", 0.0
+
+
+def _compute_24h_pnl(
+    *,
+    equity_source: str,
+    total_equity: float,
+    live_24h_asset_delta: float,
+    live_24h_prev_value: float,
+    live_realized_24h: float,
+    paper_realized_24h: float,
+    comparison_snap_equity: float,
+    total_active_pnl: float,
+    live_active_pnl: float,
+    total_active_invested: float,
+    live_active_invested: float,
+) -> Tuple[float, float]:
+    """
+    Unified 24h PnL & % change formula shared by REST /summary and WS /ws.
+    Strictly separates live exchange metrics from paper simulation bots.
+    """
+    if equity_source in ("live_exchange", "synced_balance"):
+        # Prefer genuine 24h-ago PortfolioSnapshot comparison when available (captures both holdings + realized trades without double-counting)
+        if comparison_snap_equity > 0 and total_equity > 0:
+            delta = total_equity - comparison_snap_equity
+            pct = (delta / comparison_snap_equity) * 100.0
+            return round(delta, 2), round(pct, 2)
+        # Otherwise use live asset 24h mark-to-market + LIVE-only realized bot trades
+        if live_24h_prev_value > 0:
+            delta = live_24h_asset_delta + live_realized_24h
+            pct = (delta / live_24h_prev_value) * 100.0
+            return round(delta, 2), round(pct, 2)
+        if live_realized_24h != 0.0:
+            pct = (live_realized_24h / total_equity) * 100.0 if total_equity > 0 else 0.0
+            return round(live_realized_24h, 2), round(pct, 2)
+        pct = (live_active_pnl / live_active_invested) * 100.0 if live_active_invested > 0 else 0.0
+        return round(live_active_pnl, 2), round(pct, 2)
+
+    # Paper wallet / no exchange
+    if comparison_snap_equity > 0 and total_equity > 0:
+        delta = total_equity - comparison_snap_equity
+        pct = (delta / comparison_snap_equity) * 100.0
+        return round(delta, 2), round(pct, 2)
+    if paper_realized_24h != 0.0:
+        pct = (paper_realized_24h / total_equity) * 100.0 if total_equity > 0 else 0.0
+        return round(paper_realized_24h, 2), round(pct, 2)
+    pct = (total_active_pnl / total_active_invested) * 100.0 if total_active_invested > 0 else 0.0
+    return round(total_active_pnl, 2), round(pct, 2)
+
+
 async def _get_live_exchange_portfolio(
-    db: Session,
     user_id: int,
+    key_specs: List[Tuple[int, str, str, str, Optional[str]]],
     sync_live: bool = False,
-) -> Tuple[Optional[Dict[str, Any]], int]:
+) -> Tuple[Optional[Dict[str, Any]], bool]:
     """
     Fetch user's live exchange balances without fabricating data.
-    Reads fast Redis cache first; falls back to live CCXT fetch when sync_live=True
-    or cache is empty and user has enabled API keys.
-    Returns (portfolio_payload_or_None, enabled_keys_count).
+    Uses shared single-flight shielded task from portfolio.py so caller timeouts
+    never cancel an in-flight CCXT balance fetch, and falls back to durable
+    24h `last_known` Redis cache instead of returning empty.
+    Returns (portfolio_payload_or_None, is_fresh).
     """
-    api_keys = crud.get_user_api_keys(db=db, user_id=user_id)
-    enabled_keys = [k for k in api_keys if getattr(k, "is_enabled", True)]
-    enabled_count = len(enabled_keys)
-    if enabled_count == 0:
-        return None, 0
+    if not key_specs:
+        return None, False
 
-    cache_key = f"portfolio:balances:fresh:{user_id}"
-    redis = redis_manager.get_redis()
+    from app.api.v1.endpoints.portfolio import (
+        get_or_compute_portfolio_balances,
+        read_cached_portfolio,
+    )
 
-    if not sync_live and redis:
-        try:
-            cached = await redis.get(cache_key)
-            if cached:
-                parsed = json.loads(cached)
-                if isinstance(parsed, dict) and "assets" in parsed:
-                    return parsed, enabled_count
-        except Exception as exc:
-            logger.debug(f"[Dashboard] Redis portfolio cache read skipped: {exc}")
+    if not sync_live:
+        cached, is_fresh = await read_cached_portfolio(user_id, allow_last_known=False)
+        if cached is not None and is_fresh:
+            return cached, True
 
-    # Trigger live portfolio balance computation (bounded timeout so dashboard never hangs)
+    # Trigger shared shielded portfolio balance computation (generous timeout for cold start)
     try:
-        from app.api.v1.endpoints.portfolio import _compute_portfolio_balances
-
-        key_specs = [
-            (k.id, k.exchange, k.api_key, k.secret_key, getattr(k, "passphrase", None))
-            for k in enabled_keys
-        ]
-        timeout_sec = 9.0 if sync_live else 4.5
+        timeout_sec = 12.0 if sync_live else 8.0
         payload = await asyncio.wait_for(
-            _compute_portfolio_balances(user_id, key_specs),
+            get_or_compute_portfolio_balances(user_id, key_specs, force_refresh=sync_live),
             timeout=timeout_sec,
         )
-        if isinstance(payload, dict) and "assets" in payload:
-            return payload, enabled_count
+        if isinstance(payload, dict) and isinstance(payload.get("assets"), list):
+            if payload.get("is_stale"):
+                return payload, False
+            if payload.get("status") != "degraded":
+                return payload, True
     except asyncio.TimeoutError:
-        logger.debug(f"[Dashboard] Live exchange balance fetch timed out for user={user_id}")
+        logger.debug(f"[Dashboard] Live exchange balance fetch timed out (still running in background) for user={user_id}")
     except Exception as exc:
         logger.debug(f"[Dashboard] Live exchange balance fetch failed for user={user_id}: {exc}")
 
-    # Fallback to stale cache if available
-    if redis:
-        try:
-            cached = await redis.get(cache_key)
-            if cached:
-                parsed = json.loads(cached)
-                if isinstance(parsed, dict) and "assets" in parsed:
-                    return parsed, enabled_count
-        except Exception:
-            pass
+    # Fallback to durable 24h last_known cache (NOT the expired fresh key!)
+    stale_payload, is_fresh = await read_cached_portfolio(user_id, allow_last_known=True)
+    if stale_payload is not None:
+        return stale_payload, is_fresh
 
-    return None, enabled_count
+    return None, False
 
 
-def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], int, float, float, float]:
+def _collect_unified_bots(
+    db: Session, user_id: int
+) -> Tuple[List[BotSummary], int, float, float, float, float, float]:
     """
     Aggregate bots across ALL 4 trading engines:
       1. Bot (Standard + WallHunter L2)
       2. GridBot
       3. LeadLagBot
       4. ArbitrageBot
-    Returns (bot_summaries, active_count, total_active_pnl, total_active_invested, paper_wallet_equity).
+    Returns (
+        bot_summaries, active_count, total_active_pnl, total_active_invested,
+        paper_wallet_equity, live_active_pnl, live_active_invested
+    ).
     """
     unified: List[BotSummary] = []
     active_count = 0
     total_active_pnl = 0.0
     total_active_invested = 0.0
+    live_active_pnl = 0.0
+    live_active_invested = 0.0
     paper_equity = 0.0
 
     # 1. Standard & WallHunter Bots
@@ -143,6 +300,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
     )
     for b in std_bots:
         is_active = str(b.status or "").lower() == "active"
+        is_paper = bool(getattr(b, "is_paper_trading", True))
         pnl = float(b.pnl or 0.0)
         trade_val = float(b.trade_value or 0.0)
         pnl_pct = float(b.pnl_percent or 0.0)
@@ -153,7 +311,10 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
             active_count += 1
             total_active_pnl += pnl
             total_active_invested += trade_val
-        if getattr(b, "is_paper_trading", True) and (is_active or pnl != 0.0):
+            if not is_paper:
+                live_active_pnl += pnl
+                live_active_invested += trade_val
+        if is_paper and (is_active or pnl != 0.0):
             paper_equity += max(0.0, trade_val + pnl)
 
         engine = "wall_hunter" if str(b.strategy or "").lower() == "wall_hunter" else "standard"
@@ -168,7 +329,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
                 status="active" if is_active else (b.status or "inactive"),
                 engine=engine,
                 exchange=(b.exchange or "binance").lower(),
-                is_paper_trading=bool(getattr(b, "is_paper_trading", True)),
+                is_paper_trading=is_paper,
                 trade_value=round(trade_val, 2),
                 win_rate=round(float(b.win_rate or 0.0), 1),
             )
@@ -183,6 +344,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
     )
     for gb in grid_bots:
         is_active = bool(gb.is_active)
+        is_paper = bool(gb.is_paper_trading)
         pnl = float(gb.total_profit or 0.0) + float(gb.unrealized_profit or 0.0)
         invested = float(gb.amount_per_grid or 0.0) * max(1, int(gb.grid_count or 1))
         pnl_pct = round((pnl / invested) * 100.0, 2) if invested > 0 else 0.0
@@ -191,7 +353,10 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
             active_count += 1
             total_active_pnl += pnl
             total_active_invested += invested
-        if gb.is_paper_trading and (is_active or float(gb.paper_balance_current or 0.0) > 0):
+            if not is_paper:
+                live_active_pnl += pnl
+                live_active_invested += invested
+        if is_paper and (is_active or float(gb.paper_balance_current or 0.0) > 0):
             paper_equity += max(0.0, float(gb.paper_balance_current or invested) + pnl)
 
         unified.append(
@@ -205,7 +370,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
                 status="active" if is_active else "inactive",
                 engine="grid",
                 exchange=(gb.exchange or "binance").lower(),
-                is_paper_trading=bool(gb.is_paper_trading),
+                is_paper_trading=is_paper,
                 trade_value=round(invested, 2),
                 win_rate=0.0,
             )
@@ -220,6 +385,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
     )
     for lb in ll_bots:
         is_active = bool(lb.is_active)
+        is_paper = bool(lb.is_paper_trading)
         pnl = float(lb.total_profit or 0.0)
         trade_size = float(lb.trade_size or 0.0)
         pnl_pct = round((pnl / trade_size) * 100.0, 2) if trade_size > 0 else 0.0
@@ -228,7 +394,10 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
             active_count += 1
             total_active_pnl += pnl
             total_active_invested += trade_size
-        if lb.is_paper_trading and is_active:
+            if not is_paper:
+                live_active_pnl += pnl
+                live_active_invested += trade_size
+        if is_paper and is_active:
             paper_equity += max(0.0, float(lb.paper_balance or trade_size))
 
         leader_sym = (lb.leader_pair or "BTC/USDT").split("/")[0]
@@ -244,7 +413,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
                 status="active" if is_active else "inactive",
                 engine="lead_lag",
                 exchange=(lb.exchange or "binance").lower(),
-                is_paper_trading=bool(lb.is_paper_trading),
+                is_paper_trading=is_paper,
                 trade_value=round(trade_size, 2),
                 win_rate=0.0,
             )
@@ -259,10 +428,13 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
     )
     for ab in arb_bots:
         is_active = bool(ab.is_active)
+        is_paper = bool(ab.is_paper_trading)
         trade_amt = float(ab.trade_amount or 0.0)
         if is_active:
             active_count += 1
             total_active_invested += trade_amt
+            if not is_paper:
+                live_active_invested += trade_amt
 
         unified.append(
             BotSummary(
@@ -275,7 +447,7 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
                 status="active" if is_active else "inactive",
                 engine="arbitrage",
                 exchange=(ab.exchange_a or "binance").lower(),
-                is_paper_trading=bool(ab.is_paper_trading),
+                is_paper_trading=is_paper,
                 trade_value=round(trade_amt, 2),
                 win_rate=0.0,
             )
@@ -283,7 +455,144 @@ def _collect_unified_bots(db: Session, user_id: int) -> Tuple[List[BotSummary], 
 
     # Sort: active bots first, then by absolute PnL descending
     unified.sort(key=lambda item: (0 if item.status == "active" else 1, -abs(item.pnl), -item.id))
-    return unified, active_count, total_active_pnl, total_active_invested, paper_equity
+    return (
+        unified,
+        active_count,
+        total_active_pnl,
+        total_active_invested,
+        paper_equity,
+        live_active_pnl,
+        live_active_invested,
+    )
+
+
+def _collect_24h_realized_split(
+    db: Session,
+    user_id: int,
+    one_day_ago: datetime,
+) -> Tuple[float, float, List[Trade]]:
+    """
+    Return (live_realized_24h, paper_realized_24h, recent_closed_24h_trades)
+    so live exchange 24h PnL never mixes in paper simulation trades.
+    """
+    recent_closed_24h = (
+        db.query(Trade)
+        .join(Bot, Trade.bot_id == Bot.id)
+        .filter(
+            Bot.owner_id == user_id,
+            Trade.status == "CLOSED",
+            Trade.closed_at >= one_day_ago,
+        )
+        .all()
+    )
+    live_realized = 0.0
+    paper_realized = 0.0
+    for t in recent_closed_24h:
+        pnl_val = float(t.pnl or 0.0)
+        if getattr(t.bot, "is_paper_trading", True):
+            paper_realized += pnl_val
+        else:
+            live_realized += pnl_val
+
+    ll_logs_24h = (
+        db.query(LeadLagTradeLog)
+        .join(LeadLagBot, LeadLagTradeLog.bot_id == LeadLagBot.id)
+        .filter(
+            LeadLagBot.user_id == user_id,
+            LeadLagTradeLog.created_at >= one_day_ago,
+            LeadLagTradeLog.pnl.isnot(None),
+        )
+        .all()
+    )
+    for l in ll_logs_24h:
+        pnl_val = float(l.pnl or 0.0)
+        if getattr(l.bot, "is_paper_trading", True):
+            paper_realized += pnl_val
+        else:
+            live_realized += pnl_val
+
+    return live_realized, paper_realized, recent_closed_24h
+
+
+def _get_valid_snapshots_for_fallback(
+    db: Session,
+    user_id: int,
+    one_day_ago: datetime,
+    current_equity: float = 0.0,
+) -> Tuple[float, float]:
+    """
+    Return (latest_valid_snapshot_equity, comparison_24h_snapshot_equity)
+    excluding legacy auto-seeded fake $25,000 placeholder rows.
+    """
+    latest_rows = (
+        db.query(PortfolioSnapshot)
+        .filter(PortfolioSnapshot.owner_id == user_id)
+        .order_by(PortfolioSnapshot.timestamp.desc())
+        .limit(5)
+        .all()
+    )
+    latest_equity = 0.0
+    for snap in latest_rows:
+        if not _is_legacy_placeholder_snapshot(snap, current_equity) and float(snap.total_equity or 0.0) > 0:
+            latest_equity = float(snap.total_equity)
+            break
+
+    comp_rows = (
+        db.query(PortfolioSnapshot)
+        .filter(
+            PortfolioSnapshot.owner_id == user_id,
+            PortfolioSnapshot.timestamp <= one_day_ago + timedelta(hours=1),
+        )
+        .order_by(PortfolioSnapshot.timestamp.desc())
+        .limit(5)
+        .all()
+    )
+    comp_equity = 0.0
+    for snap in comp_rows:
+        if not _is_legacy_placeholder_snapshot(snap, current_equity or latest_equity) and float(snap.total_equity or 0.0) > 0:
+            comp_equity = float(snap.total_equity)
+            break
+
+    return latest_equity, comp_equity
+
+
+def _build_active_monitors(db: Session, user_id: int, limit: int = 8) -> Tuple[List[ActiveMonitorSummary], int]:
+    total_active = (
+        db.query(ManualTradeMonitor)
+        .filter(
+            ManualTradeMonitor.user_id == user_id,
+            ManualTradeMonitor.status == "active",
+        )
+        .count()
+    )
+    rows = (
+        db.query(ManualTradeMonitor)
+        .filter(
+            ManualTradeMonitor.user_id == user_id,
+            ManualTradeMonitor.status == "active",
+        )
+        .order_by(ManualTradeMonitor.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    monitors = [
+        ActiveMonitorSummary(
+            monitor_id=m.monitor_id,
+            kind=m.kind,
+            symbol=m.symbol,
+            side=str(m.side or "").upper(),
+            sl_type=m.sl_type,
+            entry_price=round(float(m.entry_price or 0.0), 6),
+            trigger_price=round(float(m.trigger_price), 6) if m.trigger_price is not None else None,
+            tp_price=round(float(m.tp_price), 6) if m.tp_price is not None else None,
+            amount=round(float(m.amount or 0.0), 6),
+            is_futures=bool(m.is_futures),
+            breakeven_activated=bool(m.breakeven_activated),
+            created_at=m.created_at.isoformat() if m.created_at else None,
+        )
+        for m in rows
+    ]
+    return monitors, total_active
 
 
 def _build_real_equity_curve(
@@ -295,10 +604,10 @@ def _build_real_equity_curve(
 ) -> Tuple[List[PortfolioValuePoint], bool]:
     """
     Build a 100% real equity curve from PortfolioSnapshot rows (never random).
-    If snapshot history is insufficient, falls back to cumulative realized trade PnL
-    when closed trades exist; otherwise returns an empty list honestly.
+    Filters out legacy auto-seeded fake $25,000 snapshots and avoids duplicate 'Now' points.
     """
     now_utc = datetime.now(timezone.utc)
+    now_naive = now_utc.replace(tzinfo=None)
     tf = (timeframe or "1M").upper()
     window_days_map = {"1W": 7, "1M": 30, "1Y": 365}
     window_days = window_days_map.get(tf)
@@ -308,17 +617,17 @@ def _build_real_equity_curve(
         cutoff = now_utc - timedelta(days=window_days)
         query = query.filter(PortfolioSnapshot.timestamp >= cutoff)
 
-    # Fetch MOST RECENT snapshots (ordered desc then reversed) — fixes legacy bug that fetched oldest
-    snaps = query.order_by(PortfolioSnapshot.timestamp.desc()).limit(120).all()
-    snaps.reverse()
+    # Fetch MOST RECENT snapshots (ordered desc then reversed)
+    raw_snaps = query.order_by(PortfolioSnapshot.timestamp.desc()).limit(120).all()
+    raw_snaps.reverse()
 
-    # Filter out legacy auto-seeded fake 25000.0 snapshots if user actually has different live exchange equity
-    # (only keep snapshots that are genuine recorded history)
+    # Filter out legacy auto-seeded fake $25,000.0 snapshots
+    snaps = [s for s in raw_snaps if not _is_legacy_placeholder_snapshot(s, current_equity)]
+
     points: List[PortfolioValuePoint] = []
     date_fmt = "%d %b %H:%M" if tf == "1W" else "%d %b"
 
     if len(snaps) >= 2:
-        # Downsample cleanly to <= 45 chart points for smooth rendering
         step = max(1, len(snaps) // 45)
         sampled = snaps[::step]
         if sampled[-1].id != snaps[-1].id:
@@ -335,13 +644,20 @@ def _build_real_equity_curve(
                 )
             )
         if current_equity > 0:
-            points.append(
-                PortfolioValuePoint(
-                    name="Now",
-                    value=round(current_equity, 2),
-                    timestamp=now_utc.isoformat(),
-                )
+            last_snap_ts = _to_naive_utc(sampled[-1].timestamp)
+            same_recent = (
+                last_snap_ts is not None
+                and abs((now_naive - last_snap_ts).total_seconds()) < 120
+                and abs(round(float(sampled[-1].total_equity), 2) - round(current_equity, 2)) < 0.01
             )
+            if not same_recent:
+                points.append(
+                    PortfolioValuePoint(
+                        name="Now",
+                        value=round(current_equity, 2),
+                        timestamp=now_utc.isoformat(),
+                    )
+                )
         return points, True
 
     # Fallback: real cumulative PnL curve from closed bot trades (100% real executions)
@@ -370,7 +686,7 @@ def _build_real_equity_curve(
             )
         return points, True
 
-    # Single real snapshot + current live value if meaningful and different
+    # Single real snapshot + current live value
     if len(snaps) == 1 and current_equity > 0 and equity_source != "none":
         s0 = snaps[0]
         ts0 = _to_naive_utc(s0.timestamp)
@@ -435,340 +751,389 @@ def _persist_real_snapshot_if_due(
         logger.debug(f"[Dashboard] Snapshot persistence skipped: {exc}")
 
 
+def _load_enabled_key_specs_sync(user_id: int) -> List[Tuple[int, str, str, str, Optional[str]]]:
+    db = SessionLocal()
+    try:
+        api_keys = crud.get_user_api_keys(db=db, user_id=user_id)
+        enabled_keys = [k for k in api_keys if getattr(k, "is_enabled", True)]
+        return [
+            (k.id, k.exchange, k.api_key, k.secret_key, getattr(k, "passphrase", None))
+            for k in enabled_keys
+        ]
+    finally:
+        db.close()
+
+
+def _build_dashboard_summary_db_sync(
+    user_id: int,
+    timeframe: str,
+    connected_exchanges_count: int,
+    live_portfolio: Optional[Dict[str, Any]],
+    is_fresh_live: bool,
+) -> DashboardSummary:
+    """Execute all SQLAlchemy queries off the asyncio event loop using an isolated Session."""
+    db = SessionLocal()
+    try:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        now_utc = datetime.now(timezone.utc)
+        one_day_ago = now_utc - timedelta(days=1)
+
+        # 1. Unified Bots across all 4 engines
+        (
+            unified_bots,
+            active_bots_count,
+            total_active_pnl,
+            total_active_invested,
+            paper_equity,
+            live_active_pnl,
+            live_active_invested,
+        ) = _collect_unified_bots(db, user_id)
+
+        # 2. Extract live exchange metrics
+        (
+            exchange_equity,
+            cash_value,
+            live_24h_asset_delta,
+            live_24h_prev_value,
+            portfolio_allocation,
+            has_live_assets,
+        ) = _extract_live_portfolio_metrics(live_portfolio)
+
+        synced_user_balance = float(user.balance) if (user and user.balance is not None) else 0.0
+        latest_snap_equity, comp_snap_equity = _get_valid_snapshots_for_fallback(
+            db, user_id, one_day_ago, current_equity=exchange_equity
+        )
+
+        equity_source, total_equity = _resolve_equity_and_source(
+            connected_exchanges_count=connected_exchanges_count,
+            live_portfolio=live_portfolio,
+            is_fresh_live=is_fresh_live,
+            has_live_assets=has_live_assets,
+            exchange_equity=exchange_equity,
+            latest_snapshot_equity=latest_snap_equity,
+            synced_user_balance=synced_user_balance,
+            paper_equity=paper_equity,
+            total_active_invested=total_active_invested,
+            total_active_pnl=total_active_pnl,
+        )
+
+        # Fallback allocation from active bots only when no live exchange holdings exist
+        if not portfolio_allocation and total_active_invested > 0:
+            alloc_map: Dict[str, float] = {}
+            for b in unified_bots:
+                if b.status == "active" and b.trade_value > 0:
+                    coin = b.market.split("/")[0] if "/" in b.market else b.market
+                    alloc_map[coin] = alloc_map.get(coin, 0.0) + b.trade_value
+            portfolio_allocation = [
+                AllocationPoint(name=k, value=round(v, 2))
+                for k, v in sorted(alloc_map.items(), key=lambda x: x[1], reverse=True)
+                if v > 0
+            ]
+
+        # Persist real snapshot ONLY when we have fresh live exchange or active paper equity
+        if equity_source in ("live_exchange", "paper_wallet") and total_equity > 0:
+            _persist_real_snapshot_if_due(
+                db=db,
+                user_id=user_id,
+                total_equity=total_equity,
+                cash_balance=cash_value if equity_source == "live_exchange" else max(0.0, total_equity - total_active_invested),
+                invested_amount=max(0.0, total_equity - cash_value) if equity_source == "live_exchange" else total_active_invested,
+                total_pnl=live_active_pnl if equity_source == "live_exchange" else total_active_pnl,
+            )
+
+        # 3. Unified 24h PnL & 24h Equity Change (strictly separates Live vs Paper)
+        live_realized_24h, paper_realized_24h, recent_closed_24h = _collect_24h_realized_split(
+            db, user_id, one_day_ago
+        )
+        total_profit_24h, equity_change_24h = _compute_24h_pnl(
+            equity_source=equity_source,
+            total_equity=total_equity,
+            live_24h_asset_delta=live_24h_asset_delta,
+            live_24h_prev_value=live_24h_prev_value,
+            live_realized_24h=live_realized_24h,
+            paper_realized_24h=paper_realized_24h,
+            comparison_snap_equity=comp_snap_equity,
+            total_active_pnl=total_active_pnl,
+            live_active_pnl=live_active_pnl,
+            total_active_invested=total_active_invested,
+            live_active_invested=live_active_invested,
+        )
+        profit_change_24h = equity_change_24h
+
+        # 4. Real Closed Trade Execution Analytics (Win Rate, Profit Factor, Avg Win/Loss)
+        all_closed_trades = (
+            db.query(Trade)
+            .filter(Trade.bot.has(owner_id=user_id), Trade.status == "CLOSED")
+            .order_by(Trade.closed_at.desc())
+            .all()
+        )
+        wins = [float(t.pnl or 0.0) for t in all_closed_trades if float(t.pnl or 0.0) > 0]
+        losses = [abs(float(t.pnl or 0.0)) for t in all_closed_trades if float(t.pnl or 0.0) < 0]
+
+        gross_profit = sum(wins)
+        gross_loss = sum(losses)
+        profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (round(gross_profit, 2) if gross_profit > 0 else 0.0)
+        avg_win = round(gross_profit / len(wins), 2) if wins else 0.0
+        avg_loss = round(gross_loss / len(losses), 2) if losses else 0.0
+
+        if all_closed_trades:
+            avg_win_rate = round((len(wins) / len(all_closed_trades)) * 100.0, 1)
+        else:
+            wr_values = [b.win_rate for b in unified_bots if b.win_rate > 0]
+            avg_win_rate = round(sum(wr_values) / len(wr_values), 1) if wr_values else 0.0
+
+        if recent_closed_24h and len(all_closed_trades) > len(recent_closed_24h):
+            wr_24h = (sum(1 for t in recent_closed_24h if float(t.pnl or 0.0) > 0) / len(recent_closed_24h)) * 100.0
+            win_rate_change_24h = round(wr_24h - avg_win_rate, 1)
+        else:
+            win_rate_change_24h = 0.0
+
+        # 5. Recent Executed Trades (sorted by normalized UTC datetime, not raw ISO strings)
+        recent_trades_sortable: List[Tuple[datetime, RecentTradeSummary]] = []
+        fallback_dt = datetime.min
+        for t in (
+            db.query(Trade)
+            .filter(Trade.bot.has(owner_id=user_id))
+            .order_by(Trade.opened_at.desc())
+            .limit(8)
+            .all()
+        ):
+            ts_val = t.closed_at or t.opened_at
+            sort_dt = _to_naive_utc(ts_val) or fallback_dt
+            recent_trades_sortable.append(
+                (
+                    sort_dt,
+                    RecentTradeSummary(
+                        id=t.id,
+                        symbol=t.symbol or "BTC/USDT",
+                        side=str(t.side or "BUY").upper(),
+                        entry_price=round(float(t.entry_price or 0.0), 6),
+                        exit_price=round(float(t.exit_price), 6) if t.exit_price is not None else None,
+                        quantity=round(float(t.quantity or 0.0), 6),
+                        pnl=round(float(t.pnl or 0.0), 2),
+                        pnl_percent=round(float(t.pnl_percent or 0.0), 2),
+                        status=str(t.status or "OPEN").upper(),
+                        source="bot",
+                        timestamp=ts_val.isoformat() if ts_val else now_utc.isoformat(),
+                    ),
+                )
+            )
+
+        for l in (
+            db.query(LeadLagTradeLog)
+            .filter(LeadLagTradeLog.bot.has(user_id=user_id))
+            .order_by(LeadLagTradeLog.created_at.desc())
+            .limit(5)
+            .all()
+        ):
+            sort_dt = _to_naive_utc(l.created_at) or fallback_dt
+            recent_trades_sortable.append(
+                (
+                    sort_dt,
+                    RecentTradeSummary(
+                        id=100000 + l.id,
+                        symbol=l.executed_pair or "SOL/USDT",
+                        side=str(l.side or "BUY").upper(),
+                        entry_price=round(float(l.price or 0.0), 6),
+                        exit_price=None,
+                        quantity=round(float(l.quantity or 0.0), 6),
+                        pnl=round(float(l.pnl or 0.0), 2),
+                        pnl_percent=0.0,
+                        status=str(l.status or "FILLED").upper(),
+                        source="lead_lag",
+                        timestamp=l.created_at.isoformat() if l.created_at else now_utc.isoformat(),
+                    ),
+                )
+            )
+
+        recent_trades_sortable.sort(key=lambda pair: pair[0], reverse=True)
+        recent_trades = [item for _, item in recent_trades_sortable[:8]]
+
+        # 6. Active Manual Trade Protection Monitors
+        active_monitors, active_monitors_count = _build_active_monitors(db, user_id, limit=8)
+
+        # 7. Real Recent Backtests (NO dummy auto-seeding)
+        backtests = (
+            db.query(Backtest)
+            .filter(Backtest.owner_id == user_id)
+            .order_by(Backtest.created_at.desc())
+            .limit(5)
+            .all()
+        )
+        backtest_summaries = [
+            BacktestSummary(
+                id=bt.id,
+                strategy=bt.strategy or "Custom Strategy",
+                market=bt.symbol or "BTC/USDT",
+                timeframe=bt.timeframe or "1h",
+                date=bt.created_at.strftime("%Y-%m-%d") if bt.created_at else "",
+                profit_percent=round(float(bt.profit_percent or 0.0), 2),
+                max_drawdown=round(float(bt.max_drawdown or 0.0), 2),
+                win_rate=round(float(bt.win_rate or 0.0), 1),
+                sharpe_ratio=round(float(bt.sharpe_ratio or 0.0), 2),
+            )
+            for bt in backtests
+        ]
+
+        # 8. Real Equity Curve
+        portfolio_value, has_real_history = _build_real_equity_curve(
+            db=db,
+            user_id=user_id,
+            timeframe=timeframe,
+            current_equity=total_equity,
+            equity_source=equity_source,
+        )
+
+        # 9. Real SaaS Plan & Quota Summary
+        quota_summary = QuotaSummary(**get_user_quota_summary(db, user)) if user else None
+
+        return DashboardSummary(
+            total_equity=round(total_equity, 2),
+            equity_source=equity_source,
+            exchange_equity=round(
+                exchange_equity if has_live_assets else (total_equity if equity_source == "synced_balance" else 0.0),
+                2,
+            ),
+            paper_equity=round(paper_equity, 2),
+            equity_change_24h=round(equity_change_24h, 2),
+            total_profit_24h=round(total_profit_24h, 2),
+            profit_change_24h=round(profit_change_24h, 2),
+            unrealized_bot_pnl=round(total_active_pnl, 2),
+            active_bots=active_bots_count,
+            total_bots_count=len(unified_bots),
+            avg_win_rate=avg_win_rate,
+            win_rate_change_24h=win_rate_change_24h,
+            connected_exchanges_count=connected_exchanges_count,
+            active_monitors_count=active_monitors_count,
+            has_real_history=has_real_history,
+            profit_factor=profit_factor,
+            avg_win=avg_win,
+            avg_loss=avg_loss,
+            bots=unified_bots[:50],
+            portfolio_value=portfolio_value,
+            portfolio_allocation=portfolio_allocation[:10],
+            recent_backtests=backtest_summaries,
+            recent_trades=recent_trades,
+            active_monitors=active_monitors,
+            quota=quota_summary,
+            last_updated=now_utc.isoformat(),
+        )
+    finally:
+        db.close()
+
+
 @router.get("/summary", response_model=DashboardSummary)
 async def get_dashboard_summary(
     timeframe: str = Query("1M", description="Equity curve timeframe: 1W, 1M, 1Y, ALL"),
     sync_live: bool = Query(False, description="Force fresh exchange balance fetch"),
-    db: Session = Depends(deps.get_db),
     current_user: models.User = Depends(deps.get_current_user),
 ):
     """
     100% live SaaS Command Center summary.
     Zero fake balances, zero random equity curves, zero dummy backtest seeding.
+    Offloads all synchronous SQLAlchemy queries off the asyncio event loop.
     """
-    now_utc = datetime.now(timezone.utc)
-    one_day_ago = now_utc - timedelta(days=1)
+    key_specs = await asyncio.to_thread(_load_enabled_key_specs_sync, current_user.id)
+    connected_exchanges_count = len(key_specs)
 
-    # 1. Unified Bots across all 4 engines
-    unified_bots, active_bots_count, total_active_pnl, total_active_invested, paper_equity = _collect_unified_bots(
-        db, current_user.id
-    )
-
-    # 2. Live Exchange Portfolio (real balances if API keys are connected)
-    live_portfolio, connected_exchanges_count = await _get_live_exchange_portfolio(
-        db=db,
+    live_portfolio, is_fresh_live = await _get_live_exchange_portfolio(
         user_id=current_user.id,
+        key_specs=key_specs,
         sync_live=sync_live,
     )
 
-    exchange_equity = 0.0
-    live_24h_asset_delta = 0.0
-    live_24h_prev_value = 0.0
-    portfolio_allocation: List[AllocationPoint] = []
-    stable_coins = {"USDT", "USDC", "DAI", "BUSD", "FDUSD", "TUSD"}
-    cash_value = 0.0
-
-    if live_portfolio and isinstance(live_portfolio.get("assets"), list):
-        assets = live_portfolio["assets"]
-        exchange_equity = round(float(live_portfolio.get("total_portfolio_value") or 0.0), 2)
-
-        for a in assets:
-            val = float(a.get("value") or 0.0)
-            amt = float(a.get("amount") or 0.0)
-            price = float(a.get("price") or 0.0)
-            price24h = float(a.get("price24h") or price)
-            sym = str(a.get("symbol") or "UNKNOWN").upper()
-
-            if sym in stable_coins:
-                cash_value += val
-            prev_val = amt * (price24h if price24h > 0 else price)
-            live_24h_prev_value += prev_val
-            live_24h_asset_delta += (val - prev_val)
-
-            if val >= 0.50:
-                chg_pct = ((price - price24h) / price24h * 100.0) if price24h > 0 else 0.0
-                portfolio_allocation.append(
-                    AllocationPoint(
-                        name=sym,
-                        value=round(val, 2),
-                        amount=round(amt, 6),
-                        change_24h=round(chg_pct, 2),
-                        exchange=str(a.get("exchange") or ""),
-                    )
-                )
-
-    # Determine honest equity source (never fabricate $25,000 as live money)
-    has_live_assets = bool(
-        live_portfolio is not None
-        and (exchange_equity > 0 or len(live_portfolio.get("assets") or []) > 0)
+    return await asyncio.to_thread(
+        _build_dashboard_summary_db_sync,
+        current_user.id,
+        timeframe,
+        connected_exchanges_count,
+        live_portfolio,
+        is_fresh_live,
     )
-    if has_live_assets:
-        equity_source = "live_exchange"
-        total_equity = exchange_equity
-    elif connected_exchanges_count > 0 and current_user.balance is not None and current_user.balance > 0 and current_user.balance != 25000.0:
-        equity_source = "synced_balance"
-        total_equity = round(float(current_user.balance), 2)
-    elif paper_equity > 0 or total_active_invested > 0:
-        equity_source = "paper_wallet"
-        total_equity = round(paper_equity if paper_equity > 0 else max(0.0, total_active_invested + total_active_pnl), 2)
-    elif connected_exchanges_count > 0 and live_portfolio is not None:
-        equity_source = "live_exchange"
-        total_equity = 0.0
-    else:
-        equity_source = "none"
-        total_equity = 0.0
 
-    # Fallback allocation from active bots only when no live exchange holdings exist
-    if not portfolio_allocation and total_active_invested > 0:
-        alloc_map: Dict[str, float] = {}
-        for b in unified_bots:
-            if b.status == "active" and b.trade_value > 0:
-                coin = b.market.split("/")[0] if "/" in b.market else b.market
-                alloc_map[coin] = alloc_map.get(coin, 0.0) + b.trade_value
-        portfolio_allocation = [
-            AllocationPoint(name=k, value=round(v, 2))
-            for k, v in sorted(alloc_map.items(), key=lambda x: x[1], reverse=True)
-            if v > 0
-        ]
 
-    # Persist real snapshot ONLY when we have real exchange/active equity
-    if equity_source in ("live_exchange", "paper_wallet") and total_equity > 0:
-        _persist_real_snapshot_if_due(
-            db=db,
-            user_id=current_user.id,
-            total_equity=total_equity,
-            cash_balance=cash_value if equity_source == "live_exchange" else max(0.0, total_equity - total_active_invested),
-            invested_amount=max(0.0, total_equity - cash_value) if equity_source == "live_exchange" else total_active_invested,
-            total_pnl=total_active_pnl,
-        )
+@router.post("/stop-all-bots")
+async def stop_all_dashboard_bots(
+    current_user: models.User = Depends(deps.get_current_user),
+    db: Session = Depends(deps.get_db),
+):
+    """
+    Stop EVERY active bot owned by the current user across all 4 engines
+    (Standard/WallHunter, GridBot, LeadLagBot, ArbitrageBot) without UI pagination caps.
+    """
+    from app.api.v1.endpoints.bots import PanicRequest, panic_stop
+    from app.api.v1.endpoints.grid_bot import stop_grid_bot
+    from app.api.v1.endpoints.lead_lag import stop_bot as stop_lead_lag_bot
+    from app.api.v1.endpoints.arbitrage import stop_arbitrage_bot
 
-    # 3. Real 24h PnL & 24h Equity Change
-    recent_closed_24h = (
-        db.query(Trade)
-        .filter(
-            Trade.bot.has(owner_id=current_user.id),
-            Trade.status == "CLOSED",
-            Trade.closed_at >= one_day_ago,
-        )
-        .all()
+    stopped_count = 0
+    errors: List[str] = []
+
+    # 1. Standard & WallHunter active bots
+    active_std_count = (
+        db.query(Bot)
+        .filter(Bot.owner_id == current_user.id, Bot.status == "active")
+        .count()
     )
-    realized_24h_trades = sum(float(t.pnl or 0.0) for t in recent_closed_24h)
-
-    ll_logs_24h = (
-        db.query(LeadLagTradeLog)
-        .filter(
-            LeadLagTradeLog.bot.has(user_id=current_user.id),
-            LeadLagTradeLog.created_at >= one_day_ago,
-            LeadLagTradeLog.pnl.isnot(None),
-        )
-        .all()
-    )
-    realized_24h_trades += sum(float(l.pnl or 0.0) for l in ll_logs_24h)
-
-    if equity_source == "live_exchange" and live_24h_prev_value > 0:
-        total_profit_24h = round(live_24h_asset_delta + realized_24h_trades, 2)
-        equity_change_24h = round((total_profit_24h / live_24h_prev_value) * 100.0, 2)
-    else:
-        comparison_snap = (
-            db.query(PortfolioSnapshot)
-            .filter(
-                PortfolioSnapshot.owner_id == current_user.id,
-                PortfolioSnapshot.timestamp <= one_day_ago + timedelta(hours=1),
+    if active_std_count > 0:
+        try:
+            await panic_stop(
+                panic_in=PanicRequest(target="all", liquidate=False),
+                db=db,
+                current_user=current_user,
             )
-            .order_by(PortfolioSnapshot.timestamp.desc())
-            .first()
-        )
-        if comparison_snap and float(comparison_snap.total_equity) > 0 and total_equity > 0:
-            prev_eq = float(comparison_snap.total_equity)
-            total_profit_24h = round(total_equity - prev_eq, 2)
-            equity_change_24h = round(((total_equity - prev_eq) / prev_eq) * 100.0, 2)
-        elif realized_24h_trades != 0.0:
-            total_profit_24h = round(realized_24h_trades, 2)
-            equity_change_24h = round((realized_24h_trades / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
-        else:
-            total_profit_24h = round(total_active_pnl, 2)
-            equity_change_24h = (
-                round((total_active_pnl / total_active_invested) * 100.0, 2)
-                if total_active_invested > 0
-                else 0.0
-            )
+            stopped_count += active_std_count
+        except Exception as exc:
+            errors.append(f"Standard/WallHunter: {exc}")
 
-    profit_change_24h = equity_change_24h
-
-    # 4. Real Closed Trade Execution Analytics (Win Rate, Profit Factor, Avg Win/Loss)
-    all_closed_trades = (
-        db.query(Trade)
-        .filter(Trade.bot.has(owner_id=current_user.id), Trade.status == "CLOSED")
-        .order_by(Trade.closed_at.desc())
+    # 2. Active Grid Bots
+    active_grids = (
+        db.query(GridBot)
+        .filter(GridBot.user_id == current_user.id, GridBot.is_active == True)
         .all()
     )
-    wins = [float(t.pnl or 0.0) for t in all_closed_trades if float(t.pnl or 0.0) > 0]
-    losses = [abs(float(t.pnl or 0.0)) for t in all_closed_trades if float(t.pnl or 0.0) < 0]
+    for gb in active_grids:
+        try:
+            await stop_grid_bot(bot_id=gb.id, close_positions=False, db=db, current_user=current_user)
+            stopped_count += 1
+        except Exception as exc:
+            errors.append(f"Grid #{gb.id}: {exc}")
 
-    gross_profit = sum(wins)
-    gross_loss = sum(losses)
-    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (round(gross_profit, 2) if gross_profit > 0 else 0.0)
-    avg_win = round(gross_profit / len(wins), 2) if wins else 0.0
-    avg_loss = round(gross_loss / len(losses), 2) if losses else 0.0
-
-    if all_closed_trades:
-        avg_win_rate = round((len(wins) / len(all_closed_trades)) * 100.0, 1)
-    else:
-        wr_values = [b.win_rate for b in unified_bots if b.win_rate > 0]
-        avg_win_rate = round(sum(wr_values) / len(wr_values), 1) if wr_values else 0.0
-
-    # 24h win-rate delta vs older trades
-    if recent_closed_24h and len(all_closed_trades) > len(recent_closed_24h):
-        wr_24h = (sum(1 for t in recent_closed_24h if float(t.pnl or 0.0) > 0) / len(recent_closed_24h)) * 100.0
-        win_rate_change_24h = round(wr_24h - avg_win_rate, 1)
-    else:
-        win_rate_change_24h = 0.0
-
-    # 5. Recent Executed Trades (real DB executions across Bot Trade + LeadLagTradeLog)
-    recent_trades_raw: List[RecentTradeSummary] = []
-    for t in (
-        db.query(Trade)
-        .filter(Trade.bot.has(owner_id=current_user.id))
-        .order_by(Trade.opened_at.desc())
-        .limit(8)
-        .all()
-    ):
-        ts_val = t.closed_at or t.opened_at
-        recent_trades_raw.append(
-            RecentTradeSummary(
-                id=t.id,
-                symbol=t.symbol or "BTC/USDT",
-                side=str(t.side or "BUY").upper(),
-                entry_price=round(float(t.entry_price or 0.0), 6),
-                exit_price=round(float(t.exit_price), 6) if t.exit_price is not None else None,
-                quantity=round(float(t.quantity or 0.0), 6),
-                pnl=round(float(t.pnl or 0.0), 2),
-                pnl_percent=round(float(t.pnl_percent or 0.0), 2),
-                status=str(t.status or "OPEN").upper(),
-                source="bot",
-                timestamp=ts_val.isoformat() if ts_val else now_utc.isoformat(),
-            )
-        )
-
-    for l in (
-        db.query(LeadLagTradeLog)
-        .filter(LeadLagTradeLog.bot.has(user_id=current_user.id))
-        .order_by(LeadLagTradeLog.created_at.desc())
-        .limit(5)
-        .all()
-    ):
-        recent_trades_raw.append(
-            RecentTradeSummary(
-                id=100000 + l.id,
-                symbol=l.executed_pair or "SOL/USDT",
-                side=str(l.side or "BUY").upper(),
-                entry_price=round(float(l.price or 0.0), 6),
-                exit_price=None,
-                quantity=round(float(l.quantity or 0.0), 6),
-                pnl=round(float(l.pnl or 0.0), 2),
-                pnl_percent=0.0,
-                status=str(l.status or "FILLED").upper(),
-                source="lead_lag",
-                timestamp=l.created_at.isoformat() if l.created_at else now_utc.isoformat(),
-            )
-        )
-
-    recent_trades_raw.sort(key=lambda r: r.timestamp, reverse=True)
-    recent_trades = recent_trades_raw[:8]
-
-    # 6. Active Manual Trade Protection Monitors (Smart Chase / Trailing SL / OTOCO / Entry)
-    active_monitors_rows = (
-        db.query(ManualTradeMonitor)
-        .filter(
-            ManualTradeMonitor.user_id == current_user.id,
-            ManualTradeMonitor.status == "active",
-        )
-        .order_by(ManualTradeMonitor.created_at.desc())
-        .limit(8)
+    # 3. Active Lead-Lag Bots
+    active_lls = (
+        db.query(LeadLagBot)
+        .filter(LeadLagBot.user_id == current_user.id, LeadLagBot.is_active == True)
         .all()
     )
-    active_monitors = [
-        ActiveMonitorSummary(
-            monitor_id=m.monitor_id,
-            kind=m.kind,
-            symbol=m.symbol,
-            side=str(m.side or "").upper(),
-            sl_type=m.sl_type,
-            entry_price=round(float(m.entry_price or 0.0), 6),
-            trigger_price=round(float(m.trigger_price), 6) if m.trigger_price is not None else None,
-            tp_price=round(float(m.tp_price), 6) if m.tp_price is not None else None,
-            amount=round(float(m.amount or 0.0), 6),
-            is_futures=bool(m.is_futures),
-            breakeven_activated=bool(m.breakeven_activated),
-            created_at=m.created_at.isoformat() if m.created_at else None,
-        )
-        for m in active_monitors_rows
-    ]
+    for lb in active_lls:
+        try:
+            await stop_lead_lag_bot(bot_id=lb.id, db=db, current_user=current_user)
+            stopped_count += 1
+        except Exception as exc:
+            errors.append(f"Lead-Lag #{lb.id}: {exc}")
 
-    # 7. Real Recent Backtests (NO dummy auto-seeding!)
-    backtests = (
-        db.query(Backtest)
-        .filter(Backtest.owner_id == current_user.id)
-        .order_by(Backtest.created_at.desc())
-        .limit(5)
+    # 4. Active Arbitrage Bots
+    active_arbs = (
+        db.query(ArbitrageBot)
+        .filter(ArbitrageBot.user_id == current_user.id, ArbitrageBot.is_active == True)
         .all()
     )
-    backtest_summaries = [
-        BacktestSummary(
-            id=bt.id,
-            strategy=bt.strategy or "Custom Strategy",
-            market=bt.symbol or "BTC/USDT",
-            timeframe=bt.timeframe or "1h",
-            date=bt.created_at.strftime("%Y-%m-%d") if bt.created_at else "",
-            profit_percent=round(float(bt.profit_percent or 0.0), 2),
-            max_drawdown=round(float(bt.max_drawdown or 0.0), 2),
-            win_rate=round(float(bt.win_rate or 0.0), 1),
-            sharpe_ratio=round(float(bt.sharpe_ratio or 0.0), 2),
-        )
-        for bt in backtests
-    ]
+    if active_arbs:
+        try:
+            await stop_arbitrage_bot(db=db, current_user=current_user)
+            for ab in active_arbs:
+                ab.is_active = False
+            db.commit()
+            stopped_count += len(active_arbs)
+        except Exception as exc:
+            db.rollback()
+            errors.append(f"Arbitrage: {exc}")
 
-    # 8. Real Equity Curve (never randomly fabricated)
-    portfolio_value, has_real_history = _build_real_equity_curve(
-        db=db,
-        user_id=current_user.id,
-        timeframe=timeframe,
-        current_equity=total_equity,
-        equity_source=equity_source,
-    )
-
-    # 9. Real SaaS Plan & Quota Summary
-    quota_dict = get_user_quota_summary(db, current_user)
-    quota_summary = QuotaSummary(**quota_dict)
-
-    return DashboardSummary(
-        total_equity=round(total_equity, 2),
-        equity_source=equity_source,
-        exchange_equity=round(exchange_equity, 2),
-        paper_equity=round(paper_equity, 2),
-        equity_change_24h=round(equity_change_24h, 2),
-        total_profit_24h=round(total_profit_24h, 2),
-        profit_change_24h=round(profit_change_24h, 2),
-        unrealized_bot_pnl=round(total_active_pnl, 2),
-        active_bots=active_bots_count,
-        total_bots_count=len(unified_bots),
-        avg_win_rate=avg_win_rate,
-        win_rate_change_24h=win_rate_change_24h,
-        connected_exchanges_count=connected_exchanges_count,
-        active_monitors_count=len(active_monitors),
-        has_real_history=has_real_history,
-        profit_factor=profit_factor,
-        avg_win=avg_win,
-        avg_loss=avg_loss,
-        bots=unified_bots[:16],
-        portfolio_value=portfolio_value,
-        portfolio_allocation=portfolio_allocation[:10],
-        recent_backtests=backtest_summaries,
-        recent_trades=recent_trades,
-        active_monitors=active_monitors,
-        quota=quota_summary,
-        last_updated=now_utc.isoformat(),
-    )
+    return {
+        "status": "success" if not errors else "partial",
+        "stopped_count": stopped_count,
+        "errors": errors,
+    }
 
 
 @router.get("/market-pulse")
@@ -837,37 +1202,107 @@ async def get_dashboard_market_pulse(
     return payload
 
 
+def _collect_ws_tick_db_sync(user_id: int) -> Optional[Dict[str, Any]]:
+    """Run all per-tick WS DB queries in a worker thread with a short-lived Session."""
+    db = SessionLocal()
+    try:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if not user or not user.is_active:
+            return None
+
+        (
+            unified_bots,
+            active_bots_count,
+            total_active_pnl,
+            total_active_invested,
+            paper_equity,
+            live_active_pnl,
+            live_active_invested,
+        ) = _collect_unified_bots(db, user_id)
+
+        one_day_ago = datetime.now(timezone.utc) - timedelta(days=1)
+        live_realized_24h, paper_realized_24h, _ = _collect_24h_realized_split(db, user_id, one_day_ago)
+        active_monitors, active_monitors_count = _build_active_monitors(db, user_id, limit=8)
+
+        api_keys = crud.get_user_api_keys(db=db, user_id=user_id)
+        enabled_keys = [k for k in api_keys if getattr(k, "is_enabled", True)]
+        key_specs = [
+            (k.id, k.exchange, k.api_key, k.secret_key, getattr(k, "passphrase", None))
+            for k in enabled_keys
+        ]
+        synced_user_balance = float(user.balance) if user.balance is not None else 0.0
+        latest_snap_equity, comp_snap_equity = _get_valid_snapshots_for_fallback(
+            db, user_id, one_day_ago, current_equity=synced_user_balance
+        )
+
+        return {
+            "unified_bots": unified_bots,
+            "active_bots_count": active_bots_count,
+            "total_active_pnl": total_active_pnl,
+            "total_active_invested": total_active_invested,
+            "paper_equity": paper_equity,
+            "live_active_pnl": live_active_pnl,
+            "live_active_invested": live_active_invested,
+            "live_realized_24h": live_realized_24h,
+            "paper_realized_24h": paper_realized_24h,
+            "active_monitors": active_monitors,
+            "active_monitors_count": active_monitors_count,
+            "key_specs": key_specs,
+            "connected_count": len(key_specs),
+            "synced_user_balance": synced_user_balance,
+            "latest_snap_equity": latest_snap_equity,
+            "comp_snap_equity": comp_snap_equity,
+        }
+    finally:
+        db.close()
+
+
+def _persist_ws_snapshot_sync(
+    user_id: int,
+    total_equity: float,
+    cash_balance: float,
+    invested_amount: float,
+    total_pnl: float,
+) -> None:
+    db = SessionLocal()
+    try:
+        _persist_real_snapshot_if_due(
+            db=db,
+            user_id=user_id,
+            total_equity=total_equity,
+            cash_balance=cash_balance,
+            invested_amount=invested_amount,
+            total_pnl=total_pnl,
+        )
+    finally:
+        db.close()
+
+
 @router.websocket("/ws")
 async def websocket_dashboard_endpoint(
     websocket: WebSocket,
     token: Optional[str] = Query(None),
 ):
     """
-    Real-time dashboard WebSocket. Authenticates via ?token=<access_token>.
-    Opens a short-lived DB session per tick so PostgreSQL pool connections are never held idle.
+    Real-time dashboard WebSocket.
+    - Authenticates via centralized `authenticate_websocket` (enforces access token + active account).
+    - Offloads short-lived DB queries to worker threads (zero event-loop blocking).
+    - Reads two-tier Redis portfolio cache (fresh + durable last_known) and triggers
+      non-blocking background refresh when fresh TTL expires so Total Equity NEVER drops to $0.
     """
-    user_id = None
-    if token:
-        payload = verify_token(token)
-        if payload:
-            uid = payload.get("user_id")
-            if uid is not None:
-                try:
-                    user_id = int(uid)
-                except (ValueError, TypeError):
-                    user_id = None
+    from app.api.v1.endpoints.portfolio import (
+        read_cached_portfolio,
+        trigger_background_portfolio_refresh,
+    )
 
-            if not user_id:
-                sub = payload.get("sub")
-                if sub:
-                    try:
-                        user_id = int(sub)
-                    except (ValueError, TypeError):
-                        pass
-
-    if not user_id:
-        await websocket.close(code=4003)
-        return
+    auth_db = SessionLocal()
+    try:
+        authed_user = await authenticate_websocket(websocket, auth_db, query_token=token)
+        if not authed_user:
+            return
+        user_id = int(authed_user.id)
+    finally:
+        auth_db.close()
 
     await manager.connect(websocket, "dashboard")
 
@@ -875,126 +1310,91 @@ async def websocket_dashboard_endpoint(
         while True:
             await asyncio.sleep(8)
 
-            # Short-lived DB session per cycle (zero connection-pool starvation)
-            db = SessionLocal()
-            try:
-                user = db.query(models.User).filter(models.User.id == user_id).first()
-                if not user:
-                    break
+            snap = await asyncio.to_thread(_collect_ws_tick_db_sync, user_id)
+            if snap is None:
+                await websocket.close(code=4003, reason="Account inactive")
+                break
 
-                unified_bots, active_bots_count, total_active_pnl, total_active_invested, paper_equity = _collect_unified_bots(
-                    db, user_id
-                )
-                one_day_ago = datetime.now(timezone.utc) - timedelta(days=1)
-                recent_closed_24h = (
-                    db.query(Trade)
-                    .filter(
-                        Trade.bot.has(owner_id=user_id),
-                        Trade.status == "CLOSED",
-                        Trade.closed_at >= one_day_ago,
-                    )
-                    .all()
-                )
-                realized_24h = sum(float(t.pnl or 0.0) for t in recent_closed_24h)
-                ll_logs_24h = (
-                    db.query(LeadLagTradeLog)
-                    .filter(
-                        LeadLagTradeLog.bot.has(user_id=user_id),
-                        LeadLagTradeLog.created_at >= one_day_ago,
-                        LeadLagTradeLog.pnl.isnot(None),
-                    )
-                    .all()
-                )
-                realized_24h += sum(float(l.pnl or 0.0) for l in ll_logs_24h)
-                active_monitors_count = (
-                    db.query(ManualTradeMonitor)
-                    .filter(
-                        ManualTradeMonitor.user_id == user_id,
-                        ManualTradeMonitor.status == "active",
-                    )
-                    .count()
-                )
-                connected_count = (
-                    db.query(models.ApiKey)
-                    .filter(models.ApiKey.user_id == user_id, models.ApiKey.is_enabled == True)
-                    .count()
-                )
-                synced_user_balance = float(user.balance) if user.balance is not None else 0.0
-            finally:
-                db.close()
+            connected_count = snap["connected_count"]
+            key_specs = snap["key_specs"]
 
-            # Read live cached exchange equity from Redis (non-blocking)
-            exchange_equity = 0.0
-            live_24h_delta = 0.0
-            live_24h_prev = 0.0
-            has_live_cache = False
-            redis = redis_manager.get_redis()
-            if redis:
-                try:
-                    cached = await redis.get(f"portfolio:balances:fresh:{user_id}")
-                    if cached:
-                        parsed = json.loads(cached)
-                        if isinstance(parsed, dict) and isinstance(parsed.get("assets"), list):
-                            has_live_cache = True
-                            exchange_equity = round(float(parsed.get("total_portfolio_value") or 0.0), 2)
-                            for a in parsed["assets"]:
-                                amt = float(a.get("amount") or 0.0)
-                                val = float(a.get("value") or 0.0)
-                                price = float(a.get("price") or 0.0)
-                                p24 = float(a.get("price24h") or price)
-                                prev_val = amt * (p24 if p24 > 0 else price)
-                                live_24h_prev += prev_val
-                                live_24h_delta += (val - prev_val)
-                except Exception:
-                    pass
-
-            if has_live_cache and exchange_equity > 0:
-                current_equity = exchange_equity
-                equity_source = "live_exchange"
-            elif connected_count > 0 and synced_user_balance > 0 and synced_user_balance != 25000.0:
-                current_equity = round(synced_user_balance, 2)
-                equity_source = "synced_balance"
-            elif paper_equity > 0 or total_active_invested > 0:
-                current_equity = round(paper_equity if paper_equity > 0 else max(0.0, total_active_invested + total_active_pnl), 2)
-                equity_source = "paper_wallet"
+            # Two-tier Redis/memory cache read ONLY when user has enabled API keys
+            if connected_count > 0:
+                live_portfolio, is_fresh_live = await read_cached_portfolio(user_id, allow_last_known=True)
+                if not is_fresh_live:
+                    # Non-blocking background refresh so fresh cache stays warm seamlessly
+                    trigger_background_portfolio_refresh(user_id, key_specs)
             else:
-                current_equity = 0.0
-                equity_source = "none"
+                live_portfolio, is_fresh_live = None, False
 
-            if equity_source == "live_exchange" and live_24h_prev > 0:
-                profit_24h = round(live_24h_delta + realized_24h, 2)
-                equity_change_24h = round((profit_24h / live_24h_prev) * 100.0, 2)
-            elif realized_24h != 0.0:
-                profit_24h = round(realized_24h, 2)
-                equity_change_24h = round((realized_24h / current_equity) * 100.0, 2) if current_equity > 0 else 0.0
-            else:
-                profit_24h = round(total_active_pnl, 2)
-                equity_change_24h = (
-                    round((total_active_pnl / total_active_invested) * 100.0, 2)
-                    if total_active_invested > 0
-                    else 0.0
+            (
+                exchange_equity,
+                cash_value,
+                live_24h_delta,
+                live_24h_prev,
+                portfolio_allocation,
+                has_live_assets,
+            ) = _extract_live_portfolio_metrics(live_portfolio)
+
+            equity_source, current_equity = _resolve_equity_and_source(
+                connected_exchanges_count=connected_count,
+                live_portfolio=live_portfolio,
+                is_fresh_live=is_fresh_live,
+                has_live_assets=has_live_assets,
+                exchange_equity=exchange_equity,
+                latest_snapshot_equity=snap["latest_snap_equity"],
+                synced_user_balance=snap["synced_user_balance"],
+                paper_equity=snap["paper_equity"],
+                total_active_invested=snap["total_active_invested"],
+                total_active_pnl=snap["total_active_pnl"],
+            )
+
+            # Record real NAV snapshot at most every 15 minutes during long-open WS sessions
+            if is_fresh_live and equity_source == "live_exchange" and current_equity > 0:
+                await asyncio.to_thread(
+                    _persist_ws_snapshot_sync,
+                    user_id,
+                    current_equity,
+                    cash_value,
+                    max(0.0, current_equity - cash_value),
+                    snap["live_active_pnl"],
                 )
 
-            update_payload = {
-                "type": "DASHBOARD_UPDATE",
-                "data": {
-                    "total_equity": round(current_equity, 2),
-                    "equity_source": equity_source,
-                    "exchange_equity": round(exchange_equity, 2),
-                    "paper_equity": round(paper_equity, 2),
-                    "total_profit_24h": round(profit_24h, 2),
-                    "equity_change_24h": round(equity_change_24h, 2),
-                    "profit_change_24h": round(equity_change_24h, 2),
-                    "unrealized_bot_pnl": round(total_active_pnl, 2),
-                    "active_bots": active_bots_count,
-                    "total_bots_count": len(unified_bots),
-                    "active_monitors_count": active_monitors_count,
-                    "connected_exchanges_count": connected_count,
-                    "bots": [b.model_dump() for b in unified_bots[:16]],
-                    "last_updated": datetime.now(timezone.utc).isoformat(),
-                },
+            profit_24h, equity_change_24h = _compute_24h_pnl(
+                equity_source=equity_source,
+                total_equity=current_equity,
+                live_24h_asset_delta=live_24h_delta,
+                live_24h_prev_value=live_24h_prev,
+                live_realized_24h=snap["live_realized_24h"],
+                paper_realized_24h=snap["paper_realized_24h"],
+                comparison_snap_equity=snap["comp_snap_equity"],
+                total_active_pnl=snap["total_active_pnl"],
+                live_active_pnl=snap["live_active_pnl"],
+                total_active_invested=snap["total_active_invested"],
+                live_active_invested=snap["live_active_invested"],
+            )
+
+            ws_data: Dict[str, Any] = {
+                "total_equity": round(current_equity, 2),
+                "equity_source": equity_source,
+                "exchange_equity": round(exchange_equity if has_live_assets else (current_equity if equity_source == "synced_balance" else 0.0), 2),
+                "paper_equity": round(snap["paper_equity"], 2),
+                "total_profit_24h": round(profit_24h, 2),
+                "equity_change_24h": round(equity_change_24h, 2),
+                "profit_change_24h": round(equity_change_24h, 2),
+                "unrealized_bot_pnl": round(snap["total_active_pnl"], 2),
+                "active_bots": snap["active_bots_count"],
+                "total_bots_count": len(snap["unified_bots"]),
+                "active_monitors_count": snap["active_monitors_count"],
+                "active_monitors": [m.model_dump() for m in snap["active_monitors"]],
+                "connected_exchanges_count": connected_count,
+                "bots": [b.model_dump() for b in snap["unified_bots"][:50]],
+                "last_updated": datetime.now(timezone.utc).isoformat(),
             }
-            await websocket.send_json(update_payload)
+            if portfolio_allocation or connected_count == 0 or is_fresh_live:
+                ws_data["portfolio_allocation"] = [p.model_dump() for p in portfolio_allocation[:10]]
+
+            await websocket.send_json({"type": "DASHBOARD_UPDATE", "data": ws_data})
 
     except WebSocketDisconnect:
         manager.disconnect(websocket, "dashboard")

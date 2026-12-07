@@ -54,7 +54,11 @@ const QuotaBar: React.FC<{
 
 const formatAgo = (iso?: string): string => {
     if (!iso) return '';
-    const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+    // Normalize naive UTC ISO timestamps (missing trailing Z or +/-offset) so local TZ doesn't skew relative time
+    const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(iso) ? iso : `${iso}Z`;
+    const ts = new Date(normalized).getTime();
+    if (!Number.isFinite(ts)) return '';
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
     if (diff < 60) return `${diff}s`;
     if (diff < 3600) return `${Math.floor(diff / 60)}m`;
     if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
@@ -81,7 +85,10 @@ const SaasQuotaAndActivityPanel: React.FC<Props> = ({ quota }) => {
 
     useEffect(() => {
         fetchActivity();
-        const timer = setInterval(fetchActivity, 45000);
+        const timer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            fetchActivity();
+        }, 45000);
         return () => clearInterval(timer);
     }, [fetchActivity]);
 

@@ -171,6 +171,17 @@ export const getDashboardMarketPulse = async (): Promise<DashboardMarketPulse> =
     return response.data;
 };
 
+export interface StopAllBotsResult {
+    status: 'success' | 'partial';
+    stopped_count: number;
+    errors: string[];
+}
+
+export const stopAllDashboardBots = async (): Promise<StopAllBotsResult> => {
+    const response = await apiClient.post('/dashboard/stop-all-bots');
+    return response.data;
+};
+
 export const toggleUnifiedBot = async (
     bot: BotSummary,
     action: 'start' | 'stop',

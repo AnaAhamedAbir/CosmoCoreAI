@@ -44,6 +44,7 @@ import { useToast } from '@/context/ToastContext';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
 import {
     getDashboardSummary,
+    stopAllDashboardBots,
     toggleUnifiedBot,
     DashboardSummary,
     BotSummary,
@@ -63,17 +64,19 @@ import { useMarketStore } from '@/store/marketStore';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
+import { refreshAccessTokenSingleFlight } from '@/utils/authSession';
 import { getPathFromView } from '@/utils/routeUtils';
 import { AppView } from '@/types';
 
 const formatCurrencyValue = (val: number, showSign = false): string => {
-    const abs = Math.abs(val);
+    const safeVal = Number.isFinite(val) ? val : 0;
+    const abs = Math.abs(safeVal);
     const formatted =
-        abs >= 1000
+        abs >= 100_000
             ? abs.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })
             : abs.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    if (val < 0) return `-$${formatted}`;
-    if (showSign && val > 0) return `+$${formatted}`;
+    if (safeVal < 0) return `-$${formatted}`;
+    if (showSign && safeVal > 0) return `+$${formatted}`;
     return `$${formatted}`;
 };
 
@@ -92,11 +95,11 @@ const AnimatedNumber: React.FC<{
             setDisplayValue(value);
             return;
         }
-        hasAnimatedRef.current = true;
         if (value === 0) {
             setDisplayValue(0);
             return;
         }
+        hasAnimatedRef.current = true;
         const duration = 650;
         const startTime = performance.now();
         let rafId = 0;
@@ -372,6 +375,7 @@ const Dashboard: React.FC = () => {
     const [dashboardData, setDashboardData] = useState<DashboardSummary | null>(null);
     const [analyticsData, setAnalyticsData] = useState<PerformanceMetrics | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [isSyncingExchanges, setIsSyncingExchanges] = useState(false);
     const [wsStatus, setWsStatus] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
@@ -382,6 +386,10 @@ const Dashboard: React.FC = () => {
     const [isSmartStopping, setIsSmartStopping] = useState(false);
     const [isStoppingAll, setIsStoppingAll] = useState(false);
     const [activityTab, setActivityTab] = useState<'trades' | 'monitors'>('trades');
+    const requestSeqRef = useRef(0);
+    const coldSyncRetriesRef = useRef(0);
+    const lastSummaryFetchedAtRef = useRef(0);
+    const fetchDashboardRef = useRef<(manual?: boolean, syncLive?: boolean, tfOverride?: '1W' | '1M' | '1Y' | 'ALL') => Promise<void>>(async () => {});
 
     const onPieEnter = useCallback((_: any, index: number) => {
         setActiveIndex(index);
@@ -393,6 +401,7 @@ const Dashboard: React.FC = () => {
 
     const fetchDashboard = useCallback(
         async (manual = false, syncLive = false, tfOverride?: '1W' | '1M' | '1Y' | 'ALL') => {
+            const seq = ++requestSeqRef.current;
             if (manual) setIsRefreshing(true);
             if (syncLive) setIsSyncingExchanges(true);
             try {
@@ -401,54 +410,121 @@ const Dashboard: React.FC = () => {
                     getDashboardSummary(tf, syncLive),
                     getPerformanceMetrics().catch(() => null),
                 ]);
+                // Ignore stale out-of-order responses
+                if (seq !== requestSeqRef.current) return;
+                lastSummaryFetchedAtRef.current = Date.now();
                 setDashboardData(data);
+                setLoadError(null);
+                if (data.equity_source === 'live_exchange' || data.equity_source === 'synced_balance') {
+                    coldSyncRetriesRef.current = 0;
+                }
                 if (analytics) setAnalyticsData(analytics);
                 if (syncLive) {
                     showToast(
                         data.equity_source === 'live_exchange'
                             ? `Synced live exchange equity: ${formatCurrencyValue(data.total_equity)}`
-                            : 'Dashboard refreshed with latest database state.',
+                            : data.equity_source === 'synced_balance'
+                                ? `Showing latest synced balance: ${formatCurrencyValue(data.total_equity)}`
+                                : 'Dashboard refreshed with latest database state.',
                         'success'
                     );
                 }
             } catch (error) {
+                if (seq !== requestSeqRef.current) return;
                 console.error('Failed to fetch dashboard data:', error);
+                setLoadError('Unable to reach the trading server. Your account & balances are safe — click Retry.');
                 if (manual || syncLive) {
                     showToast('Failed to refresh dashboard data.', 'error');
                 }
             } finally {
-                setIsLoading(false);
-                setIsRefreshing(false);
-                setIsSyncingExchanges(false);
+                if (seq === requestSeqRef.current) {
+                    setIsLoading(false);
+                    setIsRefreshing(false);
+                    setIsSyncingExchanges(false);
+                }
             }
         },
         [activeTimeframe, showToast]
     );
 
     useEffect(() => {
-        fetchDashboard(false, false, activeTimeframe);
-    }, [activeTimeframe]); // eslint-disable-line react-hooks/exhaustive-deps
+        fetchDashboardRef.current = fetchDashboard;
+    }, [fetchDashboard]);
+
+    useEffect(() => {
+        void fetchDashboard(false, false, activeTimeframe);
+    }, [activeTimeframe, fetchDashboard]);
+
+    // Gentle auto-retry when user has connected API keys but cold-start exchange fetch is still warming in background
+    // (runs even if paper bots temporarily showed paper_wallet equity)
+    useEffect(() => {
+        if (!dashboardData) return;
+        const hasKeys = (dashboardData.connected_exchanges_count || 0) > 0;
+        const hasExchangeEquity =
+            dashboardData.equity_source === 'live_exchange' || dashboardData.equity_source === 'synced_balance';
+        if (!hasKeys || hasExchangeEquity) return;
+        if (coldSyncRetriesRef.current >= 2) return;
+
+        const attempt = coldSyncRetriesRef.current + 1;
+        const delayMs = attempt === 1 ? 3500 : 6500;
+        const timer = setTimeout(() => {
+            coldSyncRetriesRef.current = attempt;
+            void fetchDashboard(false, false, activeTimeframe);
+        }, delayMs);
+
+        return () => clearTimeout(timer);
+    }, [dashboardData, activeTimeframe, fetchDashboard]);
 
     useEffect(() => {
         let cancelled = false;
         let ws: WebSocket | null = null;
         let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+        let retryAttempt = 0;
+
+        const scheduleReconnect = (forceAuthRefresh = false) => {
+            if (cancelled) return;
+            setWsStatus('reconnecting');
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            const delayMs = Math.min(20000, 3000 * Math.pow(2, Math.min(retryAttempt, 3)));
+            retryAttempt += 1;
+            reconnectTimer = setTimeout(async () => {
+                if (cancelled) return;
+                if (forceAuthRefresh) {
+                    await refreshAccessTokenSingleFlight().catch(() => null);
+                }
+                if (!cancelled) void connect();
+            }, delayMs);
+        };
 
         const connect = async () => {
+            if (cancelled) return;
+            if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
             const wsUrl = await buildAuthenticatedWsUrl('/api/v1/dashboard/ws');
-            if (!wsUrl || cancelled) return;
+            if (cancelled) return;
+            if (!wsUrl) {
+                scheduleReconnect(false);
+                return;
+            }
 
             ws = new WebSocket(wsUrl);
             ws.onopen = () => {
-                if (!cancelled) setWsStatus('live');
-            };
-            ws.onclose = () => {
                 if (!cancelled) {
-                    setWsStatus('reconnecting');
-                    reconnectTimer = setTimeout(() => {
-                        if (!cancelled) void connect();
-                    }, 5000);
+                    retryAttempt = 0;
+                    setWsStatus('live');
                 }
+            };
+            ws.onclose = (ev) => {
+                ws = null;
+                if (ev.code === 4003) {
+                    // Forbidden / suspended account — do not spin reconnect loop
+                    if (!cancelled) setWsStatus('reconnecting');
+                    return;
+                }
+                scheduleReconnect(ev.code === 4001);
             };
             ws.onerror = () => {
                 if (!cancelled) setWsStatus('reconnecting');
@@ -457,8 +533,46 @@ const Dashboard: React.FC = () => {
                 try {
                     const message = JSON.parse(event.data);
                     if (message.type === 'DASHBOARD_UPDATE' && message.data) {
-                        // Only merge partial WS deltas once full REST summary is loaded
-                        setDashboardData((prev) => (prev ? { ...prev, ...message.data } : prev));
+                        let shouldRefreshCurve = false;
+                        // Only merge partial WS deltas once full REST summary is loaded;
+                        // never allow a transient cache miss to wipe live/synced equity to $0.
+                        setDashboardData((prev) => {
+                            if (!prev) return prev;
+                            const incoming = message.data as Partial<DashboardSummary>;
+                            const nextConnected =
+                                incoming.connected_exchanges_count ?? prev.connected_exchanges_count ?? 0;
+                            const wouldWipeLiveEquity =
+                                nextConnected > 0 &&
+                                prev.total_equity > 0 &&
+                                (prev.equity_source === 'live_exchange' || prev.equity_source === 'synced_balance') &&
+                                incoming.equity_source === 'none' &&
+                                (incoming.total_equity ?? 0) === 0;
+
+                            if (wouldWipeLiveEquity) {
+                                return {
+                                    ...prev,
+                                    ...incoming,
+                                    total_equity: prev.total_equity,
+                                    equity_source: 'synced_balance',
+                                    exchange_equity: prev.exchange_equity,
+                                    total_profit_24h: prev.total_profit_24h,
+                                    equity_change_24h: prev.equity_change_24h,
+                                    profit_change_24h: prev.profit_change_24h,
+                                };
+                            }
+                            // If cold-start transitioned from none/paper -> live_exchange, refresh equity curve once
+                            if (
+                                (prev.equity_source === 'none' || prev.equity_source === 'paper_wallet') &&
+                                (incoming.equity_source === 'live_exchange' || incoming.equity_source === 'synced_balance') &&
+                                (!prev.portfolio_value || prev.portfolio_value.length < 2)
+                            ) {
+                                shouldRefreshCurve = true;
+                            }
+                            return { ...prev, ...incoming };
+                        });
+                        if (shouldRefreshCurve && Date.now() - lastSummaryFetchedAtRef.current > 4000) {
+                            void fetchDashboardRef.current(false, false);
+                        }
                     }
                 } catch (err) {
                     console.error('WS Message Error', err);
@@ -466,10 +580,30 @@ const Dashboard: React.FC = () => {
             };
         };
 
+        const handleWakeup = () => {
+            if (cancelled) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            // Reconnect immediately if WS dropped while tab slept
+            if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+                retryAttempt = 0;
+                if (reconnectTimer) clearTimeout(reconnectTimer);
+                void connect();
+            }
+            // Refresh summary if tab was idle/away for >= 15s
+            if (Date.now() - lastSummaryFetchedAtRef.current >= 15000) {
+                void fetchDashboardRef.current(false, false);
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleWakeup);
+        window.addEventListener('online', handleWakeup);
         void connect();
 
         return () => {
             cancelled = true;
+            document.removeEventListener('visibilitychange', handleWakeup);
+            window.removeEventListener('online', handleWakeup);
             if (reconnectTimer) clearTimeout(reconnectTimer);
             if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
                 ws.close();
@@ -553,30 +687,16 @@ const Dashboard: React.FC = () => {
         if (!window.confirm('Stop all active trading bots across all engines immediately?')) return;
         setIsStoppingAll(true);
         try {
-            const activeList = (dashboardData?.bots || []).filter((b) => b.status === 'active');
-            const tasks: Promise<any>[] = [];
-
-            const hasStandard = activeList.some((b) => b.engine === 'standard' || b.engine === 'wall_hunter');
-            if (hasStandard) {
-                tasks.push(botService.panicStop('all', undefined, false));
-            }
-
-            let arbStopped = false;
-            for (const b of activeList) {
-                if (b.engine === 'grid' || b.engine === 'lead_lag') {
-                    tasks.push(toggleUnifiedBot(b, 'stop'));
-                } else if (b.engine === 'arbitrage' && !arbStopped) {
-                    arbStopped = true;
-                    tasks.push(toggleUnifiedBot(b, 'stop'));
-                }
-            }
-
-            const results = await Promise.allSettled(tasks);
-            const failed = results.filter((r) => r.status === 'rejected').length;
-            if (failed === 0) {
-                showToast('All active bots across all engines stopped.', 'info');
+            const res = await stopAllDashboardBots();
+            if (!res.errors || res.errors.length === 0) {
+                showToast(
+                    res.stopped_count > 0
+                        ? `Stopped ${res.stopped_count} active bot(s) across all engines.`
+                        : 'All active bots across all engines stopped.',
+                    'info'
+                );
             } else {
-                showToast(`Stop signal sent (${failed} engine stop(s) reported an issue).`, 'error');
+                showToast(`Stop signal sent (${res.errors.length} engine stop(s) reported an issue).`, 'error');
             }
             await fetchDashboard(false, false);
         } catch (err: any) {
@@ -607,7 +727,14 @@ const Dashboard: React.FC = () => {
     const activeMonitors = dashboardData?.active_monitors || [];
     const portfolioValueData = dashboardData?.portfolio_value || [];
     const portfolioAllocationData = dashboardData?.portfolio_allocation || [];
-    const connectedKeysCount = Math.max(apiKeys.length, dashboardData?.connected_exchanges_count || 0);
+    const enabledSettingsKeysCount = useMemo(
+        () => apiKeys.filter((k) => k.isEnabled !== false).length,
+        [apiKeys]
+    );
+    const connectedKeysCount =
+        dashboardData !== null
+            ? dashboardData.connected_exchanges_count || 0
+            : enabledSettingsKeysCount;
 
     const filteredBots = useMemo(() => {
         if (botFilter === 'all') return bots;
@@ -627,8 +754,9 @@ const Dashboard: React.FC = () => {
         if (equitySource === 'live_exchange') return { label: 'LIVE EXCHANGE', cls: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300' };
         if (equitySource === 'synced_balance') return { label: 'SYNCED', cls: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-700 dark:text-cyan-300' };
         if (equitySource === 'paper_wallet') return { label: 'PAPER WALLET', cls: 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300' };
+        if (connectedKeysCount > 0) return { label: 'SYNCING API', cls: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-700 dark:text-cyan-300' };
         return { label: 'CONNECT API', cls: 'bg-slate-200/80 dark:bg-white/10 border-slate-300 dark:border-white/15 text-slate-600 dark:text-gray-300' };
-    }, [equitySource]);
+    }, [equitySource, connectedKeysCount]);
 
     const pulseInfo = useMemo(() => {
         if (equityChange24h > 0.1 || profit24h > 0) {
@@ -731,8 +859,45 @@ const Dashboard: React.FC = () => {
         return <DashboardSkeleton />;
     }
 
+    if (loadError && !dashboardData) {
+        return (
+            <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-rose-500/35 p-6 sm:p-8 text-center space-y-3 shadow-sm">
+                <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
+                    <ShieldAlert className="w-5 h-5" />
+                </div>
+                <h2 className="text-base font-black text-slate-900 dark:text-white">
+                    Dashboard Temporarily Unavailable
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-gray-400 max-w-md mx-auto">
+                    {loadError}
+                </p>
+                <button
+                    type="button"
+                    onClick={() => fetchDashboard(true, false)}
+                    disabled={isRefreshing}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono font-black uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshing ? 'Retrying...' : 'Retry Now'}</span>
+                </button>
+            </div>
+        );
+    }
+
     return (
         <div className={`${isPhoneMobileUI ? 'space-y-3.5' : 'space-y-5'} pb-4`}>
+            {loadError && dashboardData && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-mono text-amber-700 dark:text-amber-300">
+                    <span>{loadError}</span>
+                    <button
+                        type="button"
+                        onClick={() => fetchDashboard(true, false)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-black uppercase cursor-pointer shrink-0"
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
             {/* ── Top SaaS Command Header Bar ────────────────────────────────────── */}
             <div className="relative rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/25 p-4 lg:p-5 shadow-sm dark:shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
                 <div className="h-[2px] w-full absolute top-0 left-0 bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 opacity-85" />
@@ -873,13 +1038,29 @@ const Dashboard: React.FC = () => {
                     value={totalPortfolioValue}
                     isCurrency
                     change={dashboardData?.equity_change_24h}
-                    badge={equitySource === 'live_exchange' ? 'Live' : equitySource === 'paper_wallet' ? 'Paper' : undefined}
+                    badge={
+                        equitySource === 'live_exchange'
+                            ? 'Live'
+                            : equitySource === 'synced_balance'
+                                ? 'Synced'
+                                : equitySource === 'paper_wallet'
+                                    ? 'Paper'
+                                    : connectedKeysCount > 0
+                                        ? 'Syncing'
+                                        : undefined
+                    }
                     subtext={
-                        equitySource === 'none'
-                            ? 'Connect exchange'
-                            : equitySource === 'live_exchange'
-                                ? `${connectedKeysCount} exchange${connectedKeysCount === 1 ? '' : 's'}`
-                                : 'paper bots'
+                        equitySource === 'live_exchange'
+                            ? `${connectedKeysCount} exchange${connectedKeysCount === 1 ? '' : 's'}`
+                            : equitySource === 'synced_balance'
+                                ? `${connectedKeysCount} exchange${connectedKeysCount === 1 ? '' : 's'} • synced`
+                                : equitySource === 'paper_wallet'
+                                    ? 'paper bots'
+                                    : connectedKeysCount > 0
+                                        ? isSyncingExchanges
+                                            ? 'Syncing exchange...'
+                                            : 'Click Sync Exchanges'
+                                        : 'Connect exchange'
                     }
                     icon={<Wallet className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />}
                     accentColor="cyan"
@@ -1067,7 +1248,11 @@ const Dashboard: React.FC = () => {
                                 Capital Allocation
                             </h2>
                             <p className="text-xs text-slate-500 dark:text-gray-400">
-                                {equitySource === 'live_exchange' ? 'Live exchange holdings' : 'Active bot capital split'}
+                                {equitySource === 'live_exchange'
+                                    ? 'Live exchange holdings'
+                                    : equitySource === 'synced_balance'
+                                        ? 'Synced exchange holdings'
+                                        : 'Active bot capital split'}
                             </p>
                         </div>
                         <button
@@ -1082,6 +1267,11 @@ const Dashboard: React.FC = () => {
 
                     {portfolioAllocationData.length > 0 ? (() => {
                         const totalAlloc = portfolioAllocationData.reduce((acc, item) => acc + Number(item.value || 0), 0);
+                        const displayTotal =
+                            equitySource === 'live_exchange' || equitySource === 'synced_balance'
+                                ? Math.max(totalPortfolioValue, totalAlloc)
+                                : totalAlloc || totalPortfolioValue;
+                        const pctDenom = displayTotal > 0 ? displayTotal : totalAlloc;
                         return (
                             <>
                                 <div className="h-[205px] w-full min-w-0 overflow-hidden relative">
@@ -1091,7 +1281,7 @@ const Dashboard: React.FC = () => {
                                                 Total
                                             </span>
                                             <span className="text-sm font-mono font-black text-slate-900 dark:text-white">
-                                                {formatCurrencyValue(totalAlloc || totalPortfolioValue)}
+                                                {formatCurrencyValue(displayTotal)}
                                             </span>
                                         </div>
                                     )}
@@ -1121,7 +1311,7 @@ const Dashboard: React.FC = () => {
                                 </div>
                                 <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100 dark:border-white/10">
                                     {portfolioAllocationData.slice(0, 6).map((item, idx) => {
-                                        const pct = totalAlloc > 0 ? ((Number(item.value || 0) / totalAlloc) * 100).toFixed(0) : '0';
+                                        const pct = pctDenom > 0 ? ((Number(item.value || 0) / pctDenom) * 100).toFixed(0) : '0';
                                         return (
                                             <div
                                                 key={`${item.name}-${idx}`}
@@ -1215,7 +1405,7 @@ const Dashboard: React.FC = () => {
                             <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-2.5 custom-scrollbar">
                                 {(
                                     [
-                                        { id: 'all', label: `All (${bots.length})` },
+                                        { id: 'all', label: `All (${totalBotsConfigured})` },
                                         { id: 'active', label: `Running (${totalBots})` },
                                         { id: 'wall_hunter', label: 'WallHunter' },
                                         { id: 'standard', label: 'Standard' },
@@ -1405,7 +1595,7 @@ const Dashboard: React.FC = () => {
                                             : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                                     }`}
                                 >
-                                    Guards ({activeMonitors.length})
+                                    Guards ({dashboardData?.active_monitors_count ?? activeMonitors.length})
                                 </button>
                             </div>
                         </div>
@@ -1493,7 +1683,7 @@ const Dashboard: React.FC = () => {
                                             <div className="flex items-center gap-1.5 flex-wrap">
                                                 <span className="text-xs font-black text-slate-900 dark:text-white">{m.symbol}</span>
                                                 <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[9px] font-black uppercase">
-                                                    {m.kind.replace('_', ' ')}
+                                                    {m.kind.replace(/_/g, ' ')}
                                                 </span>
                                                 {m.breakeven_activated && (
                                                     <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-black uppercase">

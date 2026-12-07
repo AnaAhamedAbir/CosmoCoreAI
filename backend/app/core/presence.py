@@ -154,6 +154,13 @@ def mark_user_offline_sync(user_id: Optional[int]) -> None:
     except Exception as exc:
         logger.debug(f"[Presence] Mark offline failed for user {uid}: {exc}")
 
+    # Free per-user log ring buffer immediately on explicit logout
+    try:
+        from app.core.user_logs import clear_user_logs_sync
+        clear_user_logs_sync(uid)
+    except Exception:
+        pass
+
 
 def get_online_user_count_sync(ttl_seconds: int = ONLINE_TTL_SECONDS) -> int:
     """Return the exact count of currently online users in O(log N) via Redis ZCOUNT."""

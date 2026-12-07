@@ -136,6 +136,30 @@ def publish_task_status(task_type, task_id, status, progress, data=None, user_id
             "user_id": resolved_uid,
         }
         r.publish("task_updates", json.dumps(message, default=str))
+        # Mirror key background job milestones into the owning user's dedicated live logs
+        if resolved_uid is not None:
+            low_status = str(status or "").lower()
+            is_milestone = (
+                low_status in ("completed", "success", "failed", "error", "revoked", "started")
+                or progress in (0, 50, 100)
+            )
+            if is_milestone:
+                try:
+                    from app.core.user_log_context import classify_service_from_celery_task
+                    from app.core.user_logs import emit_user_log_sync
+
+                    svc = classify_service_from_celery_task(str(task_type or ""))
+                    lvl = "ERROR" if low_status in ("failed", "error") else "INFO"
+                    emit_user_log_sync(
+                        user_id=int(resolved_uid),
+                        service=svc,
+                        level=lvl,
+                        message=f"Task [{task_type}] {status} ({progress}%)",
+                        source="celery",
+                        redis_client=r,
+                    )
+                except Exception:
+                    pass
     except Exception as e:
         print(f"⚠️ Redis Publish Error: {e}")
 

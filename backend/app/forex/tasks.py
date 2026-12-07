@@ -28,7 +28,11 @@ def run_forex_bots_task():
         logger.info(f"Running algo loop for {len(active_bots)} active Forex bots.")
 
         async def _process_all():
+            from app.core.user_log_context import bind_user_log_context, reset_user_log_context
+            from app.core.user_logs import emit_user_log_sync
+
             for bot in active_bots:
+                ctx_tokens = bind_user_log_context(bot.owner_id, "Forex", source="bot") if bot.owner_id else None
                 try:
                     broker = ForexBrokerFactory.resolve_for_user(
                         db=db,
@@ -76,6 +80,14 @@ def run_forex_bots_task():
                                 )
                                 open_trade.stop_loss = open_trade.entry_price
                                 db.commit()
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] Moved SL to Breakeven on {bot.pair} ({pips:.1f} pips)",
+                                    source="bot",
+                                )
 
                         # Trailing Stop update
                         trail_dist = float(cfg.get("trailing_stop") or (15.0 if cfg.get("enable_trailing_stop") else 0))
@@ -122,6 +134,15 @@ def run_forex_bots_task():
                                 bot.total_pips = round((bot.total_pips or 0.0) + final_pips, 2)
                                 bot.total_pnl = round((bot.total_pnl or 0.0) + final_pnl, 2)
                                 db.commit()
+                                if bot.owner_id:
+                                    reason = "TP" if hit_tp else "SL"
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "INFO",
+                                        f"[ForexBot #{bot.id}] Closed {bot.pair} via {reason} @ {exit_px} (PnL: ${final_pnl:+.2f})",
+                                        source="bot",
+                                    )
                         continue  # Avoid duplicate concurrent positions for the same bot
 
                     signal = evaluate_forex_strategy(bot.strategy, candles)
@@ -141,9 +162,20 @@ def run_forex_bots_task():
                             "is_paper_trading": bot.is_paper_trading,
                             "config": bot.config or {},
                         }
+                        if bot.owner_id:
+                            emit_user_log_sync(
+                                bot.owner_id,
+                                "Forex",
+                                "INFO",
+                                f"[ForexBot #{bot.id}] Signal triggered on {bot.pair} ({bot.strategy})",
+                                source="bot",
+                            )
                         await forex_engine.execute_strategy_signal(bot_cfg, signal, db=db)
                 except Exception as bot_err:
                     logger.error(f"Forex bot #{bot.id} cycle error: {bot_err}")
+                finally:
+                    if ctx_tokens is not None:
+                        reset_user_log_context(ctx_tokens)
 
         asyncio.run(_process_all())
         return f"Processed {len(active_bots)} bots."

@@ -225,8 +225,8 @@ class RedisLogHandler(logging.Handler):
             health_check_interval=30,
         )
         self.redis_client = redis.Redis(connection_pool=self._pool)
-        # Queue tuple: (bot_log_payload, formatted_line, level, raw_message, logger_name, source)
-        self._queue: "queue.Queue[Tuple[str, str, str, str, str, str]]" = queue.Queue(maxsize=self._max_queue_size)
+        # Queue tuple: (bot_log_payload, formatted_line, level, raw_message, logger_name, source, user_id, user_service, user_source)
+        self._queue: "queue.Queue[Tuple[Any, ...]]" = queue.Queue(maxsize=self._max_queue_size)
         self._stop_event = threading.Event()
         self._worker = threading.Thread(
             target=self._drain_loop,
@@ -262,6 +262,9 @@ class RedisLogHandler(logging.Handler):
         raw_message: str,
         logger_name: str,
         source: str,
+        user_id: Optional[int] = None,
+        user_service: Optional[str] = None,
+        user_source: str = "backend",
     ) -> None:
         if self._publish_bot_logs and bot_log_payload:
             try:
@@ -286,6 +289,22 @@ class RedisLogHandler(logging.Handler):
         self._ring.append(item)
         self._pending_lines.append(item)
         self._dirty = True
+        if user_id and user_service:
+            try:
+                from app.core.user_logs import emit_user_log_sync
+                first_line = raw_message.splitlines()[0] if raw_message else formatted_line
+                emit_user_log_sync(
+                    user_id=user_id,
+                    service=user_service,
+                    level=display_level,
+                    message=first_line,
+                    source=user_source or "backend",
+                    store_in_ring=True,
+                    verbose_only_when_watched=True,
+                    redis_client=self.redis_client,
+                )
+            except Exception:
+                pass
         if not is_ignored and (level in ("ERROR", "CRITICAL") or _STDERR_ERROR_RE.search(raw_message)):
             self._maybe_publish_system_alert(raw_message, level, logger_name=logger_name, source=source)
 
@@ -524,7 +543,13 @@ class RedisLogHandler(logging.Handler):
                 })
 
             try:
-                self._queue.put_nowait((bot_log_payload, formatted_line, level, raw_message, rname, "python_logging"))
+                from app.core.user_log_context import get_user_log_context
+                ctx_uid, ctx_svc, ctx_src = get_user_log_context()
+            except Exception:
+                ctx_uid, ctx_svc, ctx_src = (None, None, "backend")
+
+            try:
+                self._queue.put_nowait((bot_log_payload, formatted_line, level, raw_message, rname, "python_logging", ctx_uid, ctx_svc, ctx_src))
             except queue.Full:
                 pass
         except Exception:

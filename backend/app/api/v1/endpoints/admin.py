@@ -24,6 +24,10 @@ from app.core.presence import (
     get_users_presence_sync,
     mark_user_offline_sync,
 )
+from app.core.user_logs import (
+    collect_user_bots_sync,
+    get_user_log_history_sync,
+)
 from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
 from app.services.autopilot_service import (
     admin_reset_user_2fa,
@@ -67,6 +71,33 @@ class AdminPasswordResetRequest(BaseModel):
 class ExtendSubscriptionRequest(BaseModel):
     days: int = 30
     plan_tier: str = "pro"
+
+
+class AdminPresenceSummaryResponse(BaseModel):
+    online: int
+    offline: int
+    total: int
+    ttl_seconds: int
+
+
+class UserLogEntryResponse(BaseModel):
+    ts: str
+    user_id: int
+    service: str
+    level: str
+    source: str
+    message: str
+
+
+class AdminUserLogsResponse(BaseModel):
+    user_id: int
+    email: str
+    full_name: Optional[str] = None
+    is_online: bool
+    last_seen_at: Optional[str] = None
+    bot_count: int
+    services: List[str]
+    logs: List[UserLogEntryResponse]
 
 
 class PlatformConfigUpdateRequest(BaseModel):
@@ -165,7 +196,7 @@ def get_admin_overview(
     }
 
 
-@router.get("/users/presence-summary")
+@router.get("/users/presence-summary", response_model=AdminPresenceSummaryResponse)
 def get_users_presence_summary(
     db: Session = Depends(deps.get_db),
     current_owner: models.User = Depends(deps.get_current_active_superuser),
@@ -178,6 +209,35 @@ def get_users_presence_summary(
         "offline": max(0, total_users - online_users),
         "total": total_users,
         "ttl_seconds": ONLINE_TTL_SECONDS,
+    }
+
+
+@router.get("/users/{user_id}/logs", response_model=AdminUserLogsResponse)
+def get_user_dedicated_logs(
+    user_id: int,
+    limit: int = Query(default=80, ge=10, le=200),
+    db: Session = Depends(deps.get_db),
+    current_owner: models.User = Depends(deps.get_current_active_superuser),
+) -> Dict[str, Any]:
+    """Return recent merged backend/bot/worker logs scoped strictly to the target user's active services."""
+    target = db.query(models.User).filter(models.User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    presence_info = get_users_presence_sync([target.id]).get(
+        target.id, {"is_online": False, "last_seen_at": None}
+    )
+    bot_entries = collect_user_bots_sync(db, target.id)
+    history = get_user_log_history_sync(target.id, bot_entries=bot_entries, limit=limit)
+    return {
+        "user_id": target.id,
+        "email": target.email,
+        "full_name": target.full_name,
+        "is_online": bool(presence_info["is_online"]),
+        "last_seen_at": presence_info["last_seen_at"],
+        "bot_count": len(bot_entries),
+        "services": history["services"],
+        "logs": history["logs"],
     }
 
 

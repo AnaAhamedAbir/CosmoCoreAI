@@ -101,9 +101,95 @@ try:
         after_setup_logger,
         after_setup_task_logger,
         task_failure,
+        task_postrun,
+        task_prerun,
         worker_process_init,
         worker_process_shutdown,
     )
+    import threading as _threading
+
+    _celery_user_ctx_tls = _threading.local()
+
+    def _resolve_celery_task_user_id(task_id, task_kwargs, task_name=None, task_args=None):
+        uid = None
+        try:
+            if task_id:
+                from app.core.task_ownership import get_task_owner
+                uid = get_task_owner(str(task_id))
+        except Exception:
+            uid = None
+        if uid is None and isinstance(task_kwargs, dict):
+            raw_uid = task_kwargs.get("user_id")
+            if raw_uid is not None:
+                try:
+                    uid = int(raw_uid)
+                except (TypeError, ValueError):
+                    uid = None
+        if uid is None and task_name and "execute_sor_child_order" in str(task_name) and task_args:
+            try:
+                uid = int(task_args[0])
+            except (TypeError, ValueError, IndexError):
+                uid = None
+        return uid
+
+    def _on_celery_task_prerun(sender=None, task_id=None, args=None, kwargs=None, **_extra):
+        """Bind user_id + service context to Celery worker logs so user tasks stream to the right user."""
+        try:
+            task_name = getattr(sender, "name", None) or str(sender or "task")
+            uid = _resolve_celery_task_user_id(task_id, kwargs, task_name=task_name, task_args=args)
+            if not uid:
+                return
+            from app.core.user_log_context import (
+                bind_user_log_context,
+                classify_service_from_celery_task,
+            )
+            from app.core.user_logs import emit_user_log_sync
+
+            short_name = task_name.rsplit(".", 1)[-1]
+            service = classify_service_from_celery_task(task_name)
+            tokens = bind_user_log_context(uid, service, source="celery")
+            ctx_map = getattr(_celery_user_ctx_tls, "tokens", None)
+            if ctx_map is None:
+                ctx_map = {}
+                _celery_user_ctx_tls.tokens = ctx_map
+            ctx_map[str(task_id)] = (tokens, uid, service, short_name)
+            emit_user_log_sync(
+                user_id=uid,
+                service=service,
+                level="INFO",
+                message=f"Worker started: {short_name}",
+                source="celery",
+            )
+        except Exception:
+            pass
+
+    def _on_celery_task_postrun(sender=None, task_id=None, state=None, **_extra):
+        """Emit completion milestone and restore Celery worker logging context."""
+        try:
+            ctx_map = getattr(_celery_user_ctx_tls, "tokens", None)
+            if not ctx_map:
+                return
+            entry = ctx_map.pop(str(task_id), None)
+            if not entry:
+                return
+            tokens, uid, service, short_name = entry
+            from app.core.user_log_context import reset_user_log_context
+            from app.core.user_logs import emit_user_log_sync
+
+            reset_user_log_context(tokens)
+            state_str = str(state or "DONE").upper()
+            # Failure details are already emitted by _on_celery_task_failure
+            if state_str == "FAILURE":
+                return
+            emit_user_log_sync(
+                user_id=uid,
+                service=service,
+                level="INFO",
+                message=f"Worker {state_str}: {short_name}",
+                source="celery",
+            )
+        except Exception:
+            pass
 
     def _attach_celery_live_feed(logger=None, **kwargs):
         try:
@@ -179,6 +265,22 @@ try:
                 logger_name=f"celery.task.{task_name}",
                 source="celery_task_failure",
             )
+            uid = _resolve_celery_task_user_id(
+                task_id,
+                kwargs.get("kwargs") if isinstance(kwargs, dict) else None,
+                task_name=task_name,
+                task_args=kwargs.get("args") if isinstance(kwargs, dict) else None,
+            )
+            if uid:
+                from app.core.user_log_context import classify_service_from_celery_task
+                from app.core.user_logs import emit_user_log_sync
+                emit_user_log_sync(
+                    user_id=uid,
+                    service=classify_service_from_celery_task(task_name),
+                    level="ERROR",
+                    message=summary,
+                    source="celery",
+                )
             h.flush(timeout=1.0)
         except Exception:
             pass
@@ -187,6 +289,8 @@ try:
     after_setup_task_logger.connect(_attach_celery_live_feed, weak=False)
     worker_process_init.connect(_on_worker_process_init, weak=False)
     worker_process_shutdown.connect(_on_worker_process_shutdown, weak=False)
+    task_prerun.connect(_on_celery_task_prerun, weak=False)
+    task_postrun.connect(_on_celery_task_postrun, weak=False)
     task_failure.connect(_on_celery_task_failure, weak=False)
 except Exception:
     pass

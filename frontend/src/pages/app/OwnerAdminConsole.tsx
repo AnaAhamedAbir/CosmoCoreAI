@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
+import UserLiveLogsDrawer from '@/components/admin/UserLiveLogsDrawer';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import {
@@ -33,6 +34,7 @@ import {
   Megaphone,
   Sparkles,
   Download,
+  Terminal,
 } from 'lucide-react';
 
 type AdminTab = 'overview' | 'payments' | 'users' | 'nocode' | 'bots' | 'audit';
@@ -70,6 +72,7 @@ const OwnerAdminConsole: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showPendingOnly, setShowPendingOnly] = useState(false);
   const [tempPasswordBanner, setTempPasswordBanner] = useState<{ email: string; password: string } | null>(null);
+  const [liveLogsUser, setLiveLogsUser] = useState<AdminUserItem | null>(null);
 
   const loadData = useCallback(async () => {
     if (!userProfile.is_superuser) return;
@@ -824,46 +827,62 @@ const OwnerAdminConsole: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-3 text-right">
-                        {!u.is_superuser && (
-                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          {u.is_online && (
                             <Button
                               variant="secondary"
-                              disabled={busyId === `ext_${u.id}`}
-                              onClick={() => handleExtend30Days(u)}
+                              onClick={() => setLiveLogsUser(u)}
                             >
-                              <span className="flex items-center gap-1 text-xs" title="Add 30 Days Pro">
-                                <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
-                                +30d Pro
+                              <span
+                                className="flex items-center gap-1 text-xs text-emerald-400 font-semibold"
+                                title="Open dedicated real-time backend logs for this online user"
+                              >
+                                <Terminal className="w-3.5 h-3.5" />
+                                Live Logs
                               </span>
                             </Button>
-                            <Button
-                              variant="secondary"
-                              disabled={busyId === `pwd_${u.id}`}
-                              onClick={() => handleResetPassword(u)}
-                            >
-                              <span className="flex items-center gap-1 text-xs" title="Generate temporary password">
-                                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                                Reset Pass
-                              </span>
-                            </Button>
-                            {u.is_2fa_enabled && (
+                          )}
+                          {!u.is_superuser && (
+                            <>
                               <Button
                                 variant="secondary"
-                                disabled={busyId === `2fa_${u.id}`}
-                                onClick={() => handleReset2FA(u)}
+                                disabled={busyId === `ext_${u.id}`}
+                                onClick={() => handleExtend30Days(u)}
                               >
-                                <span className="text-xs text-violet-400">Reset 2FA</span>
+                                <span className="flex items-center gap-1 text-xs" title="Add 30 Days Pro">
+                                  <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
+                                  +30d Pro
+                                </span>
                               </Button>
-                            )}
-                            <Button
-                              variant="secondary"
-                              disabled={busyId === `status_${u.id}`}
-                              onClick={() => handleToggleUserStatus(u)}
-                            >
-                              <span className="text-xs">{u.is_active ? 'Suspend' : 'Activate'}</span>
-                            </Button>
-                          </div>
-                        )}
+                              <Button
+                                variant="secondary"
+                                disabled={busyId === `pwd_${u.id}`}
+                                onClick={() => handleResetPassword(u)}
+                              >
+                                <span className="flex items-center gap-1 text-xs" title="Generate temporary password">
+                                  <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                                  Reset Pass
+                                </span>
+                              </Button>
+                              {u.is_2fa_enabled && (
+                                <Button
+                                  variant="secondary"
+                                  disabled={busyId === `2fa_${u.id}`}
+                                  onClick={() => handleReset2FA(u)}
+                                >
+                                  <span className="text-xs text-violet-400">Reset 2FA</span>
+                                </Button>
+                              )}
+                              <Button
+                                variant="secondary"
+                                disabled={busyId === `status_${u.id}`}
+                                onClick={() => handleToggleUserStatus(u)}
+                              >
+                                <span className="text-xs">{u.is_active ? 'Suspend' : 'Activate'}</span>
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1095,6 +1114,12 @@ const OwnerAdminConsole: React.FC = () => {
             )}
           </div>
         </Card>
+      )}
+      {liveLogsUser && (
+        <UserLiveLogsDrawer
+          user={users.find((u) => u.id === liveLogsUser.id) ?? liveLogsUser}
+          onClose={() => setLiveLogsUser(null)}
+        />
       )}
     </div>
   );

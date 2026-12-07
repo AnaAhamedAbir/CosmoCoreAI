@@ -45,6 +45,20 @@ class Token(BaseModel):
     refresh_token: str
     token_type: str
 
+
+class HeartbeatResponse(BaseModel):
+    status: str = "online"
+    user_id: int
+    ttl_seconds: int
+
+
+class LogoutRequest(BaseModel):
+    access_token: Optional[str] = None
+
+
+class LogoutResponse(BaseModel):
+    status: str = "logged_out"
+
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 

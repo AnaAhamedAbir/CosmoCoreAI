@@ -19,6 +19,7 @@ from app.core.presence import (
     mark_user_offline_sync,
     touch_user_presence_sync,
 )
+from app.core.user_logs import emit_user_log_sync
 from app.core.rate_limiter import enforce_rate_limit, rate_limit_by_ip
 from app.core.totp import (
     build_otpauth_uri,
@@ -189,6 +190,7 @@ def login(
     )
     refresh_token = security.create_refresh_token(data={"sub": user.email})
     touch_user_presence_sync(user.id, force=True)
+    emit_user_log_sync(user.id, "Account", "INFO", "User signed in (password)", source="api")
 
     return {
         "access_token": access_token,
@@ -203,6 +205,7 @@ def _issue_session_tokens(user: models.User) -> dict:
     )
     refresh_token = security.create_refresh_token(data={"sub": user.email})
     touch_user_presence_sync(user.id, force=True)
+    emit_user_log_sync(user.id, "Account", "INFO", "User signed in (Google SSO)", source="api")
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -530,7 +533,7 @@ def refresh_access_token(token_data: dict, response: Response, db: Session = Dep
     }
 
 
-@router.post("/heartbeat")
+@router.post("/heartbeat", response_model=schemas.HeartbeatResponse)
 def session_heartbeat(current_user: models.User = Depends(deps.get_current_user)):
     """Lightweight authenticated keep-alive endpoint to track real-time user online presence."""
     enforce_rate_limit("auth_heartbeat_user", str(current_user.id), max_requests=30, window_seconds=60)
@@ -542,10 +545,14 @@ def session_heartbeat(current_user: models.User = Depends(deps.get_current_user)
     }
 
 
-@router.post("/logout")
+@router.post(
+    "/logout",
+    response_model=schemas.LogoutResponse,
+    dependencies=[Depends(rate_limit_by_ip("auth_logout", max_requests=60, window_seconds=60))],
+)
 def logout_session(
     authorization: Optional[str] = Header(default=None),
-    payload_body: Optional[dict] = Body(default=None),
+    payload_body: Optional[schemas.LogoutRequest] = Body(default=None),
     db: Session = Depends(deps.get_db),
 ):
     """Mark the current user offline immediately on explicit logout (idempotent)."""
@@ -554,10 +561,8 @@ def logout_session(
         parts = authorization.split()
         if len(parts) == 2 and parts[0].lower() == "bearer":
             raw_token = parts[1].strip()
-    if not raw_token and isinstance(payload_body, dict):
-        body_tok = payload_body.get("access_token")
-        if isinstance(body_tok, str) and body_tok.strip():
-            raw_token = body_tok.strip()
+    if not raw_token and payload_body is not None and payload_body.access_token:
+        raw_token = payload_body.access_token.strip()
 
     if raw_token:
         decoded = security.verify_token(raw_token)

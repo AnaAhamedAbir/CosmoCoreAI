@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.core import security
 from app.core.presence import touch_user_presence_sync
+from app.core.user_log_context import classify_service_from_path
+from app.core.user_logs import emit_user_log_sync
 from app import crud, models
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,19 @@ async def authenticate_websocket(
         return None
 
     touch_user_presence_sync(user.id)
+    try:
+        ws_path = getattr(getattr(websocket, "url", None), "path", "") or ""
+        ws_service = classify_service_from_path(ws_path)
+        if ws_service:
+            emit_user_log_sync(
+                user_id=user.id,
+                service=ws_service,
+                level="INFO",
+                message=f"WS connected: {ws_path}",
+                source="ws",
+            )
+    except Exception:
+        pass
     return user
 
 

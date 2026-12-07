@@ -12,6 +12,12 @@ from app.core.config import settings
 from app.core.network import get_real_client_ip
 from app.core.presence import touch_user_presence_async
 from app.core.redis import redis_manager
+from app.core.user_log_context import (
+    bind_user_log_context,
+    classify_service_from_path,
+    reset_user_log_context,
+)
+from app.core.user_logs import emit_user_log_async
 from app.core.security import verify_token
 from app.db.session import SessionLocal
 from app.models import User
@@ -201,5 +207,35 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
 
         if active_presence_uid is not None:
             await touch_user_presence_async(active_presence_uid)
+            service_tag = classify_service_from_path(path)
+            if service_tag:
+                ctx_tokens = bind_user_log_context(active_presence_uid, service_tag, source="api")
+                start_mono = time.monotonic()
+                try:
+                    response = await call_next(request)
+                except Exception as exc:
+                    elapsed_ms = int((time.monotonic() - start_mono) * 1000)
+                    await emit_user_log_async(
+                        user_id=active_presence_uid,
+                        service=service_tag,
+                        level="ERROR",
+                        message=f"{request.method} {path} -> 500 ({elapsed_ms}ms) {type(exc).__name__}: {exc}",
+                        source="api",
+                    )
+                    raise
+                finally:
+                    reset_user_log_context(ctx_tokens)
+
+                elapsed_ms = int((time.monotonic() - start_mono) * 1000)
+                status_code = getattr(response, "status_code", 200)
+                lvl = "ERROR" if status_code >= 500 else ("WARNING" if status_code >= 400 else "INFO")
+                await emit_user_log_async(
+                    user_id=active_presence_uid,
+                    service=service_tag,
+                    level=lvl,
+                    message=f"{request.method} {path} -> {status_code} ({elapsed_ms}ms)",
+                    source="api",
+                )
+                return response
 
         return await call_next(request)

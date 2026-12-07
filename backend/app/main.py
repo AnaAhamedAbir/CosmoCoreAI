@@ -17,6 +17,7 @@ sys.modules["gym_notices.notices"] = dummy_gym_notices.notices
 import logging
 import asyncio
 import json
+import time
 import redis.asyncio as aioredis
 from app.core.config import settings
 from app.api.v1.api import api_router
@@ -1398,6 +1399,174 @@ async def websocket_container_logs(websocket: WebSocket):
     except WebSocketDisconnect:
         manager.disconnect(websocket, "container_logs")
 
+
+@app.websocket("/ws/admin/user-logs/{target_user_id}")
+async def websocket_admin_user_logs(websocket: WebSocket, target_user_id: int):
+    """
+    Dedicated per-user real-time backend, WebSocket, Celery worker, and active Bot log stream.
+    Strictly restricted to Platform Owner (`is_superuser=True`).
+    Activates Hybrid Watch Mode in Redis only while connected so idle overhead stays minimal.
+    """
+    from app.core.ws_auth import authenticate_websocket
+    from app.core.user_logs import (
+        collect_user_bots_sync,
+        get_user_log_history_sync,
+        normalize_bot_log_payload,
+        renew_watching_user_logs_sync,
+        start_watching_user_logs_sync,
+        stop_watching_user_logs_sync,
+        stream_channel,
+    )
+    from app.db.session import SessionLocal
+    from app import models
+
+    bot_entries = []
+    db = SessionLocal()
+    try:
+        owner = await authenticate_websocket(websocket, db, require_superuser=True)
+        if not owner:
+            return
+        target = db.query(models.User).filter(models.User.id == int(target_user_id)).first()
+        if not target:
+            await websocket.close(code=4004, reason="Target user not found")
+            return
+        bot_entries = collect_user_bots_sync(db, target.id)
+    finally:
+        db.close()
+
+    await websocket.accept()
+    uid = int(target_user_id)
+    await asyncio.to_thread(start_watching_user_logs_sync, uid)
+
+    # Map Redis Pub/Sub channels -> (kind, bot_id, service_name)
+    channel_meta = {
+        stream_channel(uid): ("user", 0, "Backend"),
+        f"arbitrage:logs:{uid}": ("bot", 0, "Arbitrage"),
+    }
+    for bid, svc in bot_entries[:20]:
+        if svc == "Grid Bot":
+            channel_meta[f"gridbot:logs:{bid}"] = ("bot", bid, "Grid Bot")
+        else:
+            channel_meta[f"bot_logs:{bid}"] = ("bot", bid, svc)
+
+    pubsub = None
+    try:
+        # 1. Immediately send recent ring-buffer + bot history
+        history = await asyncio.to_thread(get_user_log_history_sync, uid, bot_entries, 80)
+        await websocket.send_json({
+            "type": "history",
+            "user_id": uid,
+            "bot_count": len(bot_entries),
+            "services": history["services"],
+            "logs": history["logs"],
+        })
+
+        # 2. Subscribe to user's live channels via async Redis Pub/Sub
+        async_r = redis_manager.get_redis()
+        if async_r is None:
+            while True:
+                msg = await websocket.receive_text()
+                if msg == "ping":
+                    await websocket.send_json({"type": "pong"})
+
+        pubsub = async_r.pubsub()
+        await pubsub.subscribe(*list(channel_meta.keys()))
+
+        stop_evt = asyncio.Event()
+
+        async def _pump_pubsub():
+            try:
+                async for message in pubsub.listen():
+                    if stop_evt.is_set():
+                        break
+                    if not message or message.get("type") != "message":
+                        continue
+                    ch = message.get("channel")
+                    if isinstance(ch, bytes):
+                        ch = ch.decode("utf-8", errors="ignore")
+                    raw_data = message.get("data")
+                    if isinstance(raw_data, bytes):
+                        raw_data = raw_data.decode("utf-8", errors="ignore")
+
+                    kind, bid, svc = channel_meta.get(ch, ("user", 0, "Backend"))
+                    entry = None
+                    if kind == "user":
+                        try:
+                            parsed = json.loads(raw_data)
+                            if isinstance(parsed, dict) and parsed.get("message"):
+                                entry = parsed
+                        except Exception:
+                            entry = None
+                    else:
+                        entry = normalize_bot_log_payload(raw_data, bot_id=bid, user_id=uid, service_name=svc)
+
+                    if entry:
+                        await websocket.send_json({"type": "log", "entry": entry})
+            except Exception:
+                pass
+            finally:
+                stop_evt.set()
+
+        async def _pump_client_and_renew():
+            last_renew = time.monotonic()
+            try:
+                while not stop_evt.is_set():
+                    try:
+                        msg = await asyncio.wait_for(websocket.receive_text(), timeout=15.0)
+                        if msg == "ping":
+                            await websocket.send_json({"type": "pong"})
+                    except asyncio.TimeoutError:
+                        pass
+                    if (time.monotonic() - last_renew) >= 30.0:
+                        await asyncio.to_thread(renew_watching_user_logs_sync, uid)
+                        # Dynamically subscribe to any bots created after this drawer opened
+                        try:
+                            def _refresh_bots():
+                                _db = SessionLocal()
+                                try:
+                                    return collect_user_bots_sync(_db, uid)
+                                finally:
+                                    _db.close()
+                            latest_bots = await asyncio.to_thread(_refresh_bots)
+                            new_channels = []
+                            for bid, svc in latest_bots[:20]:
+                                ch_name = f"gridbot:logs:{bid}" if svc == "Grid Bot" else f"bot_logs:{bid}"
+                                if ch_name not in channel_meta:
+                                    channel_meta[ch_name] = ("bot", bid, svc)
+                                    new_channels.append(ch_name)
+                            if new_channels:
+                                await pubsub.subscribe(*new_channels)
+                        except Exception:
+                            pass
+                        last_renew = time.monotonic()
+            except (WebSocketDisconnect, Exception):
+                pass
+            finally:
+                stop_evt.set()
+
+        pump_task = asyncio.create_task(_pump_pubsub())
+        client_task = asyncio.create_task(_pump_client_and_renew())
+        done, pending = await asyncio.wait(
+            {pump_task, client_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        stop_evt.set()
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug(f"[AdminUserLogsWS] Stream ended for user {uid}: {exc}")
+    finally:
+        if pubsub is not None:
+            try:
+                await pubsub.unsubscribe(*list(channel_meta.keys()))
+                await pubsub.close()
+            except Exception:
+                pass
+        await asyncio.to_thread(stop_watching_user_logs_sync, uid)
+
 @app.websocket("/ws/notifications")
 async def websocket_notifications(websocket: WebSocket, token: str = None):
     """Per-user real-time sys notification WebSocket stream authenticated via JWT token."""
@@ -1427,6 +1596,14 @@ async def websocket_notifications(websocket: WebSocket, token: str = None):
     if not user_id:
         await websocket.close(code=4001)
         return
+
+    try:
+        from app.core.presence import touch_user_presence_sync
+        from app.core.user_logs import emit_user_log_sync
+        touch_user_presence_sync(int(user_id))
+        emit_user_log_sync(int(user_id), "Alerts", "INFO", "WS connected: /ws/notifications", source="ws")
+    except Exception:
+        pass
 
     channel_id = f"user_notif_{int(user_id)}"
     await manager.connect(websocket, channel_id)

@@ -21,7 +21,11 @@ from app.forex import models, schemas
 from app.forex.services.base_broker import price_diff_to_pips, to_canonical_pair
 from app.forex.services.broker_factory import ForexBrokerFactory, PaperForexBroker
 from app.forex.services.engine import forex_engine
-from app.forex.services.exness_adapter import ExnessTraderAdapter, normalize_exness_base_url
+from app.forex.services.exness_adapter import (
+    ExnessTraderAdapter,
+    normalize_exness_base_url,
+    validate_custom_base_url,
+)
 from app.forex.services.footprint_engine import (
     build_footprint_snapshot,
     forex_footprint_store,
@@ -55,7 +59,11 @@ def _serialize_broker(acct: models.ForexBrokerAccount) -> Dict[str, Any]:
         "environment": acct.environment,
         "account_id": acct.account_id,
         "masked_api_key": _mask_secret(plain_key),
-        "base_url": acct.base_url,
+        "base_url": (
+            normalize_exness_base_url(acct.base_url)
+            if str(acct.broker or "").lower() == "exness" and acct.base_url
+            else acct.base_url
+        ),
         "is_default": acct.is_default,
         "is_active": acct.is_active,
         "last_status": acct.last_status,
@@ -141,6 +149,11 @@ async def test_broker_connection(
 ) -> Any:
     broker = payload.broker.strip().lower()
     try:
+        try:
+            validated_base_url = validate_custom_base_url(payload.base_url, broker=broker)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
         if broker == "exness":
             if not payload.private_key or not payload.private_key.strip():
                 raise HTTPException(
@@ -152,14 +165,14 @@ async def test_broker_connection(
                 api_key=payload.api_key,
                 private_key=payload.private_key,
                 environment=payload.environment,
-                base_url=payload.base_url,
+                base_url=validated_base_url,
             )
         elif broker == "oanda":
             adapter = OandaV20Adapter(
                 account_id=payload.account_id,
                 api_key=payload.api_key,
                 environment=payload.environment,
-                base_url=payload.base_url,
+                base_url=validated_base_url,
             )
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported broker: {payload.broker}")
@@ -194,6 +207,10 @@ def save_broker_account(
         raise HTTPException(status_code=400, detail="Broker must be 'exness' or 'oanda'.")
     if broker == "exness" and not (payload.private_key and payload.private_key.strip()):
         raise HTTPException(status_code=400, detail="Exness Ed25519 private key is required.")
+    try:
+        validated_base_url = validate_custom_base_url(payload.base_url, broker=broker)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
     if payload.is_default:
         db.query(models.ForexBrokerAccount).filter(
@@ -211,11 +228,7 @@ def save_broker_account(
         secret_or_private_key_encrypted=(
             encrypt_key(payload.private_key.strip()) if payload.private_key else None
         ),
-        base_url=(
-            normalize_exness_base_url(payload.base_url)
-            if broker == "exness" and payload.base_url and payload.base_url.strip()
-            else (payload.base_url.strip() if payload.base_url else None)
-        ),
+        base_url=validated_base_url,
         is_default=payload.is_default,
         is_active=True,
         last_status="connected",

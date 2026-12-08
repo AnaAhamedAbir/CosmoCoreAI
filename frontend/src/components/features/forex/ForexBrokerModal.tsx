@@ -43,6 +43,10 @@ export const ForexBrokerModal: React.FC<ForexBrokerModalProps> = ({
       setErrorMsg('Exness Trader API requires your Ed25519 Private Key.');
       return;
     }
+    if (baseUrl.trim() && /\s/.test(baseUrl.trim())) {
+      setErrorMsg('Invalid API Host URL: remove spaces (or leave empty to use the official Exness Gateway).');
+      return;
+    }
 
     setTesting(true);
     try {
@@ -74,6 +78,10 @@ export const ForexBrokerModal: React.FC<ForexBrokerModalProps> = ({
     }
     if (broker === 'exness' && !privateKey.trim()) {
       setErrorMsg('Exness Ed25519 Private Key is required.');
+      return;
+    }
+    if (baseUrl.trim() && /\s/.test(baseUrl.trim())) {
+      setErrorMsg('Invalid API Host URL: remove spaces (or leave empty to use the official Exness Gateway).');
       return;
     }
 

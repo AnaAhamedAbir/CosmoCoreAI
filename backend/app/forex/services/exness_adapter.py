@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -37,7 +38,11 @@ from app.forex.services.exness_auth import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXNESS_REST_URL = os.getenv("EXNESS_API_BASE_URL", "https://api.exness-api.com")
+_CANONICAL_EXNESS_REST_URL = "https://api.exness-api.com"
 _DEPRECATED_GATEWAY_HOSTS = {"api.exness.com"}
+_VALID_HOSTNAME_RE = re.compile(
+    r"^(?:localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$"
+)
 # Module-level cache: (gateway_url, account_id, api_key) -> (access_point_url, expires_at_monotonic)
 _ACCESS_POINT_CACHE: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
 _ACCESS_POINT_TTL_SEC = 3600.0
@@ -53,12 +58,10 @@ PRIORITY_EXNESS_PAIRS: List[str] = [
 ]
 
 
-def normalize_exness_base_url(raw_url: Optional[str]) -> str:
-    """Ensure base_url always has an explicit http(s):// scheme, no trailing slash, and valid gateway host."""
-    default_url = DEFAULT_EXNESS_REST_URL.rstrip("/")
-    val = str(raw_url or "").strip().rstrip("/")
-    if not val:
-        return default_url
+def _coerce_valid_http_url(raw: str) -> Optional[str]:
+    val = raw.strip().rstrip("/")
+    if not val or any(ch.isspace() for ch in val):
+        return None
     if val.startswith("wss://"):
         val = "https://" + val[6:]
     elif val.startswith("ws://"):
@@ -66,10 +69,79 @@ def normalize_exness_base_url(raw_url: Optional[str]) -> str:
     elif not val.startswith(("http://", "https://")):
         val = "https://" + val.lstrip("/")
 
-    parsed = urlparse(val)
-    if (parsed.netloc or "").lower() in _DEPRECATED_GATEWAY_HOSTS and parsed.path in ("", "/"):
+    try:
+        parsed = urlparse(val)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not host or any(ch.isspace() for ch in parsed.netloc):
+        return None
+    if not _VALID_HOSTNAME_RE.match(host):
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+
+
+def _get_safe_default_exness_url() -> str:
+    candidate = _coerce_valid_http_url(DEFAULT_EXNESS_REST_URL)
+    if candidate:
+        host = (urlparse(candidate).hostname or "").lower()
+        if host not in _DEPRECATED_GATEWAY_HOSTS:
+            return candidate
+    return _CANONICAL_EXNESS_REST_URL
+
+
+def normalize_exness_base_url(raw_url: Optional[str]) -> str:
+    """
+    Ensure base_url always has an explicit http(s):// scheme, valid RFC-1123 hostname
+    (no whitespace like 'main api.exness.com'), no trailing slash, and valid gateway host.
+    Self-heals legacy/corrupted DB rows back to the official Exness Gateway automatically.
+    """
+    default_url = _get_safe_default_exness_url()
+    val = str(raw_url or "").strip().rstrip("/")
+    if not val:
         return default_url
-    return val.rstrip("/")
+
+    coerced = _coerce_valid_http_url(val)
+    if not coerced:
+        # Handle accidentally pasted labels + URLs like "main api.exness.com" or "Main https://api.exness-api.com"
+        for token in reversed(val.split()):
+            token_url = _coerce_valid_http_url(token)
+            if token_url:
+                coerced = token_url
+                break
+        if coerced:
+            logger.warning("Sanitized malformed Exness base_url %r -> %s", raw_url, coerced)
+        else:
+            logger.warning(
+                "Invalid Exness base_url %r (misformatted hostname); falling back to %s",
+                raw_url,
+                default_url,
+            )
+            return default_url
+
+    parsed = urlparse(coerced)
+    if (parsed.hostname or "").lower() in _DEPRECATED_GATEWAY_HOSTS and parsed.path in ("", "/"):
+        return default_url
+    return coerced.rstrip("/")
+
+
+def validate_custom_base_url(raw_url: Optional[str], broker: str = "exness") -> Optional[str]:
+    """Strict input validator for broker creation/testing endpoints."""
+    val = str(raw_url or "").strip()
+    if not val:
+        return None
+    if any(ch.isspace() for ch in val):
+        raise ValueError(
+            "Invalid API Host URL: hostname cannot contain spaces. Leave blank for the default gateway or enter e.g. https://api.exness-api.com"
+        )
+    coerced = _coerce_valid_http_url(val)
+    if not coerced:
+        raise ValueError(
+            "Invalid API Host URL format. Leave blank for the default gateway or enter a valid https:// host."
+        )
+    if broker.lower() == "exness":
+        return normalize_exness_base_url(coerced)
+    return coerced
 
 
 def _parse_leverage(raw_lev: Any, default: int = 100) -> int:
@@ -895,10 +967,10 @@ class ExnessTraderAdapter(BaseForexBroker):
                 break
             except Exception as e:
                 err_str = str(e)
-                if "404" in err_str:
+                if "404" in err_str or isinstance(e, aiohttp.ClientConnectorDNSError):
                     _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
                     self._resolved_access_point = None
-                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID")):
+                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID", "Misformatted domain")):
                     backoff = max(backoff, 20.0)
                 logger.warning(f"Exness ticks WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)
@@ -960,10 +1032,10 @@ class ExnessTraderAdapter(BaseForexBroker):
                 break
             except Exception as e:
                 err_str = str(e)
-                if "404" in err_str:
+                if "404" in err_str or isinstance(e, aiohttp.ClientConnectorDNSError):
                     _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
                     self._resolved_access_point = None
-                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID")):
+                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID", "Misformatted domain")):
                     backoff = max(backoff, 20.0)
                 logger.warning(f"Exness events WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)

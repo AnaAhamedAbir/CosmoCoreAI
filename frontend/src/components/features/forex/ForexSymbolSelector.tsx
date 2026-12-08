@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Clock, Search, Star, X } from 'lucide-react';
+import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexLiveTick } from '@/services/forexService';
 
 interface ForexSymbolSelectorProps {
@@ -164,7 +165,7 @@ export const ForexSymbolSelector: React.FC<ForexSymbolSelectorProps> = ({
           <div
             ref={dropdownRef}
             style={{ position: 'fixed', top: pos.top, left: pos.left, width: pos.width, zIndex: 200000 }}
-            className="rounded-2xl overflow-hidden border border-white/15 bg-[#070b14]/95 backdrop-blur-2xl shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)]"
+            className="rounded-2xl overflow-hidden border border-white/15 bg-[#070b14]/98 shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)]"
           >
             <div className="h-[2px] w-full bg-gradient-to-r from-[#D4AF37] via-amber-400 to-emerald-400" />
             <div className="p-3 border-b border-white/10 bg-black/30 space-y-2">
@@ -237,32 +238,32 @@ export const ForexSymbolSelector: React.FC<ForexSymbolSelectorProps> = ({
               )}
             </div>
 
-            <div className="flex h-[280px]">
-              {/* Left Broker Rail */}
-              <div className="w-36 border-r border-white/10 p-2 space-y-1 bg-black/20">
-                <p className="text-[9px] font-mono uppercase tracking-wider text-slate-500 px-2 py-1">Brokers</p>
+            <div className="flex flex-col sm:flex-row h-[320px] sm:h-[280px]">
+              {/* Broker Rail: horizontal pills on mobile, left rail on sm+ */}
+              <div className="sm:w-36 border-b sm:border-b-0 sm:border-r border-white/10 p-2 flex sm:flex-col gap-1.5 sm:space-y-1 bg-black/25 shrink-0">
+                <p className="hidden sm:block text-[9px] font-mono uppercase tracking-wider text-slate-500 px-2 py-1">Brokers</p>
                 {Object.entries(BROKER_META).map(([id, meta]) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setBrowsingBroker(id)}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl border transition-all cursor-pointer ${
+                    className={`flex-1 sm:flex-none sm:w-full text-left px-2.5 py-1.5 sm:py-2 rounded-xl border transition-all cursor-pointer ${
                       browsingBroker === id
                         ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-white'
-                        : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-white'
+                        : 'border-white/5 sm:border-transparent text-slate-400 hover:bg-white/5 hover:text-white'
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dot}`} />
                       <span className="text-xs font-bold">{meta.label}</span>
                     </div>
-                    <p className="text-[9px] font-mono text-slate-500 mt-0.5">{meta.tag}</p>
+                    <p className="hidden sm:block text-[9px] font-mono text-slate-500 mt-0.5">{meta.tag}</p>
                   </button>
                 ))}
               </div>
 
               {/* Right Pairs List */}
-              <div className="flex-1 overflow-y-auto p-2 space-y-0.5 custom-scrollbar">
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5 custom-scrollbar">
                 {filteredPairs.map((pair) => {
                   const tick = ticksBySymbol[pair];
                   const isSelected = pair === symbol && browsingBroker === broker;
@@ -272,32 +273,32 @@ export const ForexSymbolSelector: React.FC<ForexSymbolSelectorProps> = ({
                       key={pair}
                       type="button"
                       onClick={() => selectPair(browsingBroker, pair)}
-                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-left cursor-pointer transition-colors ${
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40'
                           : 'border-transparent hover:bg-white/5'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
                           onClick={(e) => toggleFav(pair, e)}
-                          className="p-0.5 text-slate-500 hover:text-amber-400"
+                          className="p-0.5 text-slate-500 hover:text-amber-400 shrink-0"
                         >
                           <Star className={`w-3.5 h-3.5 ${fav ? 'fill-amber-400 text-amber-400' : ''}`} />
                         </span>
-                        <span className="text-xs font-mono font-bold text-white">{pair}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[#D4AF37]" />}
+                        <span className="text-xs font-mono font-bold text-white truncate">{pair}</span>
+                        {isSelected && <Check className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />}
                       </div>
                       {tick ? (
-                        <div className="flex items-center gap-3 text-[11px] font-mono">
-                          <span className="text-rose-400">{tick.bid}</span>
-                          <span className="text-emerald-400">{tick.ask}</span>
+                        <div className="flex items-center gap-2 sm:gap-3 text-[11px] font-mono tabular-nums shrink-0">
+                          <span className="text-rose-400">{formatExnessPrice(tick.bid, pair)}</span>
+                          <span className="text-emerald-400">{formatExnessPrice(tick.ask, pair)}</span>
                           <span className="px-1.5 py-0.5 rounded bg-white/5 text-slate-300 text-[9px]">
                             {tick.spread}p
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[10px] font-mono text-slate-500">FX</span>
+                        <span className="text-[10px] font-mono text-slate-500 shrink-0">FX</span>
                       )}
                     </button>
                   );

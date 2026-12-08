@@ -221,8 +221,15 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         secondsVisible: timeframe.endsWith('s'),
         rightOffset: 6,
       },
-      width: Math.max(el.clientWidth, 320),
-      height: Math.max(el.clientHeight, 460),
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        // Let vertical finger swipes scroll the mobile page down to Watchlist & Positions instead of trapping the user on the chart
+        vertTouchDrag: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+      },
+      width: Math.max(el.clientWidth, 300),
+      height: Math.max(el.clientHeight, 360),
     });
 
     const { precision, minMove } = initialSpec;
@@ -758,18 +765,18 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const session = getSessionLabel(utcHour);
 
   return (
-    <div className="relative flex-1 w-full h-full min-h-[460px] bg-[#050811] select-none">
+    <div className="relative flex-1 w-full h-full min-h-[360px] sm:min-h-[440px] lg:min-h-[460px] bg-[#050811] select-none">
       {/* Top-Left Pro HUD Overlay */}
-      <div className="absolute top-2.5 left-3 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-2 text-[11px] font-mono">
+      <div className="absolute top-2 left-2.5 right-20 sm:right-auto z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-none">
+        <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono">
           <span className="font-black text-[#D4AF37] uppercase">{broker}</span>
           <span className="text-white font-bold">{symbol}</span>
           <span className="text-slate-400">{timeframe}</span>
-          <span className="text-cyan-400 uppercase text-[10px]">
+          <span className="text-cyan-400 uppercase text-[9px] sm:text-[10px]">
             {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle}
           </span>
           {latestBar && (
-            <span className="hidden md:inline-flex items-center gap-2 text-slate-300 border-l border-white/10 pl-2">
+            <span className="hidden md:inline-flex items-center gap-2 text-slate-300 border-l border-white/10 pl-2 tabular-nums">
               <span>O <b className="text-white">{formatExnessPrice(latestBar.open, symbol, latestBar.close)}</b></span>
               <span>H <b className="text-emerald-400">{formatExnessPrice(latestBar.high, symbol, latestBar.close)}</b></span>
               <span>L <b className="text-rose-400">{formatExnessPrice(latestBar.low, symbol, latestBar.close)}</b></span>
@@ -802,36 +809,41 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           }`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${isClosed ? 'bg-amber-400' : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'}`} />
-          {isCryptoCfd
-            ? '24/7 CRYPTO CFD'
-            : isClosed
-              ? 'FX WEEKEND CLOSED · Opens Sun 22:00 UTC'
-              : 'FX MARKET OPEN'}
+          <span className="sm:hidden">
+            {isCryptoCfd ? '24/7' : isClosed ? 'CLOSED' : 'OPEN'}
+          </span>
+          <span className="hidden sm:inline">
+            {isCryptoCfd
+              ? '24/7 CRYPTO CFD'
+              : isClosed
+                ? 'FX WEEKEND CLOSED · Opens Sun 22:00 UTC'
+                : 'FX MARKET OPEN'}
+          </span>
         </span>
 
         {showSessions && !isClosed && (
-          <span className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold ${session.color}`}>
+          <span className={`hidden sm:inline-flex px-2 py-1 rounded-lg border text-[10px] font-mono font-bold ${session.color}`}>
             {session.name}
           </span>
         )}
 
         {showOffDayGaps && offGapCount > 0 && (
-          <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300">
+          <span className="hidden md:inline-flex px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300">
             {offGapCount} Off-Day Gap{offGapCount > 1 ? 's' : ''}
           </span>
         )}
 
         {showEma && (
-          <span className="px-2 py-1 rounded-lg bg-black/55 border border-white/10 text-[10px] font-mono text-slate-300 flex items-center gap-2">
+          <span className="hidden sm:flex px-2 py-1 rounded-lg bg-black/55 border border-white/10 text-[10px] font-mono text-slate-300 items-center gap-2">
             <span className="text-[#D4AF37]">EMA20</span>
             <span className="text-sky-400">EMA50</span>
           </span>
         )}
       </div>
 
-      {/* Live Bid / Ask Spread Pill Top-Right */}
+      {/* Live Bid / Ask Spread Pill Top-Right (shown on md+ to keep mobile canvas clean and prevent HUD overlap) */}
       {liveTick && (
-        <div className="absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-2 text-[11px] font-mono pointer-events-none">
+        <div className="hidden md:flex absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 items-center gap-2 text-[11px] font-mono tabular-nums pointer-events-none">
           <span className="text-rose-400">B {formatExnessPrice(liveTick.bid, symbol)}</span>
           <span className="text-slate-600">|</span>
           <span className="text-emerald-400">A {formatExnessPrice(liveTick.ask, symbol)}</span>

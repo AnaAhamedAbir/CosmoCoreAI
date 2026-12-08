@@ -165,7 +165,7 @@ export const ForexSymbolSelector: React.FC<ForexSymbolSelectorProps> = ({
           <div
             ref={dropdownRef}
             style={{ position: 'fixed', top: pos.top, left: pos.left, width: pos.width, zIndex: 200000 }}
-            className="rounded-2xl overflow-hidden border border-white/15 bg-[#070b14]/98 shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)]"
+            className="rounded-2xl overflow-hidden border border-white/15 bg-[#070b14] shadow-[0_28px_70px_-12px_rgba(0,0,0,0.9)]"
           >
             <div className="h-[2px] w-full bg-gradient-to-r from-[#D4AF37] via-amber-400 to-emerald-400" />
             <div className="p-3 border-b border-white/10 bg-black/30 space-y-2">

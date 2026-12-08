@@ -768,7 +768,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     <div className="relative flex-1 w-full h-full min-h-[360px] sm:min-h-[440px] lg:min-h-[460px] bg-[#050811] select-none">
       {/* Top-Left Pro HUD Overlay */}
       <div className="absolute top-2 left-2.5 right-20 sm:right-auto z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-none">
-        <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono">
+        <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-[#050811]/95 border border-white/10 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono">
           <span className="font-black text-[#D4AF37] uppercase">{broker}</span>
           <span className="text-white font-bold">{symbol}</span>
           <span className="text-slate-400">{timeframe}</span>
@@ -843,7 +843,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
 
       {/* Live Bid / Ask Spread Pill Top-Right (shown on md+ to keep mobile canvas clean and prevent HUD overlap) */}
       {liveTick && (
-        <div className="hidden md:flex absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-[#050811]/92 border border-white/10 items-center gap-2 text-[11px] font-mono tabular-nums pointer-events-none">
+        <div className="hidden md:flex absolute top-2.5 right-28 z-20 px-2.5 py-1 rounded-lg bg-[#050811]/95 border border-white/10 items-center gap-2 text-[11px] font-mono tabular-nums pointer-events-none">
           <span className="text-rose-400">B {formatExnessPrice(liveTick.bid, symbol)}</span>
           <span className="text-slate-600">|</span>
           <span className="text-emerald-400">A {formatExnessPrice(liveTick.ask, symbol)}</span>

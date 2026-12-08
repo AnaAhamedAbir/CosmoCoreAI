@@ -125,7 +125,7 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
     <div
       ref={modalContainerRef}
       style={containerStyle}
-      className="fixed w-[360px] max-w-[calc(100vw-12px)] rounded-xl border border-cyan-500/40 bg-[#070b14]/98 shadow-2xl z-[99999] overflow-hidden flex flex-col select-none"
+      className="fixed w-[360px] max-w-[calc(100vw-12px)] rounded-xl border border-cyan-500/40 bg-[#070b14] shadow-2xl z-[99999] overflow-hidden flex flex-col select-none"
     >
       <FloatingModalCyberFX color="cyan" isThermalGuard={isThermalGuardActive} />
       <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-400 to-emerald-400" />

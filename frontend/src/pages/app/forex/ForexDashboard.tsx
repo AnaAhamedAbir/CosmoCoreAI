@@ -29,7 +29,7 @@ const MetricCard = ({ title, value, subtext, icon, trend, isWarning = false }: a
     className={`p-6 rounded-2xl border ${
       isWarning
         ? 'bg-red-500/10 border-red-500/20'
-        : 'bg-white/5 dark:bg-[#0A101D]/92 border-gray-200 dark:border-white/10'
+        : 'bg-white/5 dark:bg-[#0A101D]/90 border-gray-200 dark:border-white/10'
     }`}
   >
     <div className="flex justify-between items-start mb-4">

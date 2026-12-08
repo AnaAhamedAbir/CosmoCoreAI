@@ -53,7 +53,7 @@ const WatchlistCard = React.memo<WatchlistCardProps>(
         onClick={() => onSelect(pair)}
         className={`group relative w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer ${
           isSelected
-            ? 'bg-[#D4AF37]/12 border-[#D4AF37]/50 shadow-[inset_0_0_0_1px_rgba(212,175,55,0.18)]'
+            ? 'bg-[#D4AF37]/15 border-[#D4AF37]/50 shadow-[inset_0_0_0_1px_rgba(212,175,55,0.18)]'
             : 'bg-white/[0.025] border-white/[0.06] hover:bg-white/[0.05] hover:border-white/15'
         } ${flash}`}
       >
@@ -288,7 +288,7 @@ const ForexWatchlistPanelInner: React.FC<ForexWatchlistPanelProps> = ({
       <div
         className={`p-3 rounded-2xl border ${
           hmrPeriods.length > 0
-            ? 'bg-amber-500/8 border-amber-500/30'
+            ? 'bg-amber-500/10 border-amber-500/30'
             : 'bg-[#070b14] border-white/10'
         }`}
       >

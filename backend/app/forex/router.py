@@ -441,6 +441,10 @@ async def get_terminal_candles(
         is_sim = True
         feed_source = "paper_live_feed"
 
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    candles = PublicForexFeed.sanitize_candles(candles)
+
     return {
         "broker": broker.lower(),
         "symbol": to_canonical_pair(symbol),
@@ -501,6 +505,12 @@ async def get_terminal_footprint(
         except Exception as e:
             logger.debug(f"Sub-candle footprint fetch skipped for {broker}:{symbol} ({sub_tf}): {e}")
             sub_candles = None
+
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    candles = PublicForexFeed.sanitize_candles(candles)
+    if sub_candles:
+        sub_candles = PublicForexFeed.sanitize_candles(sub_candles)
 
     return build_footprint_snapshot(
         broker=broker.lower(),

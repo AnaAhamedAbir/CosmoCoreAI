@@ -8,6 +8,7 @@ import type { SavedIndicator } from '@/types';
 import { useToast } from '@/context/ToastContext';
 import { indicatorService } from '@/services/indicatorService';
 import { useSearchParams } from 'react-router-dom';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 
 // Additional Icons
 const CodeIcon = ({ className = "w-5 h-5" }) => (
@@ -120,7 +121,10 @@ const CustomIndicatorStudio: React.FC = () => {
     }, [code]);
 
     useEffect(() => {
+        let isCancelled = false;
+
         const createWidget = () => {
+            if (isCancelled) return;
             const containerId = isChartFullScreen ? `indicator_chart_fullscreen_${widgetKey}` : `indicator_chart_container_${widgetKey}`;
             const container = document.getElementById(containerId);
             if (!container) return;
@@ -150,16 +154,15 @@ const CustomIndicatorStudio: React.FC = () => {
             new window.TradingView.widget(widgetOptions);
         };
 
-        const checkLibraryAndCreate = () => {
-            if (typeof window.TradingView !== 'undefined' && window.TradingView.widget) {
+        loadTradingViewScript()
+            .then(() => {
                 createWidget();
-            } else {
-                setTimeout(checkLibraryAndCreate, 100);
-            }
-        }
+            })
+            .catch(() => {});
 
-        checkLibraryAndCreate();
-
+        return () => {
+            isCancelled = true;
+        };
     }, [theme, activeStudyConfig, isChartFullScreen, widgetKey, symbol]);
 
     const handleRunScript = () => {

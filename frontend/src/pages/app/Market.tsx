@@ -18,6 +18,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import { useMarketStore } from '@/store/marketStore';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 import CoinLogo, { useSharedCoinLogoMap } from '@/components/common/CoinLogo';
 import {
     SUPPORTED_EXCHANGES,
@@ -1069,7 +1070,6 @@ const Market: React.FC = () => {
 
     // TradingView Widget
     useEffect(() => {
-        let retryTimer: ReturnType<typeof setTimeout> | null = null;
         let cancelled = false;
 
         const getTVInterval = (tf: string) => {
@@ -1106,19 +1106,14 @@ const Market: React.FC = () => {
             }
         };
 
-        const checkLibraryAndCreate = () => {
-            if (cancelled) return;
-            if (typeof window.TradingView !== 'undefined' && window.TradingView.widget) {
-                createWidget();
-            } else {
-                retryTimer = setTimeout(checkLibraryAndCreate, 150);
-            }
-        };
+        loadTradingViewScript()
+            .then(() => {
+                if (!cancelled) createWidget();
+            })
+            .catch(() => {});
 
-        checkLibraryAndCreate();
         return () => {
             cancelled = true;
-            if (retryTimer) clearTimeout(retryTimer);
         };
     }, [theme, activePair, activeTimeframe, isChartFullScreen, widgetKey]);
 

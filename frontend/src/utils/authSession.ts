@@ -591,6 +591,7 @@ export function startSessionKeepAlive(): () => void {
 
   const timer = window.setInterval(checkAndRefresh, KEEPALIVE_CHECK_INTERVAL_MS);
   const heartbeatTimer = window.setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     void sendPresenceHeartbeat(false);
   }, HEARTBEAT_INTERVAL_MS);
 

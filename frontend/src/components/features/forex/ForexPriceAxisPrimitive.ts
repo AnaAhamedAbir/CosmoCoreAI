@@ -261,33 +261,50 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
     let maxHigh = -Infinity;
     for (let i = startIdx; i <= endIdx; i++) {
       const b = this._bars[i];
+      if (!Number.isFinite(b.low) || !Number.isFinite(b.high) || b.low <= 0 || b.high <= 0) {
+        continue;
+      }
       if (b.low < minLow) minLow = b.low;
       if (b.high > maxHigh) maxHigh = b.high;
     }
 
-    // Include live Bid/Ask only when near right edge
-    if (endIdx >= this._bars.length - 3) {
-      if (this._bidPrice !== null && Number.isFinite(this._bidPrice)) {
+    // Include live Bid/Ask only when near right edge and consistent with visible range
+    if (endIdx >= this._bars.length - 3 && Number.isFinite(minLow) && Number.isFinite(maxHigh)) {
+      const refMid = (maxHigh + minLow) / 2;
+      if (
+        this._bidPrice !== null &&
+        Number.isFinite(this._bidPrice) &&
+        this._bidPrice > 0 &&
+        Math.abs(this._bidPrice - refMid) / refMid <= 0.2
+      ) {
         minLow = Math.min(minLow, this._bidPrice);
         maxHigh = Math.max(maxHigh, this._bidPrice);
       }
-      if (this._askPrice !== null && Number.isFinite(this._askPrice)) {
+      if (
+        this._askPrice !== null &&
+        Number.isFinite(this._askPrice) &&
+        this._askPrice > 0 &&
+        Math.abs(this._askPrice - refMid) / refMid <= 0.2
+      ) {
         minLow = Math.min(minLow, this._askPrice);
         maxHigh = Math.max(maxHigh, this._askPrice);
       }
     }
 
-    if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh)) return null;
+    if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh) || minLow <= 0 || maxHigh <= 0) {
+      return null;
+    }
 
     const rawSpan = Math.max(0, maxHigh - minLow);
     const mid = (maxHigh + minLow) / 2;
     const minComf = getComfortableMinSpan(this._symbol, this._timeframe, mid);
     // Give ~40% wider breathing room & guarantee minimum actionable range for narrow FX pairs
     const targetHalfSpan = Math.max(rawSpan * 0.85, minComf * 0.55);
+    const safeMin = Math.max(minLow * 0.05, mid - targetHalfSpan);
 
     return {
       priceRange: {
-        minValue: mid - targetHalfSpan,
+        minValue: safeMin,
         maxValue: mid + targetHalfSpan,
       },
     };

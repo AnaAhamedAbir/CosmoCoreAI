@@ -18,6 +18,7 @@ import PoolLadderPanel from '@/components/features/market/PoolLadderPanel';
 import { formatCompactUsd, formatPairPrice } from '@/components/features/market/LiquidationCommandBar';
 import { useUIStore } from '@/store/uiStore';
 import { useBotStore } from '@/store/botStore';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 import { useMarketStore } from '@/store/marketStore';
 
 const SkullIcon = ({ className }: { className?: string }) => (
@@ -262,6 +263,7 @@ const StandardLiquidationView: React.FC<StandardLiquidationViewProps> = ({
     // TradingView Widget (when user selects 'price' TradingView tab)
     useEffect(() => {
         if (chartView !== 'price') return;
+        let isCancelled = false;
 
         const containerId = isChartFullScreen
             ? `tradingview_fullscreen_liquidation_chart_${widgetKey}`
@@ -276,6 +278,7 @@ const StandardLiquidationView: React.FC<StandardLiquidationViewProps> = ({
         };
 
         const createWidget = () => {
+            if (isCancelled) return;
             const container = document.getElementById(containerId);
             if (!container) return;
             if (widgetRef.current) {
@@ -312,13 +315,14 @@ const StandardLiquidationView: React.FC<StandardLiquidationViewProps> = ({
             widgetRef.current = widget;
         };
 
-        const checkLibraryAndCreate = () => {
-            if (typeof window.TradingView !== 'undefined' && window.TradingView.widget) createWidget();
-            else setTimeout(checkLibraryAndCreate, 120);
-        };
-        checkLibraryAndCreate();
+        loadTradingViewScript()
+            .then(() => {
+                createWidget();
+            })
+            .catch(() => {});
 
         return () => {
+            isCancelled = true;
             setTvChartReady(false);
             if (widgetRef.current) {
                 try {

@@ -7,6 +7,7 @@ to the Forex Pro Terminal frontend, and caches live ticks & Exness HMR periods f
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any, Dict, List, Optional, Set
 
@@ -37,6 +38,29 @@ class ForexWebSocketManager:
     def get_cached_tick(self, broker: str, symbol: str) -> Optional[ForexTick]:
         key = f"{str(broker or 'exness').lower()}:{to_canonical_pair(symbol)}"
         return self._live_ticks_cache.get(key)
+
+    def _is_valid_tick(self, broker_name: str, tick: Optional[ForexTick]) -> bool:
+        if not tick:
+            return False
+        if not (
+            math.isfinite(tick.bid)
+            and math.isfinite(tick.ask)
+            and math.isfinite(tick.mid)
+            and tick.bid > 0
+            and tick.ask > 0
+            and tick.mid > 0
+        ):
+            return False
+        prev = self._live_ticks_cache.get(f"{broker_name}:{tick.symbol}")
+        if prev and prev.mid > 0:
+            # Reject anomalous >20% single-tick feed spikes (e.g. rollover/reconnect glitch)
+            if abs(tick.mid - prev.mid) / prev.mid > 0.20:
+                logger.warning(
+                    f"Rejected anomalous forex tick for {broker_name}:{tick.symbol} "
+                    f"(prev={prev.mid}, new={tick.mid})"
+                )
+                return False
+        return True
 
     def get_hmr_periods(self, broker_account_id: Optional[int]) -> List[HmrPeriodInfo]:
         if not broker_account_id:
@@ -159,6 +183,8 @@ class ForexWebSocketManager:
             paper_fallback = PaperForexBroker("exness")
 
             async def on_exness_tick(tick: ForexTick):
+                if not self._is_valid_tick(broker_name, tick):
+                    return
                 last_exness_tick_ts[tick.symbol] = time.monotonic()
                 self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
                 forex_footprint_store.ingest_tick(broker_name, tick)
@@ -215,7 +241,7 @@ class ForexWebSocketManager:
                                 tick = await public_forex_feed.get_live_tick(sym, broker_name="exness")
                                 if not tick:
                                     tick = await paper_fallback.get_live_tick(sym)
-                                if tick:
+                                if tick and self._is_valid_tick(broker_name, tick):
                                     if tick.is_simulated:
                                         any_sim = True
                                     self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
@@ -258,7 +284,7 @@ class ForexWebSocketManager:
                 for sym in watchlist:
                     try:
                         tick = await adapter.get_live_tick(sym)
-                        if tick:
+                        if tick and self._is_valid_tick(broker_name, tick):
                             is_sim = tick.is_simulated
                             self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
                             forex_footprint_store.ingest_tick(broker_name, tick)

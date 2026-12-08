@@ -74,6 +74,72 @@ interface ForexChartCanvasProps {
   onLoadOlderCandles?: (oldestTimeSec: number) => void;
 }
 
+const MAX_SINGLE_BAR_DEVIATION_RATIO = 0.45;
+const MAX_LIVE_TICK_JUMP_RATIO = 0.15;
+
+/**
+ * Sanitize incoming OHLC bars:
+ * 1. Enforce strictly positive finite OHLC prices (rejects 0.0 / negative / NaN feed glitches)
+ * 2. Normalize high >= max(open, close) and low <= min(open, close)
+ * 3. Reject extreme single-bar corrupt spikes (e.g. cross-symbol bleed or 0-low ticks) relative to series median
+ */
+function sanitizeForexCandles(rawCandles: ForexCandleItem[]): ForexCandleItem[] {
+  const dedupMap = new Map<number, ForexCandleItem>();
+  for (const c of rawCandles) {
+    if (
+      Number.isFinite(c.time) &&
+      c.time > 0 &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close) &&
+      c.open > 0 &&
+      c.high > 0 &&
+      c.low > 0 &&
+      c.close > 0
+    ) {
+      const timeSec = Math.floor(c.time);
+      const high = Math.max(c.open, c.high, c.low, c.close);
+      const low = Math.min(c.open, c.high, c.low, c.close);
+      dedupMap.set(timeSec, {
+        time: timeSec,
+        open: c.open,
+        high,
+        low,
+        close: c.close,
+        volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
+      });
+    }
+  }
+
+  const sorted = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
+  if (sorted.length < 5) return sorted;
+
+  const closes = sorted.map((c) => c.close).sort((a, b) => a - b);
+  const medianClose = closes[Math.floor(closes.length / 2)];
+  if (!Number.isFinite(medianClose) || medianClose <= 0) return sorted;
+
+  const minAllowed = medianClose * (1 - MAX_SINGLE_BAR_DEVIATION_RATIO);
+  const maxAllowed = medianClose * (1 + MAX_SINGLE_BAR_DEVIATION_RATIO);
+
+  return sorted.filter(
+    (c) =>
+      c.low >= minAllowed &&
+      c.high <= maxAllowed &&
+      c.open >= minAllowed &&
+      c.open <= maxAllowed &&
+      c.close >= minAllowed &&
+      c.close <= maxAllowed
+  );
+}
+
+function isPriceConsistentWithAnchor(price: number, anchor: number, maxRatio = MAX_LIVE_TICK_JUMP_RATIO): boolean {
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(anchor) || anchor <= 0) {
+    return false;
+  }
+  return Math.abs(price - anchor) / anchor <= maxRatio;
+}
+
 function calcEma(candles: ForexCandleItem[], period: number) {
   if (candles.length < period) return [];
   const k = 2 / (period + 1);
@@ -204,8 +270,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const oldestLoadedRef = useRef<number | null>(null);
   const lastCandleCountRef = useRef<number>(0);
   const lastRawCandleRef = useRef<ForexCandleItem | null>(null);
+  const lastRawBarKeyRef = useRef<string>('');
   const lastHaCandleRef = useRef<ForexCandleItem | null>(null);
   const displayBarsRef = useRef<ForexCandleItem[]>([]);
+  const activeSeriesKey = `${broker.toLowerCase()}|${symbol.toUpperCase()}|${timeframe}`;
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
   const isSwappingSeriesRef = useRef<boolean>(false);
   const chartStyleRef = useRef<ForexChartStyle>(chartStyle);
@@ -235,13 +303,15 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const footprintBarMapRef = useRef<Map<number, ForexFootprintBar>>(new Map());
   const lastHoverFpTimeRef = useRef<number | null>(null);
 
-  // Initialize Lightweight Charts v5 instance (only recreated on symbol/timeframe change so style switches keep pan & zoom!)
+  // Initialize Lightweight Charts v5 instance (only recreated on broker/symbol/timeframe change so style switches keep pan & zoom!)
   useEffect(() => {
     if (!containerRef.current) return;
     const el = containerRef.current;
     lastCandleCountRef.current = 0;
     lastRawCandleRef.current = null;
+    lastRawBarKeyRef.current = '';
     lastHaCandleRef.current = null;
+    displayBarsRef.current = [];
     oldestLoadedRef.current = null;
     savedLogicalRangeRef.current = null;
     isSwappingSeriesRef.current = false;
@@ -441,8 +511,12 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       askLineRef.current = null;
       posLinesRef.current = [];
       savedLogicalRangeRef.current = null;
+      lastRawCandleRef.current = null;
+      lastRawBarKeyRef.current = '';
+      lastHaCandleRef.current = null;
+      displayBarsRef.current = [];
     };
-  }, [symbol, timeframe]);
+  }, [broker, symbol, timeframe]);
 
   // Update candles, EMA series & seamlessly swap price series style without resetting zoom/pan
   useEffect(() => {
@@ -450,7 +524,17 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const vs = volumeSeriesRef.current;
     const e20 = ema20Ref.current;
     const e50 = ema50Ref.current;
-    if (!chart || !vs || !candles.length) return;
+    if (!chart || !vs) return;
+    if (!candles.length) {
+      // Clear stale live-bar refs immediately while next symbol/timeframe candles are loading
+      lastCandleCountRef.current = 0;
+      lastRawCandleRef.current = null;
+      lastRawBarKeyRef.current = '';
+      lastHaCandleRef.current = null;
+      displayBarsRef.current = [];
+      oldestLoadedRef.current = null;
+      return;
+    }
 
     // Capture the user's exact visible candle window (e.g. 50 zoomed candles) BEFORE any series swap or setData
     const liveRange = chart.timeScale().getVisibleLogicalRange();
@@ -459,27 +543,30 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         ? (liveRange ? { from: liveRange.from, to: liveRange.to } : savedLogicalRangeRef.current)
         : null;
 
-    // Deduplicate & sort strictly ascending by timestamp (required by lightweight-charts v5)
-    const dedupMap = new Map<number, ForexCandleItem>();
-    for (const c of candles) {
-      if (
-        Number.isFinite(c.time) &&
-        Number.isFinite(c.open) &&
-        Number.isFinite(c.high) &&
-        Number.isFinite(c.low) &&
-        Number.isFinite(c.close)
-      ) {
-        dedupMap.set(Math.floor(c.time), { ...c, time: Math.floor(c.time) });
-      }
-    }
-    const sorted = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
+    // Sanitize, deduplicate & sort strictly ascending by timestamp (required by lightweight-charts v5)
+    const sorted = sanitizeForexCandles(candles);
     if (!sorted.length) return;
 
-    // Preserve active live-tick bar progress when toggling chart styles mid-candle
-    const prevLiveBar = lastRawCandleRef.current;
-    if (prevLiveBar && prevLiveBar.time >= sorted[sorted.length - 1].time) {
-      if (prevLiveBar.time === sorted[sorted.length - 1].time) {
-        sorted[sorted.length - 1] = prevLiveBar;
+    // Preserve active live-tick bar progress ONLY when it belongs to the exact same broker|symbol|timeframe
+    // and its price range is consistent with the fetched series (prevents cross-symbol spike candles!)
+    const prevLiveBar = lastRawBarKeyRef.current === activeSeriesKey ? lastRawCandleRef.current : null;
+    const fetchedLast = sorted[sorted.length - 1];
+    if (
+      prevLiveBar &&
+      prevLiveBar.time >= fetchedLast.time &&
+      isPriceConsistentWithAnchor(prevLiveBar.open, fetchedLast.close) &&
+      isPriceConsistentWithAnchor(prevLiveBar.high, fetchedLast.close) &&
+      isPriceConsistentWithAnchor(prevLiveBar.low, fetchedLast.close) &&
+      isPriceConsistentWithAnchor(prevLiveBar.close, fetchedLast.close)
+    ) {
+      if (prevLiveBar.time === fetchedLast.time) {
+        sorted[sorted.length - 1] = {
+          ...fetchedLast,
+          high: Math.max(fetchedLast.high, prevLiveBar.high),
+          low: Math.min(fetchedLast.low, prevLiveBar.low),
+          close: prevLiveBar.close,
+          volume: Math.max(fetchedLast.volume, prevLiveBar.volume),
+        };
       } else {
         sorted.push(prevLiveBar);
       }
@@ -487,6 +574,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
 
     oldestLoadedRef.current = sorted[0]?.time ?? null;
     lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
+    lastRawBarKeyRef.current = activeSeriesKey;
 
     const displayBars = chartStyle === 'heikin_ashi' ? toHeikinAshi(sorted) : sorted;
     displayBarsRef.current = displayBars;
@@ -646,7 +734,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     } finally {
       isSwappingSeriesRef.current = false;
     }
-  }, [candles, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol]);
+  }, [candles, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol, activeSeriesKey]);
 
   // Update live tick: auto-rollover new candles on timeframe boundary (5-day FX week aware) + Bid/Ask lines
   useEffect(() => {
@@ -654,15 +742,27 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const vs = volumeSeriesRef.current;
     if (!ps || !liveTick) return;
 
-    const mid = liveTick.mid ?? (parseFloat(liveTick.bid) + parseFloat(liveTick.ask)) / 2;
+    // Strictly reject ticks belonging to another symbol or carrying non-positive prices
+    if (String(liveTick.symbol || '').toUpperCase() !== symbol.toUpperCase()) return;
+
     const bid = parseFloat(liveTick.bid);
     const ask = parseFloat(liveTick.ask);
+    const mid = liveTick.mid ?? (bid + ask) / 2;
+    if (!Number.isFinite(mid) || mid <= 0 || !Number.isFinite(bid) || bid <= 0 || !Number.isFinite(ask) || ask <= 0) {
+      return;
+    }
+
     const tickSec = Math.floor(liveTick.timestamp || Date.now() / 1000);
     const tfSec = getTimeframeSeconds(timeframe);
     const bucketSec = Math.floor(tickSec / tfSec) * tfSec;
     const marketClosed = isFxMarketClosedUtc(symbol, tickSec);
 
-    const rawLast = lastRawCandleRef.current;
+    const rawLast = lastRawBarKeyRef.current === activeSeriesKey ? lastRawCandleRef.current : null;
+    // SaaS Outlier Tick Circuit Breaker: reject anomalous >15% single-tick spikes (e.g. stale fallback or feed glitch)
+    if (rawLast && !isPriceConsistentWithAnchor(mid, rawLast.close)) {
+      return;
+    }
+
     if (rawLast && Number.isFinite(mid) && !marketClosed) {
       const isNewBar = bucketSec > rawLast.time;
       const priceChanged = isNewBar || mid !== rawLast.close;
@@ -812,7 +912,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         onLiveFootprintSummaryRef.current(updatedSummary);
       }
     }
-  }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol, showFootprint, footprintImbalanceRatio]);
+  }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol, showFootprint, footprintImbalanceRatio, activeSeriesKey]);
 
   // Dynamically apply Light / Dark theme to Lightweight Charts canvas without resetting zoom/pan
   useEffect(() => {
@@ -840,9 +940,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     });
   }, [isDark]);
 
-  // Clear pinned/hover Footprint Inspector when switching instrument, broker, or timeframe
+  // Clear pinned/hover HUD & Footprint Inspector when switching instrument, broker, or timeframe
   useEffect(() => {
     lastHoverFpTimeRef.current = null;
+    setHoverBar(null);
     setHoverFpBar(null);
     setPinnedFpBar(null);
   }, [broker, symbol, timeframe]);
@@ -980,105 +1081,107 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
 
   return (
     <div className="relative flex-1 w-full h-full min-h-[360px] sm:min-h-[440px] lg:min-h-[460px] bg-white dark:bg-[#050811] select-none">
-      {/* Top-Left Pro HUD Overlay (Solid Opaque Badges — Zero Transparent Bleed-Through) */}
-      <div className="absolute top-2 left-2.5 right-28 sm:right-auto z-20 flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-none">
-        <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono shadow-sm">
-          <span className="font-black text-amber-700 dark:text-[#D4AF37] uppercase">{broker}</span>
-          <span className="text-slate-900 dark:text-white font-bold">{symbol}</span>
-          <span className="text-slate-500 dark:text-slate-400">{timeframe}</span>
-          <span className="text-cyan-700 dark:text-cyan-400 uppercase text-[9px] sm:text-[10px] font-bold">
-            {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle === 'footprint' ? 'FOOTPRINT' : chartStyle}
+      {/* Top HUD Overlay Bar (Unified flex wrap prevents Left/Right badge collision at all viewports) */}
+      <div className="absolute top-2 left-2.5 right-24 sm:right-28 z-20 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono shadow-sm">
+            <span className="font-black text-amber-700 dark:text-[#D4AF37] uppercase">{broker}</span>
+            <span className="text-slate-900 dark:text-white font-bold">{symbol}</span>
+            <span className="text-slate-500 dark:text-slate-400">{timeframe}</span>
+            <span className="text-cyan-700 dark:text-cyan-400 uppercase text-[9px] sm:text-[10px] font-bold">
+              {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle === 'footprint' ? 'FOOTPRINT' : chartStyle}
+            </span>
+            {latestBar && (
+              <span className="hidden md:inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-white/10 pl-2 tabular-nums">
+                <span>O <b className="text-slate-900 dark:text-white">{formatExnessPrice(latestBar.open, symbol, latestBar.close)}</b></span>
+                <span>H <b className="text-emerald-600 dark:text-emerald-400">{formatExnessPrice(latestBar.high, symbol, latestBar.close)}</b></span>
+                <span>L <b className="text-rose-600 dark:text-rose-400">{formatExnessPrice(latestBar.low, symbol, latestBar.close)}</b></span>
+                <span>C <b className="text-slate-900 dark:text-white">{formatExnessPrice(latestBar.close, symbol, latestBar.close)}</b></span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setWideRange((v) => !v);
+              chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+            }}
+            className={`pointer-events-auto px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors shadow-sm ${
+              wideRange
+                ? 'text-cyan-700 dark:text-cyan-300 border-cyan-500/50 bg-cyan-50 dark:bg-[#08202c] hover:bg-cyan-100 dark:hover:bg-[#0c2d3d]'
+                : 'text-slate-700 dark:text-slate-300 border-slate-300 dark:border-white/15 bg-white dark:bg-[#070b14] hover:text-slate-950 dark:hover:text-white'
+            }`}
+            title="Toggle Exness Wide Price Scale Range & 7+ Digit Precision"
+          >
+            {wideRange ? 'Range: Wide · 7D+' : 'Range: Tight · 7D+'}
+          </button>
+
+          <span
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-sm ${
+              isClosed
+                ? 'text-amber-800 dark:text-amber-300 border-amber-500/45 bg-amber-50 dark:bg-[#1f1607]'
+                : 'text-emerald-800 dark:text-emerald-300 border-emerald-500/45 bg-emerald-50 dark:bg-[#071f17]'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${isClosed ? 'bg-amber-500 dark:bg-amber-400' : 'bg-emerald-500 dark:bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'}`} />
+            <span className="sm:hidden">
+              {isCryptoCfd ? '24/7' : isClosed ? 'CLOSED' : 'OPEN'}
+            </span>
+            <span className="hidden sm:inline">
+              {isCryptoCfd
+                ? '24/7 CRYPTO CFD'
+                : isClosed
+                  ? 'FX WEEKEND CLOSED · Opens Sun 22:00 UTC'
+                  : 'FX MARKET OPEN'}
+            </span>
           </span>
-          {latestBar && (
-            <span className="hidden md:inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-white/10 pl-2 tabular-nums">
-              <span>O <b className="text-slate-900 dark:text-white">{formatExnessPrice(latestBar.open, symbol, latestBar.close)}</b></span>
-              <span>H <b className="text-emerald-600 dark:text-emerald-400">{formatExnessPrice(latestBar.high, symbol, latestBar.close)}</b></span>
-              <span>L <b className="text-rose-600 dark:text-rose-400">{formatExnessPrice(latestBar.low, symbol, latestBar.close)}</b></span>
-              <span>C <b className="text-slate-900 dark:text-white">{formatExnessPrice(latestBar.close, symbol, latestBar.close)}</b></span>
+
+          {showSessions && !isClosed && (
+            <span className={`hidden sm:inline-flex px-2 py-1 rounded-lg border bg-white dark:bg-[#070b14] text-[10px] font-mono font-bold shadow-sm ${session.color}`}>
+              {session.name}
+            </span>
+          )}
+
+          {showOffDayGaps && offGapCount > 0 && (
+            <span className="hidden xl:inline-flex px-2 py-1 rounded-lg bg-amber-50 dark:bg-[#1f1607] border border-amber-500/45 text-[10px] font-mono font-bold text-amber-800 dark:text-amber-300 shadow-sm">
+              {offGapCount} Off-Day Gap{offGapCount > 1 ? 's' : ''}
+            </span>
+          )}
+
+          {showEma && (
+            <span className="hidden xl:flex px-2 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 text-[10px] font-mono text-slate-600 dark:text-slate-300 items-center gap-2 shadow-sm">
+              <span className="text-amber-700 dark:text-[#D4AF37] font-bold">EMA20</span>
+              <span className="text-sky-600 dark:text-sky-400 font-bold">EMA50</span>
             </span>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setWideRange((v) => !v);
-            chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
-          }}
-          className={`pointer-events-auto px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors shadow-sm ${
-            wideRange
-              ? 'text-cyan-700 dark:text-cyan-300 border-cyan-500/50 bg-cyan-50 dark:bg-[#08202c] hover:bg-cyan-100 dark:hover:bg-[#0c2d3d]'
-              : 'text-slate-700 dark:text-slate-300 border-slate-300 dark:border-white/15 bg-white dark:bg-[#070b14] hover:text-slate-950 dark:hover:text-white'
-          }`}
-          title="Toggle Exness Wide Price Scale Range & 7+ Digit Precision"
-        >
-          {wideRange ? 'Range: Wide · 7D+' : 'Range: Tight · 7D+'}
-        </button>
+        {/* Right: Live Bid/Ask Pill + Direct Chart Fullscreen Toggle */}
+        <div className="flex items-center gap-1.5 ml-auto">
+          {liveTick && (
+            <div className="hidden lg:flex px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 items-center gap-2 text-[11px] font-mono tabular-nums shadow-sm">
+              <span className="text-rose-600 dark:text-rose-400 font-semibold">B {formatExnessPrice(liveTick.bid, symbol)}</span>
+              <span className="text-slate-300 dark:text-slate-600">|</span>
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">A {formatExnessPrice(liveTick.ask, symbol)}</span>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 dark:bg-[#D4AF37]/15 text-amber-700 dark:text-[#D4AF37] text-[10px] font-bold">
+                {liveTick.spread} pips
+              </span>
+            </div>
+          )}
 
-        <span
-          className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-sm ${
-            isClosed
-              ? 'text-amber-800 dark:text-amber-300 border-amber-500/45 bg-amber-50 dark:bg-[#1f1607]'
-              : 'text-emerald-800 dark:text-emerald-300 border-emerald-500/45 bg-emerald-50 dark:bg-[#071f17]'
-          }`}
-        >
-          <span className={`w-1.5 h-1.5 rounded-full ${isClosed ? 'bg-amber-500 dark:bg-amber-400' : 'bg-emerald-500 dark:bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'}`} />
-          <span className="sm:hidden">
-            {isCryptoCfd ? '24/7' : isClosed ? 'CLOSED' : 'OPEN'}
-          </span>
-          <span className="hidden sm:inline">
-            {isCryptoCfd
-              ? '24/7 CRYPTO CFD'
-              : isClosed
-                ? 'FX WEEKEND CLOSED · Opens Sun 22:00 UTC'
-                : 'FX MARKET OPEN'}
-          </span>
-        </span>
-
-        {showSessions && !isClosed && (
-          <span className={`hidden sm:inline-flex px-2 py-1 rounded-lg border bg-white dark:bg-[#070b14] text-[10px] font-mono font-bold shadow-sm ${session.color}`}>
-            {session.name}
-          </span>
-        )}
-
-        {showOffDayGaps && offGapCount > 0 && (
-          <span className="hidden md:inline-flex px-2 py-1 rounded-lg bg-amber-50 dark:bg-[#1f1607] border border-amber-500/45 text-[10px] font-mono font-bold text-amber-800 dark:text-amber-300 shadow-sm">
-            {offGapCount} Off-Day Gap{offGapCount > 1 ? 's' : ''}
-          </span>
-        )}
-
-        {showEma && (
-          <span className="hidden sm:flex px-2 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 text-[10px] font-mono text-slate-600 dark:text-slate-300 items-center gap-2 shadow-sm">
-            <span className="text-amber-700 dark:text-[#D4AF37] font-bold">EMA20</span>
-            <span className="text-sky-600 dark:text-sky-400 font-bold">EMA50</span>
-          </span>
-        )}
-      </div>
-
-      {/* Top-Right: Live Bid/Ask Pill + Direct Chart Fullscreen Toggle */}
-      <div className="absolute top-2 right-24 sm:right-28 z-20 flex items-center gap-1.5 pointer-events-none">
-        {liveTick && (
-          <div className="hidden md:flex px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 items-center gap-2 text-[11px] font-mono tabular-nums shadow-sm">
-            <span className="text-rose-600 dark:text-rose-400 font-semibold">B {formatExnessPrice(liveTick.bid, symbol)}</span>
-            <span className="text-slate-300 dark:text-slate-600">|</span>
-            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">A {formatExnessPrice(liveTick.ask, symbol)}</span>
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 dark:bg-[#D4AF37]/15 text-amber-700 dark:text-[#D4AF37] text-[10px] font-bold">
-              {liveTick.spread} pips
-            </span>
-          </div>
-        )}
-
-        {onToggleChartFullscreen && (
-          <button
-            type="button"
-            onClick={onToggleChartFullscreen}
-            title={isChartFullscreen ? 'Exit Chart Fullscreen (Esc)' : 'Fullscreen Candle Chart'}
-            className="pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 hover:border-amber-500 dark:hover:border-[#D4AF37] text-slate-700 dark:text-slate-200 hover:text-amber-700 dark:hover:text-[#D4AF37] text-[10px] font-mono font-bold shadow-sm cursor-pointer transition-colors"
-          >
-            {isChartFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{isChartFullscreen ? 'Exit' : 'Full'}</span>
-          </button>
-        )}
+          {onToggleChartFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleChartFullscreen}
+              title={isChartFullscreen ? 'Exit Chart Fullscreen (Esc)' : 'Fullscreen Candle Chart'}
+              className="pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 hover:border-amber-500 dark:hover:border-[#D4AF37] text-slate-700 dark:text-slate-200 hover:text-amber-700 dark:hover:text-[#D4AF37] text-[10px] font-mono font-bold shadow-sm cursor-pointer transition-colors"
+            >
+              {isChartFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{isChartFullscreen ? 'Exit' : 'Full'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Phase 2 Interactive Draggable Tap/Hover Candle Footprint Inspector HUD */}

@@ -122,7 +122,12 @@ class PaperForexBroker(BaseForexBroker):
         now_sec = int(before_sec if before_sec and before_sec > 0 else time.time())
         end_bucket = (now_sec // tf_sec) * tf_sec
 
-        base_px = self._prices.get(sym, 1.0924)
+        base_px = (
+            public_forex_feed.get_last_known_price(sym)
+            or self._prices.get(sym)
+            or BASE_PRICES.get(sym, 1.0924)
+        )
+        self._prices[sym] = base_px
         pip = get_pip_size(sym)
         step_vol = pip * (18.0 if "XAU" in sym else 8.0)
 
@@ -165,7 +170,11 @@ class PaperForexBroker(BaseForexBroker):
             self._prices[sym] = live_tick.mid
             return live_tick
 
-        base_px = self._prices.get(sym, 1.0924)
+        base_px = (
+            public_forex_feed.get_last_known_price(sym)
+            or self._prices.get(sym)
+            or BASE_PRICES.get(sym, 1.0924)
+        )
         pip = get_pip_size(sym)
         drift = random.uniform(-pip * 1.2, pip * 1.2)
         mid = max(pip, base_px + drift)

@@ -6,6 +6,7 @@ import Button from '@/components/common/Button';
 import CodeEditor from '@/components/common/CodeEditor';
 import { useToast } from '@/context/ToastContext';
 import { MOCK_INDICATOR_CODE } from '@/constants';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 
 // --- Icons ---
 const PlayIcon = ({ className = "w-4 h-4" }) => (
@@ -73,8 +74,9 @@ const PineScriptStudio: React.FC = () => {
     
     // TradingView Widget Logic
     useEffect(() => {
+        let isCancelled = false;
         const createWidget = () => {
-            if (!chartContainerRef.current || !window.TradingView) return;
+            if (isCancelled || !chartContainerRef.current || !window.TradingView) return;
             chartContainerRef.current.innerHTML = '';
             const widgetOptions = {
                 symbol: 'BINANCE:BTCUSDT',
@@ -93,12 +95,15 @@ const PineScriptStudio: React.FC = () => {
             const widget = new window.TradingView.widget(widgetOptions);
             widgetRef.current = widget;
         };
-        const checkLibraryAndCreate = () => {
-            if (typeof window.TradingView !== 'undefined' && window.TradingView.widget) createWidget();
-            else setTimeout(checkLibraryAndCreate, 100);
-        }
-        checkLibraryAndCreate();
-        return () => { if (widgetRef.current) { try { widgetRef.current.remove(); } catch(e) {} } };
+        loadTradingViewScript()
+            .then(() => {
+                createWidget();
+            })
+            .catch(() => {});
+        return () => {
+            isCancelled = true;
+            if (widgetRef.current) { try { widgetRef.current.remove(); } catch(e) {} }
+        };
     }, [theme, widgetKey]);
 
     const handleApplyToChart = () => {

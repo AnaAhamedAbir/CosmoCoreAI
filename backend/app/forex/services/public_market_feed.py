@@ -6,6 +6,7 @@ unless the host is completely offline.
 """
 
 import logging
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -62,6 +63,53 @@ class PublicForexFeed:
     def __init__(self):
         self._candle_cache: Dict[str, Tuple[float, List[ForexCandle]]] = {}
         self._quote_cache: Dict[str, Tuple[float, ForexTick]] = {}
+        self._last_known_price: Dict[str, float] = {}
+
+    def get_last_known_price(self, symbol: str) -> Optional[float]:
+        canon = to_canonical_pair(symbol)
+        px = self._last_known_price.get(canon)
+        return px if px and math.isfinite(px) and px > 0 else None
+
+    @staticmethod
+    def sanitize_candles(candles: List[ForexCandle]) -> List[ForexCandle]:
+        valid: List[ForexCandle] = []
+        for c in candles:
+            if (
+                c.time > 0
+                and math.isfinite(c.open)
+                and math.isfinite(c.high)
+                and math.isfinite(c.low)
+                and math.isfinite(c.close)
+                and c.open > 0
+                and c.high > 0
+                and c.low > 0
+                and c.close > 0
+            ):
+                hi = max(c.open, c.high, c.low, c.close)
+                lo = min(c.open, c.high, c.low, c.close)
+                valid.append(
+                    ForexCandle(
+                        time=c.time,
+                        open=c.open,
+                        high=hi,
+                        low=lo,
+                        close=c.close,
+                        volume=c.volume if math.isfinite(c.volume) and c.volume >= 0 else 0.0,
+                    )
+                )
+        if len(valid) < 5:
+            return valid
+        closes = sorted(c.close for c in valid)
+        median_close = closes[len(closes) // 2]
+        if median_close <= 0:
+            return valid
+        min_ok = median_close * 0.55
+        max_ok = median_close * 1.45
+        return [
+            c
+            for c in valid
+            if min_ok <= c.low and c.high <= max_ok and min_ok <= c.open <= max_ok and min_ok <= c.close <= max_ok
+        ]
 
     async def get_candles(
         self,
@@ -125,15 +173,20 @@ class PublicForexFeed:
                 v = volumes[i] if i < len(volumes) else 0
                 if o is None or h is None or l is None or c is None:
                     continue
+                fo, fh, fl, fc = float(o), float(h), float(l), float(c)
+                if not (math.isfinite(fo) and math.isfinite(fh) and math.isfinite(fl) and math.isfinite(fc)):
+                    continue
+                if fo <= 0 or fh <= 0 or fl <= 0 or fc <= 0:
+                    continue
                 by_ts[ts_int] = ForexCandle(
                     time=ts_int,
-                    open=round(float(o), dec),
-                    high=round(float(h), dec),
-                    low=round(float(l), dec),
-                    close=round(float(c), dec),
+                    open=round(fo, dec),
+                    high=round(max(fo, fh, fl, fc), dec),
+                    low=round(min(fo, fh, fl, fc), dec),
+                    close=round(fc, dec),
                     volume=float(v or 0),
                 )
-            candles: List[ForexCandle] = [by_ts[k] for k in sorted(by_ts.keys())]
+            candles: List[ForexCandle] = self.sanitize_candles([by_ts[k] for k in sorted(by_ts.keys())])
 
             if timeframe in ("4h", "2h", "10m", "3m") and candles:
                 bucket_sec = {"3m": 180, "10m": 600, "2h": 7200, "4h": 14400}[timeframe]
@@ -141,6 +194,7 @@ class PublicForexFeed:
 
             if candles:
                 self._candle_cache[cache_key] = (now, candles)
+                self._last_known_price[canon] = candles[-1].close
             return candles[-limit:]
         except Exception as e:
             logger.debug(f"PublicForexFeed candles err ({canon}): {e}")
@@ -203,6 +257,7 @@ class PublicForexFeed:
                 is_simulated=False,
             )
             self._quote_cache[cache_key] = (now, tick)
+            self._last_known_price[canon] = tick.mid
             return tick
         except Exception as e:
             logger.debug(f"PublicForexFeed tick err ({canon}): {e}")

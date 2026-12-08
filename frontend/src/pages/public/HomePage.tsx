@@ -12,6 +12,7 @@ import MarketTicker from '@/components/features/market/MarketTicker';
 import { useToast } from '@/context/ToastContext';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 import type { PublicView } from './PublicWebsite';
 import type { BriefingTopic } from './PublicBriefingModal';
 import {
@@ -1435,7 +1436,6 @@ const HomePage: React.FC<{
 
     useEffect(() => {
         let cancelled = false;
-        let pollTimer: number | undefined;
         let startTimer: number | undefined;
         let observer: IntersectionObserver | undefined;
         let mountAttempted = false;
@@ -1446,15 +1446,16 @@ const HomePage: React.FC<{
             if (cancelled || mountAttempted) return;
             mountAttempted = true;
 
-            const startedAt = Date.now();
-            const tryMount = () => {
-                if (cancelled) return;
-                const container = document.getElementById('homepage_chart');
-                if (!container) return;
-
-                if (window.TradingView?.widget) {
+            loadTradingViewScript(8000)
+                .then((tv) => {
+                    if (cancelled) return;
+                    const container = document.getElementById('homepage_chart');
+                    if (!container || !tv?.widget) {
+                        setChartStatus('unavailable');
+                        return;
+                    }
                     container.innerHTML = '';
-                    new window.TradingView.widget({
+                    new tv.widget({
                         symbol: `BINANCE:${activeSymbol}`,
                         interval: '60',
                         autosize: true,
@@ -1475,18 +1476,12 @@ const HomePage: React.FC<{
                         studies: ['MASimple@tv-basicstudies', 'RSI@tv-basicstudies'],
                     });
                     setChartStatus('ready');
-                    return;
-                }
-
-                // Wait up to 8s for async tv.js script to finish loading before showing fallback
-                if (Date.now() - startedAt < 8000) {
-                    pollTimer = window.setTimeout(tryMount, 150);
-                } else {
-                    setChartStatus('unavailable');
-                }
-            };
-
-            tryMount();
+                })
+                .catch(() => {
+                    if (!cancelled) {
+                        setChartStatus('unavailable');
+                    }
+                });
         };
 
         const container = document.getElementById('homepage_chart');
@@ -1508,7 +1503,6 @@ const HomePage: React.FC<{
         return () => {
             cancelled = true;
             if (startTimer) window.clearTimeout(startTimer);
-            if (pollTimer) window.clearTimeout(pollTimer);
             observer?.disconnect();
         };
     }, [activeSymbol, thermalGuard]);

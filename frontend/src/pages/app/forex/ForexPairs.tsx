@@ -106,7 +106,10 @@ const ForexPairs: React.FC = () => {
   const [brokerAccounts, setBrokerAccounts] = useState<ForexBrokerAccount[]>([]);
   const [brokersLoaded, setBrokersLoaded] = useState<boolean>(false);
   const [instruments, setInstruments] = useState<string[]>(CORE_WATCHLIST_PAIRS);
-  const [candles, setCandles] = useState<ForexCandleItem[]>([]);
+  const [candleState, setCandleState] = useState<{ key: string; items: ForexCandleItem[] }>({
+    key: '',
+    items: [],
+  });
   const [isSimulatedFeed, setIsSimulatedFeed] = useState<boolean>(true);
   const [ticksBySymbol, setTicksBySymbol] = useState<Record<string, ForexLiveTick>>({});
   const [accountSnap, setAccountSnap] = useState<ForexAccountSnapshot | null>(null);
@@ -119,6 +122,7 @@ const ForexPairs: React.FC = () => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadingOlderRef = useRef<boolean>(false);
+  const terminalLoadSeqRef = useRef<number>(0);
   const loadStateRef = useRef<() => Promise<void>>(async () => {});
 
   const activeBrokerAccount =
@@ -127,27 +131,37 @@ const ForexPairs: React.FC = () => {
     null;
 
   const loadBrokerAndTerminalState = useCallback(async () => {
+    const seq = ++terminalLoadSeqRef.current;
     try {
-      const [accts, snap, botList, trades] = await Promise.all([
+      const [accts, botList, trades] = await Promise.all([
         forexService.listBrokers().catch(() => []),
-        forexService.getSnapshot(broker, activeBrokerAccount?.id).catch(() => null),
         forexService.listBots().catch(() => []),
         forexService.listTrades(40).catch(() => []),
       ]);
+      if (seq !== terminalLoadSeqRef.current) return;
+
+      const resolvedAccount =
+        accts.find((a) => a.broker.toLowerCase() === broker.toLowerCase() && a.is_default) ||
+        accts.find((a) => a.broker.toLowerCase() === broker.toLowerCase()) ||
+        null;
+
       setBrokerAccounts(accts);
       setBrokersLoaded(true);
+      setBots(botList);
+      setTradeHistory(trades);
+
+      const snap = await forexService.getSnapshot(broker, resolvedAccount?.id).catch(() => null);
+      if (seq !== terminalLoadSeqRef.current) return;
       if (snap) {
         setAccountSnap(snap.account);
         setPositions(snap.positions || []);
         setPendingOrders(snap.orders || []);
         setHmrPeriods(snap.hmr_periods || []);
       }
-      setBots(botList);
-      setTradeHistory(trades);
     } catch (err) {
       console.error('Failed to load Forex terminal state', err);
     }
-  }, [broker, activeBrokerAccount?.id]);
+  }, [broker]);
 
   useEffect(() => {
     loadStateRef.current = loadBrokerAndTerminalState;
@@ -190,11 +204,17 @@ const ForexPairs: React.FC = () => {
       .catch(() => {});
   }, [brokersLoaded, broker, activeBrokerAccount?.id]);
 
+  const activeCandleKey = `${broker.toLowerCase()}|${symbol.toUpperCase()}|${timeframe}`;
+  // Synchronously empty whenever broker/symbol/timeframe changes so stale candles from
+  // a previous pair (e.g. EUR/USD @ 1.08) can NEVER render or merge with a new pair's live tick (e.g. XAU/USD @ 3810).
+  const candles = candleState.key === activeCandleKey ? candleState.items : [];
+
   // Fetch OHLC candles for Lightweight Charts v5 (span >= 1 full FX week on intraday timeframes so off-day gaps show immediately)
   useEffect(() => {
     if (!brokersLoaded) return;
     let cancelled = false;
-    setCandles([]);
+    const reqKey = activeCandleKey;
+    setCandleState((prev) => (prev.key === reqKey ? prev : { key: reqKey, items: [] }));
     setLoadingChart(true);
     const initialLimit = ['1m', '5m', '15m'].includes(timeframe) ? 550 : 300;
     forexService
@@ -207,7 +227,7 @@ const ForexPairs: React.FC = () => {
       })
       .then((res) => {
         if (cancelled) return;
-        setCandles(res.candles);
+        setCandleState({ key: reqKey, items: res.candles });
         setIsSimulatedFeed(res.is_simulated);
       })
       .catch((err) => console.error('Candle fetch failed', err))
@@ -217,9 +237,16 @@ const ForexPairs: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id]);
+  }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id, activeCandleKey]);
 
   const isFootprintActive = !isTradingViewMode && (showFootprint || chartStyle === 'footprint');
+  const activeFootprintData =
+    footprintData &&
+    footprintData.broker.toLowerCase() === broker.toLowerCase() &&
+    footprintData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    footprintData.timeframe === timeframe
+      ? footprintData
+      : null;
 
   // Fetch Quantitative FX Tick-Footprint snapshot when Footprint mode/overlay is active
   useEffect(() => {
@@ -283,6 +310,7 @@ const ForexPairs: React.FC = () => {
     async (oldestTimeSec: number) => {
       if (loadingOlderRef.current) return;
       loadingOlderRef.current = true;
+      const reqKey = activeCandleKey;
       try {
         const res = await forexService.getCandles({
           broker,
@@ -293,10 +321,11 @@ const ForexPairs: React.FC = () => {
           broker_account_id: activeBrokerAccount?.id,
         });
         if (res.candles.length > 0) {
-          setCandles((prev) => {
-            const existing = new Set(prev.map((c) => c.time));
+          setCandleState((prev) => {
+            if (prev.key !== reqKey) return prev;
+            const existing = new Set(prev.items.map((c) => c.time));
             const older = res.candles.filter((c) => !existing.has(c.time));
-            return older.length ? [...older, ...prev] : prev;
+            return older.length ? { key: reqKey, items: [...older, ...prev.items] } : prev;
           });
         }
       } catch {
@@ -304,7 +333,7 @@ const ForexPairs: React.FC = () => {
         loadingOlderRef.current = false;
       }
     },
-    [broker, symbol, timeframe, activeBrokerAccount?.id]
+    [broker, symbol, timeframe, activeBrokerAccount?.id, activeCandleKey]
   );
 
   // Authenticated Forex WebSocket stream (batched & visibility-aware for low mobile/tablet CPU & heat)
@@ -489,7 +518,11 @@ const ForexPairs: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [isChartFullscreen]);
 
-  const currentTick = ticksBySymbol[symbol] || null;
+  const rawTick = ticksBySymbol[symbol] || null;
+  const currentTick =
+    rawTick && String(rawTick.symbol || '').toUpperCase() === symbol.toUpperCase()
+      ? rawTick
+      : null;
   const floatingPnl = useMemo(
     () => positions.reduce((acc, pos) => acc + (pos.unrealized_pnl || 0), 0),
     [positions]
@@ -806,8 +839,8 @@ const ForexPairs: React.FC = () => {
         <ForexQuantFootprintBar
           symbol={symbol}
           footprint={
-            footprintData
-              ? { ...footprintData, summary: liveFootprintSummary || footprintData.summary }
+            activeFootprintData
+              ? { ...activeFootprintData, summary: liveFootprintSummary || activeFootprintData.summary }
               : null
           }
           loading={loadingFootprint}
@@ -1045,7 +1078,7 @@ const ForexPairs: React.FC = () => {
                 showSessions={showSessions}
                 showOffDayGaps={showOffDayGaps}
                 showFootprint={isFootprintActive}
-                footprintData={footprintData}
+                footprintData={activeFootprintData}
                 footprintDisplayMode={footprintDisplayMode}
                 footprintImbalanceRatio={footprintImbRatio}
                 showFootprintSessionProfile={showFpSessionProfile}

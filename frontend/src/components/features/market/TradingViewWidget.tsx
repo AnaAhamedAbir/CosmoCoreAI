@@ -1,5 +1,6 @@
 import React, { useEffect, useId } from 'react';
 import { useTheme } from '@/context/ThemeContext';
+import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 
 interface TradingViewWidgetProps {
     symbol: string;
@@ -71,16 +72,13 @@ export const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
             }
         };
 
-        const checkLibraryAndCreate = () => {
-            if (isCancelled) return;
-            if (typeof (window as any).TradingView !== 'undefined' && (window as any).TradingView.widget) {
+        loadTradingViewScript()
+            .then(() => {
                 createWidget();
-            } else {
-                setTimeout(checkLibraryAndCreate, 100);
-            }
-        };
-
-        checkLibraryAndCreate();
+            })
+            .catch(() => {
+                // Ignore if TradingView CDN is unreachable or component unmounted
+            });
 
         return () => {
             isCancelled = true;

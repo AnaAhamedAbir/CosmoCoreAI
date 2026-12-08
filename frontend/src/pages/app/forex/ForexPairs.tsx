@@ -122,6 +122,7 @@ const ForexPairs: React.FC = () => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadingOlderRef = useRef<boolean>(false);
+  const exhaustedHistoryKeyRef = useRef<string>('');
   const terminalLoadSeqRef = useRef<number>(0);
   const loadStateRef = useRef<() => Promise<void>>(async () => {});
 
@@ -214,6 +215,9 @@ const ForexPairs: React.FC = () => {
     if (!brokersLoaded) return;
     let cancelled = false;
     const reqKey = activeCandleKey;
+    if (exhaustedHistoryKeyRef.current === reqKey) {
+      exhaustedHistoryKeyRef.current = '';
+    }
     setCandleState((prev) => (prev.key === reqKey ? prev : { key: reqKey, items: [] }));
     setLoadingChart(true);
     const initialLimit = ['1m', '5m', '15m'].includes(timeframe) ? 550 : 300;
@@ -337,9 +341,9 @@ const ForexPairs: React.FC = () => {
 
   const handleLoadOlderCandles = useCallback(
     async (oldestTimeSec: number) => {
-      if (loadingOlderRef.current) return;
-      loadingOlderRef.current = true;
       const reqKey = activeCandleKey;
+      if (loadingOlderRef.current || exhaustedHistoryKeyRef.current === reqKey) return;
+      loadingOlderRef.current = true;
       try {
         const res = await forexService.getCandles({
           broker,
@@ -354,8 +358,14 @@ const ForexPairs: React.FC = () => {
             if (prev.key !== reqKey) return prev;
             const existing = new Set(prev.items.map((c) => c.time));
             const older = res.candles.filter((c) => !existing.has(c.time));
-            return older.length ? { key: reqKey, items: [...older, ...prev.items] } : prev;
+            if (older.length === 0) {
+              exhaustedHistoryKeyRef.current = reqKey;
+              return prev;
+            }
+            return { key: reqKey, items: [...older, ...prev.items] };
           });
+        } else {
+          exhaustedHistoryKeyRef.current = reqKey;
         }
       } catch {
       } finally {

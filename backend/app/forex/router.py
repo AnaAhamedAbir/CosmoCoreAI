@@ -431,15 +431,21 @@ async def get_terminal_candles(
     feed_source = "paper_live_feed" if is_sim else f"{broker.lower()}_live"
     try:
         candles = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before)
-        if not candles:
+        # During historical scroll pagination (`before` is set), an empty list simply means
+        # the earliest available bar has been reached — never stitch synthetic fallback bars onto real history.
+        if not candles and not before:
             raise ValueError("Empty candle response")
     except Exception as e:
-        logger.debug(f"Falling back to public/simulated candles for {broker}:{symbol} ({e})")
-        candles = await PaperForexBroker(broker).get_candles(
-            symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
-        )
-        is_sim = True
-        feed_source = "paper_live_feed"
+        if before:
+            logger.debug(f"Historical candle pagination ended for {broker}:{symbol} before={before} ({e})")
+            candles = []
+        else:
+            logger.debug(f"Falling back to public/simulated candles for {broker}:{symbol} ({e})")
+            candles = await PaperForexBroker(broker).get_candles(
+                symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
+            )
+            is_sim = True
+            feed_source = "paper_live_feed"
 
     from app.forex.services.public_market_feed import PublicForexFeed
 

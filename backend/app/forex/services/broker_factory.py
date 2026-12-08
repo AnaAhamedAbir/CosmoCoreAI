@@ -114,7 +114,14 @@ class PaperForexBroker(BaseForexBroker):
         if live_candles:
             return live_candles
 
-        # 2. Offline fallback only when upstream market feed is unreachable (5-day FX week aware)
+        # SaaS Data Integrity Guard:
+        # When paginating older history (`before_sec` is provided), NEVER fabricate synthetic
+        # sine-wave candles and stitch them onto real historical bars (which creates fake price cliffs).
+        # If upstream history has no older candles before `before_sec`, return [] cleanly.
+        if before_sec and before_sec > 0:
+            return []
+
+        # 2. Offline fallback only on initial load when upstream market feed is completely unreachable
         from app.forex.services.risk_guard import is_fx_weekend_closed
 
         tf_sec = TIMEFRAME_SECONDS.get(timeframe, 900)

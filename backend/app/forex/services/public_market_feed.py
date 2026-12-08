@@ -67,6 +67,28 @@ _TIMEFRAME_SECONDS: Dict[str, int] = {
     "1w": 604800,
 }
 
+# Yahoo Finance v8 strict maximum lookback per interval (with safety buffer to avoid HTTP 422)
+_YF_MAX_LOOKBACK_SEC: Dict[str, int] = {
+    "1m": int(6.5 * 86400),     # Yahoo hard limit: 7 days
+    "2m": 58 * 86400,           # Yahoo hard limit: 60 days
+    "5m": 58 * 86400,           # Yahoo hard limit: 60 days
+    "15m": 58 * 86400,          # Yahoo hard limit: 60 days
+    "30m": 58 * 86400,          # Yahoo hard limit: 60 days
+    "1h": 720 * 86400,          # Yahoo hard limit: 730 days
+}
+
+_YF_PAGE_SPAN_SEC: Dict[str, int] = {
+    "1m": 3 * 86400,
+    "2m": 7 * 86400,
+    "5m": 10 * 86400,
+    "15m": 14 * 86400,
+    "30m": 21 * 86400,
+    "1h": 45 * 86400,
+    "1d": 365 * 86400,
+    "1wk": 3 * 365 * 86400,
+    "1mo": 10 * 365 * 86400,
+}
+
 
 def to_yahoo_fx_symbol(symbol: str) -> str:
     canon = to_canonical_pair(symbol)
@@ -159,9 +181,24 @@ class PublicForexFeed:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}"
         params: Dict[str, str] = {"interval": yf_interval}
         if before_sec and before_sec > 0:
-            span_sec = 7 * 86400 if yf_interval in ("1m", "2m", "5m") else 45 * 86400
-            params["period1"] = str(max(0, int(before_sec) - span_sec))
-            params["period2"] = str(int(before_sec))
+            now_wall = int(time.time())
+            page_span = _YF_PAGE_SPAN_SEC.get(yf_interval, 30 * 86400)
+            p2 = min(int(before_sec), now_wall)
+            p1 = max(0, p2 - page_span)
+
+            max_lookback = _YF_MAX_LOOKBACK_SEC.get(yf_interval)
+            if max_lookback is not None:
+                earliest_allowed = max(0, now_wall - max_lookback)
+                # Once pagination reaches Yahoo's intraday history ceiling, return empty cleanly
+                # rather than sending an out-of-range request (HTTP 422).
+                if p2 <= earliest_allowed + _TIMEFRAME_SECONDS.get(timeframe, 900):
+                    return []
+                p1 = max(p1, earliest_allowed)
+
+            if p1 >= p2:
+                return []
+            params["period1"] = str(p1)
+            params["period2"] = str(p2)
         else:
             params["range"] = yf_range
 

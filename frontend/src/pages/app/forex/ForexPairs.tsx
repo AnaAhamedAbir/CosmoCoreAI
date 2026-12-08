@@ -106,9 +106,10 @@ const ForexPairs: React.FC = () => {
   const [brokerAccounts, setBrokerAccounts] = useState<ForexBrokerAccount[]>([]);
   const [brokersLoaded, setBrokersLoaded] = useState<boolean>(false);
   const [instruments, setInstruments] = useState<string[]>(CORE_WATCHLIST_PAIRS);
-  const [candleState, setCandleState] = useState<{ key: string; items: ForexCandleItem[] }>({
+  const [candleState, setCandleState] = useState<{ key: string; items: ForexCandleItem[]; isSimulated: boolean }>({
     key: '',
     items: [],
+    isSimulated: true,
   });
   const [isSimulatedFeed, setIsSimulatedFeed] = useState<boolean>(true);
   const [ticksBySymbol, setTicksBySymbol] = useState<Record<string, ForexLiveTick>>({});
@@ -221,7 +222,7 @@ const ForexPairs: React.FC = () => {
     if (exhaustedHistoryKeyRef.current === reqKey) {
       exhaustedHistoryKeyRef.current = '';
     }
-    setCandleState((prev) => (prev.key === reqKey ? prev : { key: reqKey, items: [] }));
+    setCandleState((prev) => (prev.key === reqKey ? prev : { key: reqKey, items: [], isSimulated: true }));
     setLoadingChart(true);
     const initialLimit = ['1m', '5m', '15m'].includes(timeframe) ? 550 : 300;
     forexService
@@ -234,7 +235,7 @@ const ForexPairs: React.FC = () => {
       })
       .then((res) => {
         if (cancelled) return;
-        setCandleState({ key: reqKey, items: res.candles });
+        setCandleState({ key: reqKey, items: res.candles, isSimulated: res.is_simulated });
         setIsSimulatedFeed(res.is_simulated);
       })
       .catch((err) => console.error('Candle fetch failed', err))
@@ -262,7 +263,7 @@ const ForexPairs: React.FC = () => {
             for (const c of prev.items) merged.set(c.time, c);
             for (const c of res.candles) merged.set(c.time, c);
             const sorted = Array.from(merged.values()).sort((a, b) => a.time - b.time);
-            return { key: reqKey, items: sorted };
+            return { key: reqKey, items: sorted, isSimulated: res.is_simulated };
           });
         })
         .catch(() => {});
@@ -370,7 +371,7 @@ const ForexPairs: React.FC = () => {
               exhaustedHistoryKeyRef.current = reqKey;
               return prev;
             }
-            return { key: reqKey, items: [...older, ...prev.items] };
+            return { key: reqKey, items: [...older, ...prev.items], isSimulated: prev.isSimulated };
           });
         } else {
           exhaustedHistoryKeyRef.current = reqKey;
@@ -410,7 +411,12 @@ const ForexPairs: React.FC = () => {
         const next = { ...prev };
         for (const symKey of Object.keys(batch)) {
           const item = batch[symKey];
-          const prevBid = prev[symKey] ? parseFloat(prev[symKey].bid) : parseFloat(item.bid);
+          const existing = prev[symKey];
+          // Never overwrite a genuine live broker quote with a delayed Yahoo/public fallback quote
+          if (item.is_fallback && existing && !existing.is_fallback) {
+            continue;
+          }
+          const prevBid = existing ? parseFloat(existing.bid) : parseFloat(item.bid);
           const curBid = parseFloat(item.bid);
           next[symKey] = {
             ...item,
@@ -461,15 +467,26 @@ const ForexPairs: React.FC = () => {
           try {
             const payload = JSON.parse(ev.data);
             if (payload.type === 'tick_update' && Array.isArray(payload.data)) {
-              pendingSimFlag = Boolean(payload.is_simulated);
+              const batchIsSim = Boolean(payload.is_simulated);
               const targetSym = activeSymbolRef.current.toUpperCase();
               const rawHandler = rawChartTickHandlerRef.current;
+              let touchedTargetSym = false;
               for (const item of payload.data as ForexLiveTick[]) {
-                pendingTicks[item.symbol] = item;
-                // Forward every active-symbol tick directly to chart/footprint canvas (zero dropped ticks, zero React re-renders)
-                if (rawHandler && !document.hidden && String(item.symbol || '').toUpperCase() === targetSym) {
-                  rawHandler(item);
+                const existingPending = pendingTicks[item.symbol];
+                if (!(item.is_fallback && existingPending && !existingPending.is_fallback)) {
+                  pendingTicks[item.symbol] = item;
                 }
+                if (String(item.symbol || '').toUpperCase() === targetSym) {
+                  touchedTargetSym = true;
+                  // Forward every active-symbol tick directly to chart/footprint canvas (zero dropped ticks, zero React re-renders)
+                  if (rawHandler && !document.hidden) {
+                    rawHandler(item);
+                  }
+                }
+              }
+              // Only flip simulated flag from non-fallback live batches or batches affecting the active symbol
+              if (!batchIsSim || touchedTargetSym) {
+                pendingSimFlag = batchIsSim;
               }
               scheduleFlush();
             } else if (payload.type === 'broker_event') {
@@ -574,9 +591,12 @@ const ForexPairs: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [isChartFullscreen]);
 
+  const isLiveBrokerCandles = candleState.key === activeCandleKey && !candleState.isSimulated;
   const rawTick = ticksBySymbol[symbol] || null;
   const currentTick =
-    rawTick && String(rawTick.symbol || '').toUpperCase() === symbol.toUpperCase()
+    rawTick &&
+    String(rawTick.symbol || '').toUpperCase() === symbol.toUpperCase() &&
+    !(isLiveBrokerCandles && rawTick.is_fallback)
       ? rawTick
       : null;
   const floatingPnl = useMemo(
@@ -1127,6 +1147,7 @@ const ForexPairs: React.FC = () => {
                 timeframe={timeframe}
                 chartStyle={chartStyle}
                 candles={candles}
+                isLiveBrokerCandles={isLiveBrokerCandles}
                 liveTick={currentTick}
                 openPositions={positions}
                 showEma={showEma}

@@ -223,10 +223,10 @@ class ForexWebSocketManager:
             ticks_task = asyncio.create_task(adapter.stream_ticks_ws(watchlist, on_exness_tick, stop_event))
             events_task = asyncio.create_task(adapter.stream_events_ws(watchlist, on_exness_event, stop_event))
             try:
-                # Give live Exness WS a brief 1.2s head-start so genuine broker ticks arrive first
-                # before seeding quiet/closed pairs via public feed (and NEVER poison live Exness
-                # footprint buckets with Yahoo futures/public quotes or paper prices).
-                await asyncio.sleep(1.2)
+                # Give live Exness WS a 3.0s head-start (access-point + symbol map + WS handshake)
+                # so genuine broker ticks arrive first before seeding quiet/closed pairs via public feed
+                # (and NEVER poison live Exness footprint buckets with Yahoo futures/public quotes).
+                await asyncio.sleep(3.0)
                 first_pass = True
                 while channel_key in self.active_connections:
                     now_mono = time.monotonic()

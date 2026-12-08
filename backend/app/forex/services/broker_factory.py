@@ -4,6 +4,7 @@ Allows users to explore the Forex Pro Terminal, backtest ideas, and run Paper Tr
 before connecting a live Exness or OANDA key, while seamlessly switching to live adapters once connected.
 """
 
+import logging
 import math
 import os
 import random
@@ -29,6 +30,8 @@ from app.forex.services.base_broker import (
 from app.forex.services.exness_adapter import ExnessTraderAdapter
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.public_market_feed import public_forex_feed
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_FOREX_INSTRUMENTS = [
     "EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD",
@@ -333,7 +336,19 @@ class ForexBrokerFactory:
                 .first()
             )
         if acct:
-            return ForexBrokerFactory.from_account_model(acct)
+            try:
+                return ForexBrokerFactory.from_account_model(acct)
+            except Exception as e:
+                if allow_paper_fallback:
+                    logger.warning(
+                        "Forex broker account id=%s (%s) initialization failed (%s: %s); falling back to paper mode.",
+                        acct.id,
+                        norm_broker,
+                        type(e).__name__,
+                        e,
+                    )
+                    return PaperForexBroker(broker_name=norm_broker)
+                raise
 
         # Fallback to system OANDA env key for read-only chart data if OANDA selected
         if norm_broker == "oanda":

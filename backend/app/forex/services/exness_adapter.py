@@ -11,9 +11,10 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 import aiohttp
+from yarl import URL
 
 from app.forex.services.base_broker import (
     BaseForexBroker,
@@ -49,8 +50,24 @@ _ACCESS_POINT_TTL_SEC = 3600.0
 # Module-level cache: (gateway_url, account_id, api_key) -> (canonical_to_native_map, ordered_canonical_list, expires_at)
 _ACCOUNT_INSTRUMENTS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, str], List[str], float]] = {}
 _ACCOUNT_INSTRUMENTS_TTL_SEC = 600.0
+# Per-(event_loop, account_cache_key) locks to prevent cold-start thundering herd against Exness 2 req/s limits
+_SHARED_AP_LOCKS: Dict[Tuple[int, Tuple[str, str, str]], asyncio.Lock] = {}
+_SHARED_INSTRUMENTS_LOCKS: Dict[Tuple[int, Tuple[str, str, str]], asyncio.Lock] = {}
 # Per-event-loop shared aiohttp ClientSession for TCP/TLS keep-alive pooling across Exness REST requests
 _SHARED_HTTP_SESSIONS: Dict[int, aiohttp.ClientSession] = {}
+
+
+def _get_shared_lock(
+    pool: Dict[Tuple[int, Tuple[str, str, str]], asyncio.Lock],
+    cache_key: Tuple[str, str, str],
+) -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock_key = (loop_id, cache_key)
+    lock = pool.get(lock_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        pool[lock_key] = lock
+    return lock
 
 
 def _get_shared_http_session() -> aiohttp.ClientSession:
@@ -248,11 +265,10 @@ class ExnessTraderAdapter(BaseForexBroker):
             self._resolved_access_point = self.base_url
             return self.base_url
 
-        if self._ap_lock is None:
-            self._ap_lock = asyncio.Lock()
+        cache_key = self._cache_key()
+        lock = _get_shared_lock(_SHARED_AP_LOCKS, cache_key)
 
-        async with self._ap_lock:
-            cache_key = self._cache_key()
+        async with lock:
             now_mono = time.monotonic()
 
             if not force_refresh:
@@ -266,14 +282,14 @@ class ExnessTraderAdapter(BaseForexBroker):
                     )
                     return cached[0]
 
-            discovery_path = f"/v1/trading/access-point?account_id={self.account_id}"
-            signed_path = f"{self._base_path_prefix}{discovery_path}"
-            headers = self._signed_headers("GET", signed_path)
-            url = f"{self.base_url}{discovery_path}"
+            discovery_url = URL(f"{self.base_url}/v1/trading/access-point").with_query(
+                [("account_id", self.account_id)]
+            )
+            headers = self._signed_headers("GET", discovery_url.raw_path_qs)
             timeout = aiohttp.ClientTimeout(total=12.0)
 
             session = _get_shared_http_session()
-            async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+            async with session.get(discovery_url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
                 raw_text = await resp.text()
                 try:
                     data = json.loads(raw_text) if raw_text else {}
@@ -335,35 +351,38 @@ class ExnessTraderAdapter(BaseForexBroker):
         idempotency_key: Optional[str] = None,
         timeout_sec: float = 12.0,
     ) -> Dict[str, Any]:
-        path_with_query = path
-        if query:
-            # Preserve exact query order as transmitted for signature
-            clean_items = [(k, str(v)) for k, v in query.items() if v is not None]
-            if clean_items:
-                path_with_query = f"{path}?{urlencode(clean_items)}"
+        clean_items: List[Tuple[str, str]] = (
+            [(k, str(v)) for k, v in query.items() if v is not None] if query else []
+        )
 
         body_bytes: Optional[bytes] = None
         if json_body is not None:
             body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
         upper_method = method.upper()
-        for attempt in range(2):
-            target_base = await self._resolve_access_point(force_refresh=(attempt > 0))
-            target_prefix = urlparse(target_base).path.rstrip("/")
+        max_attempts = 3 if upper_method == "GET" else 2
+        force_ap_refresh = False
+        for attempt in range(max_attempts):
+            target_base = await self._resolve_access_point(force_refresh=force_ap_refresh)
+            force_ap_refresh = False
+            url_obj = URL(f"{target_base}{path}")
+            if clean_items:
+                url_obj = url_obj.with_query(clean_items)
+            # Sign yarl's exact raw_path_qs (aiohttp's own wire serializer) so signed path and
+            # transmitted HTTP request-target are 100% identical (avoids %3A vs ':' mismatch on ISO timestamps).
             headers = self._signed_headers(
                 method=upper_method,
-                path_with_query=f"{target_prefix}{path_with_query}",
+                path_with_query=url_obj.raw_path_qs,
                 body_bytes=body_bytes,
                 idempotency_key=idempotency_key,
             )
-            url = f"{target_base}{path_with_query}"
             timeout = aiohttp.ClientTimeout(total=timeout_sec)
 
             try:
                 session = _get_shared_http_session()
                 async with session.request(
                     upper_method,
-                    url,
+                    url_obj,
                     headers=headers,
                     data=body_bytes,
                     timeout=timeout,
@@ -378,6 +397,12 @@ class ExnessTraderAdapter(BaseForexBroker):
                     if resp.status == 404 and attempt == 0 and upper_method == "GET":
                         _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
                         self._resolved_access_point = None
+                        force_ap_refresh = True
+                        continue
+
+                    if resp.status == 429 and upper_method == "GET" and attempt < max_attempts - 1:
+                        # Respect Exness 2 req/1s endpoint window cleanly before retrying once
+                        await asyncio.sleep(0.65 * (attempt + 1))
                         continue
 
                     if resp.status >= 400:
@@ -389,6 +414,7 @@ class ExnessTraderAdapter(BaseForexBroker):
                 if attempt == 0 and upper_method == "GET":
                     _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
                     self._resolved_access_point = None
+                    force_ap_refresh = True
                     continue
                 raise
 
@@ -397,15 +423,12 @@ class ExnessTraderAdapter(BaseForexBroker):
     async def test_connection(self) -> BrokerAccountInfo:
         return await self.get_account_info()
 
-    async def get_account_info(self) -> BrokerAccountInfo:
-        details_task = self._request("GET", f"/v1/configuration/accounts/{self.account_id}/account")
-        snap_task = self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
-        details, snap = await asyncio.gather(details_task, snap_task, return_exceptions=True)
-
-        if isinstance(details, Exception):
-            raise details
-
-        settings = details.get("settings") or {}
+    def _build_account_info(
+        self,
+        details: Dict[str, Any],
+        snap: Optional[Dict[str, Any]],
+    ) -> BrokerAccountInfo:
+        settings = (details.get("settings") if isinstance(details, dict) else None) or {}
         acct_state = (snap.get("account_state") if isinstance(snap, dict) else None) or {}
 
         balance = float(acct_state.get("balance", 0) or 0)
@@ -415,7 +438,10 @@ class ExnessTraderAdapter(BaseForexBroker):
         margin_level = (equity / used_margin * 100.0) if used_margin > 0 else 0.0
 
         currency = str(settings.get("currency") or details.get("currency") or "USD")
-        leverage = _parse_leverage(settings.get("leverage") or details.get("leverage"), 100)
+        leverage = _parse_leverage(
+            acct_state.get("leverage") or settings.get("leverage") or details.get("leverage"),
+            100,
+        )
         trade_mode = str(settings.get("trade_mode") or details.get("trade_mode") or "enabled")
         account_status = str(settings.get("account_status") or details.get("account_status") or "active")
         execution_mode = str(settings.get("execution_mode") or details.get("execution_mode") or "market")
@@ -444,6 +470,16 @@ class ExnessTraderAdapter(BaseForexBroker):
             },
         )
 
+    async def get_account_info(self) -> BrokerAccountInfo:
+        details_task = self._request("GET", f"/v1/configuration/accounts/{self.account_id}/account")
+        snap_task = self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
+        details, snap = await asyncio.gather(details_task, snap_task, return_exceptions=True)
+
+        if isinstance(details, Exception):
+            raise details
+
+        return self._build_account_info(details, snap if isinstance(snap, dict) else None)
+
     async def _ensure_symbol_map(self) -> Dict[str, str]:
         """
         Fetch and cache the account's native Exness instrument names (e.g. 'EURUSDm' on Standard,
@@ -455,34 +491,41 @@ class ExnessTraderAdapter(BaseForexBroker):
         if cached and cached[2] > now_mono:
             return cached[0]
 
-        data = await self._request("GET", f"/v1/configuration/accounts/{self.account_id}/instruments")
-        raw_list = data.get("instruments") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-        raw_list = raw_list or []
+        lock = _get_shared_lock(_SHARED_INSTRUMENTS_LOCKS, cache_key)
+        async with lock:
+            now_mono = time.monotonic()
+            cached = _ACCOUNT_INSTRUMENTS_CACHE.get(cache_key)
+            if cached and cached[2] > now_mono:
+                return cached[0]
 
-        sym_map: Dict[str, str] = {}
-        for item in raw_list:
-            native = (
-                str(item.get("instrument") or item.get("name") or "").strip()
-                if isinstance(item, dict)
-                else str(item or "").strip()
-            )
-            if not native:
-                continue
-            canon = to_canonical_pair(native)
-            if not canon:
-                continue
-            # Prefer exact unsuffixed variant if duplicates exist
-            if canon not in sym_map or native.upper() == to_exness_symbol(canon):
-                sym_map[canon] = native
+            data = await self._request("GET", f"/v1/configuration/accounts/{self.account_id}/instruments")
+            raw_list = data.get("instruments") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            raw_list = raw_list or []
 
-        priority_set = set(PRIORITY_EXNESS_PAIRS)
-        ordered = [p for p in PRIORITY_EXNESS_PAIRS if p in sym_map]
-        ordered.extend(sorted(c for c in sym_map.keys() if c not in priority_set))
-        if not ordered:
-            ordered = list(PRIORITY_EXNESS_PAIRS[:12])
+            sym_map: Dict[str, str] = {}
+            for item in raw_list:
+                native = (
+                    str(item.get("instrument") or item.get("name") or "").strip()
+                    if isinstance(item, dict)
+                    else str(item or "").strip()
+                )
+                if not native:
+                    continue
+                canon = to_canonical_pair(native)
+                if not canon:
+                    continue
+                # Prefer exact unsuffixed variant if duplicates exist
+                if canon not in sym_map or native.upper() == to_exness_symbol(canon):
+                    sym_map[canon] = native
 
-        _ACCOUNT_INSTRUMENTS_CACHE[cache_key] = (sym_map, ordered, now_mono + _ACCOUNT_INSTRUMENTS_TTL_SEC)
-        return sym_map
+            priority_set = set(PRIORITY_EXNESS_PAIRS)
+            ordered = [p for p in PRIORITY_EXNESS_PAIRS if p in sym_map]
+            ordered.extend(sorted(c for c in sym_map.keys() if c not in priority_set))
+            if not ordered:
+                ordered = list(PRIORITY_EXNESS_PAIRS[:12])
+
+            _ACCOUNT_INSTRUMENTS_CACHE[cache_key] = (sym_map, ordered, now_mono + _ACCOUNT_INSTRUMENTS_TTL_SEC)
+            return sym_map
 
     async def resolve_broker_symbol(self, symbol: str) -> str:
         """Resolve UI pair ('EUR/USD') to the exact native instrument string on this Exness account."""
@@ -562,7 +605,7 @@ class ExnessTraderAdapter(BaseForexBroker):
             "instrument": ex_sym,
             "price_type": "bid",
             "timeframe": ex_tf,
-            "from": end_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+            "from": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "count": -safe_limit,
         }
         data = await self._request(
@@ -586,6 +629,7 @@ class ExnessTraderAdapter(BaseForexBroker):
                     volume=float(c.get("volume", 0) or 0),
                 )
             )
+        out.sort(key=lambda bar: bar.time)
         return out
 
     async def get_live_tick(self, symbol: str) -> Optional[ForexTick]:
@@ -607,32 +651,59 @@ class ExnessTraderAdapter(BaseForexBroker):
         )
 
     async def get_trading_snapshot(self) -> Dict[str, Any]:
-        acct_info = await self.get_account_info()
-        snap = await self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
+        details_task = self._request("GET", f"/v1/configuration/accounts/{self.account_id}/account")
+        snap_task = self._request("GET", f"/v1/trading/accounts/{self.account_id}/snapshot")
+        details, snap = await asyncio.gather(details_task, snap_task, return_exceptions=True)
+
+        if isinstance(snap, Exception):
+            raise snap
+        if isinstance(details, Exception):
+            details = {}
+
+        acct_info = self._build_account_info(details if isinstance(details, dict) else {}, snap)
 
         positions: List[ForexPosition] = []
-        for p in snap.get("positions") or []:
+        for p in (snap.get("positions") if isinstance(snap, dict) else None) or []:
+            if not isinstance(p, dict):
+                continue
+            pos_id = p.get("position_id") or p.get("id")
+            if pos_id is None:
+                continue
+            sl_raw = p.get("stop_loss_price") if p.get("stop_loss_price") is not None else p.get("stop_loss")
+            tp_raw = p.get("take_profit_price") if p.get("take_profit_price") is not None else p.get("take_profit")
+            profit_raw = p.get("profit", p.get("unrealized_pnl", 0))
+            if isinstance(profit_raw, dict):
+                profit_raw = profit_raw.get("amount", 0)
             positions.append(
                 ForexPosition(
-                    position_id=str(p["position_id"]),
-                    symbol=to_canonical_pair(p["instrument"]),
-                    side=str(p["direction"]).lower(),
+                    position_id=str(pos_id),
+                    symbol=to_canonical_pair(p.get("instrument") or p.get("symbol") or ""),
+                    side=str(p.get("direction") or p.get("side") or "buy").lower(),
                     volume=float(p.get("volume", 0) or 0),
                     open_price=float(p.get("open_price", 0) or 0),
+                    current_price=float(p.get("current_price", 0) or 0),
+                    stop_loss=float(sl_raw) if sl_raw else None,
+                    take_profit=float(tp_raw) if tp_raw else None,
+                    unrealized_pnl=float(profit_raw or 0),
                     swap=float(p.get("swap", 0) or 0),
                     commission=float(p.get("commission", 0) or 0),
-                    open_time=p.get("create_time"),
+                    open_time=p.get("create_time") or p.get("open_time"),
                 )
             )
 
         orders: List[ForexPendingOrder] = []
-        for o in snap.get("orders") or []:
+        for o in (snap.get("orders") if isinstance(snap, dict) else None) or []:
+            if not isinstance(o, dict):
+                continue
+            ord_id = o.get("order_id") or o.get("id")
+            if ord_id is None:
+                continue
             orders.append(
                 ForexPendingOrder(
-                    order_id=str(o["order_id"]),
-                    symbol=to_canonical_pair(o.get("instrument") or ""),
-                    order_type=str(o.get("order_type") or "limit"),
-                    side=str(o.get("direction") or "buy").lower(),
+                    order_id=str(ord_id),
+                    symbol=to_canonical_pair(o.get("instrument") or o.get("symbol") or ""),
+                    order_type=str(o.get("order_type") or o.get("type") or "limit"),
+                    side=str(o.get("direction") or o.get("side") or "buy").lower(),
                     volume=float(o.get("volume", 0) or 0),
                     price=float(o.get("price", 0) or 0),
                     stop_loss=float(o["stop_loss_price"]) if o.get("stop_loss_price") else None,
@@ -879,7 +950,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         )
 
     async def get_trade_history(self, limit: int = 50) -> List[Dict[str, Any]]:
-        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
         data = await self._request(
             "GET",
             f"/v1/history/accounts/{self.account_id}/deals",

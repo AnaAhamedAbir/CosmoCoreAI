@@ -443,6 +443,23 @@ async def get_terminal_candles(
     )
     is_sim = isinstance(adapter, PaperForexBroker)
     feed_source = "paper_live_feed" if is_sim else f"{broker.lower()}_live"
+    live_scope = f"u:{current_user.id}:a:{broker_account_id or 0}"
+    live_cache_k = forex_candle_cache.make_key(broker, live_scope, symbol, timeframe)
+
+    # Reuse fresh (<=4s) live broker candles to protect Exness 2 req/s rate limits on rapid switches/resyncs
+    if not before and not is_sim:
+        fresh_live = forex_candle_cache.get(live_cache_k, ttl_sec=4.0, min_count=limit)
+        if fresh_live is not None and not fresh_live[0]:
+            cached_bars = fresh_live[1][-limit:]
+            return {
+                "broker": broker.lower(),
+                "symbol": to_canonical_pair(symbol),
+                "timeframe": timeframe,
+                "is_simulated": False,
+                "feed_source": feed_source,
+                "candles": [c.__dict__ for c in cached_bars],
+            }
+
     try:
         candles = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before)
         # During historical scroll pagination (`before` is set), an empty list simply means
@@ -454,12 +471,27 @@ async def get_terminal_candles(
             logger.debug(f"Historical candle pagination ended for {broker}:{symbol} before={before} ({e})")
             candles = []
         else:
-            logger.debug(f"Falling back to public/simulated candles for {broker}:{symbol} ({e})")
-            candles = await PaperForexBroker(broker).get_candles(
-                symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
+            # Prefer recent cached live broker candles over switching to Yahoo GC=F futures on a transient 429/glitch
+            stale_live = (
+                forex_candle_cache.get(live_cache_k, ttl_sec=120.0, min_count=min(limit, 25))
+                if not is_sim
+                else None
             )
-            is_sim = True
-            feed_source = "paper_live_feed"
+            if stale_live is not None and not stale_live[0]:
+                logger.warning(
+                    f"Live broker candles transient error for {broker}:{symbol} ({timeframe}); serving cached live bars: {e}"
+                )
+                candles = stale_live[1][-limit:]
+            else:
+                if not is_sim:
+                    logger.warning(f"Live broker candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}")
+                else:
+                    logger.debug(f"Falling back to public/simulated candles for {broker}:{symbol} ({e})")
+                candles = await PaperForexBroker(broker).get_candles(
+                    symbol=symbol, timeframe=timeframe, limit=limit, before_sec=before
+                )
+                is_sim = True
+                feed_source = "paper_live_feed"
 
     from app.forex.services.public_market_feed import PublicForexFeed
 
@@ -533,7 +565,10 @@ async def get_terminal_footprint(
                 raise ValueError("Empty candle response")
             return PublicForexFeed.sanitize_candles(res)
         except Exception as e:
-            logger.debug(f"Footprint candle fallback for {broker}:{symbol} ({e})")
+            if not is_sim:
+                logger.warning(f"Live broker footprint candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}")
+            else:
+                logger.debug(f"Footprint candle fallback for {broker}:{symbol} ({e})")
             active_adapter = PaperForexBroker(broker)
             is_sim = True
             res = await active_adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
@@ -613,18 +648,19 @@ async def get_terminal_snapshot(
     db: Session = Depends(get_db),
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
+    broker_key = (broker or "exness").strip().lower()
     adapter = ForexBrokerFactory.resolve_for_user(
         db=db,
         user_id=current_user.id,
-        broker=broker,
+        broker=broker_key,
         broker_account_id=broker_account_id,
         allow_paper_fallback=True,
     )
     try:
         snap = await adapter.get_trading_snapshot()
     except Exception as e:
-        logger.warning(f"Forex snapshot fallback ({broker}): {e}")
-        snap = await PaperForexBroker(broker).get_trading_snapshot()
+        logger.warning(f"Forex snapshot fallback ({broker_key}): {e}")
+        snap = await PaperForexBroker(broker_key).get_trading_snapshot()
 
     # Merge local Paper trades stored in DB when running in paper mode + dynamic paper equity
     paper_closed_trades = (
@@ -652,7 +688,7 @@ async def get_terminal_snapshot(
         floating_paper_pnl = 0.0
         used_paper_margin = 0.0
         for t in paper_open_trades:
-            tick = forex_ws_manager.get_cached_tick(resolved_broker, t.pair)
+            tick = forex_ws_manager.get_cached_tick(broker_key, t.pair)
             cur_px = (tick.bid if t.side == "BUY" else tick.ask) if tick else t.entry_price
             diff = (cur_px - t.entry_price) if t.side == "BUY" else (t.entry_price - cur_px)
             pips = price_diff_to_pips(t.pair, diff)

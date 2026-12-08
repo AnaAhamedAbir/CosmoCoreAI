@@ -50,6 +50,7 @@ interface ForexChartCanvasProps {
   timeframe: string;
   chartStyle?: ForexChartStyle;
   candles: ForexCandleItem[];
+  isLiveBrokerCandles?: boolean;
   liveTick?: ForexLiveTick | null;
   openPositions?: ForexPositionItem[];
   showEma?: boolean;
@@ -249,6 +250,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   timeframe,
   chartStyle = 'candles',
   candles,
+  isLiveBrokerCandles = false,
   liveTick,
   openPositions = [],
   showEma = true,
@@ -302,6 +304,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const isSwappingSeriesRef = useRef<boolean>(false);
   const chartStyleRef = useRef<ForexChartStyle>(chartStyle);
   chartStyleRef.current = chartStyle;
+  const isLiveBrokerCandlesRef = useRef<boolean>(isLiveBrokerCandles);
+  isLiveBrokerCandlesRef.current = isLiveBrokerCandles;
   const precisionRef = useRef<number>(getExnessPriceSpec(symbol).precision);
   const onLoadOlderRef = useRef(onLoadOlderCandles);
   const onLiveFootprintSummaryRef = useRef(onLiveFootprintSummary);
@@ -813,12 +817,21 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     // Strictly reject ticks belonging to another symbol or carrying non-positive prices
     if (String(tick.symbol || '').toUpperCase() !== symbol.toUpperCase()) return;
 
+    // Strict Source Isolation: never let public/Yahoo fallback ticks (e.g. GC=F gold futures)
+    // corrupt live broker spot candles or draw offset Bid/Ask lines on a live broker chart.
+    if (isLiveBrokerCandlesRef.current && tick.is_fallback) {
+      return;
+    }
+
     const bid = parseFloat(tick.bid);
     const ask = parseFloat(tick.ask);
     const mid = tick.mid ?? (bid + ask) / 2;
     if (!Number.isFinite(mid) || mid <= 0 || !Number.isFinite(bid) || bid <= 0 || !Number.isFinite(ask) || ask <= 0) {
       return;
     }
+    // Exness REST candles are Bid-priced (price_type="bid"); update live forming bar with Bid
+    // so candle close stays pixel-aligned with the Bid line and matches Exness REST resyncs cleanly.
+    const liveCandlePrice = broker.toLowerCase() === 'exness' ? bid : mid;
 
     const tickSig = `${tick.symbol}|${tick.timestamp}|${tick.bid}|${tick.ask}`;
     const isDuplicateTick = lastProcessedTickSigRef.current === tickSig;
@@ -882,33 +895,33 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const marketClosed = isFxMarketClosedUtc(symbol, tickSec);
 
     // SaaS Outlier Tick Circuit Breaker: reject anomalous >15% single-tick spikes
-    if (rawLast && !isPriceConsistentWithAnchor(mid, rawLast.close)) {
+    if (rawLast && !isPriceConsistentWithAnchor(liveCandlePrice, rawLast.close)) {
       return;
     }
 
     const nowMs = performance.now();
     let updatedCandleForFp: ForexCandleItem | null = rawLast;
 
-    if (rawLast && Number.isFinite(mid) && !marketClosed) {
+    if (rawLast && Number.isFinite(liveCandlePrice) && !marketClosed) {
       const isNewBar = bucketSec > rawLast.time;
-      const priceChanged = isNewBar || mid !== rawLast.close;
+      const priceChanged = isNewBar || liveCandlePrice !== rawLast.close;
       if (priceChanged) {
         const hadGap = isNewBar && bucketSec - rawLast.time > tfSec;
-        const newOpen = hadGap ? mid : rawLast.close;
+        const newOpen = hadGap ? liveCandlePrice : rawLast.close;
         const updatedRaw: ForexCandleItem = isNewBar
           ? {
               time: bucketSec,
               open: newOpen,
-              high: Math.max(newOpen, mid),
-              low: Math.min(newOpen, mid),
-              close: mid,
+              high: Math.max(newOpen, liveCandlePrice),
+              low: Math.min(newOpen, liveCandlePrice),
+              close: liveCandlePrice,
               volume: 1,
             }
           : {
               ...rawLast,
-              high: Math.max(rawLast.high, mid),
-              low: Math.min(rawLast.low, mid),
-              close: mid,
+              high: Math.max(rawLast.high, liveCandlePrice),
+              low: Math.min(rawLast.low, liveCandlePrice),
+              close: liveCandlePrice,
               volume: (rawLast.volume || 0) + 1,
             };
         lastRawCandleRef.current = updatedRaw;

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Bot, History, Layers, Shield, XCircle } from 'lucide-react';
+import { AlertTriangle, Bot, ChevronDown, ChevronUp, History, Layers, Shield, XCircle } from 'lucide-react';
 import {
   ForexBotRecord,
   ForexPendingOrderItem,
@@ -17,6 +17,8 @@ interface ForexPositionsPanelProps {
   bots: ForexBotRecord[];
   tradeHistory: ForexTradeRecord[];
   hmrPeriods: HmrPeriodItem[];
+  isCollapsed?: boolean;
+  onToggleCollapse?: () => void;
   onRefresh: () => void;
 }
 
@@ -30,6 +32,8 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
   bots,
   tradeHistory,
   hmrPeriods,
+  isCollapsed = false,
+  onToggleCollapse,
   onRefresh,
 }) => {
   const [activeTab, setActiveTab] = useState<TabId>('positions');
@@ -106,13 +110,22 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
 
   return (
     <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col shadow-sm dark:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.8)]">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02]">
+      <div
+        className={`flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 dark:bg-white/[0.02] ${
+          isCollapsed ? '' : 'border-b border-slate-200 dark:border-white/10'
+        }`}
+      >
         <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar">
           {tabs.map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => setActiveTab(t.id)}
+              onClick={() => {
+                setActiveTab(t.id);
+                if (isCollapsed && onToggleCollapse) {
+                  onToggleCollapse();
+                }
+              }}
               className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                 activeTab === t.id
                   ? 'bg-amber-500/15 dark:bg-[#D4AF37]/15 text-amber-800 dark:text-[#D4AF37] border border-amber-500/40 dark:border-[#D4AF37]/40'
@@ -127,16 +140,31 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
           ))}
         </div>
 
-        {positions.length > 0 && (
-          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 text-[11px] font-mono tabular-nums shrink-0">
-            <span className="text-slate-500 dark:text-slate-400">Net PnL</span>
-            <span className={`font-bold ${totalFloatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-              {totalFloatingPnl >= 0 ? '+' : ''}${totalFloatingPnl.toFixed(2)}
-            </span>
-          </div>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {positions.length > 0 && (
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 text-[11px] font-mono tabular-nums shrink-0">
+              <span className="text-slate-500 dark:text-slate-400">Net PnL</span>
+              <span className={`font-bold ${totalFloatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                {totalFloatingPnl >= 0 ? '+' : ''}${totalFloatingPnl.toFixed(2)}
+              </span>
+            </div>
+          )}
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={isCollapsed ? 'Show Positions Panel' : 'Hide Positions Panel'}
+              aria-label={isCollapsed ? 'Show Positions Panel' : 'Hide Positions Panel'}
+              aria-expanded={!isCollapsed}
+              className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-white/5 hover:bg-amber-500/15 dark:hover:bg-[#D4AF37]/20 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-[#D4AF37] flex items-center justify-center cursor-pointer transition-colors"
+            >
+              {isCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+          )}
+        </div>
       </div>
 
+      {!isCollapsed && (
       <div className="p-3 md:max-h-60 md:overflow-y-auto custom-scrollbar">
         {activeTab === 'positions' && (
           positions.length === 0 ? (
@@ -446,6 +474,7 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
           )
         )}
       </div>
+      )}
     </div>
   );
 };

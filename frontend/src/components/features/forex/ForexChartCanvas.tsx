@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Minimize2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
 import {
   BarData,
@@ -53,6 +53,7 @@ interface ForexChartCanvasProps {
   isLiveBrokerCandles?: boolean;
   liveTick?: ForexLiveTick | null;
   openPositions?: ForexPositionItem[];
+  showVolume?: boolean;
   showEma?: boolean;
   showBidAskLines?: boolean;
   showSessions?: boolean;
@@ -253,6 +254,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   isLiveBrokerCandles = false,
   liveTick,
   openPositions = [],
+  showVolume = true,
   showEma = true,
   showBidAskLines = true,
   showSessions = true,
@@ -301,11 +303,14 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const displayBarsRef = useRef<ForexCandleItem[]>([]);
   const activeSeriesKey = `${broker.toLowerCase()}|${symbol.toUpperCase()}|${timeframe}`;
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const hasUserAdjustedZoomRef = useRef<boolean>(false);
   const isSwappingSeriesRef = useRef<boolean>(false);
   const chartStyleRef = useRef<ForexChartStyle>(chartStyle);
   chartStyleRef.current = chartStyle;
   const isLiveBrokerCandlesRef = useRef<boolean>(isLiveBrokerCandles);
   isLiveBrokerCandlesRef.current = isLiveBrokerCandles;
+  const showVolumeRef = useRef<boolean>(showVolume);
+  showVolumeRef.current = showVolume;
   const precisionRef = useRef<number>(getExnessPriceSpec(symbol).precision);
   const onLoadOlderRef = useRef(onLoadOlderCandles);
   const onLiveFootprintSummaryRef = useRef(onLiveFootprintSummary);
@@ -324,6 +329,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const [pinnedFpBar, setPinnedFpBar] = useState<ForexFootprintBar | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
   const [wideRange, setWideRange] = useState<boolean>(true);
+  const [showHud, setShowHud] = useState<boolean>(true);
   const wideRangeRef = useRef<boolean>(wideRange);
   wideRangeRef.current = wideRange;
   const isFootprintActive = showFootprint || chartStyle === 'footprint';
@@ -348,6 +354,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     displayBarsRef.current = [];
     oldestLoadedRef.current = null;
     savedLogicalRangeRef.current = null;
+    hasUserAdjustedZoomRef.current = false;
     isSwappingSeriesRef.current = false;
 
     const initialSpec = getExnessPriceSpec(symbol);
@@ -458,12 +465,30 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     };
     document.addEventListener('visibilitychange', onVisibility);
 
+    const markUserZoom = () => {
+      hasUserAdjustedZoomRef.current = true;
+    };
+    el.addEventListener('pointerdown', markUserZoom, { passive: true });
+    el.addEventListener('wheel', markUserZoom, { passive: true });
+    el.addEventListener('touchstart', markUserZoom, { passive: true });
+
     const handleResize = () => {
       if (!containerRef.current || !chartRef.current) return;
       const w = containerRef.current.clientWidth;
       const h = containerRef.current.clientHeight;
       if (w > 0 && h > 0) {
         chartRef.current.applyOptions({ width: w, height: h });
+        if (!hasUserAdjustedZoomRef.current && chartStyleRef.current !== 'footprint' && lastCandleCountRef.current > 100) {
+          const total = lastCandleCountRef.current;
+          const defaultRange = { from: total - 100, to: total - 1 + 6 };
+          isSwappingSeriesRef.current = true;
+          try {
+            chartRef.current.timeScale().setVisibleLogicalRange(defaultRange);
+            savedLogicalRangeRef.current = defaultRange;
+          } finally {
+            isSwappingSeriesRef.current = false;
+          }
+        }
       }
     };
     const ro = new ResizeObserver(handleResize);
@@ -541,6 +566,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     return () => {
       window.clearInterval(countdownInterval);
       document.removeEventListener('visibilitychange', onVisibility);
+      el.removeEventListener('pointerdown', markUserZoom);
+      el.removeEventListener('wheel', markUserZoom);
+      el.removeEventListener('touchstart', markUserZoom);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -708,13 +736,17 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         );
       }
 
-      vs.setData(
-        sorted.map((c) => ({
-          time: c.time as Time,
-          value: c.volume,
-          color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
-        }))
-      );
+      if (showVolume) {
+        vs.setData(
+          sorted.map((c) => ({
+            time: c.time as Time,
+            value: c.volume,
+            color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
+          }))
+        );
+      } else {
+        vs.setData([]);
+      }
 
       if (e20 && e50) {
         if (showEma) {
@@ -762,7 +794,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           chart.timeScale().setVisibleLogicalRange(clusterRange);
           savedLogicalRangeRef.current = clusterRange;
         } else {
-          const DEFAULT_VISIBLE_CANDLES = 200;
+          const DEFAULT_VISIBLE_CANDLES = 100;
           if (sorted.length > DEFAULT_VISIBLE_CANDLES) {
             const defaultRange = {
               from: sorted.length - DEFAULT_VISIBLE_CANDLES,
@@ -805,7 +837,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     } finally {
       isSwappingSeriesRef.current = false;
     }
-  }, [candles, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol, activeSeriesKey]);
+  }, [candles, showVolume, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol, activeSeriesKey]);
 
   // Imperative live tick processor: handles BOTH un-throttled raw WS ticks (zero dropped footprint ticks)
   // and React prop ticks with strict dedup & throttled HUD updates (prevents 60Hz React re-render storms).
@@ -934,7 +966,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           }
         }
 
-        if (vs) {
+        if (vs && showVolumeRef.current) {
           vs.update({
             time: updatedRaw.time as Time,
             value: updatedRaw.volume,
@@ -1117,13 +1149,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       });
     }
 
-    // Tighten Y-axis scale margins when Footprint is active so candle clusters get maximum vertical height
+    // Tighten Y-axis scale margins when Footprint or hidden Volume frees bottom space
     const chart = chartRef.current;
     if (chart) {
       chart.priceScale('right').applyOptions({
         scaleMargins: isFootprintActive
           ? { top: 0.08, bottom: showFootprintDeltaStrip ? 0.14 : 0.08 }
-          : { top: 0.14, bottom: 0.20 },
+          : { top: 0.14, bottom: showVolume ? 0.20 : 0.08 },
       });
     }
 
@@ -1155,6 +1187,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     showFootprintDivergence,
     showFootprintAbsorption,
     showFootprintDeltaStrip,
+    showVolume,
     hasCandles,
   ]);
 
@@ -1207,6 +1240,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const plotW = Math.max(260, containerW - 104);
     const targetBarSpacing = plotW < 520 ? 48 : 58;
     const windowSize = Math.max(6, Math.min(22, Math.floor(plotW / targetBarSpacing)));
+    hasUserAdjustedZoomRef.current = true;
     chart.timeScale().setVisibleLogicalRange({
       from: Math.max(0, total - windowSize),
       to: total - 1 + 2,
@@ -1271,6 +1305,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     <div className="relative flex-1 w-full h-full min-h-[360px] sm:min-h-[440px] lg:min-h-[460px] bg-white dark:bg-[#050811] select-none">
       {/* Top HUD Overlay Bar (Unified flex wrap prevents Left/Right badge collision at all viewports) */}
       <div className="absolute top-2 left-2.5 right-24 sm:right-28 z-20 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
+        {showHud && (
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <div className="px-2 sm:px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono shadow-sm">
             <span className="font-black text-amber-700 dark:text-[#D4AF37] uppercase">{broker}</span>
@@ -1344,10 +1379,11 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             </span>
           )}
         </div>
+        )}
 
-        {/* Right: Live Bid/Ask Pill + Direct Chart Fullscreen Toggle */}
+        {/* Right: Live Bid/Ask Pill + Direct Chart Fullscreen Toggle + HUD Collapse Arrow */}
         <div className="flex items-center gap-1.5 ml-auto">
-          {liveTick && (
+          {showHud && liveTick && (
             <div className="hidden lg:flex px-2.5 py-1 rounded-lg bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/15 items-center gap-2 text-[11px] font-mono tabular-nums shadow-sm">
               <span className="text-rose-600 dark:text-rose-400 font-semibold">B {formatExnessPrice(liveTick.bid, symbol)}</span>
               <span className="text-slate-300 dark:text-slate-600">|</span>
@@ -1358,7 +1394,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             </div>
           )}
 
-          {onToggleChartFullscreen && (
+          {showHud && onToggleChartFullscreen && (
             <button
               type="button"
               onClick={onToggleChartFullscreen}
@@ -1369,6 +1405,17 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
               <span className="hidden sm:inline">{isChartFullscreen ? 'Exit' : 'Full'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowHud((v) => !v)}
+            title={showHud ? 'Hide Chart Overlay Badges' : 'Show Chart Overlay Badges'}
+            aria-label={showHud ? 'Hide Chart Overlay Badges' : 'Show Chart Overlay Badges'}
+            aria-expanded={showHud}
+            className="pointer-events-auto flex items-center justify-center p-1 rounded-lg bg-white/90 dark:bg-[#070b14]/90 border border-slate-300 dark:border-white/15 hover:border-amber-500 dark:hover:border-[#D4AF37] text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-[#D4AF37] shadow-sm cursor-pointer transition-colors"
+          >
+            {showHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
         </div>
       </div>
 

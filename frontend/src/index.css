@@ -2163,6 +2163,12 @@ html.mobile-phone-ui main table {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Allow one-finger vertical touch scaling on the Forex chart right price axis without Chrome scrolling the page */
+.forex-chart-host tr > td:last-child,
+.forex-chart-host tr > td:last-child * {
+  touch-action: none;
+}
+
 
 
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Maximize2, Minimize2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
   BarData,
   BarSeries,
@@ -278,6 +279,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   onRegisterRawTickHandler,
 }) => {
   const { theme } = useTheme();
+  const { isThermalGuardActive } = useDeviceProfile();
+  const isThermalGuardRef = useRef<boolean>(isThermalGuardActive);
+  isThermalGuardRef.current = isThermalGuardActive;
   const isDark = theme === 'dark';
   const isDarkRef = useRef<boolean>(isDark);
   isDarkRef.current = isDark;
@@ -341,6 +345,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const lastFpSummarySyncMsRef = useRef<number>(0);
   const lastProcessedTickSigRef = useRef<string>('');
   const lastFpSeriesKeyRef = useRef<string>('');
+  const lastCanvasTickRunMsRef = useRef<number>(0);
+  const pendingCanvasTickRef = useRef<ForexLiveTick | null>(null);
+  const pendingCanvasTimerRef = useRef<number | null>(null);
   const processLiveTickRef = useRef<(tick: ForexLiveTick) => void>(() => {});
 
   // Initialize Lightweight Charts v5 instance (only recreated on broker/symbol/timeframe change so style switches keep pan & zoom!)
@@ -356,6 +363,11 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     savedLogicalRangeRef.current = null;
     hasUserAdjustedZoomRef.current = false;
     isSwappingSeriesRef.current = false;
+    pendingCanvasTickRef.current = null;
+    if (pendingCanvasTimerRef.current !== null) {
+      window.clearTimeout(pendingCanvasTimerRef.current);
+      pendingCanvasTimerRef.current = null;
+    }
 
     const initialSpec = getExnessPriceSpec(symbol);
     precisionRef.current = initialSpec.precision;
@@ -465,19 +477,76 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     };
     document.addEventListener('visibilitychange', onVisibility);
 
+    const isDesktopWidth = () => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+    let scalingPriceAxisByTouch = false;
+
     const markUserZoom = () => {
       hasUserAdjustedZoomRef.current = true;
     };
+    const onTouchStartCapture = (ev: TouchEvent) => {
+      if (ev.touches.length !== 1 || !chartRef.current) return;
+      const touch = ev.touches[0];
+      const rect = el.getBoundingClientRect();
+      const rightAxisCell = el.querySelector('tr > td:last-child') as HTMLElement | null;
+      const priceAxisW = Math.max(96, chartRef.current.priceScale('right').width() || 96);
+      const hitRightAxis =
+        (rightAxisCell && ev.target instanceof Node && rightAxisCell.contains(ev.target)) ||
+        touch.clientX >= rect.right - priceAxisW;
+      if (hitRightAxis) {
+        scalingPriceAxisByTouch = true;
+        if (!isDesktopWidth()) {
+          chartRef.current.applyOptions({
+            handleScroll: {
+              mouseWheel: true,
+              pressedMouseMove: true,
+              horzTouchDrag: true,
+              vertTouchDrag: true,
+            },
+          });
+        }
+      }
+    };
+    const onTouchEndRestore = (ev: TouchEvent) => {
+      if (!scalingPriceAxisByTouch || ev.touches.length > 0) return;
+      scalingPriceAxisByTouch = false;
+      if (chartRef.current && !isDesktopWidth()) {
+        chartRef.current.applyOptions({
+          handleScroll: {
+            mouseWheel: true,
+            pressedMouseMove: true,
+            horzTouchDrag: true,
+            vertTouchDrag: false,
+          },
+        });
+      }
+    };
+
     el.addEventListener('pointerdown', markUserZoom, { passive: true });
     el.addEventListener('wheel', markUserZoom, { passive: true });
     el.addEventListener('touchstart', markUserZoom, { passive: true });
+    el.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: true });
+    window.addEventListener('touchend', onTouchEndRestore, { capture: true, passive: true });
+    window.addEventListener('touchcancel', onTouchEndRestore, { capture: true, passive: true });
 
     const handleResize = () => {
       if (!containerRef.current || !chartRef.current) return;
       const w = containerRef.current.clientWidth;
       const h = containerRef.current.clientHeight;
       if (w > 0 && h > 0) {
-        chartRef.current.applyOptions({ width: w, height: h });
+        chartRef.current.applyOptions({
+          width: w,
+          height: h,
+          ...(scalingPriceAxisByTouch
+            ? {}
+            : {
+                handleScroll: {
+                  mouseWheel: true,
+                  pressedMouseMove: true,
+                  horzTouchDrag: true,
+                  vertTouchDrag: isDesktopWidth(),
+                },
+              }),
+        });
         if (!hasUserAdjustedZoomRef.current && chartStyleRef.current !== 'footprint' && lastCandleCountRef.current > 100) {
           const total = lastCandleCountRef.current;
           const defaultRange = { from: total - 100, to: total - 1 + 6 };
@@ -569,6 +638,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       el.removeEventListener('pointerdown', markUserZoom);
       el.removeEventListener('wheel', markUserZoom);
       el.removeEventListener('touchstart', markUserZoom);
+      el.removeEventListener('touchstart', onTouchStartCapture, true);
+      window.removeEventListener('touchend', onTouchEndRestore, true);
+      window.removeEventListener('touchcancel', onTouchEndRestore, true);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -1062,13 +1134,56 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     }
   };
 
-  // Register direct raw WebSocket tick handler with parent so zero active-symbol ticks are dropped
+  // Register direct raw WebSocket tick handler with parent.
+  // Under Thermal Guard (mobile/tablet 120Hz screens), coalesce rapid ticks to <=10Hz trailing-edge
+  // so fast pairs (XAU/USD, BTC/USD) stay responsive without overheating Galaxy/Redmi GPUs.
   useEffect(() => {
     if (!onRegisterRawTickHandler) return;
-    const handler = (tick: ForexLiveTick) => processLiveTickRef.current(tick);
+    const THERMAL_TICK_MIN_INTERVAL_MS = 100;
+
+    const flushPendingCanvasTick = () => {
+      pendingCanvasTimerRef.current = null;
+      const queued = pendingCanvasTickRef.current;
+      pendingCanvasTickRef.current = null;
+      if (!queued || document.hidden) return;
+      lastCanvasTickRunMsRef.current = performance.now();
+      processLiveTickRef.current(queued);
+    };
+
+    const handler = (tick: ForexLiveTick) => {
+      if (!isThermalGuardRef.current) {
+        processLiveTickRef.current(tick);
+        return;
+      }
+      const now = performance.now();
+      const elapsed = now - lastCanvasTickRunMsRef.current;
+      if (elapsed >= THERMAL_TICK_MIN_INTERVAL_MS) {
+        if (pendingCanvasTimerRef.current !== null) {
+          window.clearTimeout(pendingCanvasTimerRef.current);
+          pendingCanvasTimerRef.current = null;
+        }
+        pendingCanvasTickRef.current = null;
+        lastCanvasTickRunMsRef.current = now;
+        processLiveTickRef.current(tick);
+      } else {
+        pendingCanvasTickRef.current = tick;
+        if (pendingCanvasTimerRef.current === null) {
+          pendingCanvasTimerRef.current = window.setTimeout(
+            flushPendingCanvasTick,
+            Math.max(16, THERMAL_TICK_MIN_INTERVAL_MS - elapsed)
+          );
+        }
+      }
+    };
+
     onRegisterRawTickHandler(handler);
     return () => {
       onRegisterRawTickHandler(null);
+      pendingCanvasTickRef.current = null;
+      if (pendingCanvasTimerRef.current !== null) {
+        window.clearTimeout(pendingCanvasTimerRef.current);
+        pendingCanvasTimerRef.current = null;
+      }
     };
   }, [onRegisterRawTickHandler]);
 
@@ -1435,7 +1550,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         </div>
       )}
 
-      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+      <div ref={containerRef} className="forex-chart-host absolute inset-0 w-full h-full" />
     </div>
   );
 };

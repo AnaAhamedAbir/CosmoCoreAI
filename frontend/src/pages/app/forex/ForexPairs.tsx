@@ -16,6 +16,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { TradingViewWidget } from '@/components/features/market/TradingViewWidget';
 import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
 import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
@@ -66,6 +67,7 @@ const CHART_STYLE_OPTIONS: [ForexChartStyle, string][] = [
 
 const ForexPairs: React.FC = () => {
   const { theme } = useTheme();
+  const { isThermalGuardActive } = useDeviceProfile();
   const [broker, setBroker] = useState<string>('exness');
   const [symbol, setSymbol] = useState<string>('EUR/USD');
   const [timeframe, setTimeframe] = useState<string>('15m');
@@ -128,6 +130,8 @@ const ForexPairs: React.FC = () => {
   const rawChartTickHandlerRef = useRef<((tick: ForexLiveTick) => void) | null>(null);
   const activeSymbolRef = useRef<string>(symbol);
   activeSymbolRef.current = symbol;
+  const isThermalGuardRef = useRef<boolean>(isThermalGuardActive);
+  isThermalGuardRef.current = isThermalGuardActive;
   const loadingOlderRef = useRef<boolean>(false);
   const exhaustedHistoryKeyRef = useRef<string>('');
   const terminalLoadSeqRef = useRef<number>(0);
@@ -177,11 +181,12 @@ const ForexPairs: React.FC = () => {
 
   useEffect(() => {
     loadBrokerAndTerminalState();
+    const snapshotPollMs = isThermalGuardActive ? 25000 : 15000;
     const timer = window.setInterval(() => {
       if (!document.hidden) {
         loadBrokerAndTerminalState();
       }
-    }, 15000);
+    }, snapshotPollMs);
     const onVisChange = () => {
       if (!document.hidden) {
         loadBrokerAndTerminalState();
@@ -192,7 +197,7 @@ const ForexPairs: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [loadBrokerAndTerminalState]);
+  }, [loadBrokerAndTerminalState, isThermalGuardActive]);
 
   // Fetch broker instruments
   useEffect(() => {
@@ -272,12 +277,13 @@ const ForexPairs: React.FC = () => {
         .catch(() => {});
     };
 
-    const resyncTimer = window.setInterval(resyncRecentCandles, 60000);
+    const resyncMs = isThermalGuardActive ? 90000 : 60000;
+    const resyncTimer = window.setInterval(resyncRecentCandles, resyncMs);
     return () => {
       cancelled = true;
       window.clearInterval(resyncTimer);
     };
-  }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id, activeCandleKey]);
+  }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id, activeCandleKey, isThermalGuardActive]);
 
   const isFootprintActive = !isTradingViewMode && (showFootprint || chartStyle === 'footprint');
   const activeFootprintData =
@@ -324,11 +330,12 @@ const ForexPairs: React.FC = () => {
     };
 
     fetchFootprint(true);
+    const fpPollMs = isThermalGuardActive ? 40000 : 25000;
     const interval = window.setInterval(() => {
       if (!document.hidden) {
         fetchFootprint(false);
       }
-    }, 25000);
+    }, fpPollMs);
 
     const onVis = () => {
       if (!document.hidden) fetchFootprint(false);
@@ -349,6 +356,7 @@ const ForexPairs: React.FC = () => {
     footprintStepMult,
     footprintImbRatio,
     activeBrokerAccount?.id,
+    isThermalGuardActive,
   ]);
 
   const handleLoadOlderCandles = useCallback(
@@ -397,7 +405,7 @@ const ForexPairs: React.FC = () => {
     const isTouchOrCompact =
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 1280);
-    const flushIntervalMs = isTouchOrCompact ? 450 : 250;
+    const getFlushIntervalMs = () => (isThermalGuardRef.current ? 600 : isTouchOrCompact ? 450 : 250);
 
     const flushPendingTicks = () => {
       flushTimer = null;
@@ -410,6 +418,7 @@ const ForexPairs: React.FC = () => {
         setIsSimulatedFeed(pendingSimFlag);
         pendingSimFlag = null;
       }
+      const skipFlash = isThermalGuardRef.current;
       setTicksBySymbol((prev) => {
         const next = { ...prev };
         for (const symKey of Object.keys(batch)) {
@@ -423,8 +432,9 @@ const ForexPairs: React.FC = () => {
           const curBid = parseFloat(item.bid);
           next[symKey] = {
             ...item,
-            flashClass:
-              curBid > prevBid
+            flashClass: skipFlash
+              ? ''
+              : curBid > prevBid
                 ? 'bg-emerald-500/15'
                 : curBid < prevBid
                   ? 'bg-rose-500/15'
@@ -437,7 +447,7 @@ const ForexPairs: React.FC = () => {
 
     const scheduleFlush = () => {
       if (flushTimer !== null || document.hidden) return;
-      flushTimer = window.setTimeout(flushPendingTicks, flushIntervalMs);
+      flushTimer = window.setTimeout(flushPendingTicks, getFlushIntervalMs());
     };
 
     const onVisibility = () => {

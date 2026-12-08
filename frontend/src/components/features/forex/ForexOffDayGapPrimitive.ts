@@ -15,6 +15,8 @@ export interface OffDayGapZone {
   closePrice: number;
   reopenPrice: number;
   gapHours: number;
+  kind: 'weekend' | 'holiday';
+  shortDate: string;
   label: string;
   pipGapLabel: string;
 }
@@ -93,13 +95,15 @@ export function detectMarketOffGaps(
     const pipGapLabel =
       Math.abs(pipGap) >= 1.0 ? `${pipGap >= 0 ? '+' : ''}${pipGap.toFixed(1)}p` : '';
 
-    // Show exact off-day date(s) so traders immediately see when the market was closed
+    // Show exact off-day date(s) so traders immediately distinguish Weekends vs Market Holidays (e.g. Thanksgiving)
     const offStartDt = new Date((prev.time + 86400) * 1000);
     const offStartStr = offStartDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
     const isWeekend = closeDay === 'Fri' && (openDay === 'Sun' || openDay === 'Mon');
+    const kind: 'weekend' | 'holiday' = isWeekend ? 'weekend' : 'holiday';
+    const shortDate = isWeekend ? offStartStr : dateStr;
     const label = isWeekend
       ? `WKD OFF · ${offStartStr} (${hours}h)`
-      : `OFF · ${dateStr} (${hours}h)`;
+      : `HOLIDAY · ${dateStr} (${hours}h)`;
 
     gaps.push({
       closeTime: prev.time,
@@ -107,6 +111,8 @@ export function detectMarketOffGaps(
       closePrice: prev.close,
       reopenPrice: cur.open,
       gapHours: hours,
+      kind,
+      shortDate,
       label,
       pipGapLabel,
     });
@@ -135,8 +141,19 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
 
       const ctx = scope.context;
       ctx.save();
-      let lastPillRight = -Infinity;
 
+      interface RenderGapItem {
+        xMid: number;
+        bandW: number;
+        kind: 'weekend' | 'holiday' | 'combined';
+        totalHours: number;
+        shortDate: string;
+        label: string;
+        pipGapLabel: string;
+      }
+
+      // 1. Project visible gaps to pixel coordinates with zoom-proportional band width
+      const projected: RenderGapItem[] = [];
       for (const gap of p.gaps) {
         const x1Media = timeScale.timeToCoordinate(gap.closeTime as Time);
         const x2Media = timeScale.timeToCoordinate(gap.reopenTime as Time);
@@ -149,37 +166,79 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
         const xMid = Math.round(xMidMedia * hRatio);
         if (xMid < -80 * hRatio || xMid > width + 80 * hRatio) continue;
 
-        const bandW = Math.max(8 * hRatio, x1Media !== null && x2Media !== null ? Math.abs(x2Media - x1Media) * hRatio : 10 * hRatio);
-        const bandLeft = Math.round(xMid - bandW / 2);
+        const barSpanPx =
+          x1Media !== null && x2Media !== null ? Math.abs(x2Media - x1Media) * hRatio : 8 * hRatio;
+        const bandW = Math.max(3 * hRatio, Math.min(10 * hRatio, barSpanPx * 0.85));
 
-        // Soft vertical off-day band
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.095)';
-        ctx.fillRect(bandLeft, 0, Math.max(4, bandW), height);
+        projected.push({
+          xMid,
+          bandW,
+          kind: gap.kind,
+          totalHours: gap.gapHours,
+          shortDate: gap.shortDate,
+          label: gap.label,
+          pipGapLabel: gap.pipGapLabel,
+        });
+      }
 
-        // Dashed amber market-break divider line
-        ctx.strokeStyle = 'rgba(212, 175, 55, 0.58)';
-        ctx.lineWidth = Math.max(1, Math.round(1.2 * hRatio));
+      // 2. Coalesce adjacent closures (e.g. Thu Holiday + Fri Weekend separated by only 1-2 bars when zoomed out)
+      //    so two vertical bands never double-stack into a thick blurred line; zooming in cleanly separates them again.
+      const minSeparationPx = 14 * hRatio;
+      const renderItems: RenderGapItem[] = [];
+      for (const item of projected) {
+        const prev = renderItems.length ? renderItems[renderItems.length - 1] : null;
+        if (prev && Math.abs(item.xMid - prev.xMid) < minSeparationPx) {
+          const leftEdge = Math.min(prev.xMid - prev.bandW / 2, item.xMid - item.bandW / 2);
+          const rightEdge = Math.max(prev.xMid + prev.bandW / 2, item.xMid + item.bandW / 2);
+          const mergedHours = prev.totalHours + item.totalHours;
+          const mergedKind: 'weekend' | 'holiday' | 'combined' =
+            prev.kind === item.kind ? prev.kind : 'combined';
+          const mergedPrefix = mergedKind === 'combined' ? 'HOL+WKD' : mergedKind === 'holiday' ? 'HOLIDAY' : 'WKD OFF';
+          prev.xMid = Math.round((leftEdge + rightEdge) / 2);
+          prev.bandW = Math.min(14 * hRatio, Math.max(prev.bandW, rightEdge - leftEdge));
+          prev.kind = mergedKind;
+          prev.totalHours = mergedHours;
+          prev.label = `${mergedPrefix} · ${prev.shortDate} (${mergedHours}h)`;
+          prev.pipGapLabel = item.pipGapLabel || prev.pipGapLabel;
+        } else {
+          renderItems.push({ ...item });
+        }
+      }
+
+      // 3. Draw crisp non-overlapping vertical bands, divider lines, and bottom pill badges
+      let lastPillRight = -Infinity;
+      for (const item of renderItems) {
+        const isHolidayOnly = item.kind === 'holiday';
+        const bandLeft = Math.round(item.xMid - item.bandW / 2);
+
+        // Soft vertical off-day band (amber for Weekend / combined, sky-cyan for pure Holiday)
+        ctx.fillStyle = isHolidayOnly ? 'rgba(56, 189, 248, 0.085)' : 'rgba(245, 158, 11, 0.09)';
+        ctx.fillRect(bandLeft, 0, Math.max(3, Math.round(item.bandW)), height);
+
+        // Crisp single dashed market-break divider line
+        ctx.strokeStyle = isHolidayOnly ? 'rgba(56, 189, 248, 0.62)' : 'rgba(212, 175, 55, 0.58)';
+        ctx.lineWidth = Math.max(1, Math.round(1.15 * hRatio));
         ctx.setLineDash([4 * vRatio, 4 * vRatio]);
         ctx.beginPath();
-        ctx.moveTo(xMid, 0);
-        ctx.lineTo(xMid, height);
+        ctx.moveTo(item.xMid, 0);
+        ctx.lineTo(item.xMid, height);
         ctx.stroke();
         ctx.setLineDash([]);
 
         // Bottom pill badge right above the time axis showing off-day date, duration & price gap
-        const text = gap.pipGapLabel ? `${gap.label} · ${gap.pipGapLabel}` : gap.label;
+        const text = item.pipGapLabel ? `${item.label} · ${item.pipGapLabel}` : item.label;
         const fontPx = Math.round(9.5 * vRatio);
         ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
         const textW = ctx.measureText(text).width;
         const padX = Math.round(6 * hRatio);
         const pillW = textW + padX * 2;
         const pillH = Math.round(17 * vRatio);
-        const pillX = Math.max(4 * hRatio, Math.min(width - pillW - 4 * hRatio, xMid - pillW / 2));
+        const pillX = Math.max(4 * hRatio, Math.min(width - pillW - 4 * hRatio, item.xMid - pillW / 2));
         const pillY = Math.max(42 * vRatio, height - pillH - Math.round(8 * vRatio));
 
         if (pillX >= lastPillRight + 6 * hRatio) {
           ctx.fillStyle = 'rgba(10, 16, 29, 0.92)';
-          ctx.strokeStyle = 'rgba(212, 175, 55, 0.6)';
+          ctx.strokeStyle = isHolidayOnly ? 'rgba(56, 189, 248, 0.6)' : 'rgba(212, 175, 55, 0.6)';
           ctx.lineWidth = Math.max(1, hRatio);
           ctx.beginPath();
           if (typeof ctx.roundRect === 'function') {
@@ -190,7 +249,7 @@ class OffDayGapPaneRenderer implements IPrimitivePaneRenderer {
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle = '#fbbf24';
+          ctx.fillStyle = isHolidayOnly ? '#7dd3fc' : '#fbbf24';
           ctx.textBaseline = 'middle';
           ctx.fillText(text, pillX + padX, pillY + pillH / 2);
           lastPillRight = pillX + pillW;

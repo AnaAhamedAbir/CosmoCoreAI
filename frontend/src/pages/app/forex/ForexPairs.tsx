@@ -3,17 +3,19 @@ import {
   Activity,
   Bot,
   CalendarOff,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   KeyRound,
   Layers,
   Maximize2,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
   Radar,
   RefreshCw,
   ShieldAlert,
+  ZoomIn,
 } from 'lucide-react';
+import { useTheme } from '@/context/ThemeContext';
 import { TradingViewWidget } from '@/components/features/market/TradingViewWidget';
 import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
 import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
@@ -63,13 +65,14 @@ const CHART_STYLE_OPTIONS: [ForexChartStyle, string][] = [
 ];
 
 const ForexPairs: React.FC = () => {
+  const { theme } = useTheme();
   const [broker, setBroker] = useState<string>('exness');
   const [symbol, setSymbol] = useState<string>('EUR/USD');
   const [timeframe, setTimeframe] = useState<string>('15m');
   const [chartStyle, setChartStyle] = useState<ForexChartStyle>('candles');
   const [isTradingViewMode, setIsTradingViewMode] = useState<boolean>(false);
   const [showWatchlist, setShowWatchlist] = useState<boolean>(true);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isChartFullscreen, setIsChartFullscreen] = useState<boolean>(false);
 
   // Chart Overlays
   const [showEma, setShowEma] = useState<boolean>(true);
@@ -418,21 +421,42 @@ const ForexPairs: React.FC = () => {
   const handleToggleSessions = useCallback(() => setShowSessions((v) => !v), []);
   const handleToggleOffDayGaps = useCallback(() => setShowOffDayGaps((v) => !v), []);
   const handleToggleFootprint = useCallback(() => {
-    setShowFootprint((prev) => {
-      const next = !prev;
-      if (!next && chartStyle === 'footprint') {
+    const currentlyActive = showFootprint || chartStyle === 'footprint';
+    if (currentlyActive) {
+      setShowFootprint(false);
+      if (chartStyle === 'footprint') {
         setChartStyle('candles');
       }
-      return next;
-    });
-  }, [chartStyle]);
-  const handleSelectChartStyle = useCallback((nextStyle: ForexChartStyle) => {
-    setChartStyle(nextStyle);
-    if (nextStyle === 'footprint') {
+    } else {
       setShowFootprint(true);
-      setZoomClusterSignal((n) => n + 1);
     }
+  }, [showFootprint, chartStyle]);
+
+  const handleCloseFootprint = useCallback(() => {
+    setShowFootprint(false);
+    setChartStyle((prev) => (prev === 'footprint' ? 'candles' : prev));
   }, []);
+
+  const handleSelectChartStyle = useCallback(
+    (nextStyle: ForexChartStyle) => {
+      if (nextStyle === 'footprint') {
+        if (chartStyle === 'footprint') {
+          setChartStyle('candles');
+          setShowFootprint(false);
+        } else {
+          setChartStyle('footprint');
+          setShowFootprint(true);
+          setZoomClusterSignal((n) => n + 1);
+        }
+        return;
+      }
+      if (chartStyle === 'footprint') {
+        setShowFootprint(false);
+      }
+      setChartStyle(nextStyle);
+    },
+    [chartStyle]
+  );
   const handleToggleFpSessionProfile = useCallback(() => setShowFpSessionProfile((v) => !v), []);
   const handleToggleFpStackedZones = useCallback(() => setShowFpStackedZones((v) => !v), []);
   const handleToggleFpDeltaStrip = useCallback(() => setShowFpDeltaStrip((v) => !v), []);
@@ -440,10 +464,22 @@ const ForexPairs: React.FC = () => {
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
   }, []);
+  const handleToggleChartFullscreen = useCallback(() => setIsChartFullscreen((v) => !v), []);
+  const handleToggleWatchlist = useCallback(() => setShowWatchlist((v) => !v), []);
   const handleBrokerChange = useCallback((nextBroker: string) => {
     setTicksBySymbol({});
     setBroker(nextBroker);
   }, []);
+
+  // Allow exiting Chart Fullscreen via Escape key
+  useEffect(() => {
+    if (!isChartFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsChartFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isChartFullscreen]);
 
   const currentTick = ticksBySymbol[symbol] || null;
   const floatingPnl = useMemo(
@@ -454,25 +490,20 @@ const ForexPairs: React.FC = () => {
   const isSimMode = Boolean(accountSnap?.is_simulated || isSimulatedFeed);
 
   return (
-    <div
-      className={`flex flex-col gap-2.5 lg:gap-3 ${
-        isFullscreen
-          ? 'fixed inset-0 z-[8500] bg-[#050811] p-2.5 sm:p-3 overflow-y-auto'
-          : 'h-auto lg:h-full lg:min-h-[calc(100vh-110px)] pb-6 lg:pb-0'
-      }`}
-    >
+    <div className="flex flex-col gap-2.5 lg:gap-3 h-auto lg:h-full lg:min-h-[calc(100vh-110px)] pb-6 lg:pb-0">
       {/* SaaS Pro Terminal Top Header */}
-      <header className="rounded-2xl bg-[#070b14] border border-white/10 shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] overflow-hidden">
+      <header className="rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 shadow-sm dark:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] overflow-hidden">
         {/* Primary Row: Symbol, Live Quote, Account Telemetry & Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
             <button
               type="button"
-              onClick={() => setShowWatchlist((v) => !v)}
-              className="hidden lg:inline-flex p-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:text-white hover:border-white/20 cursor-pointer transition-colors"
-              title={showWatchlist ? 'Hide Watchlist Rail' : 'Show Watchlist Rail'}
+              onClick={handleToggleWatchlist}
+              className="hidden lg:inline-flex items-center gap-1 px-2 py-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-[#D4AF37] hover:border-amber-500/40 dark:hover:border-[#D4AF37]/40 cursor-pointer transition-colors"
+              title={showWatchlist ? 'Hide Watchlist' : 'Show Watchlist'}
             >
-              {showWatchlist ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+              {showWatchlist ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              {!showWatchlist && <span className="text-[10px] font-mono font-bold">Watchlist</span>}
             </button>
 
             <ForexSymbolSelector
@@ -490,14 +521,14 @@ const ForexPairs: React.FC = () => {
                 type="button"
                 onClick={handleOpenManualTrade}
                 title="Open Manual Trade Ticket"
-                className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-black/45 border border-white/10 hover:border-[#D4AF37]/40 text-[11px] font-mono tabular-nums cursor-pointer transition-colors"
+                className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10 hover:border-amber-500/50 dark:hover:border-[#D4AF37]/40 text-[11px] font-mono tabular-nums cursor-pointer transition-colors"
               >
                 <span className="text-slate-500 text-[9px] uppercase">Bid</span>
-                <span className="text-rose-400 font-bold">{formatExnessPrice(currentTick.bid, symbol)}</span>
-                <span className="text-slate-700">|</span>
+                <span className="text-rose-600 dark:text-rose-400 font-bold">{formatExnessPrice(currentTick.bid, symbol)}</span>
+                <span className="text-slate-300 dark:text-slate-700">|</span>
                 <span className="text-slate-500 text-[9px] uppercase">Ask</span>
-                <span className="text-emerald-400 font-bold">{formatExnessPrice(currentTick.ask, symbol)}</span>
-                <span className="px-1.5 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] text-[9px] font-bold">
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">{formatExnessPrice(currentTick.ask, symbol)}</span>
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 dark:bg-[#D4AF37]/15 text-amber-700 dark:text-[#D4AF37] text-[9px] font-bold">
                   {currentTick.spread}p
                 </span>
               </button>
@@ -507,24 +538,24 @@ const ForexPairs: React.FC = () => {
           {/* Right: Account Telemetry + Broker Vault + Quick Execution */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {accountSnap && (
-              <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] font-mono tabular-nums">
-                <span className="text-slate-400">
-                  Bal <b className="text-white">${accountSnap.balance.toFixed(2)}</b>
+              <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 text-[11px] font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-slate-400">
+                  Bal <b className="text-slate-900 dark:text-white">${accountSnap.balance.toFixed(2)}</b>
                 </span>
-                <span className="text-slate-400">
-                  Eq <b className="text-emerald-400">${accountSnap.equity.toFixed(2)}</b>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Eq <b className="text-emerald-600 dark:text-emerald-400">${accountSnap.equity.toFixed(2)}</b>
                 </span>
-                <span className="text-slate-400">
+                <span className="text-slate-500 dark:text-slate-400">
                   PnL{' '}
-                  <b className={floatingPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  <b className={floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
                     {floatingPnl >= 0 ? '+' : ''}${floatingPnl.toFixed(2)}
                   </b>
                 </span>
                 <span
                   className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
                     isSimMode
-                      ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                   }`}
                 >
                   {accountSnap.is_simulated ? 'PAPER / SIM' : `${accountSnap.broker.toUpperCase()} LIVE`}
@@ -553,7 +584,7 @@ const ForexPairs: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsBrokerModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-[11px] font-mono font-bold cursor-pointer transition-colors"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500/15 dark:bg-[#D4AF37]/15 hover:bg-amber-500/25 dark:hover:bg-[#D4AF37]/25 border border-amber-500/40 dark:border-[#D4AF37]/40 text-amber-800 dark:text-[#D4AF37] text-[11px] font-mono font-bold cursor-pointer transition-colors"
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
               <span className="max-w-[115px] sm:max-w-none truncate">
@@ -566,7 +597,7 @@ const ForexPairs: React.FC = () => {
             <button
               type="button"
               onClick={loadBrokerAndTerminalState}
-              className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+              className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white cursor-pointer"
               title="Refresh Terminal State"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -574,42 +605,42 @@ const ForexPairs: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setIsFullscreen((v) => !v)}
-              className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white cursor-pointer"
-              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Terminal'}
+              onClick={handleToggleChartFullscreen}
+              className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-amber-700 dark:hover:text-[#D4AF37] cursor-pointer"
+              title={isChartFullscreen ? 'Exit Chart Fullscreen (Esc)' : 'Fullscreen Candle Chart'}
             >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              {isChartFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
 
         {/* Mobile Compact Live Bid / Ask / Account Strip (< sm) */}
-        <div className="flex sm:hidden items-center justify-between gap-2 px-3 py-1.5 border-t border-white/[0.06] bg-black/30 text-[10px] font-mono tabular-nums">
+        <div className="flex sm:hidden items-center justify-between gap-2 px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.06] bg-slate-50 dark:bg-black/30 text-[10px] font-mono tabular-nums">
           <button
             type="button"
             onClick={handleOpenManualTrade}
             className="flex items-center gap-2 cursor-pointer"
             title="Tap to open Manual Trade Ticket"
           >
-            <span className="text-rose-400 font-bold">
+            <span className="text-rose-600 dark:text-rose-400 font-bold">
               B {currentTick ? formatExnessPrice(currentTick.bid, symbol) : '—'}
             </span>
-            <span className="text-slate-600">/</span>
-            <span className="text-emerald-400 font-bold">
+            <span className="text-slate-300 dark:text-slate-600">/</span>
+            <span className="text-emerald-600 dark:text-emerald-400 font-bold">
               A {currentTick ? formatExnessPrice(currentTick.ask, symbol) : '—'}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 dark:bg-[#D4AF37]/15 text-amber-700 dark:text-[#D4AF37] font-bold">
               {currentTick ? `${currentTick.spread}p` : '—'}
             </span>
           </button>
           {accountSnap && (
             <div className="flex items-center gap-2">
-              <span className="text-slate-400">
-                Eq <b className="text-emerald-400">${accountSnap.equity.toFixed(0)}</b>
+              <span className="text-slate-500 dark:text-slate-400">
+                Eq <b className="text-emerald-600 dark:text-emerald-400">${accountSnap.equity.toFixed(0)}</b>
               </span>
               <span
                 className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
-                  isSimMode ? 'bg-cyan-500/15 text-cyan-300' : 'bg-emerald-500/15 text-emerald-300'
+                  isSimMode ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                 }`}
               >
                 {accountSnap.is_simulated ? 'SIM' : 'LIVE'}
@@ -619,10 +650,10 @@ const ForexPairs: React.FC = () => {
         </div>
 
         {/* Secondary Chart Toolbar: Horizontally scrollable single line on mobile */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-white/[0.07] bg-white/[0.015] overflow-x-auto hide-scrollbar">
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.07] bg-slate-50/70 dark:bg-white/[0.015] overflow-x-auto hide-scrollbar">
           <div className="flex items-center gap-2 shrink-0">
             {/* Timeframes */}
-            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-black/45 border border-white/10">
+            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-200/70 dark:bg-black/45 border border-slate-200 dark:border-white/10">
               {TIMEFRAMES.map((tf) => (
                 <button
                   key={tf}
@@ -630,8 +661,8 @@ const ForexPairs: React.FC = () => {
                   onClick={() => setTimeframe(tf)}
                   className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                     timeframe === tf
-                      ? 'bg-[#D4AF37] text-slate-950'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-amber-500 dark:bg-[#D4AF37] text-white dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
                   {tf}
@@ -640,14 +671,14 @@ const ForexPairs: React.FC = () => {
             </div>
 
             {/* Chart Engine Switch */}
-            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-black/45 border border-white/10">
+            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-200/70 dark:bg-black/45 border border-slate-200 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setIsTradingViewMode(false)}
                 className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                   !isTradingViewMode
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-emerald-600 dark:bg-emerald-500 text-white dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 Pro FX
@@ -657,8 +688,8 @@ const ForexPairs: React.FC = () => {
                 onClick={() => setIsTradingViewMode(true)}
                 className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                   isTradingViewMode
-                    ? 'bg-cyan-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-cyan-600 dark:bg-cyan-500 text-white dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 TradingView
@@ -667,7 +698,7 @@ const ForexPairs: React.FC = () => {
 
             {/* Chart Style */}
             {!isTradingViewMode && (
-              <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-black/45 border border-white/10">
+              <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-200/70 dark:bg-black/45 border border-slate-200 dark:border-white/10">
                 {CHART_STYLE_OPTIONS.map(([styleId, label]) => (
                   <button
                     key={styleId}
@@ -675,8 +706,8 @@ const ForexPairs: React.FC = () => {
                     onClick={() => handleSelectChartStyle(styleId)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                       chartStyle === styleId
-                        ? 'bg-[#D4AF37]/25 text-[#D4AF37] border border-[#D4AF37]/40'
-                        : 'text-slate-400 hover:text-white border border-transparent'
+                        ? 'bg-amber-500/20 dark:bg-[#D4AF37]/25 text-amber-800 dark:text-[#D4AF37] border border-amber-500/45 dark:border-[#D4AF37]/40'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white border border-transparent'
                     }`}
                   >
                     {label}
@@ -686,17 +717,17 @@ const ForexPairs: React.FC = () => {
             )}
           </div>
 
-          {/* Inline Overlay Toggles (super handy on mobile/tablet without floating overlap) */}
+          {/* Inline Overlay Toggles */}
           {!isTradingViewMode && (
-            <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-white/10">
+            <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-slate-200 dark:border-white/10">
               <button
                 type="button"
                 onClick={handleToggleFootprint}
                 title="Toggle Quant FX Tick-Footprint Overlay"
                 className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   isFootprintActive
-                    ? 'bg-[#D4AF37] border-[#D4AF37] text-slate-950'
-                    : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white'
+                    ? 'bg-amber-500 dark:bg-[#D4AF37] border-amber-500 dark:border-[#D4AF37] text-white dark:text-slate-950'
+                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <Radar className="w-3 h-3" />
@@ -709,8 +740,8 @@ const ForexPairs: React.FC = () => {
                 title="Toggle EMA 20/50"
                 className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   showEma
-                    ? 'bg-[#D4AF37]/20 border-[#D4AF37]/45 text-[#D4AF37]'
-                    : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                    ? 'bg-amber-500/15 dark:bg-[#D4AF37]/20 border-amber-500/45 dark:border-[#D4AF37]/45 text-amber-800 dark:text-[#D4AF37]'
+                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <Activity className="w-3 h-3" />
@@ -723,8 +754,8 @@ const ForexPairs: React.FC = () => {
                 title="Toggle Live Bid/Ask Lines"
                 className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   showBidAskLines
-                    ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-400'
-                    : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-400'
+                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <Layers className="w-3 h-3" />
@@ -737,8 +768,8 @@ const ForexPairs: React.FC = () => {
                 title="Toggle Session Killzone"
                 className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   showSessions
-                    ? 'bg-sky-500/20 border-sky-500/45 text-sky-300'
-                    : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                    ? 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-300'
+                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 KZ
@@ -750,8 +781,8 @@ const ForexPairs: React.FC = () => {
                 title="Toggle Weekend / Off-Day Dividers"
                 className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   showOffDayGaps
-                    ? 'bg-amber-500/20 border-amber-500/45 text-amber-300'
-                    : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                    ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-amber-300'
+                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <CalendarOff className="w-3 h-3" />
@@ -785,12 +816,13 @@ const ForexPairs: React.FC = () => {
           onToggleStackedZones={handleToggleFpStackedZones}
           onToggleDeltaStrip={handleToggleFpDeltaStrip}
           onZoomClusterView={handleZoomClusterView}
+          onClose={handleCloseFootprint}
         />
       )}
 
       {/* Main Responsive Terminal Workspace:
-          - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist BELOW Chart -> Positions Dock
-          - Desktop (lg+): Left Watchlist Rail + Right Chart Stage + Bottom Positions Dock */}
+          - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
+          - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
       <div
         className={`flex-1 min-h-0 flex flex-col gap-3 ${
           showWatchlist
@@ -798,69 +830,159 @@ const ForexPairs: React.FC = () => {
             : 'lg:flex lg:flex-col'
         }`}
       >
-        {/* 1. Primary Chart Stage (First on Mobile, Top-Right on Desktop) */}
+        {/* 1. Primary Chart Stage (Supports true Chart-Only Fullscreen Mode!) */}
         <section
-          className={`h-[380px] sm:h-[450px] lg:h-auto lg:min-h-[380px] xl:min-h-[460px] flex flex-col rounded-2xl border border-white/10 overflow-hidden relative bg-[#050811] shadow-[0_18px_42px_-20px_rgba(0,0,0,0.9)] ${
-            showWatchlist ? 'lg:col-start-2 lg:row-start-1' : 'lg:flex-1'
-          }`}
+          className={
+            isChartFullscreen
+              ? 'fixed inset-0 z-[9500] h-[100dvh] w-screen bg-white dark:bg-[#050811] flex flex-col overflow-hidden'
+              : `h-[380px] sm:h-[450px] lg:h-auto lg:min-h-[380px] xl:min-h-[460px] flex flex-col rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden relative bg-white dark:bg-[#050811] shadow-sm dark:shadow-[0_18px_42px_-20px_rgba(0,0,0,0.9)] ${
+                  showWatchlist ? 'lg:col-start-2 lg:row-start-1' : 'lg:flex-1'
+                }`
+          }
         >
-          {loadingChart && !isTradingViewMode && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-[#D4AF37]">
-              Loading {broker.toUpperCase()} {symbol} candles...
+          {/* Dedicated Slim Fullscreen Chart Control Bar */}
+          {isChartFullscreen && (
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#070b14] overflow-x-auto hide-scrollbar">
+              <div className="flex items-center gap-2 shrink-0">
+                <ForexSymbolSelector
+                  broker={broker}
+                  symbol={symbol}
+                  instruments={instruments}
+                  ticksBySymbol={ticksBySymbol}
+                  onBrokerChange={handleBrokerChange}
+                  onSymbolChange={setSymbol}
+                />
+
+                <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                  {TIMEFRAMES.map((tf) => (
+                    <button
+                      key={tf}
+                      type="button"
+                      onClick={() => setTimeframe(tf)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold cursor-pointer ${
+                        timeframe === tf
+                          ? 'bg-amber-500 dark:bg-[#D4AF37] text-white dark:text-slate-950'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                      }`}
+                    >
+                      {tf}
+                    </button>
+                  ))}
+                </div>
+
+                {!isTradingViewMode && (
+                  <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                    {CHART_STYLE_OPTIONS.map(([styleId, label]) => (
+                      <button
+                        key={styleId}
+                        type="button"
+                        onClick={() => handleSelectChartStyle(styleId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer ${
+                          chartStyle === styleId
+                            ? 'bg-amber-500/20 dark:bg-[#D4AF37]/25 text-amber-800 dark:text-[#D4AF37] border border-amber-500/45 dark:border-[#D4AF37]/40'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white border border-transparent'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {isFootprintActive && (
+                  <button
+                    type="button"
+                    onClick={handleZoomClusterView}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-amber-500 text-slate-950 text-[10px] font-mono font-black whitespace-nowrap cursor-pointer"
+                  >
+                    <ZoomIn className="w-3 h-3" />
+                    <span>Zoom</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenManualTrade}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-[10px] font-mono font-bold cursor-pointer"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>Trade</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleChartFullscreen}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-700 dark:text-rose-300 text-[10px] font-mono font-bold cursor-pointer"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Exit Fullscreen</span>
+                </button>
+              </div>
             </div>
           )}
-          {isTradingViewMode ? (
-            <TradingViewWidget
-              symbol={symbol.replace('/', '')}
-              interval={timeframe}
-              exchange={
-                symbol.startsWith('BTC/') || symbol.startsWith('ETH/')
-                  ? 'COINBASE'
-                  : TV_EXCHANGE_MAP[broker.toLowerCase()] || 'FX_IDC'
-              }
-              theme="dark"
-            />
-          ) : (
-            <ForexChartCanvas
-              broker={broker}
-              symbol={symbol}
-              timeframe={timeframe}
-              chartStyle={chartStyle}
-              candles={candles}
-              liveTick={currentTick}
-              openPositions={positions}
-              showEma={showEma}
-              showBidAskLines={showBidAskLines}
-              showSessions={showSessions}
-              showOffDayGaps={showOffDayGaps}
-              showFootprint={isFootprintActive}
-              footprintData={footprintData}
-              footprintDisplayMode={footprintDisplayMode}
-              footprintImbalanceRatio={footprintImbRatio}
-              showFootprintSessionProfile={showFpSessionProfile}
-              showFootprintStackedZones={showFpStackedZones}
-              showFootprintDeltaStrip={showFpDeltaStrip}
-              zoomClusterSignal={zoomClusterSignal}
-              onLiveFootprintSummary={handleLiveFootprintSummary}
-              onLoadOlderCandles={handleLoadOlderCandles}
-            />
-          )}
+
+          <div className="flex-1 min-h-0 relative flex flex-col">
+            {loadingChart && !isTradingViewMode && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-white/95 dark:bg-black/80 border border-slate-200 dark:border-white/15 text-[10px] font-mono text-amber-700 dark:text-[#D4AF37] shadow-sm">
+                Loading {broker.toUpperCase()} {symbol} candles...
+              </div>
+            )}
+            {isTradingViewMode ? (
+              <TradingViewWidget
+                symbol={symbol.replace('/', '')}
+                interval={timeframe}
+                exchange={
+                  symbol.startsWith('BTC/') || symbol.startsWith('ETH/')
+                    ? 'COINBASE'
+                    : TV_EXCHANGE_MAP[broker.toLowerCase()] || 'FX_IDC'
+                }
+                theme={theme}
+              />
+            ) : (
+              <ForexChartCanvas
+                broker={broker}
+                symbol={symbol}
+                timeframe={timeframe}
+                chartStyle={chartStyle}
+                candles={candles}
+                liveTick={currentTick}
+                openPositions={positions}
+                showEma={showEma}
+                showBidAskLines={showBidAskLines}
+                showSessions={showSessions}
+                showOffDayGaps={showOffDayGaps}
+                showFootprint={isFootprintActive}
+                footprintData={footprintData}
+                footprintDisplayMode={footprintDisplayMode}
+                footprintImbalanceRatio={footprintImbRatio}
+                showFootprintSessionProfile={showFpSessionProfile}
+                showFootprintStackedZones={showFpStackedZones}
+                showFootprintDeltaStrip={showFpDeltaStrip}
+                zoomClusterSignal={zoomClusterSignal}
+                isChartFullscreen={isChartFullscreen}
+                onToggleChartFullscreen={handleToggleChartFullscreen}
+                onLiveFootprintSummary={handleLiveFootprintSummary}
+                onLoadOlderCandles={handleLoadOlderCandles}
+              />
+            )}
+          </div>
         </section>
 
         {/* Mobile/Tablet Quick Execution & Account Action Bar (< lg, right under Chart) */}
-        <section className="lg:hidden rounded-2xl bg-[#070b14] border border-white/10 p-2.5 flex flex-col gap-2">
+        <section className="lg:hidden rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-white/10 p-2.5 flex flex-col gap-2 shadow-sm dark:shadow-none">
           {accountSnap && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-[10px] sm:text-[11px] font-mono tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/[0.07] text-[10px] sm:text-[11px] font-mono tabular-nums">
               <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap">
-                <span className="text-slate-400">
-                  Bal <b className="text-white">${accountSnap.balance.toFixed(2)}</b>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Bal <b className="text-slate-900 dark:text-white">${accountSnap.balance.toFixed(2)}</b>
                 </span>
-                <span className="text-slate-400">
-                  Eq <b className="text-emerald-400">${accountSnap.equity.toFixed(2)}</b>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Eq <b className="text-emerald-600 dark:text-emerald-400">${accountSnap.equity.toFixed(2)}</b>
                 </span>
-                <span className="text-slate-400">
+                <span className="text-slate-500 dark:text-slate-400">
                   PnL{' '}
-                  <b className={floatingPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  <b className={floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
                     {floatingPnl >= 0 ? '+' : ''}${floatingPnl.toFixed(2)}
                   </b>
                 </span>
@@ -868,8 +990,8 @@ const ForexPairs: React.FC = () => {
               <span
                 className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
                   isSimMode
-                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                 }`}
               >
                 {accountSnap.is_simulated ? 'PAPER / SIM' : `${accountSnap.broker.toUpperCase()} LIVE`}
@@ -897,7 +1019,7 @@ const ForexPairs: React.FC = () => {
             <button
               type="button"
               onClick={handleEmergencyStop}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-mono font-bold cursor-pointer active:scale-[0.98]"
+              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-mono font-bold cursor-pointer active:scale-[0.98]"
             >
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               <span>Halt Bots</span>
@@ -905,21 +1027,27 @@ const ForexPairs: React.FC = () => {
           </div>
         </section>
 
-        {/* 2. Watchlist Panel (Directly BELOW Chart on Mobile, Left Rail on Desktop) */}
-        {showWatchlist && (
-          <ForexWatchlistPanel
-            broker={broker}
-            symbol={symbol}
-            instruments={instruments}
-            corePairs={CORE_WATCHLIST_PAIRS}
-            ticksBySymbol={ticksBySymbol}
-            currentTick={currentTick}
-            hmrPeriods={hmrPeriods}
-            isSimulatedFeed={isSimulatedFeed}
-            onSelectSymbol={setSymbol}
-            className="lg:col-start-1 lg:row-start-1 lg:row-span-2"
-          />
-        )}
+        {/* 2. Watchlist Panel:
+            - Mobile/Tablet (< lg): Always accessible; collapses to slim 1-line bar via small arrow button
+            - Desktop (lg+): Shown as left rail when showWatchlist=true, hidden cleanly when collapsed */}
+        <ForexWatchlistPanel
+          broker={broker}
+          symbol={symbol}
+          instruments={instruments}
+          corePairs={CORE_WATCHLIST_PAIRS}
+          ticksBySymbol={ticksBySymbol}
+          currentTick={currentTick}
+          hmrPeriods={hmrPeriods}
+          isSimulatedFeed={isSimulatedFeed}
+          isCollapsed={!showWatchlist}
+          onToggleCollapse={handleToggleWatchlist}
+          onSelectSymbol={setSymbol}
+          className={
+            showWatchlist
+              ? 'lg:col-start-1 lg:row-start-1 lg:row-span-2'
+              : 'lg:hidden'
+          }
+        />
 
         {/* 3. Positions, Orders, Bots, Journal & HMR Dock */}
         <section className={showWatchlist ? 'lg:col-start-2 lg:row-start-2 min-w-0' : 'min-w-0'}>

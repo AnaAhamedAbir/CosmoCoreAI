@@ -20,6 +20,7 @@ export type ForexFootprintDisplayMode = 'bid_ask' | 'delta' | 'profile';
 
 export interface ForexFootprintPrimitiveState {
   enabled: boolean;
+  isDark: boolean;
   displayMode: ForexFootprintDisplayMode;
   showSessionProfile: boolean;
   showStackedZones: boolean;
@@ -56,7 +57,7 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
     target.useBitmapCoordinateSpace((scope) => {
       const p = this._primitive;
       if (!p.state.enabled || !p.attachedParam) return;
-      const { bars, stackedZones, sessionProfile, summary, rowSize, displayMode } = p.state;
+      const { bars, stackedZones, sessionProfile, summary, rowSize, displayMode, isDark } = p.state;
       if (!bars.length) return;
 
       const chart = p.attachedParam.chart;
@@ -265,31 +266,33 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
             if (yTop + cellH < 0 || yTop > plotBottomPx) continue;
 
             const intensity = Math.min(1, lv.total / maxBarLevel);
-            // Dark base so cell text is always high contrast over gridlines
-            ctx.fillStyle = 'rgba(7, 11, 20, 0.86)';
+            // High-contrast cell base for both Dark and Light themes
+            ctx.fillStyle = isDark ? 'rgba(7, 11, 20, 0.86)' : 'rgba(248, 250, 252, 0.92)';
             ctx.fillRect(clusterLeft, yTop, clusterW, cellH);
 
             if (displayMode === 'profile') {
               const barW = Math.max(Math.round(2 * hRatio), Math.round(clusterW * intensity));
               ctx.fillStyle =
                 lv.delta >= 0
-                  ? `rgba(16, 185, 129, ${(0.22 + intensity * 0.48).toFixed(2)})`
-                  : `rgba(244, 63, 94, ${(0.22 + intensity * 0.48).toFixed(2)})`;
+                  ? `rgba(16, 185, 129, ${(0.22 + intensity * 0.44).toFixed(2)})`
+                  : `rgba(244, 63, 94, ${(0.22 + intensity * 0.44).toFixed(2)})`;
               ctx.fillRect(clusterLeft, yTop, barW, cellH);
             } else {
-              const alpha = (0.14 + intensity * 0.44).toFixed(2);
+              const alpha = (isDark ? 0.14 + intensity * 0.44 : 0.14 + intensity * 0.34).toFixed(2);
               ctx.fillStyle =
                 lv.delta > 0
                   ? `rgba(16, 185, 129, ${alpha})`
                   : lv.delta < 0
                     ? `rgba(244, 63, 94, ${alpha})`
-                    : 'rgba(148, 163, 184, 0.16)';
+                    : isDark
+                      ? 'rgba(148, 163, 184, 0.16)'
+                      : 'rgba(148, 163, 184, 0.22)';
               ctx.fillRect(clusterLeft, yTop, clusterW, cellH);
             }
 
             // Gold POC box highlight
             if (lv.is_poc) {
-              ctx.strokeStyle = '#D4AF37';
+              ctx.strokeStyle = isDark ? '#D4AF37' : '#b45309';
               ctx.lineWidth = Math.max(1, Math.round(1.25 * vRatio));
               ctx.strokeRect(clusterLeft + 0.5, yTop + 0.5, clusterW - 1, cellH - 1);
             }
@@ -297,43 +300,43 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
             if (displayMode === 'bid_ask') {
               const midX = Math.round(clusterLeft + clusterW / 2);
               // Subtle center separator
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+              ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.16)';
               ctx.fillRect(midX, yTop + Math.round(1 * vRatio), Math.max(1, Math.round(1 * hRatio)), Math.max(1, cellH - Math.round(2 * vRatio)));
 
               // Bid ticks (left)
               ctx.textAlign = 'right';
               ctx.fillStyle =
                 lv.imbalance === 'sell'
-                  ? '#fb7185'
+                  ? isDark ? '#fb7185' : '#be123c'
                   : lv.is_poc
-                    ? '#fde68a'
-                    : '#e2e8f0';
+                    ? isDark ? '#fde68a' : '#92400e'
+                    : isDark ? '#e2e8f0' : '#0f172a';
               ctx.fillText(formatCompactCount(lv.bid), midX - Math.round(3 * hRatio), yCenter);
 
               // Ask ticks (right)
               ctx.textAlign = 'left';
               ctx.fillStyle =
                 lv.imbalance === 'buy'
-                  ? '#34d399'
+                  ? isDark ? '#34d399' : '#047857'
                   : lv.is_poc
-                    ? '#fde68a'
-                    : '#e2e8f0';
+                    ? isDark ? '#fde68a' : '#92400e'
+                    : isDark ? '#e2e8f0' : '#0f172a';
               ctx.fillText(formatCompactCount(lv.ask), midX + Math.round(3 * hRatio), yCenter);
             } else if (displayMode === 'delta') {
               ctx.textAlign = 'center';
               const dText = `${lv.delta > 0 ? '+' : ''}${formatCompactCount(lv.delta)}`;
               ctx.fillStyle =
                 lv.imbalance === 'buy'
-                  ? '#34d399'
+                  ? isDark ? '#34d399' : '#047857'
                   : lv.imbalance === 'sell'
-                    ? '#fb7185'
+                    ? isDark ? '#fb7185' : '#be123c'
                     : lv.delta >= 0
-                      ? '#a7f3d0'
-                      : '#fecdd3';
+                      ? isDark ? '#a7f3d0' : '#065f46'
+                      : isDark ? '#fecdd3' : '#9f1239';
               ctx.fillText(dText, Math.round(clusterLeft + clusterW / 2), yCenter);
             } else {
               ctx.textAlign = 'right';
-              ctx.fillStyle = lv.is_poc ? '#fde68a' : '#f1f5f9';
+              ctx.fillStyle = lv.is_poc ? (isDark ? '#fde68a' : '#92400e') : (isDark ? '#f1f5f9' : '#0f172a');
               ctx.fillText(formatCompactCount(lv.total), clusterLeft + clusterW - Math.round(3 * hRatio), yCenter);
             }
           }
@@ -412,9 +415,9 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
       // 5. Bottom Quantower/ATAS Bar Statistics Ribbon (Delta / CVD)
       if (showFooter) {
         const yStrip = plotBottomPx;
-        ctx.fillStyle = 'rgba(7, 11, 20, 0.94)';
+        ctx.fillStyle = isDark ? 'rgba(7, 11, 20, 0.94)' : 'rgba(241, 245, 249, 0.95)';
         ctx.fillRect(0, yStrip, width, footerHeightPx);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.14)';
         ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
         ctx.beginPath();
         ctx.moveTo(0, yStrip);
@@ -430,12 +433,12 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
 
         // Left legend pill
         const legendW = Math.round(38 * hRatio);
-        ctx.fillStyle = 'rgba(5, 8, 17, 0.98)';
+        ctx.fillStyle = isDark ? 'rgba(5, 8, 17, 0.98)' : 'rgba(226, 232, 240, 0.98)';
         ctx.fillRect(0, yStrip + 1, legendW, footerHeightPx - 1);
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#D4AF37';
+        ctx.fillStyle = isDark ? '#D4AF37' : '#b45309';
         ctx.fillText('Δ', Math.round(6 * hRatio), row1Y);
-        ctx.fillStyle = '#38bdf8';
+        ctx.fillStyle = isDark ? '#38bdf8' : '#0284c7';
         ctx.fillText('CVD', Math.round(6 * hRatio), row2Y);
 
         ctx.textAlign = 'center';
@@ -444,10 +447,10 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
           const dStr = `${bar.delta > 0 ? '+' : ''}${formatCompactCount(bar.delta)}`;
           const cvdStr = `${bar.cvd > 0 ? '+' : ''}${formatCompactCount(bar.cvd)}`;
 
-          ctx.fillStyle = bar.delta >= 0 ? '#34d399' : '#fb7185';
+          ctx.fillStyle = bar.delta >= 0 ? (isDark ? '#34d399' : '#047857') : (isDark ? '#fb7185' : '#be123c');
           ctx.fillText(dStr, xPx, row1Y);
 
-          ctx.fillStyle = bar.cvd >= 0 ? '#7dd3fc' : '#fca5a5';
+          ctx.fillStyle = bar.cvd >= 0 ? (isDark ? '#7dd3fc' : '#0369a1') : (isDark ? '#fca5a5' : '#be123c');
           ctx.fillText(cvdStr, xPx, row2Y);
         }
       }
@@ -477,6 +480,7 @@ export class ForexFootprintPrimitive implements ISeriesPrimitive<Time> {
   public attachedParam: SeriesAttachedParameter<Time> | null = null;
   public state: ForexFootprintPrimitiveState = {
     enabled: false,
+    isDark: true,
     displayMode: 'bid_ask',
     showSessionProfile: true,
     showStackedZones: true,

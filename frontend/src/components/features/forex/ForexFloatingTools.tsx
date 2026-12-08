@@ -37,7 +37,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   return (
     <div className="fixed bottom-5 right-5 z-[9000] flex flex-col items-end gap-2">
       {isOpen && (
-        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#070b14]/95 border border-white/15 shadow-2xl">
+        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-white dark:bg-[#070b14]/95 border border-slate-200 dark:border-white/15 shadow-2xl">
           <div className="flex flex-col items-center gap-1">
             <button
               type="button"
@@ -165,7 +165,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#0A101D] border border-[#D4AF37]/40 text-[#D4AF37] text-[11px] font-mono font-bold shadow-lg hover:bg-[#D4AF37]/15 cursor-pointer"
+        className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white dark:bg-[#0A101D] border border-amber-500/45 dark:border-[#D4AF37]/40 text-amber-700 dark:text-[#D4AF37] text-[11px] font-mono font-bold shadow-lg hover:bg-amber-50 dark:hover:bg-[#D4AF37]/15 cursor-pointer"
       >
         <Wrench className="w-3.5 h-3.5" />
         <span>{isOpen ? 'Hide Tools' : 'Show Floating Tools'}</span>

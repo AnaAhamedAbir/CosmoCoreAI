@@ -234,8 +234,37 @@ const ForexPairs: React.FC = () => {
       .finally(() => {
         if (!cancelled) setLoadingChart(false);
       });
+
+    // Silent authoritative candle re-sync every 60s (keeps closed bars' OHLC & volume accurate without resetting zoom/pan)
+    const resyncRecentCandles = () => {
+      if (cancelled || document.hidden) return;
+      forexService
+        .getCandles({
+          broker,
+          symbol,
+          timeframe,
+          limit: 25,
+          broker_account_id: activeBrokerAccount?.id,
+        })
+        .then((res) => {
+          if (cancelled || !res.candles.length) return;
+          setIsSimulatedFeed(res.is_simulated);
+          setCandleState((prev) => {
+            if (prev.key !== reqKey) return prev;
+            const merged = new Map<number, ForexCandleItem>();
+            for (const c of prev.items) merged.set(c.time, c);
+            for (const c of res.candles) merged.set(c.time, c);
+            const sorted = Array.from(merged.values()).sort((a, b) => a.time - b.time);
+            return { key: reqKey, items: sorted };
+          });
+        })
+        .catch(() => {});
+    };
+
+    const resyncTimer = window.setInterval(resyncRecentCandles, 60000);
     return () => {
       cancelled = true;
+      window.clearInterval(resyncTimer);
     };
   }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id, activeCandleKey]);
 

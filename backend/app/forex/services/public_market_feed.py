@@ -50,6 +50,23 @@ _SYMBOL_OVERRIDE: Dict[str, str] = {
     "NAS100/USD": "^NDX",
 }
 
+_TIMEFRAME_SECONDS: Dict[str, int] = {
+    "1s": 1,
+    "5s": 5,
+    "15s": 15,
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "10m": 600,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "2h": 7200,
+    "4h": 14400,
+    "1d": 86400,
+    "1w": 604800,
+}
+
 
 def to_yahoo_fx_symbol(symbol: str) -> str:
     canon = to_canonical_pair(symbol)
@@ -64,6 +81,16 @@ class PublicForexFeed:
         self._candle_cache: Dict[str, Tuple[float, List[ForexCandle]]] = {}
         self._quote_cache: Dict[str, Tuple[float, ForexTick]] = {}
         self._last_known_price: Dict[str, float] = {}
+        self._session: Optional[aiohttp.ClientSession] = None
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            connector = aiohttp.TCPConnector(limit=32, ttl_dns_cache=300)
+            self._session = aiohttp.ClientSession(
+                connector=connector,
+                headers={"User-Agent": "Mozilla/5.0 (CosmoCoreAI Forex Terminal)"},
+            )
+        return self._session
 
     def get_last_known_price(self, symbol: str) -> Optional[float]:
         canon = to_canonical_pair(symbol)
@@ -138,15 +165,14 @@ class PublicForexFeed:
         else:
             params["range"] = yf_range
 
-        headers = {"User-Agent": "Mozilla/5.0 (CosmoCoreAI Forex Terminal)"}
         timeout = aiohttp.ClientTimeout(total=8.0)
 
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, params=params, headers=headers) as resp:
-                    if resp.status != 200:
-                        return []
-                    payload = await resp.json()
+            session = await self._get_session()
+            async with session.get(url, params=params, timeout=timeout) as resp:
+                if resp.status != 200:
+                    return []
+                payload = await resp.json()
 
             result = (payload.get("chart") or {}).get("result") or []
             if not result:
@@ -161,7 +187,10 @@ class PublicForexFeed:
             volumes = quote.get("volume") or []
 
             dec = get_price_decimals(canon)
+            tf_sec = _TIMEFRAME_SECONDS.get(timeframe, 900)
+            is_intraday = tf_sec < 86400
             by_ts: Dict[int, ForexCandle] = {}
+            last_bucket_key: Optional[int] = None
             for i, ts in enumerate(timestamps):
                 ts_int = int(ts)
                 if before_sec and ts_int >= before_sec:
@@ -178,14 +207,40 @@ class PublicForexFeed:
                     continue
                 if fo <= 0 or fh <= 0 or fl <= 0 or fc <= 0:
                     continue
-                by_ts[ts_int] = ForexCandle(
-                    time=ts_int,
-                    open=round(fo, dec),
-                    high=round(max(fo, fh, fl, fc), dec),
-                    low=round(min(fo, fh, fl, fc), dec),
-                    close=round(fc, dec),
-                    volume=float(v or 0),
-                )
+
+                hi = round(max(fo, fh, fl, fc), dec)
+                lo = round(min(fo, fh, fl, fc), dec)
+                op = round(fo, dec)
+                cl = round(fc, dec)
+                vol = float(v or 0)
+
+                # Yahoo v8 appends an unaligned trailing regularMarketTime snapshot bar
+                # (O=H=L=C, V=0) inside the current timeframe bucket. Merge it into the
+                # aligned bucket so it updates the active bar instead of creating a dead flat candle.
+                if is_intraday:
+                    bucket_key = (ts_int // tf_sec) * tf_sec
+                elif last_bucket_key is not None and 0 <= (ts_int - last_bucket_key) < tf_sec:
+                    bucket_key = last_bucket_key
+                else:
+                    bucket_key = ts_int
+
+                existing = by_ts.get(bucket_key)
+                if existing is None:
+                    by_ts[bucket_key] = ForexCandle(
+                        time=bucket_key,
+                        open=op,
+                        high=hi,
+                        low=lo,
+                        close=cl,
+                        volume=vol,
+                    )
+                    last_bucket_key = bucket_key
+                else:
+                    existing.high = max(existing.high, hi)
+                    existing.low = min(existing.low, lo)
+                    existing.close = cl
+                    existing.volume += vol
+
             candles: List[ForexCandle] = self.sanitize_candles([by_ts[k] for k in sorted(by_ts.keys())])
 
             if timeframe in ("4h", "2h", "10m", "3m") and candles:
@@ -225,14 +280,13 @@ class PublicForexFeed:
 
         yf_sym = to_yahoo_fx_symbol(canon)
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}"
-        headers = {"User-Agent": "Mozilla/5.0 (CosmoCoreAI Forex Terminal)"}
         timeout = aiohttp.ClientTimeout(total=5.0)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, params={"interval": "1m", "range": "1d"}, headers=headers) as resp:
-                    if resp.status != 200:
-                        return None
-                    payload = await resp.json()
+            session = await self._get_session()
+            async with session.get(url, params={"interval": "1m", "range": "1d"}, timeout=timeout) as resp:
+                if resp.status != 200:
+                    return None
+                payload = await resp.json()
 
             result = (payload.get("chart") or {}).get("result") or []
             if not result:

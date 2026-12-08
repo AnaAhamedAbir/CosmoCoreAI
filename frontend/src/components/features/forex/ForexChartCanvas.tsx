@@ -80,11 +80,17 @@ const MAX_LIVE_TICK_JUMP_RATIO = 0.15;
 /**
  * Sanitize incoming OHLC bars:
  * 1. Enforce strictly positive finite OHLC prices (rejects 0.0 / negative / NaN feed glitches)
- * 2. Normalize high >= max(open, close) and low <= min(open, close)
- * 3. Reject extreme single-bar corrupt spikes (e.g. cross-symbol bleed or 0-low ticks) relative to series median
+ * 2. Bucket-align & merge intraday timestamps so unaligned trailing snapshot bars (O=H=L=C, V=0)
+ *    update the active bar instead of rendering a ghost flat candle next to the live bar
+ * 3. Normalize high >= max(open, close) and low <= min(open, close)
+ * 4. Reject extreme single-bar corrupt spikes (e.g. cross-symbol bleed or 0-low ticks) relative to series median
  */
-function sanitizeForexCandles(rawCandles: ForexCandleItem[]): ForexCandleItem[] {
+function sanitizeForexCandles(rawCandles: ForexCandleItem[], timeframe: string): ForexCandleItem[] {
+  const tfSec = getTimeframeSeconds(timeframe);
+  const isIntraday = tfSec > 0 && tfSec < 86400;
   const dedupMap = new Map<number, ForexCandleItem>();
+  let lastBucketKey: number | null = null;
+
   for (const c of rawCandles) {
     if (
       Number.isFinite(c.time) &&
@@ -98,17 +104,33 @@ function sanitizeForexCandles(rawCandles: ForexCandleItem[]): ForexCandleItem[] 
       c.low > 0 &&
       c.close > 0
     ) {
-      const timeSec = Math.floor(c.time);
+      const rawSec = Math.floor(c.time);
+      const bucketSec = isIntraday
+        ? Math.floor(rawSec / tfSec) * tfSec
+        : lastBucketKey !== null && rawSec >= lastBucketKey && rawSec - lastBucketKey < tfSec
+          ? lastBucketKey
+          : rawSec;
       const high = Math.max(c.open, c.high, c.low, c.close);
       const low = Math.min(c.open, c.high, c.low, c.close);
-      dedupMap.set(timeSec, {
-        time: timeSec,
-        open: c.open,
-        high,
-        low,
-        close: c.close,
-        volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
-      });
+      const vol = Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0;
+
+      const existing = dedupMap.get(bucketSec);
+      if (!existing) {
+        dedupMap.set(bucketSec, {
+          time: bucketSec,
+          open: c.open,
+          high,
+          low,
+          close: c.close,
+          volume: vol,
+        });
+        lastBucketKey = bucketSec;
+      } else {
+        existing.high = Math.max(existing.high, high);
+        existing.low = Math.min(existing.low, low);
+        existing.close = c.close;
+        existing.volume += vol;
+      }
     }
   }
 
@@ -291,6 +313,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   }, [onLiveFootprintSummary]);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
+  const [liveLatestBar, setLiveLatestBar] = useState<ForexCandleItem | null>(null);
   const [hoverFpBar, setHoverFpBar] = useState<ForexFootprintBar | null>(null);
   const [pinnedFpBar, setPinnedFpBar] = useState<ForexFootprintBar | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
@@ -533,6 +556,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       lastHaCandleRef.current = null;
       displayBarsRef.current = [];
       oldestLoadedRef.current = null;
+      setLiveLatestBar(null);
       return;
     }
 
@@ -544,7 +568,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         : null;
 
     // Sanitize, deduplicate & sort strictly ascending by timestamp (required by lightweight-charts v5)
-    const sorted = sanitizeForexCandles(candles);
+    const sorted = sanitizeForexCandles(candles, timeframe);
     if (!sorted.length) return;
 
     // Preserve active live-tick bar progress ONLY when it belongs to the exact same broker|symbol|timeframe
@@ -572,6 +596,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       }
     }
 
+    const prevOldest = oldestLoadedRef.current;
     oldestLoadedRef.current = sorted[0]?.time ?? null;
     lastRawCandleRef.current = sorted[sorted.length - 1] ?? null;
     lastRawBarKeyRef.current = activeSeriesKey;
@@ -579,6 +604,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const displayBars = chartStyle === 'heikin_ashi' ? toHeikinAshi(sorted) : sorted;
     displayBarsRef.current = displayBars;
     lastHaCandleRef.current = displayBars[displayBars.length - 1] ?? null;
+    setLiveLatestBar(displayBars[displayBars.length - 1] ?? null);
 
     const refPrice = displayBars[displayBars.length - 1]?.close ?? sorted[sorted.length - 1]?.close;
     const { precision, minMove } = getExnessPriceSpec(symbol, refPrice);
@@ -587,8 +613,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     precisionRef.current = precision;
 
     const prependedCount =
-      lastCandleCountRef.current > 0 && sorted.length > lastCandleCountRef.current
-        ? sorted.length - lastCandleCountRef.current
+      prevOldest !== null && sorted[0].time < prevOldest
+        ? Math.max(0, sorted.findIndex((c) => c.time >= prevOldest))
         : 0;
 
     // Swap only the main price series if switching between Candlestick/HA <-> Bars <-> Line
@@ -810,6 +836,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           } else {
             curBars.push(updatedRaw);
           }
+          setLiveLatestBar(updatedRaw);
         } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
           const prevHa = lastHaCandleRef.current;
           const haOpen = isNewBar ? (prevHa.open + prevHa.close) / 2 : prevHa.open;
@@ -836,6 +863,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             low: updatedHa.low,
             close: updatedHa.close,
           });
+          setLiveLatestBar(updatedHa);
         } else {
           const curBars = displayBarsRef.current;
           if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
@@ -850,6 +878,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             low: updatedRaw.low,
             close: updatedRaw.close,
           });
+          setLiveLatestBar(updatedRaw);
         }
       }
     }
@@ -944,6 +973,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   useEffect(() => {
     lastHoverFpTimeRef.current = null;
     setHoverBar(null);
+    setLiveLatestBar(null);
     setHoverFpBar(null);
     setPinnedFpBar(null);
   }, [broker, symbol, timeframe]);
@@ -1072,7 +1102,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     }
   }, [openPositions, symbol, chartStyle]);
 
-  const latestBar = hoverBar || (candles.length ? candles[candles.length - 1] : null);
+  const latestBar = hoverBar || liveLatestBar || (candles.length ? candles[candles.length - 1] : null);
   const nowSec = Math.floor(Date.now() / 1000);
   const utcHour = new Date().getUTCHours();
   const isCryptoCfd = symbol.toUpperCase().startsWith('BTC') || symbol.toUpperCase().startsWith('ETH');

@@ -234,30 +234,35 @@ class ForexWebSocketManager:
                     ]
                     first_pass = False
                     if stale_syms:
+                        async def _fetch_stale(sym: str):
+                            tick = await public_forex_feed.get_live_tick(sym, broker_name="exness")
+                            if not tick:
+                                tick = await paper_fallback.get_live_tick(sym)
+                            return tick
+
+                        results = await asyncio.gather(
+                            *(_fetch_stale(sym) for sym in stale_syms),
+                            return_exceptions=True,
+                        )
                         ticks_out = []
                         any_sim = False
-                        for sym in stale_syms:
-                            try:
-                                tick = await public_forex_feed.get_live_tick(sym, broker_name="exness")
-                                if not tick:
-                                    tick = await paper_fallback.get_live_tick(sym)
-                                if tick and self._is_valid_tick(broker_name, tick):
-                                    if tick.is_simulated:
-                                        any_sim = True
-                                    self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
-                                    forex_footprint_store.ingest_tick(broker_name, tick)
-                                    dec = get_price_decimals(tick.symbol)
-                                    ticks_out.append({
-                                        "symbol": tick.symbol,
-                                        "bid": f"{tick.bid:.{dec}f}",
-                                        "ask": f"{tick.ask:.{dec}f}",
-                                        "mid": tick.mid,
-                                        "spread": f"{tick.spread_pips:.1f}",
-                                        "timestamp": tick.timestamp,
-                                        "broker": "Exness",
-                                    })
-                            except Exception:
+                        for tick in results:
+                            if isinstance(tick, Exception) or not tick or not self._is_valid_tick(broker_name, tick):
                                 continue
+                            if tick.is_simulated:
+                                any_sim = True
+                            self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                            forex_footprint_store.ingest_tick(broker_name, tick)
+                            dec = get_price_decimals(tick.symbol)
+                            ticks_out.append({
+                                "symbol": tick.symbol,
+                                "bid": f"{tick.bid:.{dec}f}",
+                                "ask": f"{tick.ask:.{dec}f}",
+                                "mid": tick.mid,
+                                "spread": f"{tick.spread_pips:.1f}",
+                                "timestamp": tick.timestamp,
+                                "broker": "Exness",
+                            })
                         if ticks_out and channel_key in self.active_connections:
                             await self._broadcast_payload(
                                 channel_key,
@@ -279,27 +284,28 @@ class ForexWebSocketManager:
 
         try:
             while channel_key in self.active_connections:
+                results = await asyncio.gather(
+                    *(adapter.get_live_tick(sym) for sym in watchlist),
+                    return_exceptions=True,
+                )
                 ticks_out = []
                 is_sim = True
-                for sym in watchlist:
-                    try:
-                        tick = await adapter.get_live_tick(sym)
-                        if tick and self._is_valid_tick(broker_name, tick):
-                            is_sim = tick.is_simulated
-                            self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
-                            forex_footprint_store.ingest_tick(broker_name, tick)
-                            dec = get_price_decimals(tick.symbol)
-                            ticks_out.append({
-                                "symbol": tick.symbol,
-                                "bid": f"{tick.bid:.{dec}f}",
-                                "ask": f"{tick.ask:.{dec}f}",
-                                "mid": tick.mid,
-                                "spread": f"{tick.spread_pips:.1f}",
-                                "timestamp": tick.timestamp,
-                                "broker": broker_name.upper() if broker_name == "oanda" else "Exness",
-                            })
-                    except Exception:
+                for tick in results:
+                    if isinstance(tick, Exception) or not tick or not self._is_valid_tick(broker_name, tick):
                         continue
+                    is_sim = tick.is_simulated
+                    self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                    forex_footprint_store.ingest_tick(broker_name, tick)
+                    dec = get_price_decimals(tick.symbol)
+                    ticks_out.append({
+                        "symbol": tick.symbol,
+                        "bid": f"{tick.bid:.{dec}f}",
+                        "ask": f"{tick.ask:.{dec}f}",
+                        "mid": tick.mid,
+                        "spread": f"{tick.spread_pips:.1f}",
+                        "timestamp": tick.timestamp,
+                        "broker": broker_name.upper() if broker_name == "oanda" else "Exness",
+                    })
 
                 if ticks_out:
                     await self._broadcast_payload(
@@ -311,7 +317,7 @@ class ForexWebSocketManager:
                             "data": ticks_out,
                         },
                     )
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(1.5)
         except asyncio.CancelledError:
             logger.debug(f"Forex WS loop cancelled for {channel_key}")
 

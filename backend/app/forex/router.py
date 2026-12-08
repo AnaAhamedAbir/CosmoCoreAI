@@ -872,7 +872,10 @@ def update_bot_settings(
     bot = _get_owned_forex_bot(db, bot_id, current_user)
     update_data = settings_update.dict(exclude_unset=True)
     for key, value in update_data.items():
-        setattr(bot, key, value)
+        if key == "config" and isinstance(value, dict):
+            bot.config = {**(bot.config or {}), **value}
+        else:
+            setattr(bot, key, value)
     db.commit()
     db.refresh(bot)
     return bot

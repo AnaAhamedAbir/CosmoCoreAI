@@ -130,6 +130,7 @@ export interface ForexFootprintBar {
   unfinished_high: boolean;
   unfinished_low: boolean;
   absorption: 'buy' | 'sell' | null;
+  divergence?: 'bullish' | 'bearish' | null;
   stacked_count: number;
   source: 'live_ticks' | 'sub_candles' | 'ohlc_profile' | string;
   levels: ForexFootprintLevel[];
@@ -141,6 +142,13 @@ export interface ForexStackedZone {
   low_price: number;
   high_price: number;
   count: number;
+}
+
+export interface ForexNakedPoc {
+  bar_time: number;
+  price: number;
+  total_ticks: number;
+  side: 'buy' | 'sell';
 }
 
 export interface ForexSessionProfileLevel {
@@ -161,6 +169,8 @@ export interface ForexFootprintSummary {
   session_val: number;
   stacked_imbalance_count: number;
   absorption_count: number;
+  divergence_count?: number;
+  naked_poc_count?: number;
   tick_velocity_per_min: number;
   bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 }
@@ -175,6 +185,7 @@ export interface ForexFootprintResponse {
   data_source: string;
   bars: ForexFootprintBar[];
   stacked_zones: ForexStackedZone[];
+  naked_pocs?: ForexNakedPoc[];
   session_profile: ForexSessionProfileLevel[];
   summary: ForexFootprintSummary;
 }

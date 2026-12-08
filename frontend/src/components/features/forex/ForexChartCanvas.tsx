@@ -19,11 +19,13 @@ import {
 } from 'lightweight-charts';
 import {
   ForexCandleItem,
+  ForexFootprintBar,
   ForexFootprintResponse,
   ForexFootprintSummary,
   ForexLiveTick,
   ForexPositionItem,
 } from '@/services/forexService';
+import { ForexFootprintInspector } from './ForexFootprintInspector';
 import {
   ForexFootprintDisplayMode,
   ForexFootprintPrimitive,
@@ -60,6 +62,8 @@ interface ForexChartCanvasProps {
   footprintImbalanceRatio?: number;
   showFootprintSessionProfile?: boolean;
   showFootprintStackedZones?: boolean;
+  showFootprintNakedPocs?: boolean;
+  showFootprintDivergence?: boolean;
   showFootprintDeltaStrip?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
@@ -166,6 +170,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   footprintImbalanceRatio = 3.0,
   showFootprintSessionProfile = true,
   showFootprintStackedZones = true,
+  showFootprintNakedPocs = true,
+  showFootprintDivergence = true,
   showFootprintDeltaStrip = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
@@ -213,10 +219,17 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   }, [onLiveFootprintSummary]);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
+  const [hoverFpBar, setHoverFpBar] = useState<ForexFootprintBar | null>(null);
+  const [pinnedFpBar, setPinnedFpBar] = useState<ForexFootprintBar | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
   const [wideRange, setWideRange] = useState<boolean>(true);
   const wideRangeRef = useRef<boolean>(wideRange);
   wideRangeRef.current = wideRange;
+  const isFootprintActive = showFootprint || chartStyle === 'footprint';
+  const footprintActiveRef = useRef<boolean>(isFootprintActive);
+  footprintActiveRef.current = isFootprintActive;
+  const footprintBarMapRef = useRef<Map<number, ForexFootprintBar>>(new Map());
+  const lastHoverFpTimeRef = useRef<number | null>(null);
 
   // Initialize Lightweight Charts v5 instance (only recreated on symbol/timeframe change so style switches keep pan & zoom!)
   useEffect(() => {
@@ -351,7 +364,16 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !priceSeriesRef.current) {
         setHoverBar(null);
+        if (lastHoverFpTimeRef.current !== null) {
+          lastHoverFpTimeRef.current = null;
+          setHoverFpBar(null);
+        }
         return;
+      }
+      const barTimeSec = Number(param.time);
+      if (footprintActiveRef.current && lastHoverFpTimeRef.current !== barTimeSec) {
+        lastHoverFpTimeRef.current = barTimeSec;
+        setHoverFpBar(footprintBarMapRef.current.get(barTimeSec) ?? null);
       }
       const d = param.seriesData.get(priceSeriesRef.current) as any;
       if (d) {
@@ -374,6 +396,16 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             volume: 0,
           });
         }
+      }
+    });
+
+    // Tap/Click any candle when Footprint is active to pin the Quant Inspector card (ideal for mobile)
+    chart.subscribeClick((param) => {
+      if (!footprintActiveRef.current || !param.time) return;
+      const barTimeSec = Number(param.time);
+      const found = footprintBarMapRef.current.get(barTimeSec) ?? null;
+      if (found) {
+        setPinnedFpBar((prev) => (prev && prev.time === found.time ? null : found));
       }
     });
 
@@ -804,9 +836,29 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     });
   }, [isDark]);
 
-  // Sync Footprint Primitive state & subtle candlestick dimming when Footprint mode is active
-  const isFootprintActive = showFootprint || chartStyle === 'footprint';
+  // Clear pinned/hover Footprint Inspector when switching instrument, broker, or timeframe
   useEffect(() => {
+    lastHoverFpTimeRef.current = null;
+    setHoverFpBar(null);
+    setPinnedFpBar(null);
+  }, [broker, symbol, timeframe]);
+
+  // Sync Footprint Primitive state & subtle candlestick dimming when Footprint mode is active
+  useEffect(() => {
+    const nextMap = new Map<number, ForexFootprintBar>();
+    if (footprintData?.bars) {
+      for (const b of footprintData.bars) {
+        nextMap.set(b.time, b);
+      }
+    }
+    footprintBarMapRef.current = nextMap;
+    if (!isFootprintActive) {
+      setHoverFpBar(null);
+      setPinnedFpBar(null);
+    } else if (footprintData?.bars) {
+      setPinnedFpBar((prev) => (prev ? nextMap.get(prev.time) ?? null : null));
+    }
+
     const fp = footprintPrimitiveRef.current;
     if (fp) {
       fp.setState({
@@ -815,11 +867,14 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         displayMode: footprintDisplayMode,
         showSessionProfile: showFootprintSessionProfile,
         showStackedZones: showFootprintStackedZones,
+        showNakedPocs: showFootprintNakedPocs,
+        showDivergence: showFootprintDivergence,
         showDeltaStrip: showFootprintDeltaStrip,
         rowSize: footprintData?.row_size ?? 0.0001,
         decimals: footprintData?.decimals ?? precisionRef.current,
         bars: footprintData?.bars ?? [],
         stackedZones: footprintData?.stacked_zones ?? [],
+        nakedPocs: footprintData?.naked_pocs ?? [],
         sessionProfile: footprintData?.session_profile ?? [],
         summary: footprintData?.summary ?? null,
       });
@@ -845,6 +900,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     footprintDisplayMode,
     showFootprintSessionProfile,
     showFootprintStackedZones,
+    showFootprintNakedPocs,
+    showFootprintDivergence,
     showFootprintDeltaStrip,
     candles.length,
   ]);
@@ -1017,6 +1074,21 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           </button>
         )}
       </div>
+
+      {/* Phase 2 Interactive Tap/Hover Candle Footprint Inspector Card */}
+      {isFootprintActive && (pinnedFpBar || hoverFpBar) && (
+        <div className="absolute bottom-11 left-2.5 z-30 pointer-events-none">
+          <ForexFootprintInspector
+            symbol={symbol}
+            bar={pinnedFpBar || hoverFpBar}
+            pinned={Boolean(pinnedFpBar)}
+            onDismiss={() => {
+              setPinnedFpBar(null);
+              setHoverFpBar(null);
+            }}
+          />
+        </div>
+      )}
 
       <div ref={containerRef} className="absolute inset-0 w-full h-full" />
     </div>

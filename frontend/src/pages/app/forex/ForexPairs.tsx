@@ -90,6 +90,8 @@ const ForexPairs: React.FC = () => {
   const [footprintImbRatio, setFootprintImbRatio] = useState<number>(3);
   const [showFpSessionProfile, setShowFpSessionProfile] = useState<boolean>(true);
   const [showFpStackedZones, setShowFpStackedZones] = useState<boolean>(true);
+  const [showFpNakedPocs, setShowFpNakedPocs] = useState<boolean>(true);
+  const [showFpDivergence, setShowFpDivergence] = useState<boolean>(true);
   const [showFpDeltaStrip, setShowFpDeltaStrip] = useState<boolean>(true);
   const [zoomClusterSignal, setZoomClusterSignal] = useState<number>(0);
 
@@ -459,6 +461,8 @@ const ForexPairs: React.FC = () => {
   );
   const handleToggleFpSessionProfile = useCallback(() => setShowFpSessionProfile((v) => !v), []);
   const handleToggleFpStackedZones = useCallback(() => setShowFpStackedZones((v) => !v), []);
+  const handleToggleFpNakedPocs = useCallback(() => setShowFpNakedPocs((v) => !v), []);
+  const handleToggleFpDivergence = useCallback(() => setShowFpDivergence((v) => !v), []);
   const handleToggleFpDeltaStrip = useCallback(() => setShowFpDeltaStrip((v) => !v), []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
@@ -808,12 +812,16 @@ const ForexPairs: React.FC = () => {
           imbalanceRatio={footprintImbRatio}
           showSessionProfile={showFpSessionProfile}
           showStackedZones={showFpStackedZones}
+          showNakedPocs={showFpNakedPocs}
+          showDivergence={showFpDivergence}
           showDeltaStrip={showFpDeltaStrip}
           onDisplayModeChange={setFootprintDisplayMode}
           onStepMultiplierChange={setFootprintStepMult}
           onImbalanceRatioChange={setFootprintImbRatio}
           onToggleSessionProfile={handleToggleFpSessionProfile}
           onToggleStackedZones={handleToggleFpStackedZones}
+          onToggleNakedPocs={handleToggleFpNakedPocs}
+          onToggleDivergence={handleToggleFpDivergence}
           onToggleDeltaStrip={handleToggleFpDeltaStrip}
           onZoomClusterView={handleZoomClusterView}
           onClose={handleCloseFootprint}
@@ -931,6 +939,30 @@ const ForexPairs: React.FC = () => {
                     </div>
                     <button
                       type="button"
+                      onClick={handleToggleFpNakedPocs}
+                      title="Toggle Naked POC Rays"
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showFpNakedPocs
+                          ? 'bg-amber-500/15 dark:bg-[#D4AF37]/20 border-amber-500/45 dark:border-[#D4AF37]/45 text-amber-800 dark:text-[#D4AF37]'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      nPOC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleFpDivergence}
+                      title="Toggle Delta Divergence Arrows"
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showFpDivergence
+                          ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-700 dark:text-cyan-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Div
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleZoomClusterView}
                       className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-amber-500 text-slate-950 text-[10px] font-mono font-black whitespace-nowrap cursor-pointer"
                     >
@@ -998,6 +1030,8 @@ const ForexPairs: React.FC = () => {
                 footprintImbalanceRatio={footprintImbRatio}
                 showFootprintSessionProfile={showFpSessionProfile}
                 showFootprintStackedZones={showFpStackedZones}
+                showFootprintNakedPocs={showFpNakedPocs}
+                showFootprintDivergence={showFpDivergence}
                 showFootprintDeltaStrip={showFpDeltaStrip}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}

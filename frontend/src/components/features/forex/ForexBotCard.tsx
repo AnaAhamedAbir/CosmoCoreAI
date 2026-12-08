@@ -14,6 +14,7 @@ export interface ForexBot {
   lot_size: number;
   leverage: number;
   max_drawdown: number;
+  config?: Record<string, any>;
 }
 
 interface ForexBotCardProps {
@@ -57,6 +58,14 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
             <span className="text-xs px-2 py-0.5 bg-[#D4AF37]/10 text-[#D4AF37] rounded-md border border-[#D4AF37]/20">
               {bot.strategy}
             </span>
+            {bot.config?.require_footprint_confirmation && (
+              <span
+                title={`Footprint Order-Flow Gate (${bot.config?.footprint_confirm_mode || 'balanced'})`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-cyan-500/15 text-cyan-300 rounded-md border border-cyan-500/35 uppercase"
+              >
+                FP · {bot.config?.footprint_confirm_mode === 'strict' ? 'Strict' : 'Balanced'}
+              </span>
+            )}
           </div>
         </div>
         

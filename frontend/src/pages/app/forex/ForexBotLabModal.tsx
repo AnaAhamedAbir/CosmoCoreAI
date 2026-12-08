@@ -50,6 +50,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
   const [maxSpread, setMaxSpread] = useState(2.5);
   const [sessions, setSessions] = useState({ london: true, ny: true, tokyo: false, sydney: false });
   const [enableAiTrend, setEnableAiTrend] = useState(false);
+  const [requireFootprint, setRequireFootprint] = useState(true);
+  const [footprintMode, setFootprintMode] = useState<'balanced' | 'strict'>('balanced');
 
   if (!isOpen) return null;
 
@@ -80,6 +82,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
           breakeven_trigger: enableBreakeven ? breakevenTrigger : 0,
           trading_sessions: sessions,
           ai_trend_filter: enableAiTrend,
+          require_footprint_confirmation: requireFootprint,
+          footprint_confirm_mode: footprintMode,
         },
       });
       onSuccess();
@@ -241,6 +245,10 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
               setSessions={setSessions}
               enableAiTrend={enableAiTrend}
               setEnableAiTrend={setEnableAiTrend}
+              requireFootprint={requireFootprint}
+              setRequireFootprint={setRequireFootprint}
+              footprintMode={footprintMode}
+              setFootprintMode={setFootprintMode}
             />
           )}
         </div>

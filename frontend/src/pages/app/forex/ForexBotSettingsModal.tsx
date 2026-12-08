@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { X, Settings, ShieldAlert, Target } from 'lucide-react';
+import { X, Settings, ShieldAlert, Target, Radar } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { ForexBot } from '@/components/features/forex/ForexBotCard';
 import { forexService } from '@/services/forexService';
@@ -17,16 +17,18 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
   const [maxDrawdown, setMaxDrawdown] = useState(5.0);
   const [takeProfit, setTakeProfit] = useState(20);
   const [stopLoss, setStopLoss] = useState(10);
+  const [requireFootprint, setRequireFootprint] = useState(false);
+  const [footprintMode, setFootprintMode] = useState<'balanced' | 'strict'>('balanced');
   const [isUpdating, setIsUpdating] = useState(false);
 
   useEffect(() => {
     if (bot) {
       setLotSize(bot.lot_size || 0.1);
       setMaxDrawdown(bot.max_drawdown || 5.0);
-      // We don't have default_take_profit in the ForexBot type yet, but we will assume 20/10 for UI mapping
-      // or we can fetch full bot details in a real scenario
-      setTakeProfit(20); 
-      setStopLoss(10);   
+      setTakeProfit(20);
+      setStopLoss(10);
+      setRequireFootprint(Boolean(bot.config?.require_footprint_confirmation));
+      setFootprintMode(bot.config?.footprint_confirm_mode === 'strict' ? 'strict' : 'balanced');
     }
   }, [bot]);
 
@@ -40,12 +42,17 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
         max_drawdown_percent: maxDrawdown,
         default_take_profit: takeProfit,
         default_stop_loss: stopLoss,
+        config: {
+          require_footprint_confirmation: requireFootprint,
+          footprint_confirm_mode: footprintMode,
+        },
       });
 
       const updatedBot = {
         ...bot,
         lot_size: data.lot_size,
         max_drawdown: data.max_drawdown_percent,
+        config: data.config,
       };
 
       onUpdate(updatedBot);
@@ -127,6 +134,43 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
                   />
                 </div>
              </div>
+          </div>
+
+          <div className="border-t border-white/10 pt-5">
+            <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
+                  <Radar size={14} /> Footprint Order-Flow Gate
+                </span>
+                <input
+                  type="checkbox"
+                  checked={requireFootprint}
+                  onChange={(e) => setRequireFootprint(e.target.checked)}
+                  className="accent-cyan-400 w-4 h-4 cursor-pointer"
+                />
+              </label>
+              {requireFootprint && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Strictness</span>
+                  <div className="flex gap-1">
+                    {(['balanced', 'strict'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setFootprintMode(m)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          footprintMode === m
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

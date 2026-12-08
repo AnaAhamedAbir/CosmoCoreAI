@@ -319,7 +319,17 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                   className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{b.name}</p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{b.name}</p>
+                      {b.config?.require_footprint_confirmation && (
+                        <span
+                          title={`Footprint Order-Flow Filter (${b.config?.footprint_confirm_mode || 'balanced'})`}
+                          className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          FP
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       {b.broker.toUpperCase()} · {b.pair} · {b.lot_size}L
                     </p>

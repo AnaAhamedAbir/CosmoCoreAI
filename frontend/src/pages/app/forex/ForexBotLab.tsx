@@ -40,6 +40,7 @@ const ForexBotLab: React.FC = () => {
           lot_size: b.lot_size,
           leverage: b.leverage,
           max_drawdown: b.max_drawdown_percent,
+          config: b.config,
         }))
       );
     } catch (error) {

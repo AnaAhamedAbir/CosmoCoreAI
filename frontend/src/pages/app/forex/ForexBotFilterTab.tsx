@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, Activity } from 'lucide-react';
+import { Globe, Activity, Radar } from 'lucide-react';
 
 interface ForexBotFilterTabProps {
   useNewsFilter: boolean;
@@ -10,13 +10,21 @@ interface ForexBotFilterTabProps {
   setSessions: (val: any) => void;
   enableAiTrend: boolean;
   setEnableAiTrend: (val: boolean) => void;
+  requireFootprint?: boolean;
+  setRequireFootprint?: (val: boolean) => void;
+  footprintMode?: 'balanced' | 'strict';
+  setFootprintMode?: (val: 'balanced' | 'strict') => void;
 }
 
 export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
   useNewsFilter, setUseNewsFilter,
   maxSpread, setMaxSpread,
   sessions, setSessions,
-  enableAiTrend, setEnableAiTrend
+  enableAiTrend, setEnableAiTrend,
+  requireFootprint = false,
+  setRequireFootprint,
+  footprintMode = 'balanced',
+  setFootprintMode,
 }) => {
   const handleSessionToggle = (sessionKey: string) => {
     setSessions((prev: any) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
@@ -91,6 +99,52 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
               <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#D4AF37]"></div>
             </div>
           </label>
+
+          {setRequireFootprint && (
+            <div className="p-3 bg-cyan-500/10 rounded-xl border border-cyan-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-cyan-300 font-bold">
+                    <Radar size={15} /> Footprint Order-Flow Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Requires FX Tick-Footprint CVD, Absorption, Divergence or Stacked Imbalance confirmation
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireFootprint}
+                    onChange={(e) => setRequireFootprint(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"></div>
+                </div>
+              </label>
+
+              {requireFootprint && setFootprintMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Confirmation Strictness</span>
+                  <div className="flex gap-1">
+                    {(['balanced', 'strict'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setFootprintMode(m)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold uppercase cursor-pointer ${
+                          footprintMode === m
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

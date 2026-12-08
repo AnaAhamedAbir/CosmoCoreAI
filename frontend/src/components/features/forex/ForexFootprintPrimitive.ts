@@ -12,6 +12,7 @@ import {
   ForexFootprintBar,
   ForexFootprintLevel,
   ForexFootprintSummary,
+  ForexNakedPoc,
   ForexSessionProfileLevel,
   ForexStackedZone,
 } from '@/services/forexService';
@@ -24,11 +25,14 @@ export interface ForexFootprintPrimitiveState {
   displayMode: ForexFootprintDisplayMode;
   showSessionProfile: boolean;
   showStackedZones: boolean;
+  showNakedPocs: boolean;
+  showDivergence: boolean;
   showDeltaStrip: boolean;
   rowSize: number;
   decimals: number;
   bars: ForexFootprintBar[];
   stackedZones: ForexStackedZone[];
+  nakedPocs: ForexNakedPoc[];
   sessionProfile: ForexSessionProfileLevel[];
   summary: ForexFootprintSummary | null;
 }
@@ -57,7 +61,7 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
     target.useBitmapCoordinateSpace((scope) => {
       const p = this._primitive;
       if (!p.state.enabled || !p.attachedParam) return;
-      const { bars, stackedZones, sessionProfile, summary, rowSize, displayMode, isDark } = p.state;
+      const { bars, stackedZones, nakedPocs, sessionProfile, summary, rowSize, displayMode, isDark } = p.state;
       if (!bars.length) return;
 
       const chart = p.attachedParam.chart;
@@ -153,6 +157,57 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
             ctx.textAlign = 'left';
             ctx.fillText(label, xStartPx + Math.round(6 * hRatio), yTop + rectH / 2);
           }
+        }
+      }
+
+      // 2b. Naked POC (nPOC) Unmitigated Gold Rays
+      if (p.state.showNakedPocs && nakedPocs.length > 0) {
+        const fs = Math.max(8, Math.round(8.5 * vRatio));
+        ctx.font = `800 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        ctx.textBaseline = 'middle';
+
+        for (const npoc of nakedPocs) {
+          const yMedia = series.priceToCoordinate(npoc.price);
+          if (yMedia === null) continue;
+          const yPx = Math.round(yMedia * vRatio);
+          if (yPx < 6 || yPx > plotBottomPx - 6) continue;
+
+          const xStartMedia = timeScale.timeToCoordinate(npoc.bar_time as Time);
+          const xStartPx = xStartMedia !== null ? Math.max(0, Math.round(xStartMedia * hRatio)) : 0;
+          if (xStartPx >= width - Math.round(12 * hRatio)) continue;
+
+          const rayColor = isDark ? 'rgba(212, 175, 55, 0.78)' : 'rgba(180, 83, 9, 0.72)';
+          ctx.strokeStyle = rayColor;
+          ctx.lineWidth = Math.max(1, Math.round(1.15 * vRatio));
+          ctx.setLineDash([Math.round(5 * hRatio), Math.round(3 * hRatio)]);
+          ctx.beginPath();
+          ctx.moveTo(xStartPx, yPx);
+          ctx.lineTo(width, yPx);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Origin dot
+          ctx.fillStyle = isDark ? '#D4AF37' : '#b45309';
+          ctx.beginPath();
+          ctx.arc(xStartPx, yPx, Math.max(2, 2.4 * hRatio), 0, Math.PI * 2);
+          ctx.fill();
+
+          // Right-edge compact nPOC pill (offset cleanly to left of Session VP when active)
+          const labelX = p.state.showSessionProfile
+            ? Math.max(xStartPx + Math.round(28 * hRatio), width - Math.round(80 * hRatio))
+            : width - Math.round(6 * hRatio);
+          const tagText = 'nPOC';
+          const tw = ctx.measureText(tagText).width;
+          const pillW = tw + Math.round(8 * hRatio);
+          const pillH = Math.round(13 * vRatio);
+          ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 251, 235, 0.94)';
+          ctx.fillRect(labelX - pillW, yPx - Math.floor(pillH / 2), pillW, pillH);
+          ctx.strokeStyle = rayColor;
+          ctx.lineWidth = Math.max(1, Math.round(0.9 * vRatio));
+          ctx.strokeRect(labelX - pillW + 0.5, yPx - Math.floor(pillH / 2) + 0.5, pillW - 1, pillH - 1);
+          ctx.fillStyle = isDark ? '#fde68a' : '#92400e';
+          ctx.textAlign = 'center';
+          ctx.fillText(tagText, labelX - pillW / 2, yPx);
         }
       }
 
@@ -394,19 +449,59 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
             if (barSpacingMedia >= 26) {
               const badgeW = Math.round(26 * hRatio);
               const badgeH = Math.round(11 * vRatio);
-              ctx.fillStyle = isBuyAbs ? 'rgba(16, 185, 129, 0.9)' : 'rgba(244, 63, 94, 0.9)';
+              ctx.fillStyle = isBuyAbs ? 'rgba(16, 185, 129, 0.92)' : 'rgba(244, 63, 94, 0.92)';
               ctx.fillRect(Math.round(xPx - badgeW / 2), Math.round(yMark - badgeH / 2), badgeW, badgeH);
               const fs = Math.max(7, Math.round(8 * vRatio));
               ctx.font = `800 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-              ctx.fillStyle = '#050811';
+              ctx.fillStyle = '#ffffff';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               ctx.fillText('ABS', xPx, yMark);
             } else {
-              ctx.fillStyle = isBuyAbs ? '#34d399' : '#fb7185';
+              ctx.fillStyle = isBuyAbs ? '#10b981' : '#f43f5e';
               ctx.beginPath();
               ctx.arc(xPx, yMark, Math.max(2, 2.5 * hRatio), 0, Math.PI * 2);
               ctx.fill();
+            }
+          }
+        }
+
+        // Phase 2 Quant: Delta Divergence Arrow & Label (▲ DIV / ▼ DIV)
+        if (p.state.showDivergence && bar.divergence) {
+          const isBullDiv = bar.divergence === 'bullish';
+          const extraOffset = bar.absorption ? Math.round(14 * vRatio) : 0;
+          const yDiv = isBullDiv
+            ? yLow + Math.round(12 * vRatio) + extraOffset
+            : yHigh - Math.round(12 * vRatio) - extraOffset;
+
+          if (yDiv > Math.round(10 * vRatio) && yDiv < plotBottomPx - Math.round(10 * vRatio)) {
+            const triSize = Math.max(3.5, 4.5 * hRatio);
+            ctx.fillStyle = isBullDiv
+              ? isDark ? '#34d399' : '#059669'
+              : isDark ? '#fb7185' : '#e11d48';
+
+            ctx.beginPath();
+            if (isBullDiv) {
+              ctx.moveTo(xPx, yDiv - triSize);
+              ctx.lineTo(xPx - triSize, yDiv + triSize * 0.8);
+              ctx.lineTo(xPx + triSize, yDiv + triSize * 0.8);
+            } else {
+              ctx.moveTo(xPx, yDiv + triSize);
+              ctx.lineTo(xPx - triSize, yDiv - triSize * 0.8);
+              ctx.lineTo(xPx + triSize, yDiv - triSize * 0.8);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            if (barSpacingMedia >= 20) {
+              const fs = Math.max(7, Math.round(8 * vRatio));
+              ctx.font = `800 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              const textY = isBullDiv ? yDiv + Math.round(9 * vRatio) : yDiv - Math.round(9 * vRatio);
+              if (textY > 6 && textY < plotBottomPx - 6) {
+                ctx.fillText('DIV', xPx, textY);
+              }
             }
           }
         }
@@ -484,11 +579,14 @@ export class ForexFootprintPrimitive implements ISeriesPrimitive<Time> {
     displayMode: 'bid_ask',
     showSessionProfile: true,
     showStackedZones: true,
+    showNakedPocs: true,
+    showDivergence: true,
     showDeltaStrip: true,
     rowSize: 0.0001,
     decimals: 5,
     bars: [],
     stackedZones: [],
+    nakedPocs: [],
     sessionProfile: [],
     summary: null,
   };

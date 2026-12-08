@@ -17,6 +17,11 @@ def run_forex_bots_task():
     from app.forex.services.base_broker import pips_to_price_delta, price_diff_to_pips
     from app.forex.services.broker_factory import ForexBrokerFactory
     from app.forex.services.engine import forex_engine
+    from app.forex.services.footprint_engine import (
+        evaluate_footprint_bot_confirmation,
+        forex_footprint_store,
+        get_sub_timeframe,
+    )
     from app.forex.services.strategies import evaluate_forex_strategy
 
     db = SessionLocal()
@@ -147,6 +152,55 @@ def run_forex_bots_task():
 
                     signal = evaluate_forex_strategy(bot.strategy, candles)
                     if signal:
+                        cfg = bot.config or {}
+                        if cfg.get("require_footprint_confirmation"):
+                            fp_mode = str(cfg.get("footprint_confirm_mode") or "balanced")
+                            bot_tf = bot.timeframe or "15m"
+                            sub_candles = None
+                            sub_info = get_sub_timeframe(bot_tf)
+                            if sub_info:
+                                sub_tf, factor = sub_info
+                                try:
+                                    sub_candles = await asyncio.wait_for(
+                                        broker.get_candles(
+                                            symbol=bot.pair,
+                                            timeframe=sub_tf,
+                                            limit=min(180, max(30, factor * 10)),
+                                        ),
+                                        timeout=3.5,
+                                    )
+                                except Exception:
+                                    sub_candles = None
+
+                            fp_ok, fp_reason, _ = evaluate_footprint_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot_tf,
+                                signal=signal,
+                                candles=candles,
+                                sub_candles=sub_candles,
+                                mode=fp_mode,
+                                live_store=forex_footprint_store,
+                            )
+                            if not fp_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {fp_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {fp_reason}",
+                                    source="bot",
+                                )
+
                         bot_cfg = {
                             "id": bot.id,
                             "owner_id": bot.owner_id,
@@ -160,7 +214,7 @@ def run_forex_bots_task():
                             "use_news_filter": bot.use_news_filter,
                             "max_spread_pips": bot.max_spread_pips,
                             "is_paper_trading": bot.is_paper_trading,
-                            "config": bot.config or {},
+                            "config": cfg,
                         }
                         if bot.owner_id:
                             emit_user_log_sync(

@@ -23,12 +23,16 @@ interface ForexQuantFootprintBarProps {
   imbalanceRatio: number;
   showSessionProfile: boolean;
   showStackedZones: boolean;
+  showNakedPocs: boolean;
+  showDivergence: boolean;
   showDeltaStrip: boolean;
   onDisplayModeChange: (mode: ForexFootprintDisplayMode) => void;
   onStepMultiplierChange: (mult: number) => void;
   onImbalanceRatioChange: (ratio: number) => void;
   onToggleSessionProfile: () => void;
   onToggleStackedZones: () => void;
+  onToggleNakedPocs: () => void;
+  onToggleDivergence: () => void;
   onToggleDeltaStrip: () => void;
   onZoomClusterView: () => void;
   onClose?: () => void;
@@ -59,12 +63,16 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
   imbalanceRatio,
   showSessionProfile,
   showStackedZones,
+  showNakedPocs,
+  showDivergence,
   showDeltaStrip,
   onDisplayModeChange,
   onStepMultiplierChange,
   onImbalanceRatioChange,
   onToggleSessionProfile,
   onToggleStackedZones,
+  onToggleNakedPocs,
+  onToggleDivergence,
   onToggleDeltaStrip,
   onZoomClusterView,
   onClose,
@@ -161,6 +169,16 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
             <Flame className="w-3 h-3 text-amber-500 dark:text-amber-400" />
             <span className="text-slate-500 dark:text-slate-400">Abs</span>
             <b className="text-slate-900 dark:text-white">{summary?.absorption_count ?? 0}</b>
+          </div>
+
+          <div className="hidden xl:block px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 whitespace-nowrap">
+            <span className="text-slate-500 dark:text-slate-400">Div </span>
+            <b className="text-cyan-700 dark:text-cyan-300">{summary?.divergence_count ?? 0}</b>
+          </div>
+
+          <div className="hidden xl:block px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 whitespace-nowrap">
+            <span className="text-slate-500 dark:text-slate-400">nPOC </span>
+            <b className="text-amber-700 dark:text-[#D4AF37]">{summary?.naked_poc_count ?? 0}</b>
           </div>
 
           {summary && summary.tick_velocity_per_min > 0 && (
@@ -265,6 +283,32 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
           >
             <Layers className="w-3 h-3" />
             <span>Stacks</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleNakedPocs}
+            title="Toggle Unmitigated Naked POC (nPOC) Gold Rays"
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              showNakedPocs
+                ? 'bg-amber-500/15 dark:bg-[#D4AF37]/20 border-amber-500/45 dark:border-[#D4AF37]/45 text-amber-800 dark:text-[#D4AF37]'
+                : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            nPOC
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleDivergence}
+            title="Toggle Price vs Delta Divergence Arrows (▲/▼ DIV)"
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              showDivergence
+                ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-700 dark:text-cyan-300'
+                : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            Div
           </button>
 
           <button

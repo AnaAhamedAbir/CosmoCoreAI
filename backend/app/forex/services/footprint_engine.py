@@ -326,6 +326,7 @@ def build_footprint_snapshot(
             "data_source": "empty",
             "bars": [],
             "stacked_zones": [],
+            "naked_pocs": [],
             "session_profile": [],
             "summary": {
                 "net_cvd": 0,
@@ -337,6 +338,8 @@ def build_footprint_snapshot(
                 "session_val": 0.0,
                 "stacked_imbalance_count": 0,
                 "absorption_count": 0,
+                "divergence_count": 0,
+                "naked_poc_count": 0,
                 "tick_velocity_per_min": 0.0,
                 "bias": "NEUTRAL",
             },
@@ -573,10 +576,74 @@ def build_footprint_snapshot(
             "unfinished_high": unfinished_high,
             "unfinished_low": unfinished_low,
             "absorption": absorption,
+            "divergence": None,
             "stacked_count": bar_stacked,
             "source": source,
             "levels": levels,
         })
+
+    # Phase 2 Quant: Delta Divergence Detection (Price Swing vs Bar Delta / CVD Exhaustion)
+    divergence_count = 0
+    for i in range(3, len(bars_out)):
+        cur = bars_out[i]
+        rng = cur["high"] - cur["low"]
+        if rng <= 0 or cur["total_ticks"] < 8:
+            continue
+        window = bars_out[max(0, i - 6) : i]
+        prev_hi_bar = max(window, key=lambda b: b["high"])
+        prev_lo_bar = min(window, key=lambda b: b["low"])
+
+        if (
+            cur["high"] > prev_hi_bar["high"]
+            and (cur["delta_pct"] <= -10.0 or cur["cvd"] < prev_hi_bar["cvd"])
+            and cur["close"] <= cur["high"] - rng * 0.25
+        ):
+            cur["divergence"] = "bearish"
+            divergence_count += 1
+        elif (
+            cur["low"] < prev_lo_bar["low"]
+            and (cur["delta_pct"] >= 10.0 or cur["cvd"] > prev_lo_bar["cvd"])
+            and cur["close"] >= cur["low"] + rng * 0.25
+        ):
+            cur["divergence"] = "bullish"
+            divergence_count += 1
+
+    # Phase 2 Quant: Naked POC (nPOC) — Unmitigated historical candle POCs never revisited by later candles
+    raw_npocs: List[Dict[str, Any]] = []
+    n_bars = len(bars_out)
+    if n_bars >= 3:
+        # Suffix min-low and max-high arrays for O(N) unmitigated check
+        suffix_min_low = [0.0] * n_bars
+        suffix_max_high = [0.0] * n_bars
+        suffix_min_low[-1] = bars_out[-1]["low"]
+        suffix_max_high[-1] = bars_out[-1]["high"]
+        for i in range(n_bars - 2, -1, -1):
+            suffix_min_low[i] = min(bars_out[i]["low"], suffix_min_low[i + 1])
+            suffix_max_high[i] = max(bars_out[i]["high"], suffix_max_high[i + 1])
+
+        avg_ticks = max(1.0, sum(b["total_ticks"] for b in bars_out) / n_bars)
+        for i in range(n_bars - 2):
+            b = bars_out[i]
+            poc = b["poc"]
+            # Unmitigated if POC lies strictly outside the [min_low, max_high] envelope of all subsequent bars
+            if poc > suffix_max_high[i + 1] or poc < suffix_min_low[i + 1]:
+                if b["total_ticks"] >= avg_ticks * 0.65:
+                    raw_npocs.append({
+                        "bar_time": b["time"],
+                        "price": poc,
+                        "total_ticks": b["total_ticks"],
+                        "side": "buy" if b["delta"] >= 0 else "sell",
+                    })
+
+    # Deduplicate nearby nPOCs within 1.5 * row_size and retain strongest 10
+    naked_pocs_out: List[Dict[str, Any]] = []
+    for cand in sorted(raw_npocs, key=lambda x: (x["total_ticks"], x["bar_time"]), reverse=True):
+        if any(abs(cand["price"] - kept["price"]) <= row_size * 1.5 for kept in naked_pocs_out):
+            continue
+        naked_pocs_out.append(cand)
+        if len(naked_pocs_out) >= 10:
+            break
+    naked_pocs_out.sort(key=lambda x: x["bar_time"])
 
     # Build Session Tick Volume Profile across loaded window (capped to 48 clean histogram bins)
     session_prices = sorted(session_bins.keys())
@@ -647,6 +714,7 @@ def build_footprint_snapshot(
         "data_source": data_source,
         "bars": bars_out,
         "stacked_zones": recent_stacked,
+        "naked_pocs": naked_pocs_out,
         "session_profile": session_profile_out,
         "summary": {
             "net_cvd": running_cvd,
@@ -658,10 +726,111 @@ def build_footprint_snapshot(
             "session_val": session_val,
             "stacked_imbalance_count": len(recent_stacked),
             "absorption_count": absorption_count,
+            "divergence_count": divergence_count,
+            "naked_poc_count": len(naked_pocs_out),
             "tick_velocity_per_min": round(tick_velocity, 1),
             "bias": bias,
         },
     }
+
+
+def evaluate_footprint_bot_confirmation(
+    *,
+    broker: str,
+    symbol: str,
+    timeframe: str,
+    signal: str,
+    candles: List[ForexCandle],
+    sub_candles: Optional[List[ForexCandle]] = None,
+    mode: str = "balanced",
+    live_store: Optional[ForexLiveFootprintStore] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """
+    Phase 2 Quant Bot Gate:
+    Validates an automated ForexBot BUY/SELL signal against current FX Tick-Footprint
+    order-flow (Bias, Bar Delta, Buy Pressure %, Absorption, Delta Divergence & Stacked Imbalances).
+    """
+    norm_sig = str(signal or "").strip().lower()
+    if norm_sig not in ("buy", "sell"):
+        return False, f"Invalid signal: {signal}", {}
+
+    snap = build_footprint_snapshot(
+        broker=broker,
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles[-40:] if len(candles) > 40 else candles,
+        sub_candles=sub_candles,
+        is_simulated=False,
+        live_store=live_store or forex_footprint_store,
+    )
+    summary = snap["summary"]
+    recent_bars = snap["bars"][-3:] if snap["bars"] else []
+    recent_stacks = [z for z in snap["stacked_zones"] if recent_bars and z["bar_time"] >= recent_bars[0]["time"]]
+
+    bias = summary["bias"]
+    last_delta = summary["last_bar_delta"]
+    buy_pct = summary["buy_pressure_pct"]
+    has_buy_abs = any(b.get("absorption") == "buy" for b in recent_bars)
+    has_sell_abs = any(b.get("absorption") == "sell" for b in recent_bars)
+    has_bull_div = any(b.get("divergence") == "bullish" for b in recent_bars)
+    has_bear_div = any(b.get("divergence") == "bearish" for b in recent_bars)
+    has_buy_stack = any(z["side"] == "buy" for z in recent_stacks)
+    has_sell_stack = any(z["side"] == "sell" for z in recent_stacks)
+
+    metrics = {
+        "bias": bias,
+        "last_bar_delta": last_delta,
+        "buy_pressure_pct": buy_pct,
+        "net_cvd": summary["net_cvd"],
+        "mode": mode,
+    }
+
+    strict = str(mode or "balanced").strip().lower() == "strict"
+    if norm_sig == "buy":
+        if strict:
+            confirmed = (
+                (last_delta > 0 and buy_pct >= 52.0)
+                or has_buy_abs
+                or has_bull_div
+                or has_buy_stack
+            ) and bias != "BEARISH"
+            if not confirmed:
+                return (
+                    False,
+                    f"Strict Footprint BUY rejected (Bias={bias}, BarΔ={last_delta}, Buy%={buy_pct}%)",
+                    metrics,
+                )
+        else:
+            if bias == "BEARISH" and not (has_buy_abs or has_bull_div or has_buy_stack):
+                return (
+                    False,
+                    f"Footprint BUY blocked by BEARISH flow (BarΔ={last_delta}, Buy%={buy_pct}%)",
+                    metrics,
+                )
+        return True, f"Footprint BUY confirmed (Bias={bias}, BarΔ={last_delta:+d}, Buy%={buy_pct}%)", metrics
+
+    # SELL signal
+    if strict:
+        confirmed = (
+            (last_delta < 0 and buy_pct <= 48.0)
+            or has_sell_abs
+            or has_bear_div
+            or has_sell_stack
+        ) and bias != "BULLISH"
+        if not confirmed:
+            return (
+                False,
+                f"Strict Footprint SELL rejected (Bias={bias}, BarΔ={last_delta}, Buy%={buy_pct}%)",
+                metrics,
+            )
+    else:
+        if bias == "BULLISH" and not (has_sell_abs or has_bear_div or has_sell_stack):
+            return (
+                False,
+                f"Footprint SELL blocked by BULLISH flow (BarΔ={last_delta}, Buy%={buy_pct}%)",
+                metrics,
+            )
+    return True, f"Footprint SELL confirmed (Bias={bias}, BarΔ={last_delta:+d}, Buy%={buy_pct}%)", metrics
 
 
 forex_footprint_store = ForexLiveFootprintStore()

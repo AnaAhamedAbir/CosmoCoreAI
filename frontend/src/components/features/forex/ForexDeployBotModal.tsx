@@ -53,6 +53,8 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
   const [useNewsFilter, setUseNewsFilter] = useState(true);
   const [enableTrailing, setEnableTrailing] = useState(false);
   const [enableBreakeven, setEnableBreakeven] = useState(true);
+  const [requireFootprint, setRequireFootprint] = useState(true);
+  const [footprintMode, setFootprintMode] = useState<'balanced' | 'strict'>('balanced');
   const [london, setLondon] = useState(true);
   const [ny, setNy] = useState(true);
   const matchingAccounts = brokerAccounts.filter((a) => a.broker.toLowerCase() === broker.toLowerCase());
@@ -96,6 +98,8 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
         config: {
           enable_trailing_stop: enableTrailing,
           enable_breakeven: enableBreakeven,
+          require_footprint_confirmation: requireFootprint,
+          footprint_confirm_mode: footprintMode,
           trading_sessions: { london, ny, tokyo: false, sydney: false },
         },
       });
@@ -225,6 +229,35 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
               className="w-12 px-1 py-0.5 rounded bg-black/50 border border-white/10 text-center font-mono text-[11px]"
             />
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 bg-[#D4AF37]/10 p-2.5 rounded-xl border border-[#D4AF37]/30 text-[11px]">
+          <label className="flex items-center gap-1.5 cursor-pointer text-[#D4AF37] font-bold">
+            <input
+              type="checkbox"
+              checked={requireFootprint}
+              onChange={(e) => setRequireFootprint(e.target.checked)}
+            />
+            <span>Footprint Order-Flow Filter</span>
+          </label>
+          {requireFootprint && (
+            <div className="flex items-center gap-1">
+              {(['balanced', 'strict'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setFootprintMode(m)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
+                    footprintMode === m
+                      ? 'bg-[#D4AF37] text-slate-950'
+                      : 'bg-black/40 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between bg-black/30 p-2 rounded-lg border border-white/5 text-[11px]">

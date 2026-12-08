@@ -89,6 +89,7 @@ class ForexBotSettingsUpdate(BaseModel):
     use_news_filter: Optional[bool] = None
     is_paper_trading: Optional[bool] = None
     broker_account_id: Optional[int] = None
+    config: Optional[Dict[str, Any]] = None
 
 
 # ------------------------------------------------------------------
@@ -210,6 +211,7 @@ class ForexFootprintBarSchema(BaseModel):
     unfinished_high: bool
     unfinished_low: bool
     absorption: Optional[str] = None
+    divergence: Optional[str] = None
     stacked_count: int
     source: str
     levels: List[ForexFootprintLevelSchema]
@@ -221,6 +223,13 @@ class ForexStackedZoneSchema(BaseModel):
     low_price: float
     high_price: float
     count: int
+
+
+class ForexNakedPocSchema(BaseModel):
+    bar_time: int
+    price: float
+    total_ticks: int
+    side: str
 
 
 class ForexSessionProfileLevelSchema(BaseModel):
@@ -241,6 +250,8 @@ class ForexFootprintSummarySchema(BaseModel):
     session_val: float
     stacked_imbalance_count: int
     absorption_count: int
+    divergence_count: int = 0
+    naked_poc_count: int = 0
     tick_velocity_per_min: float
     bias: str
 
@@ -255,5 +266,6 @@ class ForexFootprintResponse(BaseModel):
     data_source: str
     bars: List[ForexFootprintBarSchema]
     stacked_zones: List[ForexStackedZoneSchema]
+    naked_pocs: List[ForexNakedPocSchema] = Field(default_factory=list)
     session_profile: List[ForexSessionProfileLevelSchema]
     summary: ForexFootprintSummarySchema

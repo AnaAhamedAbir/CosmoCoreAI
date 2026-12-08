@@ -156,6 +156,7 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
   private _bidPrice: number | null = null;
   private _askPrice: number | null = null;
   private _wideRange = true;
+  private _footprintActive = false;
   private _nowSec = Math.floor(Date.now() / 1000);
   private _views: readonly ISeriesPrimitiveAxisView[];
 
@@ -183,6 +184,7 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
     bidPrice?: number | null;
     askPrice?: number | null;
     wideRange?: boolean;
+    footprintActive?: boolean;
   }): void {
     if (opts.symbol !== undefined) this._symbol = opts.symbol;
     if (opts.timeframe !== undefined) this._timeframe = opts.timeframe;
@@ -191,6 +193,7 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
     if (opts.bidPrice !== undefined) this._bidPrice = opts.bidPrice;
     if (opts.askPrice !== undefined) this._askPrice = opts.askPrice;
     if (opts.wideRange !== undefined) this._wideRange = opts.wideRange;
+    if (opts.footprintActive !== undefined) this._footprintActive = opts.footprintActive;
     this.updateAllViews();
     this._attached?.requestUpdate();
   }
@@ -298,8 +301,11 @@ export class ForexPriceAxisPrimitive implements ISeriesPrimitive<Time> {
     const rawSpan = Math.max(0, maxHigh - minLow);
     const mid = (maxHigh + minLow) / 2;
     const minComf = getComfortableMinSpan(this._symbol, this._timeframe, mid);
-    // Give ~40% wider breathing room & guarantee minimum actionable range for narrow FX pairs
-    const targetHalfSpan = Math.max(rawSpan * 0.85, minComf * 0.55);
+    // When Footprint mode is active, keep vertical range tighter (~16% breathing room)
+    // so candle rows stay tall, readable, and properly fitted instead of vertically squashed.
+    const targetHalfSpan = this._footprintActive
+      ? Math.max(rawSpan * 0.58, minComf * 0.24)
+      : Math.max(rawSpan * 0.85, minComf * 0.55);
     const safeMin = Math.max(minLow * 0.05, mid - targetHalfSpan);
 
     return {

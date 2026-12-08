@@ -200,6 +200,7 @@ export interface ForexLiveTick {
   broker: string;
   change?: string;
   flashClass?: string;
+  is_fallback?: boolean;
 }
 
 export interface ForexBotRecord {

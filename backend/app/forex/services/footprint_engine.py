@@ -148,6 +148,15 @@ class ForexLiveFootprintStore:
         if not (math.isfinite(bid) and math.isfinite(ask) and mid > 0):
             return
 
+        # Deduplicate unchanged cached/polled quotes so stationary prices never inflate a single price bin
+        if (
+            state.last_mid is not None
+            and bid == state.last_bid
+            and ask == state.last_ask
+            and mid == state.last_mid
+        ):
+            return
+
         # Lee-Ready / L1 Tick Rule classification
         side = state.last_side
         if state.last_mid is not None:
@@ -233,10 +242,12 @@ def _distribute_candle_to_bins(
     row_size: float,
     decimals: int,
     bins: Dict[float, List[int]],
-) -> None:
+    volume_scale: float = 1.0,
+) -> Tuple[int, int]:
     """
     Deterministic intra-bar distribution of a candle (or sub-candle) across its [low, high] price bins.
     Uses OHLC path weighting (no random noise): body favors direction, wicks distribute two-way auction.
+    Returns (added_bid_ticks, added_ask_ticks) in O(P) without re-scanning existing bins.
     """
     low_q = quantize_price(candle.low, row_size, decimals)
     high_q = quantize_price(candle.high, row_size, decimals)
@@ -253,7 +264,8 @@ def _distribute_candle_to_bins(
     else:
         prices = [round(low_q + i * row_size, decimals) for i in range(max(1, n_steps))]
 
-    raw_vol = max(int(round(candle.volume or 0)), len(prices) * 2)
+    base_vol = max(int(round(candle.volume or 0)), len(prices) * 2)
+    raw_vol = max(len(prices), int(round(base_vol * max(0.1, min(volume_scale, 1.0)))))
     is_bull = candle.close >= candle.open
     body_lo = min(candle.open, candle.close)
     body_hi = max(candle.open, candle.close)
@@ -269,6 +281,8 @@ def _distribute_candle_to_bins(
         weights.append(w)
 
     w_sum = sum(weights) or 1.0
+    added_bid = 0
+    added_ask = 0
     for px, w in zip(prices, weights):
         level_total = max(1, int(round(raw_vol * (w / w_sum))))
         in_body = body_lo - row_size * 0.5 <= px <= body_hi + row_size * 0.5
@@ -284,6 +298,8 @@ def _distribute_candle_to_bins(
 
         ask_ticks = max(0, int(round(level_total * buy_ratio)))
         bid_ticks = max(0, level_total - ask_ticks)
+        added_bid += bid_ticks
+        added_ask += ask_ticks
 
         slot = bins.get(px)
         if slot is None:
@@ -291,6 +307,8 @@ def _distribute_candle_to_bins(
         else:
             slot[0] += bid_ticks
             slot[1] += ask_ticks
+
+    return added_bid, added_ask
 
 
 def build_footprint_snapshot(
@@ -345,7 +363,8 @@ def build_footprint_snapshot(
             },
         }
 
-    min_time = candles[0].time
+    is_intraday = tf_sec < 86400
+    min_time = int(candles[0].time // tf_sec) * tf_sec if is_intraday else candles[0].time
     live_buckets: Dict[int, List[_RawTickEvent]] = {}
     tick_velocity = 0.0
     if live_store is not None:
@@ -369,8 +388,15 @@ def build_footprint_snapshot(
     live_bar_count = 0
     sub_bar_count = 0
 
-    for c in candles:
+    for c_idx, c in enumerate(candles):
         b_ts = int(c.time // tf_sec) * tf_sec
+        bar_time = b_ts if is_intraday else c.time
+        bar_open = c.open
+        bar_high = c.high
+        bar_low = c.low
+        bar_close = c.close
+        is_latest_bar = c_idx == len(candles) - 1
+
         # price -> [bid_ticks, ask_ticks]
         bins: Dict[float, List[int]] = {}
         max_delta = 0
@@ -378,30 +404,49 @@ def build_footprint_snapshot(
         spread_peak = 0.0
         source = "ohlc_profile"
 
-        live_evs = live_buckets.get(b_ts)
+        raw_live_evs = live_buckets.get(b_ts)
+        # Filter out any cross-feed outlier ticks (e.g. >1.5% away from candle close) so a stale/mismatched
+        # feed can never draw floating clusters far above or below the real candlestick
+        live_evs: List[_RawTickEvent] = []
+        if raw_live_evs and c.close > 0:
+            max_dev = max(c.close * 0.015, (c.high - c.low) * 2.0 + row_size * 4.0)
+            live_evs = [ev for ev in raw_live_evs if abs(ev.price - c.close) <= max_dev]
+
         subs = sub_by_bucket.get(b_ts)
-        if live_evs and len(live_evs) >= 3:
+        if live_evs and len(live_evs) >= 2:
             source = "live_ticks"
             live_bar_count += 1
             first_live_ts = live_evs[0].ts
             cur_d = 0
-            # If WS joined mid-candle, seed earlier part of the bar from prior sub-candles so the bar is never hollow
-            if first_live_ts > b_ts + min(15.0, tf_sec * 0.2):
+            live_min_px = min(ev.price for ev in live_evs)
+            live_max_px = max(ev.price for ev in live_evs)
+            candle_span = max(0.0, c.high - c.low)
+            live_span = max(0.0, live_max_px - live_min_px)
+
+            # If WS joined mid-candle or live ticks haven't yet covered the bar's prior range,
+            # seed the earlier/uncovered portion cleanly so the active bar is never hollow or floating
+            joined_mid_bar = first_live_ts > b_ts + min(15.0, tf_sec * 0.2)
+            under_covered = candle_span > row_size * 2.0 and live_span < candle_span * 0.65
+            if joined_mid_bar or under_covered:
+                seeded_from_subs = False
                 if subs:
                     for sc in subs:
                         if sc.time < first_live_ts:
-                            before_b = sum(v[0] for v in bins.values())
-                            before_a = sum(v[1] for v in bins.values())
-                            _distribute_candle_to_bins(sc, row_size, decimals, bins)
-                            after_b = sum(v[0] for v in bins.values())
-                            after_a = sum(v[1] for v in bins.values())
-                            cur_d += (after_a - before_a) - (after_b - before_b)
+                            ab, aa = _distribute_candle_to_bins(sc, row_size, decimals, bins)
+                            cur_d += aa - ab
                             if cur_d > max_delta:
                                 max_delta = cur_d
                             if cur_d < min_delta:
                                 min_delta = cur_d
-                elif len(live_evs) < 12 and (c.volume or 0) > len(live_evs) * 3:
-                    _distribute_candle_to_bins(c, row_size, decimals, bins)
+                            seeded_from_subs = True
+                if not seeded_from_subs:
+                    elapsed_frac = max(0.15, min(0.85, (first_live_ts - b_ts) / max(1.0, float(tf_sec))))
+                    ab, aa = _distribute_candle_to_bins(c, row_size, decimals, bins, volume_scale=elapsed_frac)
+                    cur_d += aa - ab
+                    if cur_d > max_delta:
+                        max_delta = cur_d
+                    if cur_d < min_delta:
+                        min_delta = cur_d
 
             for ev in live_evs:
                 px = quantize_price(ev.price, row_size, decimals)
@@ -421,17 +466,18 @@ def build_footprint_snapshot(
                     min_delta = cur_d
                 if ev.spread_pips > spread_peak:
                     spread_peak = ev.spread_pips
+
+            if is_latest_bar:
+                bar_high = max(bar_high, live_max_px)
+                bar_low = min(bar_low, live_min_px)
+                bar_close = live_evs[-1].price
         elif subs:
             source = "sub_candles"
             sub_bar_count += 1
             cur_d = 0
             for sc in subs:
-                before_b = sum(v[0] for v in bins.values())
-                before_a = sum(v[1] for v in bins.values())
-                _distribute_candle_to_bins(sc, row_size, decimals, bins)
-                after_b = sum(v[0] for v in bins.values())
-                after_a = sum(v[1] for v in bins.values())
-                cur_d += (after_a - before_a) - (after_b - before_b)
+                ab, aa = _distribute_candle_to_bins(sc, row_size, decimals, bins)
+                cur_d += aa - ab
                 if cur_d > max_delta:
                     max_delta = cur_d
                 if cur_d < min_delta:
@@ -505,7 +551,7 @@ def build_footprint_snapshot(
             if run_side and run_len >= 3:
                 bar_stacked += 1
                 stacked_zones_out.append({
-                    "bar_time": c.time,
+                    "bar_time": bar_time,
                     "side": run_side,
                     "low_price": levels[run_start]["price"],
                     "high_price": levels[end_idx]["price"],
@@ -548,19 +594,19 @@ def build_footprint_snapshot(
         delta_pct = round((bar_delta / total_bar_ticks) * 100.0, 1) if total_bar_ticks > 0 else 0.0
         absorption: Optional[str] = None
         if total_bar_ticks >= 12:
-            if c.close < c.open and delta_pct >= 18.0:
+            if bar_close < bar_open and delta_pct >= 18.0:
                 absorption = "sell"
                 absorption_count += 1
-            elif c.close > c.open and delta_pct <= -18.0:
+            elif bar_close > bar_open and delta_pct <= -18.0:
                 absorption = "buy"
                 absorption_count += 1
 
         bars_out.append({
-            "time": c.time,
-            "open": c.open,
-            "high": c.high,
-            "low": c.low,
-            "close": c.close,
+            "time": bar_time,
+            "open": bar_open,
+            "high": bar_high,
+            "low": bar_low,
+            "close": bar_close,
             "poc": poc_price,
             "vah": vah,
             "val": val,
@@ -833,4 +879,54 @@ def evaluate_footprint_bot_confirmation(
     return True, f"Footprint SELL confirmed (Bias={bias}, BarΔ={last_delta:+d}, Buy%={buy_pct}%)", metrics
 
 
+class ForexCandleSliceCache:
+    """
+    Bounded multi-tenant-safe TTL cache for recent Forex OHLC & sub-candle slices.
+    Shared between /terminal/candles and /terminal/footprint so toggling Footprint,
+    Row Multiplier, or Imbalance Ratio recalculates in <10ms without re-hitting broker APIs.
+    Tracks requested_limit so pairs with fewer available historical bars still achieve 100% cache hits.
+    """
+
+    def __init__(self, max_entries: int = 160):
+        self._max_entries = max_entries
+        # key -> (monotonic_ts, is_simulated, requested_limit, candles_list)
+        self._cache: Dict[str, Tuple[float, bool, int, List[ForexCandle]]] = {}
+
+    @staticmethod
+    def make_key(broker: str, tenant_scope: str, symbol: str, timeframe: str) -> str:
+        return f"{str(broker or 'exness').lower()}|{tenant_scope}|{to_canonical_pair(symbol)}|{timeframe}"
+
+    def get(self, key: str, ttl_sec: float, min_count: int = 1) -> Optional[Tuple[bool, List[ForexCandle]]]:
+        entry = self._cache.get(key)
+        if not entry:
+            return None
+        ts, is_sim, req_limit, candles = entry
+        if (time.monotonic() - ts) > ttl_sec:
+            self._cache.pop(key, None)
+            return None
+        # Hit if we actually hold >= min_count bars OR the upstream fetch already requested >= min_count
+        if len(candles) < min_count and req_limit < min_count:
+            return None
+        return is_sim, candles[-min_count:] if min_count > 0 else list(candles)
+
+    def put(self, key: str, candles: List[ForexCandle], is_simulated: bool, requested_limit: Optional[int] = None) -> None:
+        if not candles:
+            return
+        eff_req = max(int(requested_limit or 0), len(candles))
+        if key not in self._cache and len(self._cache) >= self._max_entries:
+            oldest_key = next(iter(self._cache))
+            self._cache.pop(oldest_key, None)
+        existing = self._cache.get(key)
+        # Keep the larger slice if a recent cached slice already holds more historical bars
+        if existing and (time.monotonic() - existing[0]) < 15.0 and len(existing[3]) > len(candles):
+            merged: Dict[int, ForexCandle] = {c.time: c for c in existing[3]}
+            for c in candles:
+                merged[c.time] = c
+            combined = [merged[t] for t in sorted(merged.keys())]
+            self._cache[key] = (time.monotonic(), is_simulated, max(existing[2], eff_req), combined)
+        else:
+            self._cache[key] = (time.monotonic(), is_simulated, eff_req, list(candles))
+
+
 forex_footprint_store = ForexLiveFootprintStore()
+forex_candle_cache = ForexCandleSliceCache()

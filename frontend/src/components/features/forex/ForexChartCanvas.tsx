@@ -72,6 +72,7 @@ interface ForexChartCanvasProps {
   onToggleChartFullscreen?: () => void;
   onLiveFootprintSummary?: (summary: ForexFootprintSummary) => void;
   onLoadOlderCandles?: (oldestTimeSec: number) => void;
+  onRegisterRawTickHandler?: (handler: ((tick: ForexLiveTick) => void) | null) => void;
 }
 
 const MAX_SINGLE_BAR_DEVIATION_RATIO = 0.45;
@@ -270,6 +271,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   onToggleChartFullscreen,
   onLiveFootprintSummary,
   onLoadOlderCandles,
+  onRegisterRawTickHandler,
 }) => {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
@@ -323,8 +325,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const isFootprintActive = showFootprint || chartStyle === 'footprint';
   const footprintActiveRef = useRef<boolean>(isFootprintActive);
   footprintActiveRef.current = isFootprintActive;
-  const footprintBarMapRef = useRef<Map<number, ForexFootprintBar>>(new Map());
   const lastHoverFpTimeRef = useRef<number | null>(null);
+  const lastHoverBarSigRef = useRef<string>('');
+  const lastHudBarSyncMsRef = useRef<number>(0);
+  const lastFpSummarySyncMsRef = useRef<number>(0);
+  const lastProcessedTickSigRef = useRef<string>('');
+  const lastFpSeriesKeyRef = useRef<string>('');
+  const processLiveTickRef = useRef<(tick: ForexLiveTick) => void>(() => {});
 
   // Initialize Lightweight Charts v5 instance (only recreated on broker/symbol/timeframe change so style switches keep pan & zoom!)
   useEffect(() => {
@@ -427,7 +434,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     offGapPrimitiveRef.current = gapPrimitive;
 
     const axisPrimitive = new ForexPriceAxisPrimitive();
-    axisPrimitive.setState({ symbol, timeframe, wideRange: wideRangeRef.current });
+    axisPrimitive.setState({ symbol, timeframe, wideRange: wideRangeRef.current, footprintActive: footprintActiveRef.current });
     mainSeries.attachPrimitive(axisPrimitive);
     priceAxisPrimitiveRef.current = axisPrimitive;
 
@@ -460,7 +467,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !priceSeriesRef.current) {
-        setHoverBar(null);
+        if (lastHoverBarSigRef.current !== '') {
+          lastHoverBarSigRef.current = '';
+          setHoverBar(null);
+        }
         if (lastHoverFpTimeRef.current !== null) {
           lastHoverFpTimeRef.current = null;
           setHoverFpBar(null);
@@ -470,28 +480,36 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       const barTimeSec = Number(param.time);
       if (footprintActiveRef.current && lastHoverFpTimeRef.current !== barTimeSec) {
         lastHoverFpTimeRef.current = barTimeSec;
-        setHoverFpBar(footprintBarMapRef.current.get(barTimeSec) ?? null);
+        setHoverFpBar(footprintPrimitiveRef.current?.getBarByTime(barTimeSec) ?? null);
       }
       const d = param.seriesData.get(priceSeriesRef.current) as any;
       if (d) {
         if ('open' in d) {
-          setHoverBar({
-            time: Number(d.time),
-            open: d.open,
-            high: d.high,
-            low: d.low,
-            close: d.close,
-            volume: 0,
-          });
+          const sig = `${d.time}|${d.close}|${d.high}|${d.low}`;
+          if (lastHoverBarSigRef.current !== sig) {
+            lastHoverBarSigRef.current = sig;
+            setHoverBar({
+              time: Number(d.time),
+              open: d.open,
+              high: d.high,
+              low: d.low,
+              close: d.close,
+              volume: 0,
+            });
+          }
         } else if ('value' in d) {
-          setHoverBar({
-            time: Number(d.time),
-            open: d.value,
-            high: d.value,
-            low: d.value,
-            close: d.value,
-            volume: 0,
-          });
+          const sig = `${d.time}|${d.value}`;
+          if (lastHoverBarSigRef.current !== sig) {
+            lastHoverBarSigRef.current = sig;
+            setHoverBar({
+              time: Number(d.time),
+              open: d.value,
+              high: d.value,
+              low: d.value,
+              close: d.value,
+              volume: 0,
+            });
+          }
         }
       }
     });
@@ -500,7 +518,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     chart.subscribeClick((param) => {
       if (!footprintActiveRef.current || !param.time) return;
       const barTimeSec = Number(param.time);
-      const found = footprintBarMapRef.current.get(barTimeSec) ?? null;
+      const found = footprintPrimitiveRef.current?.getBarByTime(barTimeSec) ?? null;
       if (found) {
         setPinnedFpBar((prev) => (prev && prev.time === found.time ? null : found));
       }
@@ -624,6 +642,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       let ps = priceSeriesRef.current;
       let swappedSeries = false;
       if (!ps || seriesKindRef.current !== desiredKind) {
+        const prevFpState = footprintPrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -648,6 +667,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         priceAxisPrimitiveRef.current = axisPrimitive;
 
         const fpPrimitive = new ForexFootprintPrimitive();
+        if (prevFpState) {
+          fpPrimitive.setState(prevFpState);
+        }
         ps.attachPrimitive(fpPrimitive);
         footprintPrimitiveRef.current = fpPrimitive;
       }
@@ -720,22 +742,36 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         bars: displayBars,
         anchorPrice: displayBars[displayBars.length - 1]?.close ?? null,
         wideRange,
+        footprintActive: footprintActiveRef.current,
       });
 
       if (lastCandleCountRef.current === 0 && !preservedRange && sorted.length > 0) {
-        const DEFAULT_VISIBLE_CANDLES = 200;
-        if (sorted.length > DEFAULT_VISIBLE_CANDLES) {
-          const defaultRange = {
-            from: sorted.length - DEFAULT_VISIBLE_CANDLES,
-            to: sorted.length - 1 + 6,
+        if (chartStyle === 'footprint') {
+          const containerW = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
+          const plotW = Math.max(260, containerW - 104);
+          const targetBarSpacing = plotW < 520 ? 48 : 58;
+          const windowSize = Math.max(6, Math.min(22, Math.floor(plotW / targetBarSpacing)));
+          const clusterRange = {
+            from: Math.max(0, sorted.length - windowSize),
+            to: sorted.length - 1 + 2,
           };
-          chart.timeScale().setVisibleLogicalRange(defaultRange);
-          savedLogicalRangeRef.current = defaultRange;
+          chart.timeScale().setVisibleLogicalRange(clusterRange);
+          savedLogicalRangeRef.current = clusterRange;
         } else {
-          chart.timeScale().fitContent();
-          const fitted = chart.timeScale().getVisibleLogicalRange();
-          if (fitted) {
-            savedLogicalRangeRef.current = { from: fitted.from, to: fitted.to };
+          const DEFAULT_VISIBLE_CANDLES = 200;
+          if (sorted.length > DEFAULT_VISIBLE_CANDLES) {
+            const defaultRange = {
+              from: sorted.length - DEFAULT_VISIBLE_CANDLES,
+              to: sorted.length - 1 + 6,
+            };
+            chart.timeScale().setVisibleLogicalRange(defaultRange);
+            savedLogicalRangeRef.current = defaultRange;
+          } else {
+            chart.timeScale().fitContent();
+            const fitted = chart.timeScale().getVisibleLogicalRange();
+            if (fitted) {
+              savedLogicalRangeRef.current = { from: fitted.from, to: fitted.to };
+            }
           }
         }
       } else if (preservedRange) {
@@ -757,43 +793,107 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       if (offGapPrimitiveRef.current) {
         offGapPrimitiveRef.current.update(gaps, showOffDayGaps);
       }
+
+      // Sync latest candle OHLC into Footprint primitive in case footprint arrived before candles
+      if (footprintPrimitiveRef.current && lastRawCandleRef.current) {
+        footprintPrimitiveRef.current.syncLiveCandle(lastRawCandleRef.current);
+      }
     } finally {
       isSwappingSeriesRef.current = false;
     }
   }, [candles, showEma, chartStyle, showOffDayGaps, wideRange, timeframe, symbol, activeSeriesKey]);
 
-  // Update live tick: auto-rollover new candles on timeframe boundary (5-day FX week aware) + Bid/Ask lines
-  useEffect(() => {
+  // Imperative live tick processor: handles BOTH un-throttled raw WS ticks (zero dropped footprint ticks)
+  // and React prop ticks with strict dedup & throttled HUD updates (prevents 60Hz React re-render storms).
+  processLiveTickRef.current = (tick: ForexLiveTick) => {
     const ps = priceSeriesRef.current;
     const vs = volumeSeriesRef.current;
-    if (!ps || !liveTick) return;
+    if (!ps || !tick) return;
 
     // Strictly reject ticks belonging to another symbol or carrying non-positive prices
-    if (String(liveTick.symbol || '').toUpperCase() !== symbol.toUpperCase()) return;
+    if (String(tick.symbol || '').toUpperCase() !== symbol.toUpperCase()) return;
 
-    const bid = parseFloat(liveTick.bid);
-    const ask = parseFloat(liveTick.ask);
-    const mid = liveTick.mid ?? (bid + ask) / 2;
+    const bid = parseFloat(tick.bid);
+    const ask = parseFloat(tick.ask);
+    const mid = tick.mid ?? (bid + ask) / 2;
     if (!Number.isFinite(mid) || mid <= 0 || !Number.isFinite(bid) || bid <= 0 || !Number.isFinite(ask) || ask <= 0) {
       return;
     }
 
-    const tickSec = Math.floor(liveTick.timestamp || Date.now() / 1000);
+    const tickSig = `${tick.symbol}|${tick.timestamp}|${tick.bid}|${tick.ask}`;
+    const isDuplicateTick = lastProcessedTickSigRef.current === tickSig;
+
+    // Always keep Bid/Ask price lines in sync with showBidAskLines toggle (even if tick didn't change)
+    if (showBidAskLines && Number.isFinite(bid) && Number.isFinite(ask)) {
+      if (bidLineRef.current) {
+        bidLineRef.current.applyOptions({ price: bid });
+      } else {
+        bidLineRef.current = ps.createPriceLine({
+          price: bid,
+          color: '#ef4444',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'BID',
+        });
+      }
+      if (askLineRef.current) {
+        askLineRef.current.applyOptions({ price: ask, title: `ASK (${tick.spread}p)` });
+      } else {
+        askLineRef.current = ps.createPriceLine({
+          price: ask,
+          color: '#10b981',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: `ASK (${tick.spread}p)`,
+        });
+      }
+    } else {
+      if (bidLineRef.current) {
+        ps.removePriceLine(bidLineRef.current);
+        bidLineRef.current = null;
+      }
+      if (askLineRef.current) {
+        ps.removePriceLine(askLineRef.current);
+        askLineRef.current = null;
+      }
+    }
+
+    if (isDuplicateTick) {
+      priceAxisPrimitiveRef.current?.setState({
+        bidPrice: showBidAskLines && Number.isFinite(bid) ? bid : null,
+        askPrice: showBidAskLines && Number.isFinite(ask) ? ask : null,
+      });
+      return;
+    }
+    lastProcessedTickSigRef.current = tickSig;
+
+    const tickSec = Math.floor(tick.timestamp || Date.now() / 1000);
     const tfSec = getTimeframeSeconds(timeframe);
-    const bucketSec = Math.floor(tickSec / tfSec) * tfSec;
+    const rawLast = lastRawBarKeyRef.current === activeSeriesKey ? lastRawCandleRef.current : null;
+    // Align intraday ticks to exact tfSec boundaries; for daily/weekly bars preserve broker session anchor
+    const bucketSec =
+      tfSec < 86400
+        ? Math.floor(tickSec / tfSec) * tfSec
+        : rawLast && tickSec >= rawLast.time && tickSec - rawLast.time < tfSec
+          ? rawLast.time
+          : Math.floor(tickSec / tfSec) * tfSec;
     const marketClosed = isFxMarketClosedUtc(symbol, tickSec);
 
-    const rawLast = lastRawBarKeyRef.current === activeSeriesKey ? lastRawCandleRef.current : null;
-    // SaaS Outlier Tick Circuit Breaker: reject anomalous >15% single-tick spikes (e.g. stale fallback or feed glitch)
+    // SaaS Outlier Tick Circuit Breaker: reject anomalous >15% single-tick spikes
     if (rawLast && !isPriceConsistentWithAnchor(mid, rawLast.close)) {
       return;
     }
+
+    const nowMs = performance.now();
+    let updatedCandleForFp: ForexCandleItem | null = rawLast;
 
     if (rawLast && Number.isFinite(mid) && !marketClosed) {
       const isNewBar = bucketSec > rawLast.time;
       const priceChanged = isNewBar || mid !== rawLast.close;
       if (priceChanged) {
-        const hadGap = isNewBar && (bucketSec - rawLast.time) > tfSec;
+        const hadGap = isNewBar && bucketSec - rawLast.time > tfSec;
         const newOpen = hadGap ? mid : rawLast.close;
         const updatedRaw: ForexCandleItem = isNewBar
           ? {
@@ -812,6 +912,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
               volume: (rawLast.volume || 0) + 1,
             };
         lastRawCandleRef.current = updatedRaw;
+        updatedCandleForFp = updatedRaw;
 
         if (hadGap && offGapPrimitiveRef.current && showOffDayGaps) {
           const liveGap = detectMarketOffGaps([rawLast, updatedRaw], timeframe, symbol);
@@ -828,6 +929,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           });
         }
 
+        let hudCandidate = updatedRaw;
         if (chartStyle === 'line') {
           (ps as ISeriesApi<'Line'>).update({ time: updatedRaw.time as Time, value: updatedRaw.close });
           const curBars = displayBarsRef.current;
@@ -836,7 +938,6 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           } else {
             curBars.push(updatedRaw);
           }
-          setLiveLatestBar(updatedRaw);
         } else if (chartStyle === 'heikin_ashi' && lastHaCandleRef.current) {
           const prevHa = lastHaCandleRef.current;
           const haOpen = isNewBar ? (prevHa.open + prevHa.close) / 2 : prevHa.open;
@@ -850,6 +951,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             volume: updatedRaw.volume,
           };
           lastHaCandleRef.current = updatedHa;
+          hudCandidate = updatedHa;
           const curBars = displayBarsRef.current;
           if (curBars.length && curBars[curBars.length - 1].time === updatedHa.time) {
             curBars[curBars.length - 1] = updatedHa;
@@ -863,7 +965,6 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             low: updatedHa.low,
             close: updatedHa.close,
           });
-          setLiveLatestBar(updatedHa);
         } else {
           const curBars = displayBarsRef.current;
           if (curBars.length && curBars[curBars.length - 1].time === updatedRaw.time) {
@@ -878,45 +979,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
             low: updatedRaw.low,
             close: updatedRaw.close,
           });
-          setLiveLatestBar(updatedRaw);
         }
-      }
-    }
 
-    // Reuse existing Bid/Ask price lines via applyOptions (zero allocations per tick for cooler mobile GPU/CPU)
-    if (showBidAskLines && Number.isFinite(bid) && Number.isFinite(ask)) {
-      if (bidLineRef.current) {
-        bidLineRef.current.applyOptions({ price: bid });
-      } else {
-        bidLineRef.current = ps.createPriceLine({
-          price: bid,
-          color: '#ef4444',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'BID',
-        });
-      }
-      if (askLineRef.current) {
-        askLineRef.current.applyOptions({ price: ask, title: `ASK (${liveTick.spread}p)` });
-      } else {
-        askLineRef.current = ps.createPriceLine({
-          price: ask,
-          color: '#10b981',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: `ASK (${liveTick.spread}p)`,
-        });
-      }
-    } else {
-      if (bidLineRef.current) {
-        ps.removePriceLine(bidLineRef.current);
-        bidLineRef.current = null;
-      }
-      if (askLineRef.current) {
-        ps.removePriceLine(askLineRef.current);
-        askLineRef.current = null;
+        // Throttle React HUD OHLC text updates (~2.5Hz) while canvas updates at full tick rate
+        if (isNewBar || nowMs - lastHudBarSyncMsRef.current >= 400) {
+          lastHudBarSyncMsRef.current = nowMs;
+          setLiveLatestBar(hudCandidate);
+        }
       }
     }
 
@@ -928,17 +997,48 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       bidPrice: showBidAskLines && Number.isFinite(bid) ? bid : null,
       askPrice: showBidAskLines && Number.isFinite(ask) ? ask : null,
       wideRange: wideRangeRef.current,
+      footprintActive: footprintActiveRef.current,
     });
 
-    if ((showFootprint || chartStyle === 'footprint') && !marketClosed && Number.isFinite(bid) && Number.isFinite(ask)) {
+    if (footprintActiveRef.current && !marketClosed && Number.isFinite(bid) && Number.isFinite(ask)) {
       const updatedSummary = footprintPrimitiveRef.current?.applyLiveTick(
         bucketSec,
         bid,
         ask,
-        footprintImbalanceRatio
+        footprintImbalanceRatio,
+        updatedCandleForFp,
+        Boolean(tick.is_fallback)
       );
-      if (updatedSummary && onLiveFootprintSummaryRef.current) {
+      // Throttle parent Ribbon React state update to 1Hz so ticks never cause full page re-renders
+      if (updatedSummary && onLiveFootprintSummaryRef.current && nowMs - lastFpSummarySyncMsRef.current >= 1000) {
+        lastFpSummarySyncMsRef.current = nowMs;
         onLiveFootprintSummaryRef.current(updatedSummary);
+      }
+    }
+  };
+
+  // Register direct raw WebSocket tick handler with parent so zero active-symbol ticks are dropped
+  useEffect(() => {
+    if (!onRegisterRawTickHandler) return;
+    const handler = (tick: ForexLiveTick) => processLiveTickRef.current(tick);
+    onRegisterRawTickHandler(handler);
+    return () => {
+      onRegisterRawTickHandler(null);
+    };
+  }, [onRegisterRawTickHandler]);
+
+  // Also process React prop liveTick (deduplicated against raw WS stream) & Bid/Ask toggle changes
+  useEffect(() => {
+    if (liveTick) {
+      processLiveTickRef.current(liveTick);
+    } else if (!showBidAskLines && priceSeriesRef.current) {
+      if (bidLineRef.current) {
+        priceSeriesRef.current.removePriceLine(bidLineRef.current);
+        bidLineRef.current = null;
+      }
+      if (askLineRef.current) {
+        priceSeriesRef.current.removePriceLine(askLineRef.current);
+        askLineRef.current = null;
       }
     }
   }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol, showFootprint, footprintImbalanceRatio, activeSeriesKey]);
@@ -972,31 +1072,26 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   // Clear pinned/hover HUD & Footprint Inspector when switching instrument, broker, or timeframe
   useEffect(() => {
     lastHoverFpTimeRef.current = null;
+    lastHoverBarSigRef.current = '';
+    lastProcessedTickSigRef.current = '';
     setHoverBar(null);
     setLiveLatestBar(null);
     setHoverFpBar(null);
     setPinnedFpBar(null);
   }, [broker, symbol, timeframe]);
 
-  // Sync Footprint Primitive state & subtle candlestick dimming when Footprint mode is active
+  // 1. Sync Footprint display options, vertical scale breathing room, and candlestick dimming
+  // (Kept strictly separate from snapshot data merging so toggles never wipe live tick state!)
+  const hasCandles = candles.length > 0;
   useEffect(() => {
-    const nextMap = new Map<number, ForexFootprintBar>();
-    if (footprintData?.bars) {
-      for (const b of footprintData.bars) {
-        nextMap.set(b.time, b);
-      }
-    }
-    footprintBarMapRef.current = nextMap;
     if (!isFootprintActive) {
       setHoverFpBar(null);
       setPinnedFpBar(null);
-    } else if (footprintData?.bars) {
-      setPinnedFpBar((prev) => (prev ? nextMap.get(prev.time) ?? null : null));
     }
 
     const fp = footprintPrimitiveRef.current;
     if (fp) {
-      fp.setState({
+      fp.setOptions({
         enabled: isFootprintActive,
         isDark,
         displayMode: footprintDisplayMode,
@@ -1006,54 +1101,104 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         showDivergence: showFootprintDivergence,
         showAbsorption: showFootprintAbsorption,
         showDeltaStrip: showFootprintDeltaStrip,
-        rowSize: footprintData?.row_size ?? 0.0001,
-        decimals: footprintData?.decimals ?? precisionRef.current,
-        bars: footprintData?.bars ?? [],
-        stackedZones: footprintData?.stacked_zones ?? [],
-        nakedPocs: footprintData?.naked_pocs ?? [],
-        sessionProfile: footprintData?.session_profile ?? [],
-        summary: footprintData?.summary ?? null,
       });
     }
 
+    // Tighten Y-axis scale margins when Footprint is active so candle clusters get maximum vertical height
+    const chart = chartRef.current;
+    if (chart) {
+      chart.priceScale('right').applyOptions({
+        scaleMargins: isFootprintActive
+          ? { top: 0.08, bottom: showFootprintDeltaStrip ? 0.14 : 0.08 }
+          : { top: 0.14, bottom: 0.20 },
+      });
+    }
+
+    priceAxisPrimitiveRef.current?.setState({
+      footprintActive: isFootprintActive,
+    });
+
     const ps = priceSeriesRef.current;
     if (ps && seriesKindRef.current === 'candlestick' && lastCandleCountRef.current > 0) {
-      const dim = chartStyle === 'footprint';
+      const fullDim = chartStyle === 'footprint';
+      const overlayDim = !fullDim && isFootprintActive;
       (ps as ISeriesApi<'Candlestick'>).applyOptions({
-        upColor: dim ? 'rgba(16, 185, 129, 0.22)' : '#10b981',
-        downColor: dim ? 'rgba(239, 68, 68, 0.22)' : '#ef4444',
-        borderUpColor: dim ? 'rgba(16, 185, 129, 0.45)' : '#10b981',
-        borderDownColor: dim ? 'rgba(239, 68, 68, 0.45)' : '#ef4444',
-        wickUpColor: dim ? 'rgba(16, 185, 129, 0.50)' : '#10b981',
-        wickDownColor: dim ? 'rgba(239, 68, 68, 0.50)' : '#ef4444',
+        upColor: fullDim ? 'rgba(16, 185, 129, 0.14)' : overlayDim ? 'rgba(16, 185, 129, 0.34)' : '#10b981',
+        downColor: fullDim ? 'rgba(239, 68, 68, 0.14)' : overlayDim ? 'rgba(239, 68, 68, 0.34)' : '#ef4444',
+        borderUpColor: fullDim ? 'rgba(16, 185, 129, 0.38)' : overlayDim ? 'rgba(16, 185, 129, 0.55)' : '#10b981',
+        borderDownColor: fullDim ? 'rgba(239, 68, 68, 0.38)' : overlayDim ? 'rgba(239, 68, 68, 0.55)' : '#ef4444',
+        wickUpColor: fullDim ? 'rgba(16, 185, 129, 0.45)' : overlayDim ? 'rgba(16, 185, 129, 0.60)' : '#10b981',
+        wickDownColor: fullDim ? 'rgba(239, 68, 68, 0.45)' : overlayDim ? 'rgba(239, 68, 68, 0.60)' : '#ef4444',
       });
     }
   }, [
+    activeSeriesKey,
     isFootprintActive,
     isDark,
     chartStyle,
-    footprintData,
-    footprintDisplayMode,
     showFootprintSessionProfile,
     showFootprintStackedZones,
     showFootprintNakedPocs,
     showFootprintDivergence,
     showFootprintAbsorption,
     showFootprintDeltaStrip,
-    candles.length,
+    hasCandles,
   ]);
 
-  // 1-Click Zoom to Footprint Cluster View (~24 visible candles so full Bid × Ask numbers appear immediately)
+  // 2. Smartly merge backend Footprint snapshots while preserving active live-candle tick accumulation
+  useEffect(() => {
+    const fp = footprintPrimitiveRef.current;
+    if (!fp) return;
+    if (!footprintData) {
+      if (lastFpSeriesKeyRef.current !== activeSeriesKey) {
+        fp.setState({
+          bars: [],
+          stackedZones: [],
+          nakedPocs: [],
+          sessionProfile: [],
+          summary: null,
+        });
+      }
+      return;
+    }
+
+    const isNewSeries = lastFpSeriesKeyRef.current !== activeSeriesKey;
+    lastFpSeriesKeyRef.current = activeSeriesKey;
+
+    fp.mergeSnapshot(
+      {
+        rowSize: footprintData.row_size ?? 0.0001,
+        decimals: footprintData.decimals ?? precisionRef.current,
+        bars: footprintData.bars ?? [],
+        stackedZones: footprintData.stacked_zones ?? [],
+        nakedPocs: footprintData.naked_pocs ?? [],
+        sessionProfile: footprintData.session_profile ?? [],
+        summary: footprintData.summary ?? null,
+      },
+      lastRawBarKeyRef.current === activeSeriesKey ? lastRawCandleRef.current : null,
+      isNewSeries
+    );
+
+    if (isFootprintActive) {
+      setPinnedFpBar((prev) => (prev ? fp.getBarByTime(prev.time) : null));
+    }
+  }, [footprintData, activeSeriesKey, isFootprintActive]);
+
+  // 1-Click Zoom to Footprint Cluster View (computes exact bar window from canvas width so barSpacing >= 48–58px)
   useEffect(() => {
     if (!zoomClusterSignal) return;
     const chart = chartRef.current;
     const total = displayBarsRef.current.length;
     if (!chart || total <= 0) return;
-    const windowSize = typeof window !== 'undefined' && window.innerWidth < 768 ? 10 : 24;
+    const containerW = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
+    const plotW = Math.max(260, containerW - 104);
+    const targetBarSpacing = plotW < 520 ? 48 : 58;
+    const windowSize = Math.max(6, Math.min(22, Math.floor(plotW / targetBarSpacing)));
     chart.timeScale().setVisibleLogicalRange({
       from: Math.max(0, total - windowSize),
       to: total - 1 + 2,
     });
+    chart.priceScale('right').applyOptions({ autoScale: true });
   }, [zoomClusterSignal]);
 
   // Render active Entry / SL / TP price lines on chart

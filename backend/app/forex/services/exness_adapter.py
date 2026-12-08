@@ -49,6 +49,24 @@ _ACCESS_POINT_TTL_SEC = 3600.0
 # Module-level cache: (gateway_url, account_id, api_key) -> (canonical_to_native_map, ordered_canonical_list, expires_at)
 _ACCOUNT_INSTRUMENTS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, str], List[str], float]] = {}
 _ACCOUNT_INSTRUMENTS_TTL_SEC = 600.0
+# Per-event-loop shared aiohttp ClientSession for TCP/TLS keep-alive pooling across Exness REST requests
+_SHARED_HTTP_SESSIONS: Dict[int, aiohttp.ClientSession] = {}
+
+
+def _get_shared_http_session() -> aiohttp.ClientSession:
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    session = _SHARED_HTTP_SESSIONS.get(loop_id)
+    if session is not None and not session.closed:
+        return session
+    connector = aiohttp.TCPConnector(limit=64, limit_per_host=24, ttl_dns_cache=300, keepalive_timeout=45.0)
+    session = aiohttp.ClientSession(connector=connector)
+    _SHARED_HTTP_SESSIONS[loop_id] = session
+    # Prune closed sessions from prior event loops (e.g. test runs)
+    for k in list(_SHARED_HTTP_SESSIONS.keys()):
+        if k != loop_id and _SHARED_HTTP_SESSIONS[k].closed:
+            _SHARED_HTTP_SESSIONS.pop(k, None)
+    return session
 
 PRIORITY_EXNESS_PAIRS: List[str] = [
     "EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD",
@@ -254,40 +272,40 @@ class ExnessTraderAdapter(BaseForexBroker):
             url = f"{self.base_url}{discovery_path}"
             timeout = aiohttp.ClientTimeout(total=12.0)
 
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, headers=headers, allow_redirects=False) as resp:
-                    raw_text = await resp.text()
-                    try:
-                        data = json.loads(raw_text) if raw_text else {}
-                    except json.JSONDecodeError:
-                        data = {"raw": raw_text}
+            session = _get_shared_http_session()
+            async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+                raw_text = await resp.text()
+                try:
+                    data = json.loads(raw_text) if raw_text else {}
+                except json.JSONDecodeError:
+                    data = {"raw": raw_text}
 
-                    if resp.status >= 400:
-                        err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
-                        detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
-                        if resp.status == 404 and "exness-api.com" not in (parsed_gateway.netloc or "").lower():
-                            logger.warning(
-                                "Custom Exness host %s returned 404 on access-point discovery; using it directly.",
-                                self.base_url,
-                            )
-                            self._resolved_access_point = self.base_url
-                            return self.base_url
-                        raise RuntimeError(f"Exness Access Point Discovery {resp.status} ({err_code}): {detail}")
-
-                    ap_raw = data.get("access_point") if isinstance(data, dict) else None
-                    if not isinstance(ap_raw, str) or not ap_raw.strip():
-                        raise RuntimeError(
-                            f"Exness Access Point Discovery returned no access_point: {raw_text[:200]}"
+                if resp.status >= 400:
+                    err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                    detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
+                    if resp.status == 404 and "exness-api.com" not in (parsed_gateway.netloc or "").lower():
+                        logger.warning(
+                            "Custom Exness host %s returned 404 on access-point discovery; using it directly.",
+                            self.base_url,
                         )
+                        self._resolved_access_point = self.base_url
+                        return self.base_url
+                    raise RuntimeError(f"Exness Access Point Discovery {resp.status} ({err_code}): {detail}")
 
-                    ap_url = normalize_exness_base_url(ap_raw)
-                    _ACCESS_POINT_CACHE[cache_key] = (ap_url, now_mono + _ACCESS_POINT_TTL_SEC)
-                    self._resolved_access_point = ap_url
-                    self.ws_base_url = (
-                        ap_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                ap_raw = data.get("access_point") if isinstance(data, dict) else None
+                if not isinstance(ap_raw, str) or not ap_raw.strip():
+                    raise RuntimeError(
+                        f"Exness Access Point Discovery returned no access_point: {raw_text[:200]}"
                     )
-                    logger.info("Resolved Exness Access Point for %s -> %s", self.account_id, ap_url)
-                    return ap_url
+
+                ap_url = normalize_exness_base_url(ap_raw)
+                _ACCESS_POINT_CACHE[cache_key] = (ap_url, now_mono + _ACCESS_POINT_TTL_SEC)
+                self._resolved_access_point = ap_url
+                self.ws_base_url = (
+                    ap_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                )
+                logger.info("Resolved Exness Access Point for %s -> %s", self.account_id, ap_url)
+                return ap_url
 
     def _signed_headers(
         self,
@@ -342,30 +360,31 @@ class ExnessTraderAdapter(BaseForexBroker):
             timeout = aiohttp.ClientTimeout(total=timeout_sec)
 
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.request(
-                        upper_method,
-                        url,
-                        headers=headers,
-                        data=body_bytes,
-                        allow_redirects=False,
-                    ) as resp:
-                        raw_text = await resp.text()
-                        try:
-                            data = json.loads(raw_text) if raw_text else {}
-                        except json.JSONDecodeError:
-                            data = {"raw": raw_text}
+                session = _get_shared_http_session()
+                async with session.request(
+                    upper_method,
+                    url,
+                    headers=headers,
+                    data=body_bytes,
+                    timeout=timeout,
+                    allow_redirects=False,
+                ) as resp:
+                    raw_text = await resp.text()
+                    try:
+                        data = json.loads(raw_text) if raw_text else {}
+                    except json.JSONDecodeError:
+                        data = {"raw": raw_text}
 
-                        if resp.status == 404 and attempt == 0 and upper_method == "GET":
-                            _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
-                            self._resolved_access_point = None
-                            continue
+                    if resp.status == 404 and attempt == 0 and upper_method == "GET":
+                        _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+                        self._resolved_access_point = None
+                        continue
 
-                        if resp.status >= 400:
-                            err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
-                            detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
-                            raise RuntimeError(f"Exness API {resp.status} ({err_code}): {detail}")
-                        return data
+                    if resp.status >= 400:
+                        err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                        detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
+                        raise RuntimeError(f"Exness API {resp.status} ({err_code}): {detail}")
+                    return data
             except aiohttp.ClientError:
                 if attempt == 0 and upper_method == "GET":
                     _ACCESS_POINT_CACHE.pop(self._cache_key(), None)

@@ -121,6 +121,9 @@ const ForexPairs: React.FC = () => {
   const [loadingChart, setLoadingChart] = useState<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const rawChartTickHandlerRef = useRef<((tick: ForexLiveTick) => void) | null>(null);
+  const activeSymbolRef = useRef<string>(symbol);
+  activeSymbolRef.current = symbol;
   const loadingOlderRef = useRef<boolean>(false);
   const exhaustedHistoryKeyRef = useRef<string>('');
   const terminalLoadSeqRef = useRef<number>(0);
@@ -281,12 +284,17 @@ const ForexPairs: React.FC = () => {
       ? footprintData
       : null;
 
+  // Clear stale Footprint snapshot ONLY when switching broker, symbol, or timeframe
+  // (keeps previous footprint visible during Row/Imb multiplier switches for instant stale-while-revalidate UX)
+  useEffect(() => {
+    setFootprintData(null);
+    setLiveFootprintSummary(null);
+  }, [broker, symbol, timeframe]);
+
   // Fetch Quantitative FX Tick-Footprint snapshot when Footprint mode/overlay is active
   useEffect(() => {
     if (!brokersLoaded || !isFootprintActive) return;
     let cancelled = false;
-    setFootprintData(null);
-    setLiveFootprintSummary(null);
 
     const fetchFootprint = async (showSpinner: boolean) => {
       if (showSpinner) setLoadingFootprint(true);
@@ -295,7 +303,7 @@ const ForexPairs: React.FC = () => {
           broker,
           symbol,
           timeframe,
-          limit: 120,
+          limit: 200,
           step_multiplier: footprintStepMult,
           imbalance_ratio: footprintImbRatio,
           broker_account_id: activeBrokerAccount?.id,
@@ -454,8 +462,14 @@ const ForexPairs: React.FC = () => {
             const payload = JSON.parse(ev.data);
             if (payload.type === 'tick_update' && Array.isArray(payload.data)) {
               pendingSimFlag = Boolean(payload.is_simulated);
+              const targetSym = activeSymbolRef.current.toUpperCase();
+              const rawHandler = rawChartTickHandlerRef.current;
               for (const item of payload.data as ForexLiveTick[]) {
                 pendingTicks[item.symbol] = item;
+                // Forward every active-symbol tick directly to chart/footprint canvas (zero dropped ticks, zero React re-renders)
+                if (rawHandler && !document.hidden && String(item.symbol || '').toUpperCase() === targetSym) {
+                  rawHandler(item);
+                }
               }
               scheduleFlush();
             } else if (payload.type === 'broker_event') {
@@ -539,6 +553,9 @@ const ForexPairs: React.FC = () => {
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
+  }, []);
+  const handleRegisterRawTickHandler = useCallback((handler: ((tick: ForexLiveTick) => void) | null) => {
+    rawChartTickHandlerRef.current = handler;
   }, []);
   const handleToggleChartFullscreen = useCallback(() => setIsChartFullscreen((v) => !v), []);
   const handleToggleWatchlist = useCallback(() => setShowWatchlist((v) => !v), []);
@@ -1132,6 +1149,7 @@ const ForexPairs: React.FC = () => {
                 onToggleChartFullscreen={handleToggleChartFullscreen}
                 onLiveFootprintSummary={handleLiveFootprintSummary}
                 onLoadOlderCandles={handleLoadOlderCandles}
+                onRegisterRawTickHandler={handleRegisterRawTickHandler}
               />
             )}
           </div>

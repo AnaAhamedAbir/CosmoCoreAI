@@ -223,14 +223,18 @@ class ForexWebSocketManager:
             ticks_task = asyncio.create_task(adapter.stream_ticks_ws(watchlist, on_exness_tick, stop_event))
             events_task = asyncio.create_task(adapter.stream_events_ws(watchlist, on_exness_event, stop_event))
             try:
-                # Immediately seed & keep Watchlist populated via live public feed whenever Exness WS
-                # hasn't delivered a tick for a pair yet (initial load, weekend closed, or reconnecting).
+                # Give live Exness WS a brief 1.2s head-start so genuine broker ticks arrive first
+                # before seeding quiet/closed pairs via public feed (and NEVER poison live Exness
+                # footprint buckets with Yahoo futures/public quotes or paper prices).
+                await asyncio.sleep(1.2)
                 first_pass = True
                 while channel_key in self.active_connections:
                     now_mono = time.monotonic()
                     stale_syms = [
                         sym for sym in watchlist
-                        if first_pass or (now_mono - last_exness_tick_ts.get(sym, 0.0)) > 8.0
+                        if (first_pass and sym not in last_exness_tick_ts)
+                        or (sym not in last_exness_tick_ts and (now_mono - last_exness_tick_ts.get(sym, 0.0)) > 15.0)
+                        or (sym in last_exness_tick_ts and (now_mono - last_exness_tick_ts[sym]) > 45.0)
                     ]
                     first_pass = False
                     if stale_syms:
@@ -245,14 +249,15 @@ class ForexWebSocketManager:
                             return_exceptions=True,
                         )
                         ticks_out = []
-                        any_sim = False
                         for tick in results:
                             if isinstance(tick, Exception) or not tick or not self._is_valid_tick(broker_name, tick):
                                 continue
-                            if tick.is_simulated:
-                                any_sim = True
+                            # Skip if genuine Exness WS delivered a live tick while fallback was in flight
+                            if (time.monotonic() - last_exness_tick_ts.get(tick.symbol, 0.0)) < 15.0:
+                                continue
                             self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
-                            forex_footprint_store.ingest_tick(broker_name, tick)
+                            # Strict SaaS Source Isolation: never feed fallback/Yahoo/Paper ticks into
+                            # live Exness footprint_store (prevents GC=F futures vs spot offset drift).
                             dec = get_price_decimals(tick.symbol)
                             ticks_out.append({
                                 "symbol": tick.symbol,
@@ -262,6 +267,7 @@ class ForexWebSocketManager:
                                 "spread": f"{tick.spread_pips:.1f}",
                                 "timestamp": tick.timestamp,
                                 "broker": "Exness",
+                                "is_fallback": True,
                             })
                         if ticks_out and channel_key in self.active_connections:
                             await self._broadcast_payload(
@@ -269,7 +275,7 @@ class ForexWebSocketManager:
                                 {
                                     "type": "tick_update",
                                     "broker": broker_name,
-                                    "is_simulated": any_sim,
+                                    "is_simulated": True,
                                     "data": ticks_out,
                                 },
                             )
@@ -294,8 +300,17 @@ class ForexWebSocketManager:
                     if isinstance(tick, Exception) or not tick or not self._is_valid_tick(broker_name, tick):
                         continue
                     is_sim = tick.is_simulated
-                    self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
-                    forex_footprint_store.ingest_tick(broker_name, tick)
+                    cache_k = f"{broker_name}:{tick.symbol}"
+                    prev_tick = self._live_ticks_cache.get(cache_k)
+                    self._live_ticks_cache[cache_k] = tick
+                    # Only ingest into footprint store when price actually moved (prevents cached poll inflation)
+                    if (
+                        prev_tick is None
+                        or tick.bid != prev_tick.bid
+                        or tick.ask != prev_tick.ask
+                        or tick.mid != prev_tick.mid
+                    ):
+                        forex_footprint_store.ingest_tick(broker_name, tick)
                     dec = get_price_decimals(tick.symbol)
                     ticks_out.append({
                         "symbol": tick.symbol,

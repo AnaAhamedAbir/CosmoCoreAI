@@ -3,6 +3,7 @@ Dedicated Multi-Tenant Forex SaaS API Router (/api/v1/forex/*).
 Supports Exness Trader API v1.0.2 (Ed25519 + WebSocket) & OANDA v20 + Paper Mode.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -21,6 +22,11 @@ from app.forex.services.base_broker import price_diff_to_pips, to_canonical_pair
 from app.forex.services.broker_factory import ForexBrokerFactory, PaperForexBroker
 from app.forex.services.engine import forex_engine
 from app.forex.services.exness_adapter import ExnessTraderAdapter, normalize_exness_base_url
+from app.forex.services.footprint_engine import (
+    build_footprint_snapshot,
+    forex_footprint_store,
+    get_sub_timeframe,
+)
 from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.ws_manager import forex_ws_manager
@@ -443,6 +449,70 @@ async def get_terminal_candles(
         "feed_source": feed_source,
         "candles": [c.__dict__ for c in candles],
     }
+
+
+@router.get("/terminal/footprint", response_model=schemas.ForexFootprintResponse)
+async def get_terminal_footprint(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(100, ge=15, le=240),
+    step_multiplier: float = Query(1.0, ge=0.25, le=10.0),
+    imbalance_ratio: float = Query(3.0, ge=1.5, le=10.0),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Quantitative FX Tick-Footprint endpoint (ATAS / Quantower L1 Tick-Flow Standard).
+    Combines live broker L1 ticks from ForexLiveFootprintStore with finer sub-candle
+    deterministic intra-bar profiles.
+    """
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    active_adapter = adapter
+    try:
+        candles = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+        if not candles:
+            raise ValueError("Empty candle response")
+    except Exception as e:
+        logger.debug(f"Footprint candle fallback for {broker}:{symbol} ({e})")
+        active_adapter = PaperForexBroker(broker)
+        candles = await active_adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+        is_sim = True
+
+    # Fetch 1-tier finer sub-candles for recent bars (bounded timeout so endpoint stays snappy)
+    sub_candles = None
+    sub_info = get_sub_timeframe(timeframe)
+    if sub_info:
+        sub_tf, factor = sub_info
+        sub_limit = min(450, max(60, min(limit, 40) * factor))
+        try:
+            sub_candles = await asyncio.wait_for(
+                active_adapter.get_candles(symbol=symbol, timeframe=sub_tf, limit=sub_limit),
+                timeout=4.5,
+            )
+        except Exception as e:
+            logger.debug(f"Sub-candle footprint fetch skipped for {broker}:{symbol} ({sub_tf}): {e}")
+            sub_candles = None
+
+    return build_footprint_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        sub_candles=sub_candles,
+        step_multiplier=step_multiplier,
+        imbalance_ratio=imbalance_ratio,
+        is_simulated=is_sim,
+        live_store=forex_footprint_store,
+    )
 
 
 @router.get("/terminal/snapshot")

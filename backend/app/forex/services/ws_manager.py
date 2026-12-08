@@ -14,6 +14,7 @@ from fastapi import WebSocket
 
 from app.forex.services.base_broker import ForexTick, HmrPeriodInfo, get_price_decimals, to_canonical_pair
 from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory, PaperForexBroker
+from app.forex.services.footprint_engine import forex_footprint_store
 from app.forex.services.public_market_feed import public_forex_feed
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ class ForexWebSocketManager:
             async def on_exness_tick(tick: ForexTick):
                 last_exness_tick_ts[tick.symbol] = time.monotonic()
                 self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                forex_footprint_store.ingest_tick(broker_name, tick)
                 dec = get_price_decimals(tick.symbol)
                 await self._broadcast_payload(
                     channel_key,
@@ -217,6 +219,7 @@ class ForexWebSocketManager:
                                     if tick.is_simulated:
                                         any_sim = True
                                     self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                                    forex_footprint_store.ingest_tick(broker_name, tick)
                                     dec = get_price_decimals(tick.symbol)
                                     ticks_out.append({
                                         "symbol": tick.symbol,
@@ -258,6 +261,7 @@ class ForexWebSocketManager:
                         if tick:
                             is_sim = tick.is_simulated
                             self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
+                            forex_footprint_store.ingest_tick(broker_name, tick)
                             dec = get_price_decimals(tick.symbol)
                             ticks_out.append({
                                 "symbol": tick.symbol,

@@ -10,6 +10,7 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Radar,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
@@ -17,6 +18,8 @@ import { TradingViewWidget } from '@/components/features/market/TradingViewWidge
 import { ForexBrokerModal } from '@/components/features/forex/ForexBrokerModal';
 import { ForexSymbolSelector } from '@/components/features/forex/ForexSymbolSelector';
 import { ForexChartCanvas, ForexChartStyle } from '@/components/features/forex/ForexChartCanvas';
+import { ForexFootprintDisplayMode } from '@/components/features/forex/ForexFootprintPrimitive';
+import { ForexQuantFootprintBar } from '@/components/features/forex/ForexQuantFootprintBar';
 import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
 import { ForexDeployBotModal } from '@/components/features/forex/ForexDeployBotModal';
@@ -28,6 +31,8 @@ import {
   ForexBotRecord,
   ForexBrokerAccount,
   ForexCandleItem,
+  ForexFootprintResponse,
+  ForexFootprintSummary,
   ForexLiveTick,
   ForexPendingOrderItem,
   ForexPositionItem,
@@ -51,6 +56,7 @@ const TV_EXCHANGE_MAP: Record<string, string> = {
 
 const CHART_STYLE_OPTIONS: [ForexChartStyle, string][] = [
   ['candles', 'Candles'],
+  ['footprint', 'Footprint'],
   ['heikin_ashi', 'Heikin Ashi'],
   ['bars', 'Bars'],
   ['line', 'Line'],
@@ -70,6 +76,19 @@ const ForexPairs: React.FC = () => {
   const [showBidAskLines, setShowBidAskLines] = useState<boolean>(true);
   const [showSessions, setShowSessions] = useState<boolean>(true);
   const [showOffDayGaps, setShowOffDayGaps] = useState<boolean>(true);
+
+  // Quantitative Tick-Footprint State (ATAS / Quantower L1 Standard)
+  const [showFootprint, setShowFootprint] = useState<boolean>(false);
+  const [footprintData, setFootprintData] = useState<ForexFootprintResponse | null>(null);
+  const [liveFootprintSummary, setLiveFootprintSummary] = useState<ForexFootprintSummary | null>(null);
+  const [loadingFootprint, setLoadingFootprint] = useState<boolean>(false);
+  const [footprintDisplayMode, setFootprintDisplayMode] = useState<ForexFootprintDisplayMode>('bid_ask');
+  const [footprintStepMult, setFootprintStepMult] = useState<number>(1);
+  const [footprintImbRatio, setFootprintImbRatio] = useState<number>(3);
+  const [showFpSessionProfile, setShowFpSessionProfile] = useState<boolean>(true);
+  const [showFpStackedZones, setShowFpStackedZones] = useState<boolean>(true);
+  const [showFpDeltaStrip, setShowFpDeltaStrip] = useState<boolean>(true);
+  const [zoomClusterSignal, setZoomClusterSignal] = useState<number>(0);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -192,6 +211,66 @@ const ForexPairs: React.FC = () => {
       cancelled = true;
     };
   }, [brokersLoaded, broker, symbol, timeframe, activeBrokerAccount?.id]);
+
+  const isFootprintActive = !isTradingViewMode && (showFootprint || chartStyle === 'footprint');
+
+  // Fetch Quantitative FX Tick-Footprint snapshot when Footprint mode/overlay is active
+  useEffect(() => {
+    if (!brokersLoaded || !isFootprintActive) return;
+    let cancelled = false;
+    setFootprintData(null);
+    setLiveFootprintSummary(null);
+
+    const fetchFootprint = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingFootprint(true);
+      try {
+        const res = await forexService.getFootprint({
+          broker,
+          symbol,
+          timeframe,
+          limit: 120,
+          step_multiplier: footprintStepMult,
+          imbalance_ratio: footprintImbRatio,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setFootprintData(res);
+          setLiveFootprintSummary(res.summary);
+        }
+      } catch (err) {
+        console.error('Footprint fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingFootprint(false);
+      }
+    };
+
+    fetchFootprint(true);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        fetchFootprint(false);
+      }
+    }, 25000);
+
+    const onVis = () => {
+      if (!document.hidden) fetchFootprint(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isFootprintActive,
+    broker,
+    symbol,
+    timeframe,
+    footprintStepMult,
+    footprintImbRatio,
+    activeBrokerAccount?.id,
+  ]);
 
   const handleLoadOlderCandles = useCallback(
     async (oldestTimeSec: number) => {
@@ -338,6 +417,29 @@ const ForexPairs: React.FC = () => {
   const handleToggleBidAskLines = useCallback(() => setShowBidAskLines((v) => !v), []);
   const handleToggleSessions = useCallback(() => setShowSessions((v) => !v), []);
   const handleToggleOffDayGaps = useCallback(() => setShowOffDayGaps((v) => !v), []);
+  const handleToggleFootprint = useCallback(() => {
+    setShowFootprint((prev) => {
+      const next = !prev;
+      if (!next && chartStyle === 'footprint') {
+        setChartStyle('candles');
+      }
+      return next;
+    });
+  }, [chartStyle]);
+  const handleSelectChartStyle = useCallback((nextStyle: ForexChartStyle) => {
+    setChartStyle(nextStyle);
+    if (nextStyle === 'footprint') {
+      setShowFootprint(true);
+      setZoomClusterSignal((n) => n + 1);
+    }
+  }, []);
+  const handleToggleFpSessionProfile = useCallback(() => setShowFpSessionProfile((v) => !v), []);
+  const handleToggleFpStackedZones = useCallback(() => setShowFpStackedZones((v) => !v), []);
+  const handleToggleFpDeltaStrip = useCallback(() => setShowFpDeltaStrip((v) => !v), []);
+  const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
+  const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
+    setLiveFootprintSummary(nextSum);
+  }, []);
   const handleBrokerChange = useCallback((nextBroker: string) => {
     setTicksBySymbol({});
     setBroker(nextBroker);
@@ -570,7 +672,7 @@ const ForexPairs: React.FC = () => {
                   <button
                     key={styleId}
                     type="button"
-                    onClick={() => setChartStyle(styleId)}
+                    onClick={() => handleSelectChartStyle(styleId)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                       chartStyle === styleId
                         ? 'bg-[#D4AF37]/25 text-[#D4AF37] border border-[#D4AF37]/40'
@@ -587,6 +689,20 @@ const ForexPairs: React.FC = () => {
           {/* Inline Overlay Toggles (super handy on mobile/tablet without floating overlap) */}
           {!isTradingViewMode && (
             <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-white/10">
+              <button
+                type="button"
+                onClick={handleToggleFootprint}
+                title="Toggle Quant FX Tick-Footprint Overlay"
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                  isFootprintActive
+                    ? 'bg-[#D4AF37] border-[#D4AF37] text-slate-950'
+                    : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Radar className="w-3 h-3" />
+                <span>FP</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleToggleEma}
@@ -646,6 +762,32 @@ const ForexPairs: React.FC = () => {
         </div>
       </header>
 
+      {/* SaaS Quant FX Tick-Footprint Intelligence & Controls Ribbon (visible when Footprint active) */}
+      {isFootprintActive && (
+        <ForexQuantFootprintBar
+          symbol={symbol}
+          footprint={
+            footprintData
+              ? { ...footprintData, summary: liveFootprintSummary || footprintData.summary }
+              : null
+          }
+          loading={loadingFootprint}
+          displayMode={footprintDisplayMode}
+          stepMultiplier={footprintStepMult}
+          imbalanceRatio={footprintImbRatio}
+          showSessionProfile={showFpSessionProfile}
+          showStackedZones={showFpStackedZones}
+          showDeltaStrip={showFpDeltaStrip}
+          onDisplayModeChange={setFootprintDisplayMode}
+          onStepMultiplierChange={setFootprintStepMult}
+          onImbalanceRatioChange={setFootprintImbRatio}
+          onToggleSessionProfile={handleToggleFpSessionProfile}
+          onToggleStackedZones={handleToggleFpStackedZones}
+          onToggleDeltaStrip={handleToggleFpDeltaStrip}
+          onZoomClusterView={handleZoomClusterView}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist BELOW Chart -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail + Right Chart Stage + Bottom Positions Dock */}
@@ -691,6 +833,15 @@ const ForexPairs: React.FC = () => {
               showBidAskLines={showBidAskLines}
               showSessions={showSessions}
               showOffDayGaps={showOffDayGaps}
+              showFootprint={isFootprintActive}
+              footprintData={footprintData}
+              footprintDisplayMode={footprintDisplayMode}
+              footprintImbalanceRatio={footprintImbRatio}
+              showFootprintSessionProfile={showFpSessionProfile}
+              showFootprintStackedZones={showFpStackedZones}
+              showFootprintDeltaStrip={showFpDeltaStrip}
+              zoomClusterSignal={zoomClusterSignal}
+              onLiveFootprintSummary={handleLiveFootprintSummary}
               onLoadOlderCandles={handleLoadOlderCandles}
             />
           )}
@@ -791,6 +942,8 @@ const ForexPairs: React.FC = () => {
           onOpenManualTrade={handleOpenManualTrade}
           onOpenDeployBot={handleOpenDeployBot}
           onEmergencyStop={handleEmergencyStop}
+          showFootprint={isFootprintActive}
+          onToggleFootprint={handleToggleFootprint}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}

@@ -15,7 +15,17 @@ import {
   LineStyle,
   Time,
 } from 'lightweight-charts';
-import { ForexCandleItem, ForexLiveTick, ForexPositionItem } from '@/services/forexService';
+import {
+  ForexCandleItem,
+  ForexFootprintResponse,
+  ForexFootprintSummary,
+  ForexLiveTick,
+  ForexPositionItem,
+} from '@/services/forexService';
+import {
+  ForexFootprintDisplayMode,
+  ForexFootprintPrimitive,
+} from './ForexFootprintPrimitive';
 import {
   detectMarketOffGaps,
   ForexOffDayGapPrimitive,
@@ -28,7 +38,7 @@ import {
   getExnessPriceSpec,
 } from './ForexPriceAxisPrimitive';
 
-export type ForexChartStyle = 'candles' | 'heikin_ashi' | 'bars' | 'line';
+export type ForexChartStyle = 'candles' | 'heikin_ashi' | 'bars' | 'line' | 'footprint';
 
 interface ForexChartCanvasProps {
   broker: string;
@@ -42,6 +52,15 @@ interface ForexChartCanvasProps {
   showBidAskLines?: boolean;
   showSessions?: boolean;
   showOffDayGaps?: boolean;
+  showFootprint?: boolean;
+  footprintData?: ForexFootprintResponse | null;
+  footprintDisplayMode?: ForexFootprintDisplayMode;
+  footprintImbalanceRatio?: number;
+  showFootprintSessionProfile?: boolean;
+  showFootprintStackedZones?: boolean;
+  showFootprintDeltaStrip?: boolean;
+  zoomClusterSignal?: number;
+  onLiveFootprintSummary?: (summary: ForexFootprintSummary) => void;
   onLoadOlderCandles?: (oldestTimeSec: number) => void;
 }
 
@@ -137,6 +156,15 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   showBidAskLines = true,
   showSessions = true,
   showOffDayGaps = true,
+  showFootprint = false,
+  footprintData = null,
+  footprintDisplayMode = 'bid_ask',
+  footprintImbalanceRatio = 3.0,
+  showFootprintSessionProfile = true,
+  showFootprintStackedZones = true,
+  showFootprintDeltaStrip = true,
+  zoomClusterSignal = 0,
+  onLiveFootprintSummary,
   onLoadOlderCandles,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -148,6 +176,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const offGapPrimitiveRef = useRef<ForexOffDayGapPrimitive | null>(null);
   const priceAxisPrimitiveRef = useRef<ForexPriceAxisPrimitive | null>(null);
+  const footprintPrimitiveRef = useRef<ForexFootprintPrimitive | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
@@ -163,10 +192,15 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   chartStyleRef.current = chartStyle;
   const precisionRef = useRef<number>(getExnessPriceSpec(symbol).precision);
   const onLoadOlderRef = useRef(onLoadOlderCandles);
+  const onLiveFootprintSummaryRef = useRef(onLiveFootprintSummary);
 
   useEffect(() => {
     onLoadOlderRef.current = onLoadOlderCandles;
   }, [onLoadOlderCandles]);
+
+  useEffect(() => {
+    onLiveFootprintSummaryRef.current = onLiveFootprintSummary;
+  }, [onLiveFootprintSummary]);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
   const [offGapCount, setOffGapCount] = useState<number>(0);
@@ -276,6 +310,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     mainSeries.attachPrimitive(axisPrimitive);
     priceAxisPrimitiveRef.current = axisPrimitive;
 
+    const fpPrimitive = new ForexFootprintPrimitive();
+    mainSeries.attachPrimitive(fpPrimitive);
+    footprintPrimitiveRef.current = fpPrimitive;
+
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
       priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
@@ -351,6 +389,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       ema50Ref.current = null;
       offGapPrimitiveRef.current = null;
       priceAxisPrimitiveRef.current = null;
+      footprintPrimitiveRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
       posLinesRef.current = [];
@@ -432,6 +471,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         posLinesRef.current = [];
         offGapPrimitiveRef.current = null;
         priceAxisPrimitiveRef.current = null;
+        footprintPrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -445,6 +485,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         const axisPrimitive = new ForexPriceAxisPrimitive();
         ps.attachPrimitive(axisPrimitive);
         priceAxisPrimitiveRef.current = axisPrimitive;
+
+        const fpPrimitive = new ForexFootprintPrimitive();
+        ps.attachPrimitive(fpPrimitive);
+        footprintPrimitiveRef.current = fpPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -709,7 +753,75 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       askPrice: showBidAskLines && Number.isFinite(ask) ? ask : null,
       wideRange: wideRangeRef.current,
     });
-  }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol]);
+
+    if ((showFootprint || chartStyle === 'footprint') && !marketClosed && Number.isFinite(bid) && Number.isFinite(ask)) {
+      const updatedSummary = footprintPrimitiveRef.current?.applyLiveTick(
+        bucketSec,
+        bid,
+        ask,
+        footprintImbalanceRatio
+      );
+      if (updatedSummary && onLiveFootprintSummaryRef.current) {
+        onLiveFootprintSummaryRef.current(updatedSummary);
+      }
+    }
+  }, [liveTick, showBidAskLines, chartStyle, timeframe, symbol, showFootprint, footprintImbalanceRatio]);
+
+  // Sync Footprint Primitive state & subtle candlestick dimming when Footprint mode is active
+  const isFootprintActive = showFootprint || chartStyle === 'footprint';
+  useEffect(() => {
+    const fp = footprintPrimitiveRef.current;
+    if (fp) {
+      fp.setState({
+        enabled: isFootprintActive,
+        displayMode: footprintDisplayMode,
+        showSessionProfile: showFootprintSessionProfile,
+        showStackedZones: showFootprintStackedZones,
+        showDeltaStrip: showFootprintDeltaStrip,
+        rowSize: footprintData?.row_size ?? 0.0001,
+        decimals: footprintData?.decimals ?? precisionRef.current,
+        bars: footprintData?.bars ?? [],
+        stackedZones: footprintData?.stacked_zones ?? [],
+        sessionProfile: footprintData?.session_profile ?? [],
+        summary: footprintData?.summary ?? null,
+      });
+    }
+
+    const ps = priceSeriesRef.current;
+    if (ps && seriesKindRef.current === 'candlestick' && lastCandleCountRef.current > 0) {
+      const dim = chartStyle === 'footprint';
+      (ps as ISeriesApi<'Candlestick'>).applyOptions({
+        upColor: dim ? 'rgba(16, 185, 129, 0.22)' : '#10b981',
+        downColor: dim ? 'rgba(239, 68, 68, 0.22)' : '#ef4444',
+        borderUpColor: dim ? 'rgba(16, 185, 129, 0.45)' : '#10b981',
+        borderDownColor: dim ? 'rgba(239, 68, 68, 0.45)' : '#ef4444',
+        wickUpColor: dim ? 'rgba(16, 185, 129, 0.50)' : '#10b981',
+        wickDownColor: dim ? 'rgba(239, 68, 68, 0.50)' : '#ef4444',
+      });
+    }
+  }, [
+    isFootprintActive,
+    chartStyle,
+    footprintData,
+    footprintDisplayMode,
+    showFootprintSessionProfile,
+    showFootprintStackedZones,
+    showFootprintDeltaStrip,
+    candles.length,
+  ]);
+
+  // 1-Click Zoom to Footprint Cluster View (~24 visible candles so full Bid × Ask numbers appear immediately)
+  useEffect(() => {
+    if (!zoomClusterSignal) return;
+    const chart = chartRef.current;
+    const total = displayBarsRef.current.length;
+    if (!chart || total <= 0) return;
+    const windowSize = typeof window !== 'undefined' && window.innerWidth < 768 ? 10 : 24;
+    chart.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, total - windowSize),
+      to: total - 1 + 2,
+    });
+  }, [zoomClusterSignal]);
 
   // Render active Entry / SL / TP price lines on chart
   useEffect(() => {
@@ -773,7 +885,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
           <span className="text-white font-bold">{symbol}</span>
           <span className="text-slate-400">{timeframe}</span>
           <span className="text-cyan-400 uppercase text-[9px] sm:text-[10px]">
-            {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle}
+            {chartStyle === 'heikin_ashi' ? 'HA' : chartStyle === 'footprint' ? 'FOOTPRINT' : chartStyle}
           </span>
           {latestBar && (
             <span className="hidden md:inline-flex items-center gap-2 text-slate-300 border-l border-white/10 pl-2 tabular-nums">

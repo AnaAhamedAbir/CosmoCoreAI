@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Activity, Bot, CalendarOff, Crosshair, Layers, ShieldAlert, Wrench } from 'lucide-react';
+import { Activity, Bot, CalendarOff, Crosshair, Layers, Radar, ShieldAlert, Wrench } from 'lucide-react';
 
 interface ForexFloatingToolsProps {
   onOpenManualTrade: () => void;
   onOpenDeployBot: () => void;
   onEmergencyStop: () => void;
+  showFootprint?: boolean;
+  onToggleFootprint?: () => void;
   showEma: boolean;
   onToggleEma: () => void;
   showBidAskLines: boolean;
@@ -19,6 +21,8 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onOpenManualTrade,
   onOpenDeployBot,
   onEmergencyStop,
+  showFootprint = false,
+  onToggleFootprint,
   showEma,
   onToggleEma,
   showBidAskLines,
@@ -59,6 +63,24 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
           </div>
 
           <div className="w-px h-7 bg-white/10" />
+
+          {onToggleFootprint && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleFootprint}
+                title="Toggle Quant FX Tick-Footprint"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showFootprint
+                    ? 'bg-[#D4AF37] border-[#D4AF37] text-slate-950'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Radar className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-[#D4AF37]">FP</span>
+            </div>
+          )}
 
           <div className="flex flex-col items-center gap-1">
             <button

@@ -99,6 +99,86 @@ export interface ForexCandleItem {
   volume: number;
 }
 
+export interface ForexFootprintLevel {
+  price: number;
+  bid: number;
+  ask: number;
+  total: number;
+  delta: number;
+  imbalance: 'buy' | 'sell' | null;
+  is_poc: boolean;
+}
+
+export interface ForexFootprintBar {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  poc: number;
+  vah: number;
+  val: number;
+  buy_ticks: number;
+  sell_ticks: number;
+  total_ticks: number;
+  delta: number;
+  delta_pct: number;
+  cvd: number;
+  max_delta: number;
+  min_delta: number;
+  spread_peak: number;
+  unfinished_high: boolean;
+  unfinished_low: boolean;
+  absorption: 'buy' | 'sell' | null;
+  stacked_count: number;
+  source: 'live_ticks' | 'sub_candles' | 'ohlc_profile' | string;
+  levels: ForexFootprintLevel[];
+}
+
+export interface ForexStackedZone {
+  bar_time: number;
+  side: 'buy' | 'sell';
+  low_price: number;
+  high_price: number;
+  count: number;
+}
+
+export interface ForexSessionProfileLevel {
+  price: number;
+  bid: number;
+  ask: number;
+  total: number;
+  delta: number;
+}
+
+export interface ForexFootprintSummary {
+  net_cvd: number;
+  last_bar_delta: number;
+  total_ticks: number;
+  buy_pressure_pct: number;
+  session_poc: number;
+  session_vah: number;
+  session_val: number;
+  stacked_imbalance_count: number;
+  absorption_count: number;
+  tick_velocity_per_min: number;
+  bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+}
+
+export interface ForexFootprintResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  row_size: number;
+  decimals: number;
+  is_simulated: boolean;
+  data_source: string;
+  bars: ForexFootprintBar[];
+  stacked_zones: ForexStackedZone[];
+  session_profile: ForexSessionProfileLevel[];
+  summary: ForexFootprintSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -230,6 +310,19 @@ export const forexService = {
       candles: res.data?.candles || [],
       is_simulated: Boolean(res.data?.is_simulated),
     };
+  },
+
+  async getFootprint(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    step_multiplier?: number;
+    imbalance_ratio?: number;
+    broker_account_id?: number | null;
+  }): Promise<ForexFootprintResponse> {
+    const res = await apiClient.get('/forex/terminal/footprint', { params });
+    return res.data;
   },
 
   async getSnapshot(broker = 'exness', brokerAccountId?: number | null): Promise<{

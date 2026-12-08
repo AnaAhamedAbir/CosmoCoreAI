@@ -174,3 +174,86 @@ class DashboardMetricsResponse(BaseModel):
     connected_brokers_count: int = 0
     active_broker: Optional[str] = None
     is_simulated: bool = True
+
+
+# ------------------------------------------------------------------
+# Quantitative Tick-Footprint Schemas (ATAS / Quantower L1 Standard)
+# ------------------------------------------------------------------
+class ForexFootprintLevelSchema(BaseModel):
+    price: float
+    bid: int
+    ask: int
+    total: int
+    delta: int
+    imbalance: Optional[str] = None
+    is_poc: bool = False
+
+
+class ForexFootprintBarSchema(BaseModel):
+    time: int
+    open: float
+    high: float
+    low: float
+    close: float
+    poc: float
+    vah: float
+    val: float
+    buy_ticks: int
+    sell_ticks: int
+    total_ticks: int
+    delta: int
+    delta_pct: float
+    cvd: int
+    max_delta: int
+    min_delta: int
+    spread_peak: float
+    unfinished_high: bool
+    unfinished_low: bool
+    absorption: Optional[str] = None
+    stacked_count: int
+    source: str
+    levels: List[ForexFootprintLevelSchema]
+
+
+class ForexStackedZoneSchema(BaseModel):
+    bar_time: int
+    side: str
+    low_price: float
+    high_price: float
+    count: int
+
+
+class ForexSessionProfileLevelSchema(BaseModel):
+    price: float
+    bid: int
+    ask: int
+    total: int
+    delta: int
+
+
+class ForexFootprintSummarySchema(BaseModel):
+    net_cvd: int
+    last_bar_delta: int
+    total_ticks: int
+    buy_pressure_pct: float
+    session_poc: float
+    session_vah: float
+    session_val: float
+    stacked_imbalance_count: int
+    absorption_count: int
+    tick_velocity_per_min: float
+    bias: str
+
+
+class ForexFootprintResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    row_size: float
+    decimals: int
+    is_simulated: bool
+    data_source: str
+    bars: List[ForexFootprintBarSchema]
+    stacked_zones: List[ForexStackedZoneSchema]
+    session_profile: List[ForexSessionProfileLevelSchema]
+    summary: ForexFootprintSummarySchema

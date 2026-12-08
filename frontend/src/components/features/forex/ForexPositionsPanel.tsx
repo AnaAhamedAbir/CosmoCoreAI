@@ -273,7 +273,7 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs font-mono tabular-nums">
-                <thead className="text-[10px] text-slate-400 uppercase border-b border-white/10">
+                <thead className="text-[10px] text-slate-500 dark:text-slate-400 uppercase border-b border-slate-200 dark:border-white/10">
                   <tr>
                     <th className="py-2 pr-3">Pair</th>
                     <th className="py-2 pr-3">Type</th>
@@ -283,19 +283,19 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                     <th className="py-2 text-right">Cancel</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-slate-200/70 dark:divide-white/5">
                   {pendingOrders.map((o) => (
-                    <tr key={o.order_id}>
-                      <td className="py-2 pr-3 text-white font-bold">{o.symbol}</td>
-                      <td className="py-2 pr-3 uppercase text-amber-300">{o.order_type}</td>
-                      <td className="py-2 pr-3 uppercase text-slate-200">{o.side}</td>
-                      <td className="py-2 pr-3">{o.volume}</td>
-                      <td className="py-2 pr-3">{o.price}</td>
+                    <tr key={o.order_id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02]">
+                      <td className="py-2 pr-3 text-slate-900 dark:text-white font-bold">{o.symbol}</td>
+                      <td className="py-2 pr-3 uppercase text-amber-700 dark:text-amber-300 font-semibold">{o.order_type}</td>
+                      <td className="py-2 pr-3 uppercase text-slate-700 dark:text-slate-200">{o.side}</td>
+                      <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">{o.volume}</td>
+                      <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">{o.price}</td>
                       <td className="py-2 text-right">
                         <button
                           type="button"
                           onClick={() => handleCancelOrder(o.order_id)}
-                          className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                          className="text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
                         >
                           <XCircle className="w-4 h-4 inline" />
                         </button>
@@ -421,13 +421,13 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
               {hmrPeriods.map((h) => (
                 <div
                   key={h.period_id}
-                  className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                  className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
                 >
                   <div>
-                    <span className="font-bold text-amber-300">{h.instruments.join(', ')}</span>
-                    <span className="ml-2 text-slate-300">Leverage Cap: 1:{h.leverage}</span>
+                    <span className="font-bold text-amber-800 dark:text-amber-300">{h.instruments.join(', ')}</span>
+                    <span className="ml-2 text-slate-700 dark:text-slate-300">Leverage Cap: 1:{h.leverage}</span>
                   </div>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     {h.start_time} → {h.end_time}
                   </span>
                 </div>

@@ -889,15 +889,55 @@ const ForexPairs: React.FC = () => {
                   </div>
                 )}
 
-                {isFootprintActive && (
+                {!isTradingViewMode && (
                   <button
                     type="button"
-                    onClick={handleZoomClusterView}
-                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-amber-500 text-slate-950 text-[10px] font-mono font-black whitespace-nowrap cursor-pointer"
+                    onClick={handleToggleFootprint}
+                    title="Toggle Quant FX Footprint"
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer ${
+                      isFootprintActive
+                        ? 'bg-amber-500 dark:bg-[#D4AF37] border-amber-500 dark:border-[#D4AF37] text-white dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    }`}
                   >
-                    <ZoomIn className="w-3 h-3" />
-                    <span>Zoom</span>
+                    <Radar className="w-3 h-3" />
+                    <span>FP</span>
                   </button>
+                )}
+
+                {isFootprintActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {(
+                        [
+                          ['bid_ask', 'B×A'],
+                          ['delta', 'Δ'],
+                          ['profile', 'VP'],
+                        ] as [ForexFootprintDisplayMode, string][]
+                      ).map(([mId, mLabel]) => (
+                        <button
+                          key={mId}
+                          type="button"
+                          onClick={() => setFootprintDisplayMode(mId)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            footprintDisplayMode === mId
+                              ? 'bg-amber-500 dark:bg-[#D4AF37] text-white dark:text-slate-950'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {mLabel}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleZoomClusterView}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-amber-500 text-slate-950 text-[10px] font-mono font-black whitespace-nowrap cursor-pointer"
+                    >
+                      <ZoomIn className="w-3 h-3" />
+                      <span>Zoom</span>
+                    </button>
+                  </>
                 )}
               </div>
 

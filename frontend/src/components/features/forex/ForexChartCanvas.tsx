@@ -142,10 +142,10 @@ function createMainSeries(
 }
 
 function getSessionLabel(utcHour: number): { name: string; color: string } {
-  if (utcHour >= 7 && utcHour < 12) return { name: 'London Session', color: 'text-sky-400 border-sky-500/30 bg-sky-500/10' };
-  if (utcHour >= 12 && utcHour < 16) return { name: 'London / NY Overlap (Killzone)', color: 'text-[#D4AF37] border-[#D4AF37]/40 bg-[#D4AF37]/15' };
-  if (utcHour >= 16 && utcHour < 21) return { name: 'New York Session', color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' };
-  return { name: 'Asian / Sydney Session', color: 'text-violet-400 border-violet-500/30 bg-violet-500/10' };
+  if (utcHour >= 7 && utcHour < 12) return { name: 'London Session', color: 'text-sky-700 dark:text-sky-400 border-sky-500/35 bg-sky-500/10' };
+  if (utcHour >= 12 && utcHour < 16) return { name: 'London / NY Overlap (Killzone)', color: 'text-amber-800 dark:text-[#D4AF37] border-amber-500/40 dark:border-[#D4AF37]/40 bg-amber-500/15 dark:bg-[#D4AF37]/15' };
+  if (utcHour >= 16 && utcHour < 21) return { name: 'New York Session', color: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/35 bg-emerald-500/10' };
+  return { name: 'Asian / Sydney Session', color: 'text-violet-700 dark:text-violet-400 border-violet-500/35 bg-violet-500/10' };
 }
 
 const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({

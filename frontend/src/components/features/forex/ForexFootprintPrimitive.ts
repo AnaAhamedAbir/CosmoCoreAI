@@ -27,6 +27,7 @@ export interface ForexFootprintPrimitiveState {
   showStackedZones: boolean;
   showNakedPocs: boolean;
   showDivergence: boolean;
+  showAbsorption: boolean;
   showDeltaStrip: boolean;
   rowSize: number;
   decimals: number;
@@ -442,7 +443,7 @@ class FootprintPaneRenderer implements IPrimitivePaneRenderer {
         }
 
         // Absorption micro-badge (visible across all zoom levels)
-        if (bar.absorption) {
+        if (p.state.showAbsorption && bar.absorption) {
           const isBuyAbs = bar.absorption === 'buy';
           const yMark = isBuyAbs ? yLow + Math.round(10 * vRatio) : yHigh - Math.round(10 * vRatio);
           if (yMark > Math.round(8 * vRatio) && yMark < plotBottomPx - Math.round(8 * vRatio)) {
@@ -581,6 +582,7 @@ export class ForexFootprintPrimitive implements ISeriesPrimitive<Time> {
     showStackedZones: true,
     showNakedPocs: true,
     showDivergence: true,
+    showAbsorption: true,
     showDeltaStrip: true,
     rowSize: 0.0001,
     decimals: 5,

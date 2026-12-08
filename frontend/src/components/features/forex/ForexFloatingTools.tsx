@@ -1,5 +1,15 @@
-import React, { useState } from 'react';
-import { Activity, Bot, CalendarOff, Crosshair, Layers, Radar, ShieldAlert, Wrench } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Bot,
+  CalendarOff,
+  Crosshair,
+  GripVertical,
+  Layers,
+  Radar,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-react';
 
 interface ForexFloatingToolsProps {
   onOpenManualTrade: () => void;
@@ -15,6 +25,20 @@ interface ForexFloatingToolsProps {
   onToggleSessions: () => void;
   showOffDayGaps: boolean;
   onToggleOffDayGaps: () => void;
+}
+
+const POS_STORAGE_KEY = 'cosmo_forex_floating_tools_pos_v1';
+
+function loadSavedOffset(): { x: number; y: number } {
+  try {
+    const raw = localStorage.getItem(POS_STORAGE_KEY);
+    if (!raw) return { x: 0, y: 0 };
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {}
+  return { x: 0, y: 0 };
 }
 
 const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
@@ -33,11 +57,76 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onToggleOffDayGaps,
 }) => {
   const [isOpen, setIsOpen] = useState(true);
+  const [offset, setOffset] = useState<{ x: number; y: number }>(() => loadSavedOffset());
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ ptrX: number; ptrY: number; origX: number; origY: number } | null>(null);
+  const offsetRef = useRef(offset);
+  offsetRef.current = offset;
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      if (!dragStartRef.current) return;
+      const dx = e.clientX - dragStartRef.current.ptrX;
+      const dy = e.clientY - dragStartRef.current.ptrY;
+      // Keep floating tools reachable within viewport bounds
+      const maxLeft = -(window.innerWidth - 160);
+      const maxUp = -(window.innerHeight - 100);
+      const nextX = Math.max(maxLeft, Math.min(16, dragStartRef.current.origX + dx));
+      const nextY = Math.max(maxUp, Math.min(16, dragStartRef.current.origY + dy));
+      setOffset({ x: nextX, y: nextY });
+    };
+    const onUp = () => {
+      setIsDragging(false);
+      dragStartRef.current = null;
+      try {
+        localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(offsetRef.current));
+      } catch {}
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isDragging]);
+
+  const handleStartDrag = (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragStartRef.current = {
+      ptrX: e.clientX,
+      ptrY: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+    };
+    setIsDragging(true);
+  };
 
   return (
-    <div className="fixed bottom-5 right-5 z-[9000] flex flex-col items-end gap-2">
+    <div
+      style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+      className="fixed bottom-5 right-5 z-[9000] flex flex-col items-end gap-2 select-none"
+    >
       {isOpen && (
-        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-white dark:bg-[#070b14]/95 border border-slate-200 dark:border-white/15 shadow-2xl">
+        <div
+          className={`flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/20 shadow-[0_18px_42px_rgba(0,0,0,0.45)] ${
+            isDragging ? 'ring-2 ring-amber-500/60 dark:ring-[#D4AF37]/60' : ''
+          }`}
+        >
+          {/* Mouse Drag Handle */}
+          <div
+            onPointerDown={handleStartDrag}
+            title="Drag to move Floating Tools HUD"
+            className={`flex items-center justify-center pr-1 border-r border-slate-200 dark:border-white/10 text-slate-400 hover:text-amber-600 dark:hover:text-[#D4AF37] self-stretch ${
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
+            <GripVertical className="w-4 h-4" />
+          </div>
+
           <div className="flex flex-col items-center gap-1">
             <button
               type="button"
@@ -73,7 +162,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
                 className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                   showFootprint
                     ? 'bg-amber-500 dark:bg-[#D4AF37] border-amber-500 dark:border-[#D4AF37] text-white dark:text-slate-950'
-                    : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <Radar className="w-4 h-4" />
@@ -90,7 +179,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
               className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                 showEma
                   ? 'bg-amber-500/15 dark:bg-[#D4AF37]/20 border-amber-500/45 dark:border-[#D4AF37]/50 text-amber-700 dark:text-[#D4AF37]'
-                  : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                  : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               <Activity className="w-4 h-4" />
@@ -106,7 +195,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
               className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                 showBidAskLines
                   ? 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500/45 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-400'
-                  : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                  : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               <Layers className="w-4 h-4" />
@@ -122,7 +211,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
               className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                 showSessions
                   ? 'bg-sky-500/15 dark:bg-sky-500/20 border-sky-500/45 dark:border-sky-500/50 text-sky-700 dark:text-sky-400'
-                  : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                  : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               <span className="text-[10px] font-mono font-black">KZ</span>
@@ -138,7 +227,7 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
               className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                 showOffDayGaps
                   ? 'bg-amber-500/15 dark:bg-amber-500/20 border-amber-500/45 dark:border-amber-500/50 text-amber-700 dark:text-amber-400'
-                  : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                  : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               <CalendarOff className="w-4 h-4" />
@@ -162,14 +251,26 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => setIsOpen((v) => !v)}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white dark:bg-[#0A101D] border border-amber-500/45 dark:border-[#D4AF37]/40 text-amber-700 dark:text-[#D4AF37] text-[11px] font-mono font-bold shadow-lg hover:bg-amber-50 dark:hover:bg-[#D4AF37]/15 cursor-pointer"
-      >
-        <Wrench className="w-3.5 h-3.5" />
-        <span>{isOpen ? 'Hide Tools' : 'Show Floating Tools'}</span>
-      </button>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onPointerDown={handleStartDrag}
+          title="Drag Floating Tools"
+          className={`p-2 rounded-full bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/20 text-slate-500 dark:text-slate-400 hover:text-amber-700 dark:hover:text-[#D4AF37] shadow-lg ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
+          <GripVertical className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setIsOpen((v) => !v)}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white dark:bg-[#070b14] border border-amber-500/45 dark:border-[#D4AF37]/45 text-amber-700 dark:text-[#D4AF37] text-[11px] font-mono font-bold shadow-lg hover:bg-amber-50 dark:hover:bg-[#141b2d] cursor-pointer"
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          <span>{isOpen ? 'Hide Tools' : 'Show Floating Tools'}</span>
+        </button>
+      </div>
     </div>
   );
 };

@@ -25,6 +25,8 @@ interface ForexQuantFootprintBarProps {
   showStackedZones: boolean;
   showNakedPocs: boolean;
   showDivergence: boolean;
+  showAbsorption: boolean;
+  showInspector: boolean;
   showDeltaStrip: boolean;
   onDisplayModeChange: (mode: ForexFootprintDisplayMode) => void;
   onStepMultiplierChange: (mult: number) => void;
@@ -33,6 +35,8 @@ interface ForexQuantFootprintBarProps {
   onToggleStackedZones: () => void;
   onToggleNakedPocs: () => void;
   onToggleDivergence: () => void;
+  onToggleAbsorption: () => void;
+  onToggleInspector: () => void;
   onToggleDeltaStrip: () => void;
   onZoomClusterView: () => void;
   onClose?: () => void;
@@ -65,6 +69,8 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
   showStackedZones,
   showNakedPocs,
   showDivergence,
+  showAbsorption,
+  showInspector,
   showDeltaStrip,
   onDisplayModeChange,
   onStepMultiplierChange,
@@ -73,6 +79,8 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
   onToggleStackedZones,
   onToggleNakedPocs,
   onToggleDivergence,
+  onToggleAbsorption,
+  onToggleInspector,
   onToggleDeltaStrip,
   onZoomClusterView,
   onClose,
@@ -309,6 +317,32 @@ const ForexQuantFootprintBarInner: React.FC<ForexQuantFootprintBarProps> = ({
             }`}
           >
             Div
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleAbsorption}
+            title="Toggle Absorption Markers (ABS)"
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              showAbsorption
+                ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+                : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            Abs
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            title="Toggle Draggable Candle Inspector HUD"
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              showInspector
+                ? 'bg-violet-500/15 border-violet-500/45 text-violet-700 dark:text-violet-300'
+                : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            Inspect
           </button>
 
           <button

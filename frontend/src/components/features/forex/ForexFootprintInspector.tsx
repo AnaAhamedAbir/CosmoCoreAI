@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Flame, Pin, TrendingDown, TrendingUp, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Flame, GripHorizontal, Pin, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexFootprintBar } from '@/services/forexService';
 
@@ -7,6 +7,7 @@ interface ForexFootprintInspectorProps {
   symbol: string;
   bar: ForexFootprintBar | null;
   pinned: boolean;
+  onPinBar?: (bar: ForexFootprintBar) => void;
   onDismiss: () => void;
 }
 
@@ -23,8 +24,54 @@ const ForexFootprintInspectorInner: React.FC<ForexFootprintInspectorProps> = ({
   symbol,
   bar,
   pinned,
+  onPinBar,
   onDismiss,
 }) => {
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ ptrX: number; ptrY: number; origX: number; origY: number } | null>(null);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      if (!dragStartRef.current) return;
+      const dx = e.clientX - dragStartRef.current.ptrX;
+      const dy = e.clientY - dragStartRef.current.ptrY;
+      setOffset({
+        x: dragStartRef.current.origX + dx,
+        y: dragStartRef.current.origY + dy,
+      });
+    };
+    const onUp = () => {
+      setIsDragging(false);
+      dragStartRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isDragging]);
+
+  const handleStartDrag = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (bar && !pinned && onPinBar) {
+      onPinBar(bar);
+    }
+    dragStartRef.current = {
+      ptrX: e.clientX,
+      ptrY: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+    };
+    setIsDragging(true);
+  };
+
   const topLevels = useMemo(() => {
     if (!bar || !bar.levels.length) return [];
     return [...bar.levels]
@@ -39,10 +86,22 @@ const ForexFootprintInspectorInner: React.FC<ForexFootprintInspectorProps> = ({
   const sellPct = 100 - buyPct;
 
   return (
-    <div className="pointer-events-auto w-[235px] sm:w-[255px] rounded-xl bg-white/95 dark:bg-[#070b14]/95 border border-slate-200 dark:border-white/15 shadow-xl p-2.5 text-[10px] font-mono tabular-nums space-y-2">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/10 pb-1.5">
+    <div
+      style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+      className={`pointer-events-auto w-[240px] sm:w-[260px] rounded-xl bg-white dark:bg-[#070b14] border border-slate-300 dark:border-white/20 shadow-[0_18px_40px_rgba(0,0,0,0.45)] p-2.5 text-[10px] font-mono tabular-nums space-y-2 select-none ${
+        isDragging ? 'ring-2 ring-amber-500/60 dark:ring-[#D4AF37]/60' : ''
+      }`}
+    >
+      {/* Draggable Header Bar */}
+      <div
+        onPointerDown={handleStartDrag}
+        title="Drag to move Inspector HUD"
+        className={`flex items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/10 pb-1.5 ${
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
+          <GripHorizontal className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
           {pinned && <Pin className="w-3 h-3 text-amber-600 dark:text-[#D4AF37] shrink-0" />}
           <span className="font-bold text-slate-900 dark:text-white truncate">
             {formatUtcBarTime(bar.time)}
@@ -52,7 +111,7 @@ const ForexFootprintInspectorInner: React.FC<ForexFootprintInspectorProps> = ({
           type="button"
           onClick={onDismiss}
           title="Dismiss Inspector"
-          className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+          className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -119,23 +178,23 @@ const ForexFootprintInspectorInner: React.FC<ForexFootprintInspectorProps> = ({
 
       {/* Core Quant Grid */}
       <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#0d1424] border border-slate-200 dark:border-white/10">
           <span className="text-slate-500 dark:text-slate-400 block text-[8px] uppercase">Delta / %</span>
           <b className={bar.delta >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
             {bar.delta >= 0 ? '+' : ''}{bar.delta} ({bar.delta_pct >= 0 ? '+' : ''}{bar.delta_pct}%)
           </b>
         </div>
-        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#0d1424] border border-slate-200 dark:border-white/10">
           <span className="text-slate-500 dark:text-slate-400 block text-[8px] uppercase">CVD / Ticks</span>
           <b className={bar.cvd >= 0 ? 'text-cyan-700 dark:text-cyan-300' : 'text-rose-600 dark:text-rose-300'}>
             {bar.cvd >= 0 ? '+' : ''}{bar.cvd} · {bar.total_ticks}t
           </b>
         </div>
-        <div className="px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30">
+        <div className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-[#1a160c] border border-amber-500/35">
           <span className="text-amber-700 dark:text-[#D4AF37] block text-[8px] uppercase">Candle POC</span>
           <b className="text-slate-900 dark:text-white">{formatExnessPrice(bar.poc, symbol)}</b>
         </div>
-        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+        <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#0d1424] border border-slate-200 dark:border-white/10">
           <span className="text-slate-500 dark:text-slate-400 block text-[8px] uppercase">Max / Min Δ</span>
           <b className="text-slate-800 dark:text-slate-200">
             +{bar.max_delta} / {bar.min_delta}
@@ -152,7 +211,7 @@ const ForexFootprintInspectorInner: React.FC<ForexFootprintInspectorProps> = ({
           {topLevels.map((lv) => (
             <div
               key={lv.price}
-              className="flex items-center justify-between gap-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-50 dark:bg-black/35"
+              className="flex items-center justify-between gap-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#0d1424]"
             >
               <span className={lv.is_poc ? 'font-bold text-amber-700 dark:text-[#D4AF37]' : 'text-slate-700 dark:text-slate-300'}>
                 {formatExnessPrice(lv.price, symbol)} {lv.is_poc ? '★' : ''}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, Activity, Radar, Compass, Gauge, Flame, Zap, GitCompareArrows } from 'lucide-react';
+import { Globe, Activity, Radar, Compass, Gauge, Flame, Zap, GitCompareArrows, Magnet } from 'lucide-react';
 
 interface ForexBotFilterTabProps {
   useNewsFilter: boolean;
@@ -38,6 +38,10 @@ interface ForexBotFilterTabProps {
   setRequireSmtGate?: (val: boolean) => void;
   smtGateMode?: 'balanced' | 'smt_strict' | 'strength_align';
   setSmtGateMode?: (val: 'balanced' | 'smt_strict' | 'strength_align') => void;
+  requireHeatmapGate?: boolean;
+  setRequireHeatmapGate?: (val: boolean) => void;
+  heatmapGateMode?: 'balanced' | 'magnet_align' | 'avoid_wall';
+  setHeatmapGateMode?: (val: 'balanced' | 'magnet_align' | 'avoid_wall') => void;
 }
 
 export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
@@ -73,6 +77,10 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
   setRequireSmtGate,
   smtGateMode = 'balanced',
   setSmtGateMode,
+  requireHeatmapGate = false,
+  setRequireHeatmapGate,
+  heatmapGateMode = 'balanced',
+  setHeatmapGateMode,
 }) => {
   const handleSessionToggle = (sessionKey: string) => {
     setSessions((prev: any) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
@@ -481,6 +489,58 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
                         className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
                           smtGateMode === mId
                             ? 'bg-indigo-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireHeatmapGate && (
+            <div className="p-3 bg-amber-500/10 rounded-xl border border-amber-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-[#D4AF37] font-bold">
+                    <Magnet size={15} /> Bookmap Liquidity Magnet & Wall Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Aligns entries with EQH/EQL/PDH/Round-Number Stop-Hunt Gravity & avoids firing into walls
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireHeatmapGate}
+                    onChange={(e) => setRequireHeatmapGate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#D4AF37]"></div>
+                </div>
+              </label>
+
+              {requireHeatmapGate && setHeatmapGateMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Gravity Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['balanced', 'Balanced'],
+                        ['magnet_align', 'Magnet Align'],
+                        ['avoid_wall', 'Avoid Wall'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setHeatmapGateMode(mId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          heatmapGateMode === mId
+                            ? 'bg-[#D4AF37] text-slate-950'
                             : 'bg-black/40 text-gray-400 hover:text-white'
                         }`}
                       >

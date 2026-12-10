@@ -28,6 +28,8 @@ import {
   ForexHawkesIcebergResponse,
   ForexHawkesSensitivity,
   ForexHawkesSummary,
+  ForexHeatmapIntensity,
+  ForexLiquidityHeatmapResponse,
   ForexLiveTick,
   ForexPositionItem,
   ForexRegimeConeResponse,
@@ -43,6 +45,7 @@ import {
 import {
   ForexExecutionOverlayPrimitive,
   ForexHawkesPrimitive,
+  ForexLiquidityHeatmapPrimitive,
   ForexRegimeConePrimitive,
   ForexSessionVwapPrimitive,
   ForexSmtPrimitive,
@@ -117,6 +120,13 @@ interface ForexChartCanvasProps {
   crossPairSmtData?: ForexCrossPairSmtResponse | null;
   showSmtLines?: boolean;
   showSmtSyntheticCurve?: boolean;
+  showLiquidityHeatmap?: boolean;
+  liquidityHeatmapData?: ForexLiquidityHeatmapResponse | null;
+  heatmapIntensity?: ForexHeatmapIntensity;
+  showHeatmapThermal?: boolean;
+  showHeatmapDepth?: boolean;
+  showHeatmapPools?: boolean;
+  showHeatmapFvgs?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
   onToggleChartFullscreen?: () => void;
@@ -350,6 +360,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   crossPairSmtData = null,
   showSmtLines = true,
   showSmtSyntheticCurve = true,
+  showLiquidityHeatmap = false,
+  liquidityHeatmapData = null,
+  heatmapIntensity = 'medium',
+  showHeatmapThermal = true,
+  showHeatmapDepth = true,
+  showHeatmapPools = true,
+  showHeatmapFvgs = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
   onToggleChartFullscreen,
@@ -382,6 +399,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const toxicityPrimitiveRef = useRef<ForexToxicityPrimitive | null>(null);
   const hawkesPrimitiveRef = useRef<ForexHawkesPrimitive | null>(null);
   const smtPrimitiveRef = useRef<ForexSmtPrimitive | null>(null);
+  const heatmapPrimitiveRef = useRef<ForexLiquidityHeatmapPrimitive | null>(null);
   const appliedRegimeOffsetRef = useRef<number | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
@@ -597,6 +615,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     mainSeries.attachPrimitive(smtPrimitive);
     smtPrimitiveRef.current = smtPrimitive;
 
+    const hmPrimitive = new ForexLiquidityHeatmapPrimitive();
+    mainSeries.attachPrimitive(hmPrimitive);
+    heatmapPrimitiveRef.current = hmPrimitive;
+
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
       priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
@@ -790,6 +812,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       toxicityPrimitiveRef.current = null;
       hawkesPrimitiveRef.current = null;
       smtPrimitiveRef.current = null;
+      heatmapPrimitiveRef.current = null;
       appliedRegimeOffsetRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
@@ -892,6 +915,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         const prevToxState = toxicityPrimitiveRef.current?.state ?? null;
         const prevHwkState = hawkesPrimitiveRef.current?.state ?? null;
         const prevSmtState = smtPrimitiveRef.current?.state ?? null;
+        const prevHmState = heatmapPrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -907,6 +931,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         toxicityPrimitiveRef.current = null;
         hawkesPrimitiveRef.current = null;
         smtPrimitiveRef.current = null;
+        heatmapPrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -969,6 +994,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         }
         ps.attachPrimitive(smtPrimitive);
         smtPrimitiveRef.current = smtPrimitive;
+
+        const hmPrimitive = new ForexLiquidityHeatmapPrimitive();
+        if (prevHmState) {
+          hmPrimitive.setState(prevHmState);
+        }
+        ps.attachPrimitive(hmPrimitive);
+        heatmapPrimitiveRef.current = hmPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -1672,6 +1704,46 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     showHawkesIceberg,
     showHawkesIntensityStrip,
     crossPairSmtData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const hm = heatmapPrimitiveRef.current;
+    if (!hm) return;
+    const fpOffset = isFootprintActive && showFootprintDeltaStrip ? 38 : 0;
+    const toxOffset = showToxicityVpin && showToxThermalStrip ? 34 : 0;
+    const hwkOffset = showHawkesIceberg && showHawkesIntensityStrip ? 32 : 0;
+    hm.setState({
+      enabled: Boolean(showLiquidityHeatmap && hasCandles),
+      isDark,
+      intensity: heatmapIntensity,
+      showHeatmap: showHeatmapThermal,
+      showDepthProfile: showHeatmapDepth,
+      showPools: showHeatmapPools,
+      showFvgs: showHeatmapFvgs,
+      bottomOffsetPx: fpOffset + toxOffset + hwkOffset,
+      thermalBands: liquidityHeatmapData?.thermal_bands ?? [],
+      pools: liquidityHeatmapData?.pools ?? [],
+      fvgs: liquidityHeatmapData?.fvgs ?? [],
+    });
+  }, [
+    showLiquidityHeatmap,
+    hasCandles,
+    isDark,
+    heatmapIntensity,
+    showHeatmapThermal,
+    showHeatmapDepth,
+    showHeatmapPools,
+    showHeatmapFvgs,
+    isFootprintActive,
+    showFootprintDeltaStrip,
+    showToxicityVpin,
+    showToxThermalStrip,
+    showHawkesIceberg,
+    showHawkesIntensityStrip,
+    liquidityHeatmapData,
     broker,
     symbol,
     timeframe,

@@ -64,6 +64,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
   const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
   const [requireSmtGate, setRequireSmtGate] = useState(false);
   const [smtGateMode, setSmtGateMode] = useState<'balanced' | 'smt_strict' | 'strength_align'>('balanced');
+  const [requireHeatmapGate, setRequireHeatmapGate] = useState(false);
+  const [heatmapGateMode, setHeatmapGateMode] = useState<'balanced' | 'magnet_align' | 'avoid_wall'>('balanced');
 
   if (!isOpen) return null;
 
@@ -110,6 +112,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
           hawkes_sensitivity: 'balanced',
           require_smt_gate: requireSmtGate,
           smt_gate_mode: smtGateMode,
+          require_heatmap_gate: requireHeatmapGate,
+          heatmap_gate_mode: heatmapGateMode,
         },
       });
       onSuccess();
@@ -299,6 +303,10 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
               setRequireSmtGate={setRequireSmtGate}
               smtGateMode={smtGateMode}
               setSmtGateMode={setSmtGateMode}
+              requireHeatmapGate={requireHeatmapGate}
+              setRequireHeatmapGate={setRequireHeatmapGate}
+              heatmapGateMode={heatmapGateMode}
+              setHeatmapGateMode={setHeatmapGateMode}
             />
           )}
         </div>

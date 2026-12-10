@@ -397,6 +397,14 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                           SMT
                         </span>
                       )}
+                      {b.config?.require_heatmap_gate && (
+                        <span
+                          title={`Bookmap Liquidity Magnet & Wall Gate (${b.config?.heatmap_gate_mode || 'balanced'})`}
+                          className="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-[#D4AF37] text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          HEAT
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       {b.broker.toUpperCase()} · {b.pair} · {b.lot_size}L

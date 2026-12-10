@@ -25,6 +25,7 @@ def run_forex_bots_task():
     from app.forex.services.quant import (
         STRENGTH_BASKET_PAIRS,
         evaluate_hawkes_bot_confirmation,
+        evaluate_liquidity_heatmap_bot_confirmation,
         evaluate_regime_bot_confirmation,
         evaluate_session_vwap_bot_confirmation,
         evaluate_smt_bot_confirmation,
@@ -69,6 +70,7 @@ def run_forex_bots_task():
                             or bot_cfg_raw.get("require_toxicity_gate")
                             or bot_cfg_raw.get("require_hawkes_gate")
                             or bot_cfg_raw.get("require_smt_gate")
+                            or bot_cfg_raw.get("require_heatmap_gate")
                         )
                         else 60
                     )
@@ -435,6 +437,37 @@ def run_forex_bots_task():
                                     "Forex",
                                     "INFO",
                                     f"[ForexBot #{bot.id}] {smt_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_heatmap_gate"):
+                            hm_mode = str(cfg.get("heatmap_gate_mode") or "balanced")
+                            hm_tick = forex_ws_manager.get_cached_tick(bot.broker or "exness", bot.pair)
+                            hm_ok, hm_reason, _ = evaluate_liquidity_heatmap_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot.timeframe or "15m",
+                                signal=signal,
+                                candles=candles,
+                                mode=hm_mode,
+                                spot_override=(hm_tick.mid if (hm_tick and hm_tick.mid > 0) else None),
+                            )
+                            if not hm_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {hm_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {hm_reason}",
                                     source="bot",
                                 )
 

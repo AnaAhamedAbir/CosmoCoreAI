@@ -106,6 +106,14 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
                 SMT · {String(bot.config?.smt_gate_mode || 'balanced').replace(/_/g, ' ')}
               </span>
             )}
+            {bot.config?.require_heatmap_gate && (
+              <span
+                title={`Bookmap Liquidity Magnet & Wall Gate (${bot.config?.heatmap_gate_mode || 'balanced'})`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-amber-500/15 text-[#D4AF37] rounded-md border border-amber-500/35 uppercase"
+              >
+                HEAT · {String(bot.config?.heatmap_gate_mode || 'balanced').replace(/_/g, ' ')}
+              </span>
+            )}
           </div>
         </div>
         

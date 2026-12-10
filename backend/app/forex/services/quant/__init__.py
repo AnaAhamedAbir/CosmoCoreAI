@@ -32,6 +32,10 @@ from app.forex.services.quant.hawkes_iceberg_engine import (
     publish_hawkes_telemetry_redis,
     read_hawkes_telemetry_redis_sync,
 )
+from app.forex.services.quant.liquidity_heatmap_engine import (
+    build_liquidity_heatmap_snapshot,
+    evaluate_liquidity_heatmap_bot_confirmation,
+)
 from app.forex.services.quant.toxicity_vpin_engine import (
     ForexToxicityTickStore,
     build_toxicity_vpin_snapshot,
@@ -48,10 +52,12 @@ __all__ = [
     "build_cross_pair_smt_snapshot",
     "build_execution_overlay_snapshot",
     "build_hawkes_iceberg_snapshot",
+    "build_liquidity_heatmap_snapshot",
     "build_regime_cone_snapshot",
     "build_session_vwap_snapshot",
     "build_toxicity_vpin_snapshot",
     "evaluate_hawkes_bot_confirmation",
+    "evaluate_liquidity_heatmap_bot_confirmation",
     "evaluate_regime_bot_confirmation",
     "evaluate_session_vwap_bot_confirmation",
     "evaluate_smt_bot_confirmation",

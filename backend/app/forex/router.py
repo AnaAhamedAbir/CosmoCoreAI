@@ -39,6 +39,7 @@ from app.forex.services.quant import (
     build_cross_pair_smt_snapshot,
     build_execution_overlay_snapshot,
     build_hawkes_iceberg_snapshot,
+    build_liquidity_heatmap_snapshot,
     build_regime_cone_snapshot,
     build_session_vwap_snapshot,
     build_toxicity_vpin_snapshot,
@@ -1144,6 +1145,92 @@ async def get_terminal_cross_pair_smt(
         live_ticks=live_ticks,
         candles_by_symbol=candles_by_symbol,
         pivot_len=pivot_len,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/liquidity-heatmap", response_model=schemas.ForexLiquidityHeatmapResponse)
+async def get_terminal_liquidity_heatmap(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(300, ge=40, le=600),
+    num_bands: int = Query(56, ge=24, le=96),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Synthetic Liquidity Pool & Stop-Hunt Gravity Heatmap (Bookmap-Style FX) — Module #7.
+    Zero extra Exness REST load: reuses `forex_candle_cache` (plus any cached HTF bars for
+    multi-timeframe EQH/EQL confluence) and live cached WS spot price.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    broker_l = broker.lower()
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker_l,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker_l, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=15.0, min_count=min(limit, 180))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker liquidity-heatmap candles failed for {broker_l}:{symbol} ({timeframe}), falling back: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker_l).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker_l, final_scope, symbol, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    # Optional zero-REST HTF confluence if 1h/4h bars are already cached
+    htf_map = {"1m": "15m", "5m": "1h", "15m": "1h", "30m": "4h", "1h": "4h"}
+    htf_tf = htf_map.get(timeframe)
+    htf_candles = None
+    if htf_tf:
+        final_scope = "public" if is_sim else tenant_scope
+        htf_cached = forex_candle_cache.get(
+            forex_candle_cache.make_key(broker_l, final_scope, symbol, htf_tf),
+            ttl_sec=120.0,
+            min_count=20,
+        )
+        if htf_cached is not None:
+            _, htf_candles = htf_cached
+
+    live_tick = forex_ws_manager.get_cached_tick(broker_l, symbol)
+    spot_ov = live_tick.mid if (live_tick and live_tick.mid > 0) else None
+
+    return build_liquidity_heatmap_snapshot(
+        broker=broker_l,
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        htf_candles=htf_candles,
+        spot_override=spot_ov,
+        num_bands=num_bands,
         is_simulated=is_sim,
     )
 

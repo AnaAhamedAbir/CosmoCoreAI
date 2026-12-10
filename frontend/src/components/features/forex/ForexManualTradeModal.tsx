@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Calculator, GitCompareArrows, GripVertical, Loader2, ShieldAlert, X, Zap } from 'lucide-react';
+import { AlertTriangle, Calculator, GitCompareArrows, GripVertical, Loader2, Magnet, ShieldAlert, X, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
@@ -8,6 +8,7 @@ import {
   ForexBrokerAccount,
   ForexCrossPairSmtSummary,
   ForexHawkesSummary,
+  ForexLiquidityHeatmapSummary,
   ForexLiveTick,
   ForexToxicitySummary,
   forexService,
@@ -22,6 +23,7 @@ interface ForexManualTradeModalProps {
   toxicitySummary?: ForexToxicitySummary | null;
   hawkesSummary?: ForexHawkesSummary | null;
   smtSummary?: ForexCrossPairSmtSummary | null;
+  heatmapSummary?: ForexLiquidityHeatmapSummary | null;
   accountBalance: number;
   brokerAccounts: ForexBrokerAccount[];
   selectedBrokerAccountId?: number | null;
@@ -37,6 +39,7 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
   toxicitySummary = null,
   hawkesSummary = null,
   smtSummary = null,
+  heatmapSummary = null,
   accountBalance,
   brokerAccounts,
   selectedBrokerAccountId,
@@ -401,6 +404,21 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
               <b className="uppercase">{smtSummary.active_smt.replace(/_/g, ' ')}</b> · Strength{' '}
               {smtSummary.pair_strength_spread >= 0 ? '+' : ''}
               {smtSummary.pair_strength_spread.toFixed(0)} · {smtSummary.recommended_action}
+            </div>
+          </div>
+        )}
+
+        {/* Live Bookmap Stop-Hunt Magnet Alert (Module #7) */}
+        {heatmapSummary && heatmapSummary.magnet_bias !== 'BALANCED' && (
+          <div className="flex items-start gap-2 p-2 rounded-lg border bg-amber-500/15 border-amber-500/45 text-amber-300 text-[10px] font-mono">
+            <Magnet className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="leading-snug">
+              <b className="uppercase">
+                {heatmapSummary.magnet_bias === 'BULL_MAGNET_UP'
+                  ? `MAGNET UP ${Math.round(heatmapSummary.upward_gravity_pct)}%`
+                  : `MAGNET DOWN ${Math.round(heatmapSummary.downward_gravity_pct)}%`}
+              </b>{' '}
+              · {heatmapSummary.recommended_action}
             </div>
           </div>
         )}

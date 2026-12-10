@@ -16,3 +16,6 @@ export { ForexHawkesBar } from './ForexHawkesBar';
 export { ForexSmtPrimitive } from './ForexSmtPrimitive';
 export type { ForexSmtPrimitiveState } from './ForexSmtPrimitive';
 export { ForexCurrencyStrengthBar } from './ForexCurrencyStrengthBar';
+export { ForexLiquidityHeatmapPrimitive } from './ForexLiquidityHeatmapPrimitive';
+export type { ForexLiquidityHeatmapPrimitiveState } from './ForexLiquidityHeatmapPrimitive';
+export { ForexLiquidityHeatmapBar } from './ForexLiquidityHeatmapBar';

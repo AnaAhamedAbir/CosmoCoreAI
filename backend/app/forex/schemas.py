@@ -689,3 +689,70 @@ class ForexCrossPairSmtResponse(BaseModel):
     currency_strength: List[ForexCurrencyStrengthItemSchema]
     synthetic_fv: ForexSyntheticFairValueSchema
     summary: ForexCrossPairSmtSummarySchema
+
+
+# ==============================================================================
+# Modular Quant Engine #7: Bookmap-Style Liquidity Pool & Stop-Hunt Heatmap
+# ==============================================================================
+class ForexThermalBandSchema(BaseModel):
+    price_low: float
+    price_high: float
+    price_mid: float
+    heat_pct: float
+    side: str
+    tag: str
+
+
+class ForexLiquidityPoolSchema(BaseModel):
+    price: float
+    side: str
+    source: str
+    strength: float
+    touches: int
+    start_time: int
+    status: str
+    label: str
+    distance_pips: float
+
+
+class ForexFvgZoneSchema(BaseModel):
+    start_time: int
+    top_price: float
+    bottom_price: float
+    mid_price: float
+    direction: str
+    size_pips: float
+    strength: float
+
+
+class ForexLiquidityHeatmapSummarySchema(BaseModel):
+    spot_price: float
+    atr_pips: float
+    upward_gravity_pct: float
+    downward_gravity_pct: float
+    magnet_bias: str
+    nearest_bsl_price: float
+    nearest_bsl_pips: float
+    nearest_bsl_heat: float
+    nearest_bsl_label: str
+    nearest_ssl_price: float
+    nearest_ssl_pips: float
+    nearest_ssl_heat: float
+    nearest_ssl_label: str
+    total_pools_count: int
+    eqh_eql_count: int
+    unmitigated_fvg_count: int
+    recommended_action: str
+
+
+class ForexLiquidityHeatmapResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    decimals: int
+    pip_size: float
+    is_simulated: bool
+    thermal_bands: List[ForexThermalBandSchema]
+    pools: List[ForexLiquidityPoolSchema]
+    fvgs: List[ForexFvgZoneSchema]
+    summary: ForexLiquidityHeatmapSummarySchema

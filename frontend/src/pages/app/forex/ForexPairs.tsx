@@ -29,6 +29,7 @@ import {
   ForexCurrencyStrengthBar,
   ForexExecutionOverlayBar,
   ForexHawkesBar,
+  ForexLiquidityHeatmapBar,
   ForexRegimeBar,
   ForexSessionVwapBar,
   ForexToxicityBar,
@@ -51,6 +52,8 @@ import {
   ForexHawkesIcebergResponse,
   ForexHawkesSensitivity,
   ForexHawkesSummary,
+  ForexHeatmapIntensity,
+  ForexLiquidityHeatmapResponse,
   ForexLiveTick,
   ForexPendingOrderItem,
   ForexPositionItem,
@@ -173,6 +176,16 @@ const ForexPairs: React.FC = () => {
   const [smtPivotLen, setSmtPivotLen] = useState<number>(3);
   const [showSmtLines, setShowSmtLines] = useState<boolean>(true);
   const [showSmtSyntheticCurve, setShowSmtSyntheticCurve] = useState<boolean>(true);
+
+  // Modular Quant: Bookmap-Style Synthetic Liquidity Pool & Stop-Hunt Gravity Heatmap (Module #7)
+  const [showLiquidityHeatmap, setShowLiquidityHeatmap] = useState<boolean>(false);
+  const [liquidityHeatmapData, setLiquidityHeatmapData] = useState<ForexLiquidityHeatmapResponse | null>(null);
+  const [loadingLiquidityHeatmap, setLoadingLiquidityHeatmap] = useState<boolean>(false);
+  const [heatmapIntensity, setHeatmapIntensity] = useState<ForexHeatmapIntensity>('medium');
+  const [showHeatmapThermal, setShowHeatmapThermal] = useState<boolean>(true);
+  const [showHeatmapDepth, setShowHeatmapDepth] = useState<boolean>(true);
+  const [showHeatmapPools, setShowHeatmapPools] = useState<boolean>(true);
+  const [showHeatmapFvgs, setShowHeatmapFvgs] = useState<boolean>(true);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -379,7 +392,68 @@ const ForexPairs: React.FC = () => {
     setHawkesIcebergData(null);
     setLiveHawkesSummary(null);
     setCrossPairSmtData(null);
+    setLiquidityHeatmapData(null);
   }, [broker, symbol, timeframe]);
+
+  const isLiquidityHeatmapActive = !isTradingViewMode && showLiquidityHeatmap;
+  const activeLiquidityHeatmapData =
+    liquidityHeatmapData &&
+    liquidityHeatmapData.broker.toLowerCase() === broker.toLowerCase() &&
+    liquidityHeatmapData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    liquidityHeatmapData.timeframe === timeframe
+      ? liquidityHeatmapData
+      : null;
+
+  // Fetch Bookmap-Style Synthetic Liquidity Pool & Stop-Hunt Gravity Heatmap (Module #7)
+  useEffect(() => {
+    if (!brokersLoaded || !isLiquidityHeatmapActive) return;
+    let cancelled = false;
+
+    const fetchHeatmap = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingLiquidityHeatmap(true);
+      try {
+        const res = await forexService.getLiquidityHeatmap({
+          broker,
+          symbol,
+          timeframe,
+          limit: 300,
+          num_bands: 56,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setLiquidityHeatmapData(res);
+        }
+      } catch (err) {
+        console.error('Liquidity heatmap fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingLiquidityHeatmap(false);
+      }
+    };
+
+    fetchHeatmap(true);
+    const pollMs = isThermalGuardActive ? 45000 : 25000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchHeatmap(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchHeatmap(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isLiquidityHeatmapActive,
+    broker,
+    symbol,
+    timeframe,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
 
   const isCrossPairSmtActive = !isTradingViewMode && showCrossPairSmt;
   const activeCrossPairSmtData =
@@ -1061,6 +1135,12 @@ const ForexPairs: React.FC = () => {
   const handleCloseCrossPairSmt = useCallback(() => setShowCrossPairSmt(false), []);
   const handleToggleSmtLines = useCallback(() => setShowSmtLines((v) => !v), []);
   const handleToggleSmtSyntheticCurve = useCallback(() => setShowSmtSyntheticCurve((v) => !v), []);
+  const handleToggleLiquidityHeatmap = useCallback(() => setShowLiquidityHeatmap((v) => !v), []);
+  const handleCloseLiquidityHeatmap = useCallback(() => setShowLiquidityHeatmap(false), []);
+  const handleToggleHeatmapThermal = useCallback(() => setShowHeatmapThermal((v) => !v), []);
+  const handleToggleHeatmapDepth = useCallback(() => setShowHeatmapDepth((v) => !v), []);
+  const handleToggleHeatmapPools = useCallback(() => setShowHeatmapPools((v) => !v), []);
+  const handleToggleHeatmapFvgs = useCallback(() => setShowHeatmapFvgs((v) => !v), []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
@@ -1177,6 +1257,8 @@ const ForexPairs: React.FC = () => {
               onToggleHawkesIceberg={handleToggleHawkesIceberg}
               showCrossPairSmt={isCrossPairSmtActive}
               onToggleCrossPairSmt={handleToggleCrossPairSmt}
+              showLiquidityHeatmap={isLiquidityHeatmapActive}
+              onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
             />
 
             {/* Live Bid/Ask Quick Quote Pill */}
@@ -1567,6 +1649,26 @@ const ForexPairs: React.FC = () => {
         />
       )}
 
+      {/* Modular Quant: Bookmap-Style Synthetic Liquidity Pool & Stop-Hunt Gravity Heatmap (Module #7) */}
+      {showChartOptions && isLiquidityHeatmapActive && (
+        <ForexLiquidityHeatmapBar
+          data={activeLiquidityHeatmapData}
+          liveSpotPrice={currentTick?.mid ?? null}
+          loading={loadingLiquidityHeatmap}
+          intensity={heatmapIntensity}
+          showHeatmap={showHeatmapThermal}
+          showDepthProfile={showHeatmapDepth}
+          showPools={showHeatmapPools}
+          showFvgs={showHeatmapFvgs}
+          onIntensityChange={setHeatmapIntensity}
+          onToggleHeatmap={handleToggleHeatmapThermal}
+          onToggleDepthProfile={handleToggleHeatmapDepth}
+          onTogglePools={handleToggleHeatmapPools}
+          onToggleFvgs={handleToggleHeatmapFvgs}
+          onClose={handleCloseLiquidityHeatmap}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
@@ -1624,6 +1726,8 @@ const ForexPairs: React.FC = () => {
                   onToggleHawkesIceberg={handleToggleHawkesIceberg}
                   showCrossPairSmt={isCrossPairSmtActive}
                   onToggleCrossPairSmt={handleToggleCrossPairSmt}
+                  showLiquidityHeatmap={isLiquidityHeatmapActive}
+                  onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
                 />
 
                 {!isTradingViewMode && (
@@ -1980,6 +2084,55 @@ const ForexPairs: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                {isLiquidityHeatmapActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {(
+                        [
+                          ['subtle', 'Low'],
+                          ['medium', 'Med'],
+                          ['vivid', 'Viv'],
+                        ] as [ForexHeatmapIntensity, string][]
+                      ).map(([hId, hLabel]) => (
+                        <button
+                          key={hId}
+                          type="button"
+                          onClick={() => setHeatmapIntensity(hId)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            heatmapIntensity === hId
+                              ? 'bg-amber-600 dark:bg-[#D4AF37] text-white dark:text-slate-950'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {hLabel}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleHeatmapPools}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showHeatmapPools
+                          ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Pools
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleHeatmapFvgs}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showHeatmapFvgs
+                          ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      FVG
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2076,6 +2229,13 @@ const ForexPairs: React.FC = () => {
                 crossPairSmtData={activeCrossPairSmtData}
                 showSmtLines={showSmtLines}
                 showSmtSyntheticCurve={showSmtSyntheticCurve}
+                showLiquidityHeatmap={isLiquidityHeatmapActive}
+                liquidityHeatmapData={activeLiquidityHeatmapData}
+                heatmapIntensity={heatmapIntensity}
+                showHeatmapThermal={showHeatmapThermal}
+                showHeatmapDepth={showHeatmapDepth}
+                showHeatmapPools={showHeatmapPools}
+                showHeatmapFvgs={showHeatmapFvgs}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}
                 onToggleChartFullscreen={handleToggleChartFullscreen}
@@ -2206,6 +2366,8 @@ const ForexPairs: React.FC = () => {
           onToggleHawkesIceberg={handleToggleHawkesIceberg}
           showCrossPairSmt={isCrossPairSmtActive}
           onToggleCrossPairSmt={handleToggleCrossPairSmt}
+          showLiquidityHeatmap={isLiquidityHeatmapActive}
+          onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}
@@ -2226,6 +2388,7 @@ const ForexPairs: React.FC = () => {
         toxicitySummary={isToxicityVpinActive ? liveToxicitySummary || activeToxicityVpinData?.summary || null : null}
         hawkesSummary={isHawkesIcebergActive ? liveHawkesSummary || activeHawkesIcebergData?.summary || null : null}
         smtSummary={isCrossPairSmtActive ? activeCrossPairSmtData?.summary || null : null}
+        heatmapSummary={isLiquidityHeatmapActive ? activeLiquidityHeatmapData?.summary || null : null}
         accountBalance={accountSnap?.balance ?? 10000}
         brokerAccounts={brokerAccounts}
         selectedBrokerAccountId={activeBrokerAccount?.id}

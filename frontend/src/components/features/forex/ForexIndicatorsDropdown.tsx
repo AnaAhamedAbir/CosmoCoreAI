@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, GitCompareArrows, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
+import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, GitCompareArrows, Magnet, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
 
 export interface ForexIndicatorsDropdownProps {
   showVolume: boolean;
@@ -21,6 +21,8 @@ export interface ForexIndicatorsDropdownProps {
   onToggleHawkesIceberg?: () => void;
   showCrossPairSmt?: boolean;
   onToggleCrossPairSmt?: () => void;
+  showLiquidityHeatmap?: boolean;
+  onToggleLiquidityHeatmap?: () => void;
 }
 
 interface IndicatorItem {
@@ -58,6 +60,8 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
   onToggleHawkesIceberg,
   showCrossPairSmt = false,
   onToggleCrossPairSmt,
+  showLiquidityHeatmap = false,
+  onToggleLiquidityHeatmap,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 296 });
@@ -236,6 +240,21 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
             accentCls: 'text-indigo-600 dark:text-indigo-400',
             group: 'quant' as const,
             badge: 'MULTI-FX',
+          },
+        ]
+      : []),
+    ...(onToggleLiquidityHeatmap
+      ? [
+          {
+            id: 'liquidity_heatmap',
+            label: 'Bookmap Liquidity Heatmap',
+            description: 'EQH/EQL, PDH/L, Round #, FVG & Magnet %',
+            active: showLiquidityHeatmap,
+            onToggle: onToggleLiquidityHeatmap,
+            icon: <Magnet className="w-3.5 h-3.5" />,
+            accentCls: 'text-amber-600 dark:text-[#D4AF37]',
+            group: 'quant' as const,
+            badge: 'BOOKMAP',
           },
         ]
       : []),

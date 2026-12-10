@@ -10,6 +10,7 @@ import {
   GitCompareArrows,
   GripVertical,
   Layers,
+  Magnet,
   Radar,
   ShieldAlert,
   Wrench,
@@ -34,6 +35,8 @@ interface ForexFloatingToolsProps {
   onToggleHawkesIceberg?: () => void;
   showCrossPairSmt?: boolean;
   onToggleCrossPairSmt?: () => void;
+  showLiquidityHeatmap?: boolean;
+  onToggleLiquidityHeatmap?: () => void;
   showEma: boolean;
   onToggleEma: () => void;
   showBidAskLines: boolean;
@@ -76,6 +79,8 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onToggleHawkesIceberg,
   showCrossPairSmt = false,
   onToggleCrossPairSmt,
+  showLiquidityHeatmap = false,
+  onToggleLiquidityHeatmap,
   showEma,
   onToggleEma,
   showBidAskLines,
@@ -305,6 +310,24 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
                 <GitCompareArrows className="w-4 h-4" />
               </button>
               <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-400">SMT</span>
+            </div>
+          )}
+
+          {onToggleLiquidityHeatmap && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleLiquidityHeatmap}
+                title="Toggle Bookmap-Style Synthetic Liquidity Pool & Stop-Hunt Gravity Heatmap"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showLiquidityHeatmap
+                    ? 'bg-amber-600 dark:bg-[#D4AF37] border-amber-600 dark:border-[#D4AF37] text-white dark:text-slate-950'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Magnet className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-amber-700 dark:text-[#D4AF37]">HEAT</span>
             </div>
           )}
 

@@ -596,6 +596,72 @@ export interface ForexCrossPairSmtResponse {
   summary: ForexCrossPairSmtSummary;
 }
 
+export type ForexHeatmapIntensity = 'subtle' | 'medium' | 'vivid';
+
+export interface ForexThermalBand {
+  price_low: number;
+  price_high: number;
+  price_mid: number;
+  heat_pct: number;
+  side: 'BSL' | 'SSL' | string;
+  tag: string;
+}
+
+export interface ForexLiquidityPool {
+  price: number;
+  side: 'BSL' | 'SSL' | string;
+  source: string;
+  strength: number;
+  touches: number;
+  start_time: number;
+  status: string;
+  label: string;
+  distance_pips: number;
+}
+
+export interface ForexFvgZone {
+  start_time: number;
+  top_price: number;
+  bottom_price: number;
+  mid_price: number;
+  direction: 'BULL_FVG' | 'BEAR_FVG' | string;
+  size_pips: number;
+  strength: number;
+}
+
+export interface ForexLiquidityHeatmapSummary {
+  spot_price: number;
+  atr_pips: number;
+  upward_gravity_pct: number;
+  downward_gravity_pct: number;
+  magnet_bias: 'BULL_MAGNET_UP' | 'BEAR_MAGNET_DOWN' | 'BALANCED' | string;
+  nearest_bsl_price: number;
+  nearest_bsl_pips: number;
+  nearest_bsl_heat: number;
+  nearest_bsl_label: string;
+  nearest_ssl_price: number;
+  nearest_ssl_pips: number;
+  nearest_ssl_heat: number;
+  nearest_ssl_label: string;
+  total_pools_count: number;
+  eqh_eql_count: number;
+  unmitigated_fvg_count: number;
+  recommended_action: string;
+}
+
+export interface ForexLiquidityHeatmapResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  decimals: number;
+  pip_size: number;
+  is_simulated: boolean;
+  thermal_bands: ForexThermalBand[];
+  pools: ForexLiquidityPool[];
+  fvgs: ForexFvgZone[];
+  summary: ForexLiquidityHeatmapSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -812,6 +878,18 @@ export const forexService = {
     broker_account_id?: number | null;
   }): Promise<ForexCrossPairSmtResponse> {
     const res = await apiClient.get('/forex/terminal/cross-pair-smt', { params });
+    return res.data;
+  },
+
+  async getLiquidityHeatmap(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    num_bands?: number;
+    broker_account_id?: number | null;
+  }): Promise<ForexLiquidityHeatmapResponse> {
+    const res = await apiClient.get('/forex/terminal/liquidity-heatmap', { params });
     return res.data;
   },
 

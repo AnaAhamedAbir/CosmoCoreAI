@@ -1,0 +1,28 @@
+"""
+Modular Forex Quantitative Engines Package.
+
+Each indicator/analytics module lives in its own self-contained file under
+`app.forex.services.quant` exposing:
+  1. A pure snapshot builder (`build_*_snapshot`) operating on cached Exness candles / live L1 ticks
+  2. An optional automated trading gate (`evaluate_*_bot_confirmation`) for ForexBotLab
+"""
+
+from app.forex.services.quant.execution_guard_overlay_engine import (
+    build_execution_overlay_snapshot,
+)
+from app.forex.services.quant.regime_cone_engine import (
+    build_regime_cone_snapshot,
+    evaluate_regime_bot_confirmation,
+)
+from app.forex.services.quant.session_vwap_engine import (
+    build_session_vwap_snapshot,
+    evaluate_session_vwap_bot_confirmation,
+)
+
+__all__ = [
+    "build_execution_overlay_snapshot",
+    "build_regime_cone_snapshot",
+    "build_session_vwap_snapshot",
+    "evaluate_regime_bot_confirmation",
+    "evaluate_session_vwap_bot_confirmation",
+]

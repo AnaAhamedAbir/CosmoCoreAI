@@ -22,6 +22,10 @@ def run_forex_bots_task():
         forex_footprint_store,
         get_sub_timeframe,
     )
+    from app.forex.services.quant import (
+        evaluate_regime_bot_confirmation,
+        evaluate_session_vwap_bot_confirmation,
+    )
     from app.forex.services.strategies import evaluate_forex_strategy
 
     db = SessionLocal()
@@ -46,10 +50,19 @@ def run_forex_bots_task():
                         broker_account_id=bot.broker_account_id,
                         allow_paper_fallback=True,
                     )
+                    bot_cfg_raw = bot.config or {}
+                    candle_limit = (
+                        200
+                        if (
+                            bot_cfg_raw.get("require_session_vwap_gate")
+                            or bot_cfg_raw.get("require_regime_gate")
+                        )
+                        else 60
+                    )
                     candles = await broker.get_candles(
                         symbol=bot.pair,
                         timeframe=bot.timeframe or "15m",
-                        limit=60,
+                        limit=candle_limit,
                     )
                     if len(candles) < 30:
                         continue
@@ -198,6 +211,67 @@ def run_forex_bots_task():
                                     "Forex",
                                     "INFO",
                                     f"[ForexBot #{bot.id}] {fp_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_session_vwap_gate"):
+                            vwap_anchor = str(cfg.get("session_vwap_anchor") or "session")
+                            vwap_max_sigma = float(cfg.get("session_vwap_max_sigma") or 2.0)
+                            vwap_ok, vwap_reason, _ = evaluate_session_vwap_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot.timeframe or "15m",
+                                signal=signal,
+                                candles=candles,
+                                anchor_mode=vwap_anchor,
+                                max_chase_sigma=vwap_max_sigma,
+                            )
+                            if not vwap_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {vwap_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {vwap_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_regime_gate"):
+                            reg_mode = str(cfg.get("regime_gate_mode") or "auto")
+                            reg_ok, reg_reason, _ = evaluate_regime_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot.timeframe or "15m",
+                                signal=signal,
+                                strategy=bot.strategy or "",
+                                candles=candles,
+                                regime_mode=reg_mode,
+                            )
+                            if not reg_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {reg_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {reg_reason}",
                                     source="bot",
                                 )
 

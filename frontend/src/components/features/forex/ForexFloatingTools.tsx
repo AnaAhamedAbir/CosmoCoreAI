@@ -3,7 +3,9 @@ import {
   Activity,
   Bot,
   CalendarOff,
+  Compass,
   Crosshair,
+  Gauge,
   GripVertical,
   Layers,
   Radar,
@@ -17,6 +19,12 @@ interface ForexFloatingToolsProps {
   onEmergencyStop: () => void;
   showFootprint?: boolean;
   onToggleFootprint?: () => void;
+  showSessionVwap?: boolean;
+  onToggleSessionVwap?: () => void;
+  showExecutionOverlay?: boolean;
+  onToggleExecutionOverlay?: () => void;
+  showRegimeCone?: boolean;
+  onToggleRegimeCone?: () => void;
   showEma: boolean;
   onToggleEma: () => void;
   showBidAskLines: boolean;
@@ -47,6 +55,12 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onEmergencyStop,
   showFootprint = false,
   onToggleFootprint,
+  showSessionVwap = false,
+  onToggleSessionVwap,
+  showExecutionOverlay = false,
+  onToggleExecutionOverlay,
+  showRegimeCone = false,
+  onToggleRegimeCone,
   showEma,
   onToggleEma,
   showBidAskLines,
@@ -168,6 +182,60 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
                 <Radar className="w-4 h-4" />
               </button>
               <span className="text-[9px] font-mono text-amber-700 dark:text-[#D4AF37]">FP</span>
+            </div>
+          )}
+
+          {onToggleSessionVwap && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleSessionVwap}
+                title="Toggle Multi-Session VWAP & Liquidity Sweep"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showSessionVwap
+                    ? 'bg-sky-600 dark:bg-sky-500 border-sky-600 dark:border-sky-500 text-white dark:text-slate-950'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Compass className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-sky-700 dark:text-sky-400">VWAP</span>
+            </div>
+          )}
+
+          {onToggleExecutionOverlay && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleExecutionOverlay}
+                title="Toggle Exness HMR, Macro News & Swap Guard Overlay"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showExecutionOverlay
+                    ? 'bg-rose-600 dark:bg-rose-500 border-rose-600 dark:border-rose-500 text-white'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <ShieldAlert className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-rose-600 dark:text-rose-400">HMR</span>
+            </div>
+          )}
+
+          {onToggleRegimeCone && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleRegimeCone}
+                title="Toggle Volatility Regime, Yang-Zhang Expected Move Cone & ADR"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showRegimeCone
+                    ? 'bg-violet-600 dark:bg-violet-500 border-violet-600 dark:border-violet-500 text-white'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Gauge className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-violet-600 dark:text-violet-400">REG</span>
             </div>
           )}
 

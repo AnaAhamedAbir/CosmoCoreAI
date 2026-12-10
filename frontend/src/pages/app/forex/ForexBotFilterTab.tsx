@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, Activity, Radar } from 'lucide-react';
+import { Globe, Activity, Radar, Compass, Gauge } from 'lucide-react';
 
 interface ForexBotFilterTabProps {
   useNewsFilter: boolean;
@@ -14,6 +14,14 @@ interface ForexBotFilterTabProps {
   setRequireFootprint?: (val: boolean) => void;
   footprintMode?: 'balanced' | 'strict';
   setFootprintMode?: (val: 'balanced' | 'strict') => void;
+  requireSessionVwap?: boolean;
+  setRequireSessionVwap?: (val: boolean) => void;
+  sessionVwapMaxSigma?: number;
+  setSessionVwapMaxSigma?: (val: number) => void;
+  requireRegimeGate?: boolean;
+  setRequireRegimeGate?: (val: boolean) => void;
+  regimeGateMode?: 'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop';
+  setRegimeGateMode?: (val: 'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop') => void;
 }
 
 export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
@@ -25,6 +33,14 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
   setRequireFootprint,
   footprintMode = 'balanced',
   setFootprintMode,
+  requireSessionVwap = false,
+  setRequireSessionVwap,
+  sessionVwapMaxSigma = 2.0,
+  setSessionVwapMaxSigma,
+  requireRegimeGate = false,
+  setRequireRegimeGate,
+  regimeGateMode = 'auto',
+  setRegimeGateMode,
 }) => {
   const handleSessionToggle = (sessionKey: string) => {
     setSessions((prev: any) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
@@ -138,6 +154,105 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
                         }`}
                       >
                         {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireSessionVwap && (
+            <div className="p-3 bg-sky-500/10 rounded-xl border border-sky-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-sky-300 font-bold">
+                    <Compass size={15} /> Session VWAP ±σ Guard Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Blocks chasing overextended ±σ VWAP extremes across Asia/London/NY anchors
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireSessionVwap}
+                    onChange={(e) => setRequireSessionVwap(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
+                </div>
+              </label>
+
+              {requireSessionVwap && setSessionVwapMaxSigma && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Max Chase Band (σ)</span>
+                  <div className="flex gap-1">
+                    {[1.5, 2.0, 2.5].map((sig) => (
+                      <button
+                        key={sig}
+                        type="button"
+                        onClick={() => setSessionVwapMaxSigma(sig)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
+                          sessionVwapMaxSigma === sig
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        ±{sig}σ
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireRegimeGate && (
+            <div className="p-3 bg-violet-500/10 rounded-xl border border-violet-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-violet-300 font-bold">
+                    <Gauge size={15} /> Hurst Regime & ADR Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Aligns entries with Hurst (H) trend/mean-reversion regime, Vol Shock & ADR exhaustion
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireRegimeGate}
+                    onChange={(e) => setRequireRegimeGate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-violet-500"></div>
+                </div>
+              </label>
+
+              {requireRegimeGate && setRegimeGateMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Regime Filter</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['auto', 'Auto'],
+                        ['trend_only', 'Trend'],
+                        ['mean_revert_only', 'Revert'],
+                        ['avoid_chop', 'No Chop'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setRegimeGateMode(mId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          regimeGateMode === mId
+                            ? 'bg-violet-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
                       </button>
                     ))}
                   </div>

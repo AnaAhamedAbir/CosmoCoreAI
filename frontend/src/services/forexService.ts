@@ -190,6 +190,217 @@ export interface ForexFootprintResponse {
   summary: ForexFootprintSummary;
 }
 
+export type ForexVwapAnchorMode = 'session' | 'daily' | 'weekly';
+
+export interface ForexSessionVwapPoint {
+  time: number;
+  session: 'asia' | 'london' | 'ny' | 'rollover' | string;
+  anchor_id: string;
+  is_reset: boolean;
+  vwap: number;
+  upper_1: number;
+  lower_1: number;
+  upper_2: number;
+  lower_2: number;
+  std: number;
+  z_score: number;
+}
+
+export interface ForexSessionBox {
+  id: string;
+  day: string;
+  session: 'asia' | 'london' | 'ny' | string;
+  label: string;
+  start_time: number;
+  end_time: number;
+  high: number;
+  low: number;
+  open: number;
+  close: number;
+  range_pips: number;
+  tick_volume: number;
+}
+
+export interface ForexInitialBalanceBox {
+  id: string;
+  day: string;
+  session: 'london' | 'ny' | string;
+  label: string;
+  start_time: number;
+  ib_end_time: number;
+  session_end_time: number;
+  ib_high: number;
+  ib_low: number;
+  ib_mid: number;
+  ext_up_15: number;
+  ext_dn_15: number;
+  ext_up_20: number;
+  ext_dn_20: number;
+  range_pips: number;
+  status: 'INSIDE_IB' | 'IB_BREAK_UP' | 'IB_BREAK_DOWN' | string;
+}
+
+export interface ForexLiquidityRail {
+  id: string;
+  label: string;
+  session: string;
+  side: 'high' | 'low' | string;
+  price: number;
+  start_time: number;
+  end_time: number;
+  status: 'UNTAPPED' | 'SWEPT' | 'RECLAIMED' | string;
+  swept_time?: number | null;
+  reclaimed: boolean;
+}
+
+export interface ForexSessionVwapSummary {
+  current_session: string;
+  current_vwap: number;
+  upper_1: number;
+  lower_1: number;
+  upper_2: number;
+  lower_2: number;
+  price_vs_vwap_pips: number;
+  z_score: number;
+  zone_label: 'EXTREME_PREMIUM' | 'PREMIUM' | 'FAIR_VALUE' | 'DISCOUNT' | 'EXTREME_DISCOUNT' | string;
+  active_ib_status: string;
+  active_ib_high: number;
+  active_ib_low: number;
+  untapped_rails_count: number;
+  swept_rails_count: number;
+  nearest_above_label?: string | null;
+  nearest_above_price?: number | null;
+  nearest_below_label?: string | null;
+  nearest_below_price?: number | null;
+  sessions_analyzed: number;
+  asia_high_sweep_pct: number;
+  asia_low_sweep_pct: number;
+  sweep_reversal_pct: number;
+}
+
+export interface ForexSessionVwapResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  anchor_mode: ForexVwapAnchorMode | string;
+  decimals: number;
+  pip_size: number;
+  is_simulated: boolean;
+  points: ForexSessionVwapPoint[];
+  session_boxes: ForexSessionBox[];
+  ib_boxes: ForexInitialBalanceBox[];
+  liquidity_rails: ForexLiquidityRail[];
+  summary: ForexSessionVwapSummary;
+}
+
+export interface ForexHmrZoneOverlay {
+  id: string;
+  event_type: string;
+  leverage: string;
+  start_time: number;
+  end_time: number;
+  status: 'ACTIVE' | 'UPCOMING' | 'PAST' | string;
+  minutes_until: number;
+  label: string;
+}
+
+export interface ForexNewsMarkerOverlay {
+  id: string;
+  title: string;
+  currency: string;
+  impact: 'High' | 'Medium' | string;
+  time: number;
+  forecast: string;
+  previous: string;
+  status: 'ACTIVE' | 'UPCOMING' | 'PAST' | string;
+  minutes_until: number;
+  expected_shock_pips: number;
+  realized_shock_pips?: number | null;
+}
+
+export interface ForexRolloverMarkerOverlay {
+  id: string;
+  start_time: number;
+  end_time: number;
+  is_triple_swap: boolean;
+  label: string;
+}
+
+export interface ForexExecutionOverlaySummary {
+  risk_level: 'SAFE' | 'CAUTION' | 'DANGER' | string;
+  active_hmr_leverage?: string | null;
+  next_hmr_in_min?: number | null;
+  next_hmr_leverage?: string | null;
+  next_high_news_title?: string | null;
+  next_high_news_currency?: string | null;
+  next_high_news_in_min?: number | null;
+  expected_news_shock_pips: number;
+  is_rollover_active: boolean;
+  is_triple_swap_today: boolean;
+  swap_long_points: number;
+  swap_short_points: number;
+  swap_long_usd_per_lot: number;
+  swap_short_usd_per_lot: number;
+  live_spread_pips?: number | null;
+  hmr_count: number;
+  news_count: number;
+}
+
+export interface ForexExecutionOverlayResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  is_simulated: boolean;
+  hmr_zones: ForexHmrZoneOverlay[];
+  news_markers: ForexNewsMarkerOverlay[];
+  rollover_markers: ForexRolloverMarkerOverlay[];
+  summary: ForexExecutionOverlaySummary;
+}
+
+export interface ForexRegimeConePoint {
+  step: number;
+  time: number;
+  mid: number;
+  upper_1: number;
+  lower_1: number;
+  upper_2: number;
+  lower_2: number;
+}
+
+export interface ForexRegimeConeSummary {
+  regime: 'TRENDING' | 'MEAN_REVERTING' | 'RANDOM_CHOP' | string;
+  hurst_exponent: number;
+  variance_ratio: number;
+  yz_bar_vol_pct: number;
+  yz_annualized_vol_pct: number;
+  vol_percentile: number;
+  vol_regime: 'COMPRESSION' | 'NORMAL' | 'EXPANDING' | 'EXTREME_SHOCK' | string;
+  expected_move_1s_pips: number;
+  expected_move_2s_pips: number;
+  anchor_price: number;
+  anchor_time: number;
+  adr_pips: number;
+  today_range_pips: number;
+  adr_used_pct: number;
+  adr_days_sampled: number;
+  adr_high_target: number;
+  adr_low_target: number;
+  today_start_time: number;
+  recommended_playbook: string;
+}
+
+export interface ForexRegimeConeResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  decimals: number;
+  pip_size: number;
+  horizon_bars: number;
+  is_simulated: boolean;
+  cone_points: ForexRegimeConePoint[];
+  summary: ForexRegimeConeSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -334,6 +545,41 @@ export const forexService = {
     broker_account_id?: number | null;
   }): Promise<ForexFootprintResponse> {
     const res = await apiClient.get('/forex/terminal/footprint', { params });
+    return res.data;
+  },
+
+  async getSessionVwap(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    anchor_mode?: ForexVwapAnchorMode;
+    broker_account_id?: number | null;
+  }): Promise<ForexSessionVwapResponse> {
+    const res = await apiClient.get('/forex/terminal/session-vwap', { params });
+    return res.data;
+  },
+
+  async getExecutionOverlay(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    broker_account_id?: number | null;
+  }): Promise<ForexExecutionOverlayResponse> {
+    const res = await apiClient.get('/forex/terminal/execution-overlay', { params });
+    return res.data;
+  },
+
+  async getRegimeCone(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    horizon_bars?: number;
+    broker_account_id?: number | null;
+  }): Promise<ForexRegimeConeResponse> {
+    const res = await apiClient.get('/forex/terminal/regime-cone', { params });
     return res.data;
   },
 

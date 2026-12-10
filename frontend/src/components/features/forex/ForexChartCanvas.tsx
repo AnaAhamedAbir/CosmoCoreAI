@@ -20,17 +20,25 @@ import {
 } from 'lightweight-charts';
 import {
   ForexCandleItem,
+  ForexExecutionOverlayResponse,
   ForexFootprintBar,
   ForexFootprintResponse,
   ForexFootprintSummary,
   ForexLiveTick,
   ForexPositionItem,
+  ForexRegimeConeResponse,
+  ForexSessionVwapResponse,
 } from '@/services/forexService';
 import { ForexFootprintInspector } from './ForexFootprintInspector';
 import {
   ForexFootprintDisplayMode,
   ForexFootprintPrimitive,
 } from './ForexFootprintPrimitive';
+import {
+  ForexExecutionOverlayPrimitive,
+  ForexRegimeConePrimitive,
+  ForexSessionVwapPrimitive,
+} from './quant';
 import {
   detectMarketOffGaps,
   ForexOffDayGapPrimitive,
@@ -70,6 +78,21 @@ interface ForexChartCanvasProps {
   showFootprintAbsorption?: boolean;
   showFootprintInspector?: boolean;
   showFootprintDeltaStrip?: boolean;
+  showSessionVwap?: boolean;
+  sessionVwapData?: ForexSessionVwapResponse | null;
+  showSessionVwapBands?: boolean;
+  showSessionVwapBoxes?: boolean;
+  showSessionVwapIb?: boolean;
+  showSessionVwapRails?: boolean;
+  showExecutionOverlay?: boolean;
+  executionOverlayData?: ForexExecutionOverlayResponse | null;
+  showExecHmrZones?: boolean;
+  showExecNewsMarkers?: boolean;
+  showExecRolloverZones?: boolean;
+  showRegimeCone?: boolean;
+  regimeConeData?: ForexRegimeConeResponse | null;
+  showRegimeConeEnvelope?: boolean;
+  showRegimeAdrRails?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
   onToggleChartFullscreen?: () => void;
@@ -271,6 +294,21 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   showFootprintAbsorption = true,
   showFootprintInspector = true,
   showFootprintDeltaStrip = true,
+  showSessionVwap = false,
+  sessionVwapData = null,
+  showSessionVwapBands = true,
+  showSessionVwapBoxes = true,
+  showSessionVwapIb = true,
+  showSessionVwapRails = true,
+  showExecutionOverlay = false,
+  executionOverlayData = null,
+  showExecHmrZones = true,
+  showExecNewsMarkers = true,
+  showExecRolloverZones = true,
+  showRegimeCone = false,
+  regimeConeData = null,
+  showRegimeConeEnvelope = true,
+  showRegimeAdrRails = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
   onToggleChartFullscreen,
@@ -295,6 +333,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const offGapPrimitiveRef = useRef<ForexOffDayGapPrimitive | null>(null);
   const priceAxisPrimitiveRef = useRef<ForexPriceAxisPrimitive | null>(null);
   const footprintPrimitiveRef = useRef<ForexFootprintPrimitive | null>(null);
+  const sessionVwapPrimitiveRef = useRef<ForexSessionVwapPrimitive | null>(null);
+  const executionOverlayPrimitiveRef = useRef<ForexExecutionOverlayPrimitive | null>(null);
+  const regimeConePrimitiveRef = useRef<ForexRegimeConePrimitive | null>(null);
+  const appliedRegimeOffsetRef = useRef<number | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
@@ -464,6 +506,18 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const fpPrimitive = new ForexFootprintPrimitive();
     mainSeries.attachPrimitive(fpPrimitive);
     footprintPrimitiveRef.current = fpPrimitive;
+
+    const svPrimitive = new ForexSessionVwapPrimitive();
+    mainSeries.attachPrimitive(svPrimitive);
+    sessionVwapPrimitiveRef.current = svPrimitive;
+
+    const execPrimitive = new ForexExecutionOverlayPrimitive();
+    mainSeries.attachPrimitive(execPrimitive);
+    executionOverlayPrimitiveRef.current = execPrimitive;
+
+    const regPrimitive = new ForexRegimeConePrimitive();
+    mainSeries.attachPrimitive(regPrimitive);
+    regimeConePrimitiveRef.current = regPrimitive;
 
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
@@ -652,6 +706,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       offGapPrimitiveRef.current = null;
       priceAxisPrimitiveRef.current = null;
       footprintPrimitiveRef.current = null;
+      sessionVwapPrimitiveRef.current = null;
+      executionOverlayPrimitiveRef.current = null;
+      regimeConePrimitiveRef.current = null;
+      appliedRegimeOffsetRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
       posLinesRef.current = [];
@@ -747,6 +805,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       let swappedSeries = false;
       if (!ps || seriesKindRef.current !== desiredKind) {
         const prevFpState = footprintPrimitiveRef.current?.state ?? null;
+        const prevSvState = sessionVwapPrimitiveRef.current?.state ?? null;
+        const prevExecState = executionOverlayPrimitiveRef.current?.state ?? null;
+        const prevRegState = regimeConePrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -756,6 +817,9 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         offGapPrimitiveRef.current = null;
         priceAxisPrimitiveRef.current = null;
         footprintPrimitiveRef.current = null;
+        sessionVwapPrimitiveRef.current = null;
+        executionOverlayPrimitiveRef.current = null;
+        regimeConePrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -776,6 +840,27 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         }
         ps.attachPrimitive(fpPrimitive);
         footprintPrimitiveRef.current = fpPrimitive;
+
+        const svPrimitive = new ForexSessionVwapPrimitive();
+        if (prevSvState) {
+          svPrimitive.setState(prevSvState);
+        }
+        ps.attachPrimitive(svPrimitive);
+        sessionVwapPrimitiveRef.current = svPrimitive;
+
+        const execPrimitive = new ForexExecutionOverlayPrimitive();
+        if (prevExecState) {
+          execPrimitive.setState(prevExecState);
+        }
+        ps.attachPrimitive(execPrimitive);
+        executionOverlayPrimitiveRef.current = execPrimitive;
+
+        const regPrimitive = new ForexRegimeConePrimitive();
+        if (prevRegState) {
+          regPrimitive.setState(prevRegState);
+        }
+        ps.attachPrimitive(regPrimitive);
+        regimeConePrimitiveRef.current = regPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -1243,6 +1328,111 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   // 1. Sync Footprint display options, vertical scale breathing room, and candlestick dimming
   // (Kept strictly separate from snapshot data merging so toggles never wipe live tick state!)
   const hasCandles = candles.length > 0;
+  useEffect(() => {
+    const sv = sessionVwapPrimitiveRef.current;
+    if (!sv) return;
+    sv.setState({
+      enabled: Boolean(showSessionVwap && hasCandles),
+      isDark,
+      showBands: showSessionVwapBands,
+      showSessionBoxes: showSessionVwapBoxes,
+      showIbBoxes: showSessionVwapIb,
+      showLiquidityRails: showSessionVwapRails,
+      decimals: sessionVwapData?.decimals ?? precisionRef.current,
+      points: sessionVwapData?.points ?? [],
+      sessionBoxes: sessionVwapData?.session_boxes ?? [],
+      ibBoxes: sessionVwapData?.ib_boxes ?? [],
+      liquidityRails: sessionVwapData?.liquidity_rails ?? [],
+    });
+  }, [
+    showSessionVwap,
+    hasCandles,
+    isDark,
+    showSessionVwapBands,
+    showSessionVwapBoxes,
+    showSessionVwapIb,
+    showSessionVwapRails,
+    sessionVwapData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const exec = executionOverlayPrimitiveRef.current;
+    if (!exec) return;
+    const bars = displayBarsRef.current;
+    const lastBar = bars.length > 0 ? bars[bars.length - 1] : null;
+    exec.setState({
+      enabled: Boolean(showExecutionOverlay && hasCandles),
+      isDark,
+      showHmrZones: showExecHmrZones,
+      showNewsMarkers: showExecNewsMarkers,
+      showRolloverZones: showExecRolloverZones,
+      timeframeSec: getTimeframeSeconds(timeframe),
+      lastBarTime: lastBar?.time ?? 0,
+      lastBarIndex: bars.length - 1,
+      hmrZones: executionOverlayData?.hmr_zones ?? [],
+      newsMarkers: executionOverlayData?.news_markers ?? [],
+      rolloverMarkers: executionOverlayData?.rollover_markers ?? [],
+    });
+  }, [
+    showExecutionOverlay,
+    hasCandles,
+    candles.length,
+    isDark,
+    showExecHmrZones,
+    showExecNewsMarkers,
+    showExecRolloverZones,
+    executionOverlayData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const reg = regimeConePrimitiveRef.current;
+    if (!reg) return;
+    const bars = displayBarsRef.current;
+    const enabled = Boolean(showRegimeCone && hasCandles);
+    reg.setState({
+      enabled,
+      isDark,
+      showCone: showRegimeConeEnvelope,
+      showAdrRails: showRegimeAdrRails,
+      decimals: regimeConeData?.decimals ?? precisionRef.current,
+      lastBarIndex: bars.length - 1,
+      conePoints: regimeConeData?.cone_points ?? [],
+      summary: regimeConeData?.summary ?? null,
+    });
+
+    // Only adjust rightOffset when Regime Cone actually changes required whitespace
+    const chart = chartRef.current;
+    if (chart) {
+      const desiredOffset =
+        enabled && showRegimeConeEnvelope
+          ? Math.max(12, (regimeConeData?.horizon_bars ?? 16) + 4)
+          : 6;
+      if (appliedRegimeOffsetRef.current !== desiredOffset) {
+        if (enabled || appliedRegimeOffsetRef.current !== null) {
+          chart.timeScale().applyOptions({ rightOffset: desiredOffset });
+        }
+        appliedRegimeOffsetRef.current = desiredOffset;
+      }
+    }
+  }, [
+    showRegimeCone,
+    hasCandles,
+    candles.length,
+    isDark,
+    showRegimeConeEnvelope,
+    showRegimeAdrRails,
+    regimeConeData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
   useEffect(() => {
     if (!isFootprintActive) {
       setHoverFpBar(null);

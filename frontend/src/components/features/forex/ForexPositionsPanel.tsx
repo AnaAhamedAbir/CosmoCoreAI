@@ -357,6 +357,22 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                           FP
                         </span>
                       )}
+                      {b.config?.require_session_vwap_gate && (
+                        <span
+                          title={`Session VWAP ±${b.config?.session_vwap_max_sigma || 2.0}σ Guard`}
+                          className="px-1 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          VWAP
+                        </span>
+                      )}
+                      {b.config?.require_regime_gate && (
+                        <span
+                          title={`Hurst Regime & ADR Gate (${b.config?.regime_gate_mode || 'auto'})`}
+                          className="px-1 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          REG
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       {b.broker.toUpperCase()} · {b.pair} · {b.lot_size}L

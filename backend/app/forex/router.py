@@ -34,6 +34,11 @@ from app.forex.services.footprint_engine import (
 )
 from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
+from app.forex.services.quant import (
+    build_execution_overlay_snapshot,
+    build_regime_cone_snapshot,
+    build_session_vwap_snapshot,
+)
 from app.forex.services.ws_manager import forex_ws_manager
 
 router = APIRouter()
@@ -638,6 +643,240 @@ async def get_terminal_footprint(
         imbalance_ratio=imbalance_ratio,
         is_simulated=is_sim,
         live_store=forex_footprint_store,
+    )
+
+
+@router.get("/terminal/session-vwap", response_model=schemas.ForexSessionVwapResponse)
+async def get_terminal_session_vwap(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(450, ge=30, le=1000),
+    anchor_mode: str = Query("session"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Institutional Multi-Session VWAP, ±1σ/±2σ Bands, Initial Balance (IB),
+    and Session Liquidity Sweep endpoint. Reuses `forex_candle_cache` so toggling or
+    changing anchor modes incurs zero extra Exness REST requests.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=12.0, min_count=min(limit, 250))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker session-vwap candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker, final_scope, symbol, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    return build_session_vwap_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        anchor_mode=anchor_mode,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/execution-overlay", response_model=schemas.ForexExecutionOverlayResponse)
+async def get_terminal_execution_overlay(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(300, ge=30, le=1000),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Exness Execution Intelligence Overlay (Module #2):
+    HMR Leverage Cap Windows + Macro News Shock Envelopes + 21:00-22:00 UTC Rollover & 3x Swap Carry.
+    Reuses cached candles, cached WS HMR periods, cached news feed, and cached instrument conditions.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=20.0, min_count=min(limit, 120))
+
+    async def _get_spec():
+        try:
+            return await asyncio.wait_for(adapter.get_instrument_spec(symbol), timeout=3.0)
+        except Exception:
+            try:
+                return await PaperForexBroker(broker).get_instrument_spec(symbol)
+            except Exception:
+                return None
+
+    async def _get_candles():
+        if cached is not None:
+            return cached[1][-limit:]
+        try:
+            raw = await asyncio.wait_for(
+                adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit),
+                timeout=4.0,
+            )
+            return PublicForexFeed.sanitize_candles(raw) if raw else []
+        except Exception:
+            raw = await PaperForexBroker(broker).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            return PublicForexFeed.sanitize_candles(raw)
+
+    candles, news_events, spec = await asyncio.gather(
+        _get_candles(),
+        forex_news_service.fetch_news_feed(),
+        _get_spec(),
+    )
+
+    effective_acct_id = broker_account_id
+    if effective_acct_id is None and not is_sim:
+        default_acct = (
+            db.query(models.ForexBrokerAccount)
+            .filter(
+                models.ForexBrokerAccount.owner_id == current_user.id,
+                models.ForexBrokerAccount.broker == broker.lower(),
+                models.ForexBrokerAccount.is_active.is_(True),
+            )
+            .order_by(models.ForexBrokerAccount.is_default.desc(), models.ForexBrokerAccount.id.desc())
+            .first()
+        )
+        if default_acct:
+            effective_acct_id = default_acct.id
+
+    hmr_periods = forex_ws_manager.get_hmr_periods(effective_acct_id)
+    cached_tick = forex_ws_manager.get_cached_tick(broker, symbol)
+    live_spread = cached_tick.spread_pips if cached_tick else None
+
+    # Resolve live quote-currency -> USD conversion rate from cached WS ticks for cross-pair swap accuracy
+    quote_usd_rate: Optional[float] = None
+    canon = to_canonical_pair(symbol)
+    if "/" in canon:
+        _, q_ccy = canon.split("/", 1)
+        if q_ccy != "USD":
+            direct = forex_ws_manager.get_cached_tick(broker, f"{q_ccy}/USD")
+            inverse = forex_ws_manager.get_cached_tick(broker, f"USD/{q_ccy}")
+            if direct and direct.mid > 0:
+                quote_usd_rate = direct.mid
+            elif inverse and inverse.mid > 0:
+                quote_usd_rate = 1.0 / inverse.mid
+
+    return build_execution_overlay_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        hmr_periods=hmr_periods,
+        news_events=news_events,
+        instrument_spec=spec,
+        live_spread_pips=live_spread,
+        quote_usd_rate=quote_usd_rate,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/regime-cone", response_model=schemas.ForexRegimeConeResponse)
+async def get_terminal_regime_cone(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(450, ge=40, le=1000),
+    horizon_bars: int = Query(16, ge=4, le=48),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Volatility Regime Classifier (Hurst Exponent + Yang-Zhang Expected Move Cone + ADR Exhaustion).
+    Reuses `forex_candle_cache` so toggling or switching horizon incurs zero extra Exness REST calls.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=12.0, min_count=min(limit, 200))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker regime-cone candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker, final_scope, symbol, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    return build_regime_cone_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        horizon_bars=horizon_bars,
+        is_simulated=is_sim,
     )
 
 

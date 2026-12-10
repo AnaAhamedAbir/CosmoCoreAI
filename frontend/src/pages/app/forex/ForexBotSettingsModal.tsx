@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { X, Settings, ShieldAlert, Target, Radar } from 'lucide-react';
+import { X, Settings, ShieldAlert, Target, Radar, Compass, Gauge } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { ForexBot } from '@/components/features/forex/ForexBotCard';
 import { forexService } from '@/services/forexService';
@@ -19,6 +19,10 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
   const [stopLoss, setStopLoss] = useState(10);
   const [requireFootprint, setRequireFootprint] = useState(false);
   const [footprintMode, setFootprintMode] = useState<'balanced' | 'strict'>('balanced');
+  const [requireSessionVwap, setRequireSessionVwap] = useState(false);
+  const [sessionVwapMaxSigma, setSessionVwapMaxSigma] = useState(2.0);
+  const [requireRegimeGate, setRequireRegimeGate] = useState(false);
+  const [regimeGateMode, setRegimeGateMode] = useState<'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop'>('auto');
   const [isUpdating, setIsUpdating] = useState(false);
 
   useEffect(() => {
@@ -29,6 +33,13 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
       setStopLoss(10);
       setRequireFootprint(Boolean(bot.config?.require_footprint_confirmation));
       setFootprintMode(bot.config?.footprint_confirm_mode === 'strict' ? 'strict' : 'balanced');
+      setRequireSessionVwap(Boolean(bot.config?.require_session_vwap_gate));
+      setSessionVwapMaxSigma(Number(bot.config?.session_vwap_max_sigma) || 2.0);
+      setRequireRegimeGate(Boolean(bot.config?.require_regime_gate));
+      const rm = bot.config?.regime_gate_mode;
+      setRegimeGateMode(
+        rm === 'trend_only' || rm === 'mean_revert_only' || rm === 'avoid_chop' ? rm : 'auto'
+      );
     }
   }, [bot]);
 
@@ -45,6 +56,11 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
         config: {
           require_footprint_confirmation: requireFootprint,
           footprint_confirm_mode: footprintMode,
+          require_session_vwap_gate: requireSessionVwap,
+          session_vwap_anchor: 'session',
+          session_vwap_max_sigma: sessionVwapMaxSigma,
+          require_regime_gate: requireRegimeGate,
+          regime_gate_mode: regimeGateMode,
         },
       });
 
@@ -165,6 +181,83 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
                         }`}
                       >
                         {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-3 p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
+                  <Compass size={14} /> Session VWAP ±σ Guard
+                </span>
+                <input
+                  type="checkbox"
+                  checked={requireSessionVwap}
+                  onChange={(e) => setRequireSessionVwap(e.target.checked)}
+                  className="accent-sky-400 w-4 h-4 cursor-pointer"
+                />
+              </label>
+              {requireSessionVwap && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Max Chase Band</span>
+                  <div className="flex gap-1">
+                    {[1.5, 2.0, 2.5].map((sig) => (
+                      <button
+                        key={sig}
+                        type="button"
+                        onClick={() => setSessionVwapMaxSigma(sig)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer ${
+                          sessionVwapMaxSigma === sig
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        ±{sig}σ
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-3 p-3 rounded-xl bg-violet-500/10 border border-violet-500/30 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-violet-300">
+                  <Gauge size={14} /> Hurst Regime & ADR Gate
+                </span>
+                <input
+                  type="checkbox"
+                  checked={requireRegimeGate}
+                  onChange={(e) => setRequireRegimeGate(e.target.checked)}
+                  className="accent-violet-400 w-4 h-4 cursor-pointer"
+                />
+              </label>
+              {requireRegimeGate && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['auto', 'Auto'],
+                        ['trend_only', 'Trend'],
+                        ['mean_revert_only', 'Revert'],
+                        ['avoid_chop', 'No Chop'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setRegimeGateMode(mId)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          regimeGateMode === mId
+                            ? 'bg-violet-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
                       </button>
                     ))}
                   </div>

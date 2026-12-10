@@ -95,6 +95,7 @@ class ForexRiskGuard:
         max_spread_pips: float = 3.0,
         use_news_filter: bool = True,
         use_hmr_guard: bool = True,
+        use_rollover_guard: bool = False,
         allowed_sessions: Optional[Dict[str, bool]] = None,
         active_hmr_periods: Optional[List[HmrPeriodInfo]] = None,
         ignore_weekend_for_paper: bool = True,
@@ -106,6 +107,16 @@ class ForexRiskGuard:
 
         if not (is_paper and ignore_weekend_for_paper) and is_fx_weekend_closed(canon):
             return RiskCheckResult(allowed=False, reason=f"FX market closed for weekend ({canon}).")
+
+        if use_rollover_guard:
+            now_utc = datetime.now(timezone.utc)
+            clean_sym = to_exness_symbol(canon)
+            is_crypto = clean_sym.startswith("BTC") or clean_sym.startswith("ETH")
+            if not is_crypto and now_utc.hour == 21 and now_utc.weekday() not in (5, 6):
+                return RiskCheckResult(
+                    allowed=False,
+                    reason=f"Blocked by Daily Rollover Spread-Spike Guard (21:00-22:00 UTC) on {canon}.",
+                )
 
         if not is_in_active_session(allowed_sessions):
             return RiskCheckResult(allowed=False, reason="Outside configured Forex trading session (Killzone).")

@@ -52,6 +52,10 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
   const [enableAiTrend, setEnableAiTrend] = useState(false);
   const [requireFootprint, setRequireFootprint] = useState(true);
   const [footprintMode, setFootprintMode] = useState<'balanced' | 'strict'>('balanced');
+  const [requireSessionVwap, setRequireSessionVwap] = useState(false);
+  const [sessionVwapMaxSigma, setSessionVwapMaxSigma] = useState(2.0);
+  const [requireRegimeGate, setRequireRegimeGate] = useState(false);
+  const [regimeGateMode, setRegimeGateMode] = useState<'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop'>('auto');
 
   if (!isOpen) return null;
 
@@ -84,6 +88,11 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
           ai_trend_filter: enableAiTrend,
           require_footprint_confirmation: requireFootprint,
           footprint_confirm_mode: footprintMode,
+          require_session_vwap_gate: requireSessionVwap,
+          session_vwap_anchor: 'session',
+          session_vwap_max_sigma: sessionVwapMaxSigma,
+          require_regime_gate: requireRegimeGate,
+          regime_gate_mode: regimeGateMode,
         },
       });
       onSuccess();
@@ -249,6 +258,14 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
               setRequireFootprint={setRequireFootprint}
               footprintMode={footprintMode}
               setFootprintMode={setFootprintMode}
+              requireSessionVwap={requireSessionVwap}
+              setRequireSessionVwap={setRequireSessionVwap}
+              sessionVwapMaxSigma={sessionVwapMaxSigma}
+              setSessionVwapMaxSigma={setSessionVwapMaxSigma}
+              requireRegimeGate={requireRegimeGate}
+              setRequireRegimeGate={setRequireRegimeGate}
+              regimeGateMode={regimeGateMode}
+              setRegimeGateMode={setRegimeGateMode}
             />
           )}
         </div>

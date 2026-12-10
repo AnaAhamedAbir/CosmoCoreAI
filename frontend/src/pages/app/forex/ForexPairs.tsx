@@ -25,6 +25,11 @@ import { ForexIndicatorsDropdown } from '@/components/features/forex/ForexIndica
 import { ForexChartCanvas, ForexChartStyle } from '@/components/features/forex/ForexChartCanvas';
 import { ForexFootprintDisplayMode } from '@/components/features/forex/ForexFootprintPrimitive';
 import { ForexQuantFootprintBar } from '@/components/features/forex/ForexQuantFootprintBar';
+import {
+  ForexExecutionOverlayBar,
+  ForexRegimeBar,
+  ForexSessionVwapBar,
+} from '@/components/features/forex/quant';
 import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
 import { ForexDeployBotModal } from '@/components/features/forex/ForexDeployBotModal';
@@ -36,12 +41,16 @@ import {
   ForexBotRecord,
   ForexBrokerAccount,
   ForexCandleItem,
+  ForexExecutionOverlayResponse,
   ForexFootprintResponse,
   ForexFootprintSummary,
   ForexLiveTick,
   ForexPendingOrderItem,
   ForexPositionItem,
+  ForexRegimeConeResponse,
+  ForexSessionVwapResponse,
   ForexTradeRecord,
+  ForexVwapAnchorMode,
   HmrPeriodItem,
   forexService,
 } from '@/services/forexService';
@@ -102,6 +111,32 @@ const ForexPairs: React.FC = () => {
   const [showFpDeltaStrip, setShowFpDeltaStrip] = useState<boolean>(true);
   const [zoomClusterSignal, setZoomClusterSignal] = useState<number>(0);
 
+  // Modular Quant: Institutional Multi-Session VWAP, IB & Liquidity Sweep State
+  const [showSessionVwap, setShowSessionVwap] = useState<boolean>(false);
+  const [sessionVwapData, setSessionVwapData] = useState<ForexSessionVwapResponse | null>(null);
+  const [loadingSessionVwap, setLoadingSessionVwap] = useState<boolean>(false);
+  const [sessionVwapAnchor, setSessionVwapAnchor] = useState<ForexVwapAnchorMode>('session');
+  const [showSvBands, setShowSvBands] = useState<boolean>(true);
+  const [showSvSessionBoxes, setShowSvSessionBoxes] = useState<boolean>(true);
+  const [showSvIbBoxes, setShowSvIbBoxes] = useState<boolean>(true);
+  const [showSvLiqRails, setShowSvLiqRails] = useState<boolean>(true);
+
+  // Modular Quant: Exness HMR, Macro News Shock & Rollover/Swap Guard State (Module #2)
+  const [showExecutionOverlay, setShowExecutionOverlay] = useState<boolean>(false);
+  const [executionOverlayData, setExecutionOverlayData] = useState<ForexExecutionOverlayResponse | null>(null);
+  const [loadingExecutionOverlay, setLoadingExecutionOverlay] = useState<boolean>(false);
+  const [showExecHmrZones, setShowExecHmrZones] = useState<boolean>(true);
+  const [showExecNewsMarkers, setShowExecNewsMarkers] = useState<boolean>(true);
+  const [showExecRolloverZones, setShowExecRolloverZones] = useState<boolean>(true);
+
+  // Modular Quant: Volatility Regime, Yang-Zhang Expected Move Cone & ADR State (Module #3)
+  const [showRegimeCone, setShowRegimeCone] = useState<boolean>(false);
+  const [regimeConeData, setRegimeConeData] = useState<ForexRegimeConeResponse | null>(null);
+  const [loadingRegimeCone, setLoadingRegimeCone] = useState<boolean>(false);
+  const [regimeHorizonBars, setRegimeHorizonBars] = useState<number>(16);
+  const [showRegConeEnvelope, setShowRegConeEnvelope] = useState<boolean>(true);
+  const [showRegAdrRails, setShowRegAdrRails] = useState<boolean>(true);
+
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
   const [isManualTradeOpen, setIsManualTradeOpen] = useState<boolean>(false);
@@ -122,6 +157,7 @@ const ForexPairs: React.FC = () => {
   const [positions, setPositions] = useState<ForexPositionItem[]>([]);
   const [pendingOrders, setPendingOrders] = useState<ForexPendingOrderItem[]>([]);
   const [hmrPeriods, setHmrPeriods] = useState<HmrPeriodItem[]>([]);
+  const [hmrEventSeq, setHmrEventSeq] = useState<number>(0);
   const [bots, setBots] = useState<ForexBotRecord[]>([]);
   const [tradeHistory, setTradeHistory] = useState<ForexTradeRecord[]>([]);
   const [loadingChart, setLoadingChart] = useState<boolean>(false);
@@ -294,12 +330,197 @@ const ForexPairs: React.FC = () => {
       ? footprintData
       : null;
 
-  // Clear stale Footprint snapshot ONLY when switching broker, symbol, or timeframe
-  // (keeps previous footprint visible during Row/Imb multiplier switches for instant stale-while-revalidate UX)
+  // Clear stale Quant snapshots when switching broker, symbol, or timeframe
   useEffect(() => {
     setFootprintData(null);
     setLiveFootprintSummary(null);
+    setSessionVwapData(null);
+    setExecutionOverlayData(null);
+    setRegimeConeData(null);
   }, [broker, symbol, timeframe]);
+
+  const isRegimeConeActive = !isTradingViewMode && showRegimeCone;
+  const activeRegimeConeData =
+    regimeConeData &&
+    regimeConeData.broker.toLowerCase() === broker.toLowerCase() &&
+    regimeConeData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    regimeConeData.timeframe === timeframe
+      ? regimeConeData
+      : null;
+
+  // Fetch Volatility Regime, Yang-Zhang Cone & ADR snapshot (Module #3, reuses cached candles)
+  useEffect(() => {
+    if (!brokersLoaded || !isRegimeConeActive) return;
+    let cancelled = false;
+
+    const fetchRegimeCone = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingRegimeCone(true);
+      try {
+        const res = await forexService.getRegimeCone({
+          broker,
+          symbol,
+          timeframe,
+          limit: 450,
+          horizon_bars: regimeHorizonBars,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setRegimeConeData(res);
+        }
+      } catch (err) {
+        console.error('Regime cone fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingRegimeCone(false);
+      }
+    };
+
+    fetchRegimeCone(true);
+    const pollMs = isThermalGuardActive ? 60000 : 35000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchRegimeCone(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchRegimeCone(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isRegimeConeActive,
+    broker,
+    symbol,
+    timeframe,
+    regimeHorizonBars,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
+
+  const isExecutionOverlayActive = !isTradingViewMode && showExecutionOverlay;
+  const activeExecutionOverlayData =
+    executionOverlayData &&
+    executionOverlayData.broker.toLowerCase() === broker.toLowerCase() &&
+    executionOverlayData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    executionOverlayData.timeframe === timeframe
+      ? executionOverlayData
+      : null;
+
+  // Fetch Exness HMR, Macro News Shock & Rollover/Swap Overlay (Module #2)
+  useEffect(() => {
+    if (!brokersLoaded || !isExecutionOverlayActive) return;
+    let cancelled = false;
+
+    const fetchExecOverlay = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingExecutionOverlay(true);
+      try {
+        const res = await forexService.getExecutionOverlay({
+          broker,
+          symbol,
+          timeframe,
+          limit: 300,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setExecutionOverlayData(res);
+        }
+      } catch (err) {
+        console.error('Execution overlay fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingExecutionOverlay(false);
+      }
+    };
+
+    fetchExecOverlay(true);
+    const pollMs = isThermalGuardActive ? 90000 : 60000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchExecOverlay(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchExecOverlay(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isExecutionOverlayActive,
+    broker,
+    symbol,
+    timeframe,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+    hmrPeriods.length,
+    hmrEventSeq,
+  ]);
+
+  const isSessionVwapActive = !isTradingViewMode && showSessionVwap;
+  const activeSessionVwapData =
+    sessionVwapData &&
+    sessionVwapData.broker.toLowerCase() === broker.toLowerCase() &&
+    sessionVwapData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    sessionVwapData.timeframe === timeframe
+      ? sessionVwapData
+      : null;
+
+  // Fetch Institutional Multi-Session VWAP & Liquidity Sweep snapshot (reuses backend candle cache)
+  useEffect(() => {
+    if (!brokersLoaded || !isSessionVwapActive) return;
+    let cancelled = false;
+
+    const fetchSessionVwap = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingSessionVwap(true);
+      try {
+        const res = await forexService.getSessionVwap({
+          broker,
+          symbol,
+          timeframe,
+          limit: 450,
+          anchor_mode: sessionVwapAnchor,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setSessionVwapData(res);
+        }
+      } catch (err) {
+        console.error('Session VWAP fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingSessionVwap(false);
+      }
+    };
+
+    fetchSessionVwap(true);
+    const pollMs = isThermalGuardActive ? 45000 : 30000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchSessionVwap(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchSessionVwap(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isSessionVwapActive,
+    broker,
+    symbol,
+    timeframe,
+    sessionVwapAnchor,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
 
   // Fetch Quantitative FX Tick-Footprint snapshot when Footprint mode/overlay is active
   useEffect(() => {
@@ -506,6 +727,9 @@ const ForexPairs: React.FC = () => {
               const evType = payload.event?.event_type;
               if (evType === 'hmr_snapshot' && Array.isArray(payload.event?.periods)) {
                 setHmrPeriods(payload.event.periods);
+                setHmrEventSeq((n) => n + 1);
+              } else if (evType === 'hmr_update') {
+                setHmrEventSeq((n) => n + 1);
               } else if (evType === 'transaction_event') {
                 loadStateRef.current();
               }
@@ -581,6 +805,21 @@ const ForexPairs: React.FC = () => {
   const handleToggleFpAbsorption = useCallback(() => setShowFpAbsorption((v) => !v), []);
   const handleToggleFpInspector = useCallback(() => setShowFpInspector((v) => !v), []);
   const handleToggleFpDeltaStrip = useCallback(() => setShowFpDeltaStrip((v) => !v), []);
+  const handleToggleSessionVwap = useCallback(() => setShowSessionVwap((v) => !v), []);
+  const handleCloseSessionVwap = useCallback(() => setShowSessionVwap(false), []);
+  const handleToggleSvBands = useCallback(() => setShowSvBands((v) => !v), []);
+  const handleToggleSvSessionBoxes = useCallback(() => setShowSvSessionBoxes((v) => !v), []);
+  const handleToggleSvIbBoxes = useCallback(() => setShowSvIbBoxes((v) => !v), []);
+  const handleToggleSvLiqRails = useCallback(() => setShowSvLiqRails((v) => !v), []);
+  const handleToggleExecutionOverlay = useCallback(() => setShowExecutionOverlay((v) => !v), []);
+  const handleCloseExecutionOverlay = useCallback(() => setShowExecutionOverlay(false), []);
+  const handleToggleExecHmrZones = useCallback(() => setShowExecHmrZones((v) => !v), []);
+  const handleToggleExecNewsMarkers = useCallback(() => setShowExecNewsMarkers((v) => !v), []);
+  const handleToggleExecRolloverZones = useCallback(() => setShowExecRolloverZones((v) => !v), []);
+  const handleToggleRegimeCone = useCallback(() => setShowRegimeCone((v) => !v), []);
+  const handleCloseRegimeCone = useCallback(() => setShowRegimeCone(false), []);
+  const handleToggleRegConeEnvelope = useCallback(() => setShowRegConeEnvelope((v) => !v), []);
+  const handleToggleRegAdrRails = useCallback(() => setShowRegAdrRails((v) => !v), []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
@@ -679,6 +918,12 @@ const ForexPairs: React.FC = () => {
               onToggleEma={handleToggleEma}
               showFootprint={isFootprintActive}
               onToggleFootprint={handleToggleFootprint}
+              showSessionVwap={isSessionVwapActive}
+              onToggleSessionVwap={handleToggleSessionVwap}
+              showExecutionOverlay={isExecutionOverlayActive}
+              onToggleExecutionOverlay={handleToggleExecutionOverlay}
+              showRegimeCone={isRegimeConeActive}
+              onToggleRegimeCone={handleToggleRegimeCone}
             />
 
             {/* Live Bid/Ask Quick Quote Pill */}
@@ -961,6 +1206,56 @@ const ForexPairs: React.FC = () => {
         />
       )}
 
+      {/* Modular Quant: Institutional Multi-Session VWAP & Liquidity Sweep Ribbon */}
+      {showChartOptions && isSessionVwapActive && (
+        <ForexSessionVwapBar
+          symbol={symbol}
+          data={activeSessionVwapData}
+          loading={loadingSessionVwap}
+          anchorMode={sessionVwapAnchor}
+          showBands={showSvBands}
+          showSessionBoxes={showSvSessionBoxes}
+          showIbBoxes={showSvIbBoxes}
+          showLiquidityRails={showSvLiqRails}
+          onAnchorModeChange={setSessionVwapAnchor}
+          onToggleBands={handleToggleSvBands}
+          onToggleSessionBoxes={handleToggleSvSessionBoxes}
+          onToggleIbBoxes={handleToggleSvIbBoxes}
+          onToggleLiquidityRails={handleToggleSvLiqRails}
+          onClose={handleCloseSessionVwap}
+        />
+      )}
+
+      {/* Modular Quant: Exness HMR, Macro News Shock & Rollover/Swap Guard Ribbon */}
+      {showChartOptions && isExecutionOverlayActive && (
+        <ForexExecutionOverlayBar
+          data={activeExecutionOverlayData}
+          loading={loadingExecutionOverlay}
+          showHmrZones={showExecHmrZones}
+          showNewsMarkers={showExecNewsMarkers}
+          showRolloverZones={showExecRolloverZones}
+          onToggleHmrZones={handleToggleExecHmrZones}
+          onToggleNewsMarkers={handleToggleExecNewsMarkers}
+          onToggleRolloverZones={handleToggleExecRolloverZones}
+          onClose={handleCloseExecutionOverlay}
+        />
+      )}
+
+      {/* Modular Quant: Volatility Regime, Yang-Zhang Cone & ADR Exhaustion Ribbon (Module #3) */}
+      {showChartOptions && isRegimeConeActive && (
+        <ForexRegimeBar
+          data={activeRegimeConeData}
+          loading={loadingRegimeCone}
+          horizonBars={regimeHorizonBars}
+          showCone={showRegConeEnvelope}
+          showAdrRails={showRegAdrRails}
+          onHorizonChange={setRegimeHorizonBars}
+          onToggleCone={handleToggleRegConeEnvelope}
+          onToggleAdrRails={handleToggleRegAdrRails}
+          onClose={handleCloseRegimeCone}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
@@ -1097,6 +1392,136 @@ const ForexPairs: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                {isSessionVwapActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {(
+                        [
+                          ['session', 'Sess'],
+                          ['daily', 'Day'],
+                          ['weekly', 'Wk'],
+                        ] as [ForexVwapAnchorMode, string][]
+                      ).map(([aId, aLabel]) => (
+                        <button
+                          key={aId}
+                          type="button"
+                          onClick={() => setSessionVwapAnchor(aId)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            sessionVwapAnchor === aId
+                              ? 'bg-sky-600 dark:bg-sky-500 text-white dark:text-slate-950'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {aLabel}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleSvBands}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showSvBands
+                          ? 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-[#F5D061]'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      ±2σ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleSvIbBoxes}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showSvIbBoxes
+                          ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      IB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleSvLiqRails}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showSvLiqRails
+                          ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Liq
+                    </button>
+                  </>
+                )}
+
+                {isExecutionOverlayActive && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleExecHmrZones}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showExecHmrZones
+                          ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      HMR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleExecNewsMarkers}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showExecNewsMarkers
+                          ? 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-amber-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      News
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleExecRolloverZones}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showExecRolloverZones
+                          ? 'bg-violet-500/15 border-violet-500/45 text-violet-700 dark:text-violet-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Swap
+                    </button>
+                  </>
+                )}
+
+                {isRegimeConeActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {[8, 16, 24].map((hb) => (
+                        <button
+                          key={hb}
+                          type="button"
+                          onClick={() => setRegimeHorizonBars(hb)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            regimeHorizonBars === hb
+                              ? 'bg-violet-600 dark:bg-violet-500 text-white'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {hb}b
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleRegAdrRails}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showRegAdrRails
+                          ? 'bg-violet-500/15 border-violet-500/45 text-violet-700 dark:text-violet-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      ADR
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1163,6 +1588,21 @@ const ForexPairs: React.FC = () => {
                 showFootprintAbsorption={showFpAbsorption}
                 showFootprintInspector={showFpInspector}
                 showFootprintDeltaStrip={showFpDeltaStrip}
+                showSessionVwap={isSessionVwapActive}
+                sessionVwapData={activeSessionVwapData}
+                showSessionVwapBands={showSvBands}
+                showSessionVwapBoxes={showSvSessionBoxes}
+                showSessionVwapIb={showSvIbBoxes}
+                showSessionVwapRails={showSvLiqRails}
+                showExecutionOverlay={isExecutionOverlayActive}
+                executionOverlayData={activeExecutionOverlayData}
+                showExecHmrZones={showExecHmrZones}
+                showExecNewsMarkers={showExecNewsMarkers}
+                showExecRolloverZones={showExecRolloverZones}
+                showRegimeCone={isRegimeConeActive}
+                regimeConeData={activeRegimeConeData}
+                showRegimeConeEnvelope={showRegConeEnvelope}
+                showRegimeAdrRails={showRegAdrRails}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}
                 onToggleChartFullscreen={handleToggleChartFullscreen}
@@ -1279,6 +1719,12 @@ const ForexPairs: React.FC = () => {
           onEmergencyStop={handleEmergencyStop}
           showFootprint={isFootprintActive}
           onToggleFootprint={handleToggleFootprint}
+          showSessionVwap={isSessionVwapActive}
+          onToggleSessionVwap={handleToggleSessionVwap}
+          showExecutionOverlay={isExecutionOverlayActive}
+          onToggleExecutionOverlay={handleToggleExecutionOverlay}
+          showRegimeCone={isRegimeConeActive}
+          onToggleRegimeCone={handleToggleRegimeCone}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}

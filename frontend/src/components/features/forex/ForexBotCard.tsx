@@ -66,6 +66,22 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
                 FP · {bot.config?.footprint_confirm_mode === 'strict' ? 'Strict' : 'Balanced'}
               </span>
             )}
+            {bot.config?.require_session_vwap_gate && (
+              <span
+                title={`Session VWAP ±${bot.config?.session_vwap_max_sigma || 2.0}σ Guard`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-sky-500/15 text-sky-300 rounded-md border border-sky-500/35 uppercase"
+              >
+                VWAP ±{bot.config?.session_vwap_max_sigma || 2.0}σ
+              </span>
+            )}
+            {bot.config?.require_regime_gate && (
+              <span
+                title={`Hurst Regime & ADR Gate (${bot.config?.regime_gate_mode || 'auto'})`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-violet-500/15 text-violet-300 rounded-md border border-violet-500/35 uppercase"
+              >
+                REG · {String(bot.config?.regime_gate_mode || 'auto').replace(/_/g, ' ')}
+              </span>
+            )}
           </div>
         </div>
         

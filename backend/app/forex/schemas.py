@@ -269,3 +269,221 @@ class ForexFootprintResponse(BaseModel):
     naked_pocs: List[ForexNakedPocSchema] = Field(default_factory=list)
     session_profile: List[ForexSessionProfileLevelSchema]
     summary: ForexFootprintSummarySchema
+
+
+# ------------------------------------------------------------------
+# Modular Quant: Institutional Multi-Session VWAP & Liquidity Sweep
+# ------------------------------------------------------------------
+class ForexSessionVwapPointSchema(BaseModel):
+    time: int
+    session: str
+    anchor_id: str
+    is_reset: bool
+    vwap: float
+    upper_1: float
+    lower_1: float
+    upper_2: float
+    lower_2: float
+    std: float
+    z_score: float
+
+
+class ForexSessionBoxSchema(BaseModel):
+    id: str
+    day: str
+    session: str
+    label: str
+    start_time: int
+    end_time: int
+    high: float
+    low: float
+    open: float
+    close: float
+    range_pips: float
+    tick_volume: int
+
+
+class ForexInitialBalanceBoxSchema(BaseModel):
+    id: str
+    day: str
+    session: str
+    label: str
+    start_time: int
+    ib_end_time: int
+    session_end_time: int
+    ib_high: float
+    ib_low: float
+    ib_mid: float
+    ext_up_15: float
+    ext_dn_15: float
+    ext_up_20: float
+    ext_dn_20: float
+    range_pips: float
+    status: str
+
+
+class ForexLiquidityRailSchema(BaseModel):
+    id: str
+    label: str
+    session: str
+    side: str
+    price: float
+    start_time: int
+    end_time: int
+    status: str
+    swept_time: Optional[int] = None
+    reclaimed: bool = False
+
+
+class ForexSessionVwapSummarySchema(BaseModel):
+    current_session: str
+    current_vwap: float
+    upper_1: float
+    lower_1: float
+    upper_2: float
+    lower_2: float
+    price_vs_vwap_pips: float
+    z_score: float
+    zone_label: str
+    active_ib_status: str
+    active_ib_high: float
+    active_ib_low: float
+    untapped_rails_count: int
+    swept_rails_count: int
+    nearest_above_label: Optional[str] = None
+    nearest_above_price: Optional[float] = None
+    nearest_below_label: Optional[str] = None
+    nearest_below_price: Optional[float] = None
+    sessions_analyzed: int
+    asia_high_sweep_pct: float
+    asia_low_sweep_pct: float
+    sweep_reversal_pct: float
+
+
+class ForexSessionVwapResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    anchor_mode: str
+    decimals: int
+    pip_size: float
+    is_simulated: bool
+    points: List[ForexSessionVwapPointSchema]
+    session_boxes: List[ForexSessionBoxSchema]
+    ib_boxes: List[ForexInitialBalanceBoxSchema]
+    liquidity_rails: List[ForexLiquidityRailSchema]
+    summary: ForexSessionVwapSummarySchema
+
+
+# ------------------------------------------------------------------
+# Modular Quant: Exness HMR, Macro News Shock & Rollover/Swap Overlay
+# ------------------------------------------------------------------
+class ForexHmrZoneOverlaySchema(BaseModel):
+    id: str
+    event_type: str
+    leverage: str
+    start_time: int
+    end_time: int
+    status: str
+    minutes_until: int
+    label: str
+
+
+class ForexNewsMarkerOverlaySchema(BaseModel):
+    id: str
+    title: str
+    currency: str
+    impact: str
+    time: int
+    forecast: str
+    previous: str
+    status: str
+    minutes_until: int
+    expected_shock_pips: float
+    realized_shock_pips: Optional[float] = None
+
+
+class ForexRolloverMarkerOverlaySchema(BaseModel):
+    id: str
+    start_time: int
+    end_time: int
+    is_triple_swap: bool
+    label: str
+
+
+class ForexExecutionOverlaySummarySchema(BaseModel):
+    risk_level: str
+    active_hmr_leverage: Optional[str] = None
+    next_hmr_in_min: Optional[int] = None
+    next_hmr_leverage: Optional[str] = None
+    next_high_news_title: Optional[str] = None
+    next_high_news_currency: Optional[str] = None
+    next_high_news_in_min: Optional[int] = None
+    expected_news_shock_pips: float
+    is_rollover_active: bool
+    is_triple_swap_today: bool
+    swap_long_points: float
+    swap_short_points: float
+    swap_long_usd_per_lot: float
+    swap_short_usd_per_lot: float
+    live_spread_pips: Optional[float] = None
+    hmr_count: int
+    news_count: int
+
+
+class ForexExecutionOverlayResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    is_simulated: bool
+    hmr_zones: List[ForexHmrZoneOverlaySchema]
+    news_markers: List[ForexNewsMarkerOverlaySchema]
+    rollover_markers: List[ForexRolloverMarkerOverlaySchema]
+    summary: ForexExecutionOverlaySummarySchema
+
+
+# ------------------------------------------------------------------
+# Modular Quant: Volatility Regime, Yang-Zhang Expected Move Cone & ADR
+# ------------------------------------------------------------------
+class ForexRegimeConePointSchema(BaseModel):
+    step: int
+    time: int
+    mid: float
+    upper_1: float
+    lower_1: float
+    upper_2: float
+    lower_2: float
+
+
+class ForexRegimeConeSummarySchema(BaseModel):
+    regime: str
+    hurst_exponent: float
+    variance_ratio: float
+    yz_bar_vol_pct: float
+    yz_annualized_vol_pct: float
+    vol_percentile: float
+    vol_regime: str
+    expected_move_1s_pips: float
+    expected_move_2s_pips: float
+    anchor_price: float
+    anchor_time: int
+    adr_pips: float
+    today_range_pips: float
+    adr_used_pct: float
+    adr_days_sampled: int
+    adr_high_target: float
+    adr_low_target: float
+    today_start_time: int
+    recommended_playbook: str
+
+
+class ForexRegimeConeResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    decimals: int
+    pip_size: float
+    horizon_bars: int
+    is_simulated: bool
+    cone_points: List[ForexRegimeConePointSchema]
+    summary: ForexRegimeConeSummarySchema

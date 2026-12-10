@@ -4,13 +4,14 @@ Fully conforms to trading.public.yaml (OpenAPI 3.1.1).
 """
 
 import asyncio
+import email.utils
 import json
 import logging
 import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 import aiohttp
@@ -55,6 +56,67 @@ _SHARED_AP_LOCKS: Dict[Tuple[int, Tuple[str, str, str]], asyncio.Lock] = {}
 _SHARED_INSTRUMENTS_LOCKS: Dict[Tuple[int, Tuple[str, str, str]], asyncio.Lock] = {}
 # Per-event-loop shared aiohttp ClientSession for TCP/TLS keep-alive pooling across Exness REST requests
 _SHARED_HTTP_SESSIONS: Dict[int, aiohttp.ClientSession] = {}
+# Calibrated Exness server clock offset in milliseconds (`server_ms - local_ms`), keyed by domain group
+_EXNESS_CLOCK_OFFSETS_MS: Dict[str, int] = {}
+
+
+def _clock_domain_for_url(raw_url: str) -> str:
+    host = (urlparse(str(raw_url or "")).hostname or "").lower()
+    if not host or "exness-api.com" in host:
+        return "exness-api.com"
+    return host
+
+
+def sync_exness_clock_from_headers(
+    clock_domain: str,
+    headers: Optional[Mapping[str, str]],
+    req_started_sec: float,
+    req_finished_sec: float,
+    force: bool = False,
+) -> Optional[int]:
+    """
+    Calibrate `server_ms - local_ms` from the standard HTTP `Date` response header.
+    HTTP `Date` has 1-second resolution (floor), so `(srv_sec + 0.5)` estimates the true
+    server midpoint while the request was in flight (`(t0 + t1) / 2`).
+    """
+    if not headers:
+        return None
+    date_hdr = headers.get("Date") or headers.get("date")
+    if not date_hdr:
+        return None
+    rtt = max(0.0, req_finished_sec - req_started_sec)
+    if rtt > 6.0:
+        return None
+    try:
+        dt = email.utils.parsedate_to_datetime(date_hdr)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        srv_mid_sec = dt.timestamp() + 0.5
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    local_mid_sec = (req_started_sec + req_finished_sec) * 0.5
+    est_offset_ms = int(round((srv_mid_sec - local_mid_sec) * 1000.0))
+    prev_offset_ms = _EXNESS_CLOCK_OFFSETS_MS.get(clock_domain, 0)
+
+    if force or (rtt <= 2.5 and abs(est_offset_ms - prev_offset_ms) >= 900):
+        next_offset_ms = (
+            est_offset_ms
+            if force or prev_offset_ms == 0
+            else int(round(prev_offset_ms * 0.4 + est_offset_ms * 0.6))
+        )
+        if abs(next_offset_ms) < 600 and not force:
+            next_offset_ms = 0
+        if next_offset_ms != prev_offset_ms:
+            _EXNESS_CLOCK_OFFSETS_MS[clock_domain] = next_offset_ms
+            logger.info(
+                "Calibrated Exness server clock offset for %s: %+dms (RTT=%.0fms)",
+                clock_domain,
+                next_offset_ms,
+                rtt * 1000.0,
+            )
+        return next_offset_ms
+    return prev_offset_ms
 
 
 def _get_shared_lock(
@@ -285,43 +347,66 @@ class ExnessTraderAdapter(BaseForexBroker):
             discovery_url = URL(f"{self.base_url}/v1/trading/access-point").with_query(
                 [("account_id", self.account_id)]
             )
-            headers = self._signed_headers("GET", discovery_url.raw_path_qs)
             timeout = aiohttp.ClientTimeout(total=12.0)
-
             session = _get_shared_http_session()
-            async with session.get(discovery_url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
-                raw_text = await resp.text()
-                try:
-                    data = json.loads(raw_text) if raw_text else {}
-                except json.JSONDecodeError:
-                    data = {"raw": raw_text}
+            clock_domain = _clock_domain_for_url(self.base_url)
 
-                if resp.status >= 400:
-                    err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
-                    detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
-                    if resp.status == 404 and "exness-api.com" not in (parsed_gateway.netloc or "").lower():
-                        logger.warning(
-                            "Custom Exness host %s returned 404 on access-point discovery; using it directly.",
-                            self.base_url,
-                        )
-                        self._resolved_access_point = self.base_url
-                        return self.base_url
-                    raise RuntimeError(f"Exness Access Point Discovery {resp.status} ({err_code}): {detail}")
+            for ap_attempt in range(2):
+                headers = self._signed_headers("GET", discovery_url.raw_path_qs)
+                req_t0 = time.time()
+                async with session.get(discovery_url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+                    req_t1 = time.time()
+                    raw_text = await resp.text()
+                    try:
+                        data = json.loads(raw_text) if raw_text else {}
+                    except json.JSONDecodeError:
+                        data = {"raw": raw_text}
 
-                ap_raw = data.get("access_point") if isinstance(data, dict) else None
-                if not isinstance(ap_raw, str) or not ap_raw.strip():
-                    raise RuntimeError(
-                        f"Exness Access Point Discovery returned no access_point: {raw_text[:200]}"
+                    is_ts_err = (
+                        resp.status == 401
+                        and "timestamp" in f"{data.get('description', '')} {raw_text}".lower()
+                    )
+                    sync_exness_clock_from_headers(
+                        clock_domain,
+                        resp.headers,
+                        req_t0,
+                        req_t1,
+                        force=is_ts_err,
                     )
 
-                ap_url = normalize_exness_base_url(ap_raw)
-                _ACCESS_POINT_CACHE[cache_key] = (ap_url, now_mono + _ACCESS_POINT_TTL_SEC)
-                self._resolved_access_point = ap_url
-                self.ws_base_url = (
-                    ap_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
-                )
-                logger.info("Resolved Exness Access Point for %s -> %s", self.account_id, ap_url)
-                return ap_url
+                    if is_ts_err and ap_attempt == 0:
+                        logger.warning(
+                            "Exness Access Point timestamp outside window (%s); synced clock offset and retrying immediately.",
+                            self.account_id,
+                        )
+                        continue
+
+                    if resp.status >= 400:
+                        err_code = data.get("error_message") or data.get("code") or f"HTTP_{resp.status}"
+                        detail = data.get("description") or data.get("message") or data.get("detail") or raw_text[:240]
+                        if resp.status == 404 and "exness-api.com" not in (parsed_gateway.netloc or "").lower():
+                            logger.warning(
+                                "Custom Exness host %s returned 404 on access-point discovery; using it directly.",
+                                self.base_url,
+                            )
+                            self._resolved_access_point = self.base_url
+                            return self.base_url
+                        raise RuntimeError(f"Exness Access Point Discovery {resp.status} ({err_code}): {detail}")
+
+                    ap_raw = data.get("access_point") if isinstance(data, dict) else None
+                    if not isinstance(ap_raw, str) or not ap_raw.strip():
+                        raise RuntimeError(
+                            f"Exness Access Point Discovery returned no access_point: {raw_text[:200]}"
+                        )
+
+                    ap_url = normalize_exness_base_url(ap_raw)
+                    _ACCESS_POINT_CACHE[cache_key] = (ap_url, now_mono + _ACCESS_POINT_TTL_SEC)
+                    self._resolved_access_point = ap_url
+                    self.ws_base_url = (
+                        ap_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                    )
+                    logger.info("Resolved Exness Access Point for %s -> %s", self.account_id, ap_url)
+                    return ap_url
 
     def _signed_headers(
         self,
@@ -330,6 +415,8 @@ class ExnessTraderAdapter(BaseForexBroker):
         body_bytes: Optional[bytes] = None,
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, str]:
+        offset_ms = _EXNESS_CLOCK_OFFSETS_MS.get(_clock_domain_for_url(self.base_url), 0)
+        ts_ms = int(time.time() * 1000.0) + offset_ms
         headers = build_exness_signed_headers(
             api_key=self.api_key,
             private_key=self._private_key,
@@ -337,6 +424,7 @@ class ExnessTraderAdapter(BaseForexBroker):
             path_with_query=path_with_query,
             body=body_bytes,
             idempotency_key=idempotency_key,
+            timestamp_ms=ts_ms,
         )
         if body_bytes is not None:
             headers["Content-Type"] = "application/json"
@@ -380,6 +468,7 @@ class ExnessTraderAdapter(BaseForexBroker):
 
             try:
                 session = _get_shared_http_session()
+                req_t0 = time.time()
                 async with session.request(
                     upper_method,
                     url_obj,
@@ -388,11 +477,32 @@ class ExnessTraderAdapter(BaseForexBroker):
                     timeout=timeout,
                     allow_redirects=False,
                 ) as resp:
+                    req_t1 = time.time()
                     raw_text = await resp.text()
                     try:
                         data = json.loads(raw_text) if raw_text else {}
                     except json.JSONDecodeError:
                         data = {"raw": raw_text}
+
+                    is_ts_err = (
+                        resp.status == 401
+                        and "timestamp" in f"{data.get('description', '')} {raw_text}".lower()
+                    )
+                    sync_exness_clock_from_headers(
+                        _clock_domain_for_url(target_base),
+                        resp.headers,
+                        req_t0,
+                        req_t1,
+                        force=is_ts_err,
+                    )
+
+                    if is_ts_err and attempt < max_attempts - 1:
+                        logger.warning(
+                            "Exness API timestamp outside window on %s %s; calibrated clock and retrying.",
+                            upper_method,
+                            path,
+                        )
+                        continue
 
                     if resp.status == 404 and attempt == 0 and upper_method == "GET":
                         _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
@@ -991,6 +1101,33 @@ class ExnessTraderAdapter(BaseForexBroker):
             })
         return out
 
+    def _prepare_ws_reconnect(
+        self,
+        exc: Exception,
+        ws_started_sec: Optional[float],
+        backoff: float,
+    ) -> float:
+        """Sync clock on timestamp errors and compute next WS reconnect delay."""
+        err_str = str(exc)
+        ws_headers = getattr(exc, "headers", None)
+        is_ts_err = "timestamp" in err_str.lower()
+        if ws_headers:
+            sync_exness_clock_from_headers(
+                _clock_domain_for_url(self.base_url),
+                ws_headers,
+                ws_started_sec if ws_started_sec is not None else time.time() - 0.5,
+                time.time(),
+                force=is_ts_err or getattr(exc, "status", None) == 401,
+            )
+        if "404" in err_str or isinstance(exc, aiohttp.ClientConnectorDNSError):
+            _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
+            self._resolved_access_point = None
+        if is_ts_err:
+            return min(backoff, 1.5)
+        if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID", "Misformatted domain")):
+            return max(backoff, 20.0)
+        return backoff
+
     async def stream_ticks_ws(
         self,
         instruments: List[str],
@@ -1004,6 +1141,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         backoff = 3.0
 
         while not stop_event.is_set():
+            ws_t0: Optional[float] = None
             try:
                 target_base = await self._resolve_access_point()
                 # Resolve exact account-native instrument names (e.g. EURUSDm vs EURUSD) & drop unsupported pairs
@@ -1026,6 +1164,7 @@ class ExnessTraderAdapter(BaseForexBroker):
                 ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
                 headers = self._signed_headers("GET", f"{ws_prefix}{path}")
                 url = f"{ws_base}{path}"
+                ws_t0 = time.time()
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
                         backoff = 3.0
@@ -1070,12 +1209,7 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                err_str = str(e)
-                if "404" in err_str or isinstance(e, aiohttp.ClientConnectorDNSError):
-                    _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
-                    self._resolved_access_point = None
-                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID", "Misformatted domain")):
-                    backoff = max(backoff, 20.0)
+                backoff = self._prepare_ws_reconnect(e, ws_t0, backoff)
                 logger.warning(f"Exness ticks WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)
                 backoff = min(60.0, backoff * 2.0)
@@ -1094,6 +1228,7 @@ class ExnessTraderAdapter(BaseForexBroker):
         backoff = 4.0
 
         while not stop_event.is_set():
+            ws_t0: Optional[float] = None
             try:
                 target_base = await self._resolve_access_point()
                 ex_instruments: List[str] = []
@@ -1110,6 +1245,7 @@ class ExnessTraderAdapter(BaseForexBroker):
                 ws_base = target_base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
                 headers = self._signed_headers("GET", f"{ws_prefix}{path}")
                 url = f"{ws_base}{path}"
+                ws_t0 = time.time()
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(url, headers=headers, heartbeat=15.0) as ws:
                         backoff = 4.0
@@ -1135,12 +1271,7 @@ class ExnessTraderAdapter(BaseForexBroker):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                err_str = str(e)
-                if "404" in err_str or isinstance(e, aiohttp.ClientConnectorDNSError):
-                    _ACCESS_POINT_CACHE.pop(self._cache_key(), None)
-                    self._resolved_access_point = None
-                if any(code in err_str for code in ("401", "403", "404", "AUTH_INVALID", "Misformatted domain")):
-                    backoff = max(backoff, 20.0)
+                backoff = self._prepare_ws_reconnect(e, ws_t0, backoff)
                 logger.warning(f"Exness events WS reconnect in {backoff:.0f}s ({type(e).__name__}: {e})")
                 await asyncio.sleep(backoff)
                 backoff = min(60.0, backoff * 2.0)

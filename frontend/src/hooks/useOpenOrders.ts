@@ -48,8 +48,14 @@ export const useOpenOrders = (
   const consecutiveSlErrorsRef = useRef<number>(0);
   // Short-lived optimistic tombstone IDs so in-flight HTTP polls cannot resurrect cancelled lines
   const tombstoneMapRef = useRef<Map<string, number>>(new Map());
-  // Short-lived optimistic added/synced order lines so chart renders at 0ms even during in-flight HTTP polls
-  const optimisticOrdersRef = useRef<Map<string, OpenLimitOrder & { _exp: number }>>(new Map());
+  // Short-lived optimistic added/synced/modified order lines so chart stays locked to new price across stale polls
+  const optimisticOrdersRef = useRef<
+    Map<string, OpenLimitOrder & { _exp: number; _expectedPrice?: number; _stalePrices?: number[] }>
+  >(new Map());
+  // Monotonic poll sequence & mutation epoch guards prevent out-of-order/pre-mutation polls from overwriting fresh state
+  const fetchSeqRef = useRef<number>(0);
+  const lastAppliedSeqRef = useRef<number>(0);
+  const mutationEpochRef = useRef<number>(0);
 
   useEffect(() => {
     ordersRef.current = orders;
@@ -74,6 +80,8 @@ export const useOpenOrders = (
       return;
     }
     const requestScope = `${apiKeyId}:${String(symbol).trim().toUpperCase()}`;
+    const mySeq = ++fetchSeqRef.current;
+    const myEpoch = mutationEpochRef.current;
     try {
       const numKey = Number(apiKeyId);
       let openOrdersFailed = false;
@@ -89,8 +97,16 @@ export const useOpenOrders = (
         })
       ]);
 
-      // Guard again after await — component may have unmounted, disabled, or switched scope
-      if (isMountedRef.current && enabled && activeScopeRef.current === requestScope) {
+      // Guard again after await — discard if unmounted, scope changed, superseded by newer poll,
+      // or an optimistic mutation occurred while this poll was in flight.
+      if (
+        isMountedRef.current &&
+        enabled &&
+        activeScopeRef.current === requestScope &&
+        mySeq >= lastAppliedSeqRef.current &&
+        myEpoch === mutationEpochRef.current
+      ) {
+        lastAppliedSeqRef.current = mySeq;
         const now = Date.now();
         const tombstones = tombstoneMapRef.current;
         for (const [tid, exp] of tombstones.entries()) {
@@ -165,10 +181,44 @@ export const useOpenOrders = (
         const optMap = optimisticOrdersRef.current;
         for (const [oid, optOrder] of optMap.entries()) {
           const tExp = tombstones.get(oid);
-          if (deduped.has(oid) || optOrder._exp <= now || (tExp && tExp > now)) {
+          if (optOrder._exp <= now || (tExp && tExp > now)) {
             optMap.delete(oid);
+            continue;
+          }
+          const serverOrder = deduped.get(oid);
+          if (serverOrder) {
+            const expectedPx = optOrder._expectedPrice;
+            if (expectedPx !== undefined && Number.isFinite(expectedPx) && expectedPx > 0) {
+              const expTol = Math.max(1e-8, Math.abs(expectedPx) * 0.0001);
+              if (Math.abs(serverOrder.price - expectedPx) <= expTol) {
+                // Server confirmed the updated price — release optimistic lock.
+                optMap.delete(oid);
+              } else {
+                const staleList = optOrder._stalePrices;
+                const matchesStaleOld =
+                  Array.isArray(staleList) &&
+                  staleList.some(
+                    (oldPx) =>
+                      Number.isFinite(oldPx) &&
+                      oldPx > 0 &&
+                      Math.abs(serverOrder.price - oldPx) <= Math.max(1e-8, Math.abs(oldPx) * 0.0001)
+                  );
+                if (matchesStaleOld || !staleList || staleList.length === 0) {
+                  // Server still returned a pre-edit price for the same order ID — keep optimistic price.
+                  deduped.set(oid, {
+                    ...serverOrder,
+                    price: expectedPx,
+                  });
+                } else {
+                  // Server moved to a genuinely new price (e.g. trailing ratchet) — accept authoritative price.
+                  optMap.delete(oid);
+                }
+              }
+            } else {
+              optMap.delete(oid);
+            }
           } else {
-            const { _exp, ...cleanOrder } = optOrder;
+            const { _exp, _expectedPrice, _stalePrices, ...cleanOrder } = optOrder;
             deduped.set(oid, cleanOrder);
           }
         }
@@ -219,6 +269,7 @@ export const useOpenOrders = (
       }
       if (targets.size === 0) return;
 
+      mutationEpochRef.current += 1;
       const expiry = Date.now() + 5000;
       targets.forEach((id) => {
         tombstoneMapRef.current.set(id, expiry);
@@ -234,6 +285,7 @@ export const useOpenOrders = (
       if (detail?.apiKeyId !== undefined && detail?.apiKeyId !== null && String(detail.apiKeyId) !== String(apiKeyId)) {
         return;
       }
+      mutationEpochRef.current += 1;
       const expiry = Date.now() + 5000;
       for (const o of ordersRef.current) {
         if (o?.id) tombstoneMapRef.current.set(String(o.id), expiry);
@@ -265,6 +317,7 @@ export const useOpenOrders = (
       ].filter((o) => o && o.id && Number(o.price) > 0);
       if (incoming.length === 0 && !detail.replaceId) return;
 
+      mutationEpochRef.current += 1;
       const repId = detail.replaceId ? String(detail.replaceId) : '';
       if (repId) {
         optimisticOrdersRef.current.delete(repId);
@@ -280,17 +333,28 @@ export const useOpenOrders = (
           raw.entryPrice !== undefined ? raw.entryPrice : (existingOpt?.entryPrice ?? existingCur?.entryPrice);
         const preservedRawType =
           raw.rawType !== undefined ? raw.rawType : (existingOpt?.rawType ?? existingCur?.rawType);
+        const nextPrice = Number(raw.price);
+        const prevPrice = existingCur?.price ?? existingOpt?.price;
+        const mergedStale = Array.from(
+          new Set([
+            ...(existingOpt?._stalePrices || []),
+            ...(prevPrice !== undefined && prevPrice > 0 && Math.abs(prevPrice - nextPrice) > Math.max(1e-8, prevPrice * 0.0001)
+              ? [prevPrice]
+              : []),
+          ])
+        );
         tombstoneMapRef.current.delete(oid);
         optimisticOrdersRef.current.set(oid, {
           ...raw,
           id: oid,
-          price: Number(raw.price),
+          price: nextPrice,
           amount: Number(raw.amount ?? 0),
           filled: Number(raw.filled ?? 0),
           remaining: Number(raw.remaining ?? raw.amount ?? 0),
           ...(preservedEntryPrice !== undefined ? { entryPrice: preservedEntryPrice } : {}),
           ...(preservedRawType !== undefined ? { rawType: preservedRawType } : {}),
           _exp: exp,
+          ...(mergedStale.length > 0 ? { _expectedPrice: nextPrice, _stalePrices: mergedStale } : {}),
         });
       }
 
@@ -324,6 +388,7 @@ export const useOpenOrders = (
     };
     const handleRollbackRemove = (e: Event) => {
       if (!enabled) return;
+      mutationEpochRef.current += 1;
       const detail = (e as CustomEvent<{ orderIds?: string[] }> | undefined)?.detail;
       if (Array.isArray(detail?.orderIds) && detail.orderIds.length > 0) {
         for (const id of detail.orderIds) {
@@ -337,40 +402,70 @@ export const useOpenOrders = (
 
     const handleOptimisticSwap = (event: Event) => {
       if (!enabled) return;
-      const detail = (event as CustomEvent<{ oldOrderId?: string; newOrderId?: string; newPrice?: number }>).detail;
-      const oldId = detail?.oldOrderId ? String(detail.oldOrderId) : '';
-      const newId = detail?.newOrderId ? String(detail.newOrderId) : '';
+      const detail = (event as CustomEvent<{
+        oldOrderId?: string;
+        newOrderId?: string;
+        newPrice?: number;
+        oldPrice?: number;
+        apiKeyId?: string | number;
+        symbol?: string;
+      }>).detail;
+      if (!detail) return;
+      if (detail.apiKeyId !== undefined && detail.apiKeyId !== null && String(detail.apiKeyId) !== String(apiKeyId)) {
+        return;
+      }
+      if (detail.symbol && symbol && String(detail.symbol).trim().toUpperCase() !== String(symbol).trim().toUpperCase()) {
+        return;
+      }
+      const oldId = detail.oldOrderId ? String(detail.oldOrderId) : '';
+      const newId = detail.newOrderId ? String(detail.newOrderId) : '';
       if (!oldId) return;
       const resolvedId = newId || oldId;
+
+      mutationEpochRef.current += 1;
+      const existingOpt = optimisticOrdersRef.current.get(oldId) || optimisticOrdersRef.current.get(resolvedId);
+      const existing = ordersRef.current.find((o) => String(o.id) === oldId) || existingOpt;
 
       if (oldId !== resolvedId) {
         optimisticOrdersRef.current.delete(oldId);
         tombstoneMapRef.current.set(oldId, Date.now() + 5000);
       }
 
-      const existing = ordersRef.current.find((o) => String(o.id) === oldId) || optimisticOrdersRef.current.get(oldId);
       if (existing) {
+        const nextPrice = typeof detail.newPrice === 'number' && detail.newPrice > 0 ? detail.newPrice : existing.price;
+        const resolvedOldPrice =
+          typeof detail.oldPrice === 'number' && detail.oldPrice > 0 ? detail.oldPrice : existing.price;
+        const staleSet = new Set<number>(existingOpt?._stalePrices || []);
+        if (resolvedOldPrice > 0 && Math.abs(resolvedOldPrice - nextPrice) > Math.max(1e-8, resolvedOldPrice * 0.0001)) {
+          staleSet.add(resolvedOldPrice);
+        }
+        if (existing.price > 0 && Math.abs(existing.price - nextPrice) > Math.max(1e-8, existing.price * 0.0001)) {
+          staleSet.add(existing.price);
+        }
+        const { _exp: _ignoreExp, _expectedPrice: _ignoreExpected, _stalePrices: _ignoreStale, ...baseExisting } = existing as any;
         const updatedOrder: OpenLimitOrder = {
-          ...existing,
+          ...baseExisting,
           id: resolvedId,
-          price: typeof detail.newPrice === 'number' ? detail.newPrice : existing.price,
+          price: nextPrice,
         };
         tombstoneMapRef.current.delete(resolvedId);
         optimisticOrdersRef.current.set(resolvedId, {
           ...updatedOrder,
-          _exp: Date.now() + 3500,
+          _exp: Date.now() + 5000,
+          _expectedPrice: nextPrice,
+          _stalePrices: Array.from(staleSet),
         });
       }
 
-      setOrders((prev) => {
+      const applySwapToList = (list: OpenLimitOrder[]): OpenLimitOrder[] => {
         const nextMap = new Map<string, OpenLimitOrder>();
-        for (const o of prev) {
+        for (const o of list) {
           const oid = String(o.id);
           if (oid === oldId) {
             const updated: OpenLimitOrder = {
               ...o,
               id: resolvedId,
-              price: typeof detail.newPrice === 'number' ? detail.newPrice : o.price,
+              price: typeof detail.newPrice === 'number' && detail.newPrice > 0 ? detail.newPrice : o.price,
             };
             if (!nextMap.has(resolvedId)) {
               nextMap.set(resolvedId, updated);
@@ -380,7 +475,11 @@ export const useOpenOrders = (
           }
         }
         return Array.from(nextMap.values());
-      });
+      };
+
+      lastExchangeOrdersRef.current = applySwapToList(lastExchangeOrdersRef.current);
+      lastSoftwareSlsRef.current = applySwapToList(lastSoftwareSlsRef.current);
+      setOrders(applySwapToList);
     };
 
     window.addEventListener('refreshOpenOrders', handleRefresh);
@@ -410,6 +509,8 @@ export const useOpenOrders = (
       lastSoftwareSlsRef.current = [];
       optimisticOrdersRef.current.clear();
       tombstoneMapRef.current.clear();
+      lastAppliedSeqRef.current = 0;
+      mutationEpochRef.current += 1;
       setOrders([]);
       return;
     }
@@ -422,6 +523,8 @@ export const useOpenOrders = (
     consecutiveSlErrorsRef.current = 0;
     optimisticOrdersRef.current.clear();
     tombstoneMapRef.current.clear();
+    lastAppliedSeqRef.current = 0;
+    mutationEpochRef.current += 1;
     if (scopeChanged) {
       lastExchangeOrdersRef.current = [];
       lastSoftwareSlsRef.current = [];

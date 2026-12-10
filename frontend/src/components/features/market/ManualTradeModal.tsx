@@ -2877,6 +2877,18 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
 
         toast.success(res.message || `✅ ${type.toUpperCase()}${buyBackSuffix} placed at ${dropPrice < 1 ? dropPrice.toFixed(6) : dropPrice.toFixed(4)}`, { id: toastId });
 
+        if (typeof window !== 'undefined' && res?.sl_id && Number(res?.price) > 0) {
+          window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
+            detail: {
+              oldOrderId: String(res.sl_id),
+              newOrderId: String(res.sl_id),
+              oldPrice: Number(res.old_price) > 0 ? Number(res.old_price) : undefined,
+              newPrice: Number(res.price),
+              apiKeyId: selectedApi,
+              symbol: activeSymbol,
+            },
+          }));
+        }
         fetchBalance(true);
         fetchActiveBrackets(true);
         if (typeof window !== 'undefined') {

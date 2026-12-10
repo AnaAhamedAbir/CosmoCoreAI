@@ -143,10 +143,20 @@ export interface TradingFeeResponse {
   updated_at?: number;
 }
 
-// In-flight request coalescing & 350ms micro-cache to prevent multi-component polling storms
+// In-flight request coalescing & 350ms micro-cache to prevent multi-component polling storms.
+// Monotonic epochs ensure pre-mutation in-flight polls can never re-poison _pollMicroCache after invalidation.
 const _inflightPolls = new Map<string, Promise<any>>();
 const _pollMicroCache = new Map<string, { ts: number; data: any }>();
+const _pollApiKeyEpochs = new Map<string, number>();
+let _pollGlobalEpoch = 0;
 const POLL_MICRO_CACHE_TTL_MS = 350;
+
+function _getPollCacheEpoch(key: string): string {
+  const parts = key.split(':');
+  const apiKeyPart = parts.length >= 2 ? parts[1] : '';
+  const keyEpoch = apiKeyPart ? (_pollApiKeyEpochs.get(apiKeyPart) ?? 0) : 0;
+  return `${_pollGlobalEpoch}:${keyEpoch}`;
+}
 
 function _coalescedPoll<T>(key: string, fetcher: () => Promise<T>, bypassCache = false): Promise<T> {
   const now = Date.now();
@@ -160,10 +170,14 @@ function _coalescedPoll<T>(key: string, fetcher: () => Promise<T>, bypassCache =
       return existing as Promise<T>;
     }
   }
+  const startEpoch = _getPollCacheEpoch(key);
   const p = fetcher()
     .then((data) => {
-      // Never micro-cache backend stale snapshots so recovery picks up fresh exchange data immediately.
-      if (!(data && typeof data === 'object' && (data as any).stale === true)) {
+      // Never micro-cache stale backend snapshots OR responses from polls started before a cache invalidation.
+      if (
+        _getPollCacheEpoch(key) === startEpoch &&
+        !(data && typeof data === 'object' && (data as any).stale === true)
+      ) {
         _pollMicroCache.set(key, { ts: Date.now(), data });
       }
       return data;
@@ -179,13 +193,22 @@ function _coalescedPoll<T>(key: string, fetcher: () => Promise<T>, bypassCache =
 
 export function invalidateTradingPollCache(apiKeyId?: number | string | null): void {
   if (apiKeyId === undefined || apiKeyId === null) {
+    _pollGlobalEpoch += 1;
     _pollMicroCache.clear();
+    _inflightPolls.clear();
     return;
   }
-  const prefix = `:${String(apiKeyId)}:`;
+  const idStr = String(apiKeyId);
+  _pollApiKeyEpochs.set(idStr, (_pollApiKeyEpochs.get(idStr) ?? 0) + 1);
+  const prefix = `:${idStr}:`;
   for (const k of Array.from(_pollMicroCache.keys())) {
     if (k.includes(prefix)) {
       _pollMicroCache.delete(k);
+    }
+  }
+  for (const k of Array.from(_inflightPolls.keys())) {
+    if (k.includes(prefix)) {
+      _inflightPolls.delete(k);
     }
   }
 }
@@ -485,6 +508,7 @@ export const manualTradeService = {
       buffer_pct: bufferPct,
       fallback_entry_price: fallbackEntryPrice,
     });
+    invalidateTradingPollCache(apiKeyId);
     return response.data;
   },
 };

@@ -1107,6 +1107,7 @@ async def place_drag_bracket_endpoint(
             if target_sl_id:
                 logger.info(f"🛡️ Updating existing active software SL {target_sl_id} to new price {final_price}")
                 sl_meta = BracketOrderService.ACTIVE_SOFTWARE_SL[target_sl_id]
+                prev_sl_price = float(sl_meta.get('trigger_price') if sl_meta.get('trigger_price') is not None else (sl_meta.get('price') or 0.0))
                 sl_meta['trigger_price'] = final_price
                 sl_meta['price'] = final_price
                 sl_meta['manual_trigger_override'] = final_price
@@ -1193,6 +1194,8 @@ async def place_drag_bracket_endpoint(
                 return {
                     "status": "success",
                     "bracket_type": "sl",
+                    "sl_id": str(target_sl_id),
+                    "old_price": prev_sl_price,
                     "price": final_price,
                     "amount": sl_meta.get('amount', final_amount),
                     "entry_side": entry_side,

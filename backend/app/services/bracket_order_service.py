@@ -1706,6 +1706,7 @@ class BracketOrderService:
         sl_meta['price'] = prec_price
         if set_manual_override:
             sl_meta['manual_trigger_override'] = prec_price
+            sl_meta['manual_override_seq'] = int(sl_meta.get('manual_override_seq') or 0) + 1
         try:
             from app.services.anti_wick_guard import _reset_hold_state
             _reset_hold_state(sl_meta)
@@ -1745,6 +1746,9 @@ class BracketOrderService:
                         if not curr_dis_id:
                             return
 
+                        # Keep the retiring disaster SL registered as internal even if concurrent
+                        # placement overwrites sl_meta['disaster_sl_order_id'] before cancel settles.
+                        BracketOrderService._register_known_disaster_sl_id(str(curr_dis_id), ttl_seconds=30.0)
                         try:
                             from app.services.user_order_stream import mark_order_replaced
                             mark_order_replaced(str(curr_dis_id), ttl_seconds=6.0)
@@ -1832,6 +1836,14 @@ class BracketOrderService:
                 await _replace_disaster_sl(prec_price, seq)
             else:
                 asyncio.create_task(_replace_disaster_sl(prec_price, seq))
+
+        try:
+            eff_api_key_id = api_key_id if api_key_id is not None else sl_meta.get('api_key_id')
+            if eff_api_key_id is not None and symbol:
+                from app.services.manual_trade_service import ManualTradeService
+                ManualTradeService.invalidate_open_orders_cache(int(eff_api_key_id), symbol)
+        except Exception:
+            pass
 
         total_ms = int((time.perf_counter() - t0) * 1000)
         logger.info(f"✅ Software SL [{mode}] for {symbol} ({side}) trigger price updated to {prec_price} in {total_ms}ms")
@@ -3903,6 +3915,9 @@ class BracketOrderService:
         was_tp_touched = False
         trail_start_mono = time.monotonic()
         last_trail_rest_mono = trail_start_mono
+        last_manual_override_seq = int(BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id].get('manual_override_seq') or 0)
+        atr_widened_override = None
+        atr_override_ref = 0.0
 
         # Proactively warm live RAM BBO WS stream & UserOrderStream at arm time (0ms jitter on Trailing Chase trigger)
         if is_smart_chase_exit:
@@ -4156,6 +4171,54 @@ class BracketOrderService:
                         
                 trigger_price = 0.0
                 manual_override = sl_meta.get('manual_trigger_override')
+                curr_override_seq = int(sl_meta.get('manual_override_seq') or 0)
+                if curr_override_seq != last_manual_override_seq:
+                    last_manual_override_seq = curr_override_seq
+                    if manual_override is not None and current_price > 0:
+                        mo_px = float(manual_override)
+                        if opposite_side == 'sell':
+                            cur_hwm = max(highest_price, current_price)
+                            cur_trail_px = (
+                                cur_hwm * (1 - (val / 100.0))
+                                if mode == 'percentage'
+                                else (current_atr if mode == 'atr' else cur_hwm - val)
+                            )
+                            if mo_px < cur_trail_px:
+                                if mode == 'percentage' and mo_px < current_price:
+                                    highest_price = current_price
+                                    val = ((current_price - mo_px) / current_price) * 100.0
+                                    atr_widened_override = None
+                                elif mode == 'atr':
+                                    atr_widened_override = mo_px
+                                    atr_override_ref = current_atr
+                                elif mo_px < current_price:
+                                    highest_price = current_price
+                                    val = current_price - mo_px
+                                    atr_widened_override = None
+                            else:
+                                atr_widened_override = None
+                        else:
+                            cur_lwm = min(lowest_price, current_price)
+                            cur_trail_px = (
+                                cur_lwm * (1 + (val / 100.0))
+                                if mode == 'percentage'
+                                else (current_atr if mode == 'atr' else cur_lwm + val)
+                            )
+                            if mo_px > cur_trail_px:
+                                if mode == 'percentage' and mo_px > current_price:
+                                    lowest_price = current_price
+                                    val = ((mo_px - current_price) / current_price) * 100.0
+                                    atr_widened_override = None
+                                elif mode == 'atr':
+                                    atr_widened_override = mo_px
+                                    atr_override_ref = current_atr
+                                elif mo_px > current_price:
+                                    lowest_price = current_price
+                                    val = mo_px - current_price
+                                    atr_widened_override = None
+                            else:
+                                atr_widened_override = None
+
                 if opposite_side == 'sell': # We are Long, so we want to sell
                     highest_price = max(highest_price, current_price)
                     if mode == 'percentage':
@@ -4163,7 +4226,14 @@ class BracketOrderService:
                         trigger_price = max(trigger_price, new_trigger) if trigger_price > 0 else new_trigger
                     elif mode == 'atr':
                         # current_atr is the exact UT Bot Trailing Stop Price
-                        new_trigger = current_atr
+                        if atr_widened_override is not None:
+                            if current_atr > atr_override_ref and current_atr > atr_widened_override:
+                                atr_widened_override = None
+                                new_trigger = current_atr
+                            else:
+                                new_trigger = atr_widened_override
+                        else:
+                            new_trigger = current_atr
                         trigger_price = max(trigger_price, new_trigger) if trigger_price > 0 else new_trigger
                     else:
                         new_trigger = highest_price - val
@@ -4220,7 +4290,14 @@ class BracketOrderService:
                         trigger_price = min(trigger_price, new_trigger) if trigger_price > 0 else new_trigger
                     elif mode == 'atr':
                         # current_atr is the exact UT Bot Trailing Stop Price
-                        new_trigger = current_atr
+                        if atr_widened_override is not None:
+                            if current_atr < atr_override_ref and current_atr < atr_widened_override:
+                                atr_widened_override = None
+                                new_trigger = current_atr
+                            else:
+                                new_trigger = atr_widened_override
+                        else:
+                            new_trigger = current_atr
                         trigger_price = min(trigger_price, new_trigger) if trigger_price > 0 else new_trigger
                     else:
                         new_trigger = lowest_price + val

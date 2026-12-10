@@ -4412,6 +4412,16 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const [isModifyingOrder, setIsModifyingOrder] = useState<boolean>(false);
     const [pendingModification, setPendingModification] = useState<PendingOrderModification | null>(null);
     const pendingModificationRef = useRef<PendingOrderModification | null>(null);
+    const [optimisticModOverlay, setOptimisticModOverlay] = useState<{
+        orderId: string;
+        oldOrderId?: string;
+        newPrice: number;
+        oldPrice: number;
+        isInFlight?: boolean;
+    } | null>(null);
+    const recentlyModifiedOrdersRef = useRef<
+        Map<string, { price: number; stalePrices: number[]; expiresAt: number }>
+    >(new Map());
     const [orderLineSyncTick, setOrderLineSyncTick] = useState<number>(0);
     const initialDontAsk = (() => {
         try {
@@ -4449,13 +4459,40 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         openOrdersRef.current = openOrders;
     }, [openOrders]);
 
+    // Clear per-symbol optimistic modification locks on symbol switch
+    useEffect(() => {
+        recentlyModifiedOrdersRef.current.clear();
+        setOptimisticModOverlay(null);
+    }, [symbol]);
+
+    // Once pendingModification is committed in React state, release the imperative drag preview cleanly
+    useEffect(() => {
+        if (pendingModification) {
+            dragPreviewRef.current = null;
+        }
+    }, [pendingModification]);
+
+    // Safety TTL cleanup for post-confirm optimistic overlay override (e.g. if order fills immediately)
+    useEffect(() => {
+        if (!optimisticModOverlay || optimisticModOverlay.isInFlight) return;
+        const timer = setTimeout(() => {
+            setOptimisticModOverlay((cur) =>
+                cur && !cur.isInFlight && cur.orderId === optimisticModOverlay.orderId ? null : cur
+            );
+        }, 5500);
+        return () => clearTimeout(timer);
+    }, [optimisticModOverlay]);
+
     // Open Limit Orders — color-coded horizontal price lines
     useEffect(() => {
         if (!candlestickSeriesRef.current) return;
 
+        const now = Date.now();
         const orderKeys = new Set<string>();
 
         const effectiveEntryCtx = resolveEffectiveEntryContext(activePosition, openOrders, symbol);
+
+        let overlayOrderSettled = false;
 
         openOrders.forEach(order => {
             if (!order.price || order.price <= 0) return;
@@ -4465,6 +4502,38 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             // Guard: If this order is currently being dragged or is pending confirmation, do NOT overwrite its position/styling
             if (draggingOrderIdRef.current === order.id || pendingModificationRef.current?.orderId === order.id) {
                 return;
+            }
+
+            // Guard against stale parent openOrders prop frames right after drag-modify confirm
+            let effectivePrice = order.price;
+            const recentMod = recentlyModifiedOrdersRef.current.get(order.id);
+            if (recentMod) {
+                if (recentMod.expiresAt <= now) {
+                    recentlyModifiedOrdersRef.current.delete(order.id);
+                } else {
+                    const expTol = Math.max(1e-8, Math.abs(recentMod.price) * 0.0001);
+                    const matchesAnyStale = recentMod.stalePrices.some(
+                        (oldPx) => oldPx > 0 && Math.abs(order.price - oldPx) <= Math.max(1e-8, Math.abs(oldPx) * 0.0001)
+                    );
+                    if (Math.abs(order.price - recentMod.price) <= expTol) {
+                        recentlyModifiedOrdersRef.current.delete(order.id);
+                        overlayOrderSettled = true;
+                    } else if (matchesAnyStale) {
+                        effectivePrice = recentMod.price;
+                    } else {
+                        recentlyModifiedOrdersRef.current.delete(order.id);
+                        overlayOrderSettled = true;
+                    }
+                }
+            } else if (
+                optimisticModOverlay &&
+                !optimisticModOverlay.isInFlight &&
+                optimisticModOverlay.orderId === order.id
+            ) {
+                const expTol = Math.max(1e-8, Math.abs(optimisticModOverlay.newPrice) * 0.0001);
+                if (Math.abs(order.price - optimisticModOverlay.newPrice) <= expTol) {
+                    overlayOrderSettled = true;
+                }
             }
 
             const isBuy = order.side === 'buy';
@@ -4492,11 +4561,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 && effectiveEntryCtx
                 && resolveOrderEntryContext(order, effectiveEntryCtx)
             );
-            const label = hasOverlayCard ? '' : formatOrderLabel(order, order.price);
+            const label = hasOverlayCard ? '' : formatOrderLabel(order, effectivePrice);
 
             if (!wallLinesRef.current.has(key)) {
                 const line = candlestickSeriesRef.current?.createPriceLine({
-                    price: order.price,
+                    price: effectivePrice,
                     color,
                     lineWidth: width as any,
                     lineStyle: style as any,
@@ -4506,7 +4575,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 if (line) wallLinesRef.current.set(key, line);
             } else {
                 wallLinesRef.current.get(key)?.applyOptions({
-                    price: order.price,
+                    price: effectivePrice,
                     title: label,
                     color,
                     lineWidth: width as any,
@@ -4515,12 +4584,21 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             }
         });
 
+        if (overlayOrderSettled && optimisticModOverlay && !optimisticModOverlay.isInFlight) {
+            setOptimisticModOverlay(null);
+        }
+
         // Cleanup stale order lines
         for (const [key, line] of wallLinesRef.current.entries()) {
             if (key.startsWith('order-')) {
                 const orderId = key.replace('order-', '').replace('-modifying', '');
-                // Do not delete lines that are currently being optimistically modified or actively dragged
-                if (draggingOrderIdRef.current === orderId || pendingModificationRef.current?.orderId === orderId) {
+                // Do not delete lines that are currently being optimistically modified, just migrated, or actively dragged
+                const recentModEntry = recentlyModifiedOrdersRef.current.get(orderId);
+                if (
+                    draggingOrderIdRef.current === orderId ||
+                    pendingModificationRef.current?.orderId === orderId ||
+                    (recentModEntry && recentModEntry.expiresAt > now)
+                ) {
                     continue;
                 }
                 // If it's a legacy '-modifying' key or not in active orderKeys, safely remove from chart
@@ -4530,7 +4608,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 }
             }
         }
-    }, [openOrders, activePosition, symbol, orderLineSyncTick, candlesReadyTick]);
+    }, [openOrders, activePosition, symbol, orderLineSyncTick, candlesReadyTick, optimisticModOverlay]);
 
     const getOrderLineVisualStyle = (order: OpenLimitOrder, price: number) => {
         const isBuy = order.side === 'buy';
@@ -4577,6 +4655,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         const oldId = String(mod.orderId);
         const key = `order-${oldId}`;
         const line = wallLinesRef.current.get(key);
+        setOptimisticModOverlay({
+            orderId: oldId,
+            oldOrderId: oldId,
+            newPrice: mod.newPrice,
+            oldPrice: mod.originalPrice,
+            isInFlight: true,
+        });
 
         try {
             let resolvedOrderId = oldId;
@@ -4598,13 +4683,37 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 if (Number.isFinite(backendPx) && backendPx > 0) {
                     resolvedPrice = backendPx;
                 }
+                const prevModEntry = recentlyModifiedOrdersRef.current.get(oldId) || recentlyModifiedOrdersRef.current.get(resolvedOrderId);
+                const staleSet = new Set<number>(prevModEntry?.stalePrices || []);
+                if (mod.originalPrice > 0) staleSet.add(mod.originalPrice);
+                if (prevModEntry?.price && prevModEntry.price > 0 && Math.abs(prevModEntry.price - resolvedPrice) > Math.max(1e-8, resolvedPrice * 0.0001)) {
+                    staleSet.add(prevModEntry.price);
+                }
+                if (oldId !== resolvedOrderId) {
+                    recentlyModifiedOrdersRef.current.delete(oldId);
+                }
+                recentlyModifiedOrdersRef.current.set(resolvedOrderId, {
+                    price: resolvedPrice,
+                    stalePrices: Array.from(staleSet),
+                    expiresAt: Date.now() + 5500,
+                });
+                setOptimisticModOverlay({
+                    orderId: resolvedOrderId,
+                    oldOrderId: oldId,
+                    newPrice: resolvedPrice,
+                    oldPrice: mod.originalPrice,
+                    isInFlight: false,
+                });
                 migrateOrderPriceLine(oldId, resolvedOrderId, line);
                 const speedText = res?.execution_speed_ms !== undefined ? ` (${res.execution_speed_ms}ms ⚡)` : '';
                 window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
                     detail: {
                         oldOrderId: oldId,
                         newOrderId: resolvedOrderId,
-                        newPrice: resolvedPrice
+                        oldPrice: mod.originalPrice,
+                        newPrice: resolvedPrice,
+                        apiKeyId: selectedApiKeyId,
+                        symbol: mod.symbol,
                     }
                 }));
                 toast.success(`🎯 ${mod.modeName} Stop-Loss updated to ${resolvedPrice < 1 ? resolvedPrice.toFixed(6) : resolvedPrice.toFixed(4)}${speedText}`);
@@ -4625,12 +4734,36 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 if (Number.isFinite(backendPx) && backendPx > 0) {
                     resolvedPrice = backendPx;
                 }
+                const prevModEntry = recentlyModifiedOrdersRef.current.get(oldId) || recentlyModifiedOrdersRef.current.get(resolvedOrderId);
+                const staleSet = new Set<number>(prevModEntry?.stalePrices || []);
+                if (mod.originalPrice > 0) staleSet.add(mod.originalPrice);
+                if (prevModEntry?.price && prevModEntry.price > 0 && Math.abs(prevModEntry.price - resolvedPrice) > Math.max(1e-8, resolvedPrice * 0.0001)) {
+                    staleSet.add(prevModEntry.price);
+                }
+                if (oldId !== resolvedOrderId) {
+                    recentlyModifiedOrdersRef.current.delete(oldId);
+                }
+                recentlyModifiedOrdersRef.current.set(resolvedOrderId, {
+                    price: resolvedPrice,
+                    stalePrices: Array.from(staleSet),
+                    expiresAt: Date.now() + 5500,
+                });
+                setOptimisticModOverlay({
+                    orderId: resolvedOrderId,
+                    oldOrderId: oldId,
+                    newPrice: resolvedPrice,
+                    oldPrice: mod.originalPrice,
+                    isInFlight: false,
+                });
                 migrateOrderPriceLine(oldId, resolvedOrderId, line);
                 window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
                     detail: {
                         oldOrderId: oldId,
                         newOrderId: resolvedOrderId,
-                        newPrice: resolvedPrice
+                        oldPrice: mod.originalPrice,
+                        newPrice: resolvedPrice,
+                        apiKeyId: selectedApiKeyId,
+                        symbol: mod.symbol,
                     }
                 }));
                 const speedText = res?.execution_speed_ms ? ` (${res.execution_speed_ms}ms ⚡)` : '';
@@ -4652,6 +4785,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             });
         } catch (err: any) {
             console.error('Edit order failed', err);
+            recentlyModifiedOrdersRef.current.delete(oldId);
+            setOptimisticModOverlay(null);
             toast.error('Failed to update: ' + (err.response?.data?.detail || err.message));
             const { color, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
             line?.applyOptions({
@@ -4662,6 +4797,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 lineStyle: LineStyle.Solid
             });
         } finally {
+            dragPreviewRef.current = null;
             pendingModificationRef.current = null;
             setIsModifyingOrder(false);
             isModifyingRef.current = false;
@@ -4673,6 +4809,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const cancelOrderModification = (mod: PendingOrderModification) => {
         const key = `order-${mod.orderId}`;
         const line = wallLinesRef.current.get(key);
+
+        recentlyModifiedOrdersRef.current.delete(String(mod.orderId));
+        setOptimisticModOverlay(null);
+        dragPreviewRef.current = null;
+        dragOverlaySyncRef.current?.();
 
         const { color, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
         line?.applyOptions({
@@ -4723,19 +4864,22 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             let bestOrder: OpenLimitOrder | undefined;
             let bestDistPx = Infinity;
 
+            const nowTs = Date.now();
             for (const o of openOrdersRef.current) {
-                const orderY = series.priceToCoordinate(o.price);
+                const recentMod = recentlyModifiedOrdersRef.current.get(o.id);
+                const hitPrice = recentMod && recentMod.expiresAt > nowTs ? recentMod.price : o.price;
+                const orderY = series.priceToCoordinate(hitPrice);
                 if (orderY !== null && orderY !== undefined) {
                     const distPx = Math.abs(orderY - y);
                     if (distPx <= hitRadiusPx && distPx < bestDistPx) {
                         bestDistPx = distPx;
-                        bestOrder = o;
+                        bestOrder = hitPrice !== o.price ? { ...o, price: hitPrice } : o;
                     }
                 } else if (fallbackPriceDiff > 0) {
-                    const priceDist = Math.abs(o.price - clickedPrice);
+                    const priceDist = Math.abs(hitPrice - clickedPrice);
                     if (priceDist <= fallbackPriceDiff && priceDist < bestDistPx) {
                         bestDistPx = priceDist;
-                        bestOrder = o;
+                        bestOrder = hitPrice !== o.price ? { ...o, price: hitPrice } : o;
                     }
                 }
             }
@@ -4887,19 +5031,21 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         };
 
         const finishDragAt = async (clientY: number | null) => {
+            const clearDragPreview = () => {
+                dragPreviewRef.current = null;
+                dragOverlaySyncRef.current?.();
+            };
+
             if (!isDown || !draggingOrderIdRef.current || !ghostLineRef.current) {
                 if (isDown) {
                     isDown = false;
                     draggingOrderIdRef.current = null;
-                    dragPreviewRef.current = null;
-                    dragOverlaySyncRef.current?.();
+                    clearDragPreview();
                     restoreChartInteractionOptions();
                 }
                 return;
             }
 
-            dragPreviewRef.current = null;
-            dragOverlaySyncRef.current?.();
             isDown = false;
             restoreChartInteractionOptions();
             container.style.cursor = 'crosshair';
@@ -4920,6 +5066,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             } catch (err) {}
 
             if (!newPrice || newPrice <= 0 || !targetOrder || !selectedApiKeyId) {
+                clearDragPreview();
                 setOrderLineSyncTick(t => t + 1);
                 return;
             }
@@ -4934,12 +5081,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     // For Long position, SL is SELL side, and trigger price MUST be below current market price
                     if (targetOrder.side === 'sell' && newPrice >= livePrice) {
                         toast.error(`⚠️ Long Stop-Loss must be placed below market price (${livePriceStr})`);
+                        clearDragPreview();
                         setOrderLineSyncTick(t => t + 1);
                         return;
                     }
                     // For Short position, SL is BUY side, and trigger price MUST be above current market price
                     if (targetOrder.side === 'buy' && newPrice <= livePrice) {
                         toast.error(`⚠️ Short Stop-Loss must be placed above market price (${livePriceStr})`);
+                        clearDragPreview();
                         setOrderLineSyncTick(t => t + 1);
                         return;
                     }
@@ -4947,12 +5096,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     // For Long TP (SELL exit), target price MUST stay above current market price
                     if (targetOrder.side === 'sell' && newPrice <= livePrice) {
                         toast.error(`⚠️ Long Take-Profit must be placed above market price (${livePriceStr})`);
+                        clearDragPreview();
                         setOrderLineSyncTick(t => t + 1);
                         return;
                     }
                     // For Short TP (BUY exit), target price MUST stay below current market price
                     if (targetOrder.side === 'buy' && newPrice >= livePrice) {
                         toast.error(`⚠️ Short Take-Profit must be placed below market price (${livePriceStr})`);
+                        clearDragPreview();
                         setOrderLineSyncTick(t => t + 1);
                         return;
                     }
@@ -4970,8 +5121,26 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
 
             // Skip if moved less than a fraction
             if (Math.abs(targetOrder.price - newPrice) < (targetOrder.price * 0.0001)) {
+                clearDragPreview();
                 setOrderLineSyncTick(t => t + 1);
                 return;
+            }
+
+            // Pin dragPreviewRef to the exact validated drop price so the overlay P/L pill
+            // never snaps back to the old price while React commits pendingModification / API executes.
+            if (targetOrder.isSoftwareSL || isTpOrder) {
+                dragPreviewRef.current = {
+                    orderId: targetOrder.id,
+                    price: Number(newPrice),
+                    isSL: Boolean(targetOrder.isSoftwareSL),
+                    isTP: isTpOrder,
+                    side: targetOrder.side,
+                    amount: targetOrder.remaining > 0 ? targetOrder.remaining : targetOrder.amount,
+                    entryPrice: targetOrder.entryPrice,
+                };
+                dragOverlaySyncRef.current?.();
+            } else {
+                clearDragPreview();
             }
 
             const modeName = targetOrder.mode ? targetOrder.mode.toUpperCase() : (targetOrder.isSoftwareSL ? 'SL' : 'LIMIT');
@@ -4994,10 +5163,16 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             const key = `order-${orderId}`;
             const existingLine = wallLinesRef.current.get(key);
             if (existingLine) {
+                const effEntryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
+                const hasOverlayCard = Boolean(
+                    (targetOrder.isSoftwareSL || isTpOrder)
+                    && effEntryCtx
+                    && resolveOrderEntryContext(targetOrder, effEntryCtx)
+                );
                 // Keep the exact same line and key in wallLinesRef; update to amber pending state
                 existingLine.applyOptions({
                     price: newPrice,
-                    title: `Pending Confirmation (${newPrice < 1 ? newPrice.toFixed(6) : newPrice.toFixed(4)})...`,
+                    title: hasOverlayCard ? '' : `Pending Confirmation (${newPrice < 1 ? newPrice.toFixed(6) : newPrice.toFixed(4)})...`,
                     color: '#f59e0b', // Amber/Orange
                     lineWidth: 1,
                     lineStyle: LineStyle.Solid
@@ -5116,6 +5291,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         container.addEventListener('mousedown', handleMouseDown, { capture: true });
         container.addEventListener('mousemove', handleMouseMove);
         window.addEventListener('mouseup', handleMouseUp);
+        window.addEventListener('blur', cancelActiveLineDrag);
 
         container.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
         window.addEventListener('touchmove', handleTouchMove, { passive: false });
@@ -5127,6 +5303,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             container.removeEventListener('mousedown', handleMouseDown, { capture: true });
             container.removeEventListener('mousemove', handleMouseMove);
             window.removeEventListener('mouseup', handleMouseUp);
+            window.removeEventListener('blur', cancelActiveLineDrag);
 
             container.removeEventListener('touchstart', handleTouchStart, { capture: true });
             window.removeEventListener('touchmove', handleTouchMove);
@@ -5581,6 +5758,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         candlesReadyTick={candlesReadyTick}
                         isDark={isDark}
                         pendingModification={pendingModification}
+                        optimisticModification={optimisticModOverlay}
                         dragPreviewRef={dragPreviewRef}
                         registerDragSyncRef={dragOverlaySyncRef}
                         formatPrice={formatDisplayPrice}

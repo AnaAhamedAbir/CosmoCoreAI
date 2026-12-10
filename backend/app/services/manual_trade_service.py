@@ -433,6 +433,9 @@ class ManualTradeService:
     _ML_PREDICTOR_CACHE = {}  # { f"{model_id}_{symbol}": MLL2Predictor }
     _ML_ROUTE_CACHE = {}     # { model_id: (use_ohlcv_predictor, model_name, timestamp) }
     _OPEN_ORDERS_CACHE = {}  # { (api_key_id, symbol): (timestamp, result_dict) }
+    _OPEN_ORDERS_GLOBAL_EPOCH = 0
+    _OPEN_ORDERS_APIKEY_EPOCH = {}  # { api_key_id: int }
+    _OPEN_ORDERS_SYMBOL_EPOCH = {}  # { (api_key_id, symbol_upper): int }
     _POSITION_CACHE = {}     # { (api_key_id, symbol): (timestamp, result_dict) }
     _WALLET_BALANCE_CACHE = {}  # { (api_key_id, is_futures[, is_inverse]): (balance_dict, timestamp) }
     _WS_BALANCE_DISABLED_UNTIL = {}  # { id(exchange): expire_timestamp }
@@ -530,17 +533,35 @@ class ManualTradeService:
         return None
 
     @staticmethod
+    def _get_open_orders_cache_epoch(api_key_id: int, symbol: str) -> tuple:
+        key_id = int(api_key_id)
+        cache_key = (key_id, str(symbol).strip().upper())
+        return (
+            ManualTradeService._OPEN_ORDERS_GLOBAL_EPOCH,
+            ManualTradeService._OPEN_ORDERS_APIKEY_EPOCH.get(key_id, 0),
+            ManualTradeService._OPEN_ORDERS_SYMBOL_EPOCH.get(cache_key, 0),
+        )
+
+    @staticmethod
     def invalidate_open_orders_cache(api_key_id: int = None, symbol: str = None):
         """Invalidates cached open orders and position cache on order placement, cancellation or force trade."""
         ManualTradeService.invalidate_position_cache(api_key_id, symbol)
         if api_key_id is None:
+            ManualTradeService._OPEN_ORDERS_GLOBAL_EPOCH += 1
             ManualTradeService._OPEN_ORDERS_CACHE.clear()
         elif symbol is None:
+            key_id = int(api_key_id)
+            ManualTradeService._OPEN_ORDERS_APIKEY_EPOCH[key_id] = (
+                ManualTradeService._OPEN_ORDERS_APIKEY_EPOCH.get(key_id, 0) + 1
+            )
             for k in list(ManualTradeService._OPEN_ORDERS_CACHE.keys()):
-                if k[0] == int(api_key_id):
+                if k[0] == key_id:
                     ManualTradeService._OPEN_ORDERS_CACHE.pop(k, None)
         else:
             cache_key = (int(api_key_id), str(symbol).strip().upper())
+            ManualTradeService._OPEN_ORDERS_SYMBOL_EPOCH[cache_key] = (
+                ManualTradeService._OPEN_ORDERS_SYMBOL_EPOCH.get(cache_key, 0) + 1
+            )
             ManualTradeService._OPEN_ORDERS_CACHE.pop(cache_key, None)
 
     @staticmethod
@@ -1392,6 +1413,10 @@ class ManualTradeService:
             if (now_ts - cached_ts) < 2.5:
                 return cached_res
 
+        # Capture invalidation epoch BEFORE exchange I/O so an in-flight pre-mutation poll
+        # can never re-poison _OPEN_ORDERS_CACHE after invalidate_open_orders_cache().
+        fetch_epoch = ManualTradeService._get_open_orders_cache_epoch(int(api_key_id), symbol)
+
         api_key_record = ManualTradeService._lookup_api_key_record(db, user_id, api_key_id)
 
         if not api_key_record:
@@ -1456,8 +1481,10 @@ class ManualTradeService:
             active_disaster_ids = set()
             active_tp_ids = set()
             tp_entry_price_map = {}
+            is_internal_disaster_fn = None
             try:
                 from app.services.bracket_order_service import BracketOrderService
+                is_internal_disaster_fn = BracketOrderService.is_internal_disaster_sl_event
                 active_tp_ids.update(BracketOrderService.KNOWN_TP_ORDER_IDS)
                 for s_data in BracketOrderService.ACTIVE_SOFTWARE_SL.values():
                     d_id = s_data.get('disaster_sl_order_id')
@@ -1509,6 +1536,14 @@ class ManualTradeService:
                 raw_type = str(o.get('type') or '').lower()
                 info_dict = o.get('info') if isinstance(o.get('info'), dict) else {}
                 info_type = str(info_dict.get('orderType') or info_dict.get('type') or info_dict.get('origType') or '').lower()
+                if is_internal_disaster_fn and is_internal_disaster_fn(
+                    api_key_id=int(api_key_id),
+                    symbol=symbol,
+                    side=o.get('side'),
+                    order_id=order_id_str,
+                    raw_type=info_type or raw_type,
+                ):
+                    continue
                 trigger_px = ManualTradeService._extract_trigger_price(o, info_dict)
                 has_trigger = trigger_px > 0
 
@@ -1566,7 +1601,8 @@ class ManualTradeService:
                     ManualTradeService._ORDER_META_CACHE[(int(api_key_id), order_id_str)] = (order_entry, now_ts)
 
             res = {"orders": orders, "symbol": symbol, "exchange": api_key_record.exchange}
-            ManualTradeService._OPEN_ORDERS_CACHE[cache_key] = (time.time(), res)
+            if ManualTradeService._get_open_orders_cache_epoch(int(api_key_id), symbol) == fetch_epoch:
+                ManualTradeService._OPEN_ORDERS_CACHE[cache_key] = (time.time(), res)
             return res
 
         except HTTPException:

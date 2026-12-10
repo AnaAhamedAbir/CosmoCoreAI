@@ -29,6 +29,13 @@ interface PendingModSnapshot {
   targetOrder: OpenLimitOrder;
 }
 
+interface OptimisticModOverride {
+  orderId: string;
+  oldOrderId?: string;
+  newPrice: number;
+  isInFlight?: boolean;
+}
+
 interface TradePositionOverlayProps {
   chart: IChartApi | null;
   series: ISeriesApi<'Candlestick'> | null;
@@ -40,6 +47,7 @@ interface TradePositionOverlayProps {
   candlesReadyTick: number;
   isDark: boolean;
   pendingModification: PendingModSnapshot | null;
+  optimisticModification?: OptimisticModOverride | null;
   dragPreviewRef: React.MutableRefObject<DragPnlPreview | null>;
   registerDragSyncRef: React.MutableRefObject<(() => void) | null>;
   formatPrice?: (price: number | undefined | null) => string;
@@ -62,6 +70,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   candlesReadyTick,
   isDark,
   pendingModification,
+  optimisticModification,
   dragPreviewRef,
   registerDragSyncRef,
 }) => {
@@ -195,14 +204,28 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       (o) => (Boolean(o.isSoftwareSL) || o.mode === 'TP') && o.price > 0
     );
 
+    const resolveModOverride = (orderId: string): { newPrice: number; showPendingRing: boolean } | null => {
+      if (pendingModification?.orderId === orderId) {
+        return { newPrice: pendingModification.newPrice, showPendingRing: true };
+      }
+      if (
+        optimisticModification &&
+        (optimisticModification.orderId === orderId || optimisticModification.oldOrderId === orderId)
+      ) {
+        return {
+          newPrice: optimisticModification.newPrice,
+          showPendingRing: Boolean(optimisticModification.isInFlight),
+        };
+      }
+      return null;
+    };
+
     // Pair primary SL/TP risk for R:R badge when unambiguous
     const firstSl = activeSlOrTp.find((o) => Boolean(o.isSoftwareSL));
     const slRiskAbs = (() => {
       if (!firstSl) return 0;
-      const slPx =
-        pendingModification?.orderId === firstSl.id
-          ? pendingModification.newPrice
-          : firstSl.price;
+      const slOverride = resolveModOverride(firstSl.id);
+      const slPx = slOverride ? slOverride.newPrice : firstSl.price;
       const slCtx = resolveOrderEntryContext(firstSl, entryContext);
       if (!slCtx) return 0;
       const slPnl = computeTradePnl({
@@ -219,8 +242,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
 
     return activeSlOrTp
       .map((order) => {
-        const isPending = pendingModification?.orderId === order.id;
-        const effectivePx = isPending ? pendingModification!.newPrice : order.price;
+        const modOverride = resolveModOverride(order.id);
+        const isPending = Boolean(modOverride?.showPendingRing);
+        const effectivePx = modOverride ? modOverride.newPrice : order.price;
         const orderCtx = resolveOrderEntryContext(order, entryContext);
         if (!orderCtx) return null;
 
@@ -253,7 +277,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [openOrders, entryContext, pendingModification]);
+  }, [openOrders, entryContext, pendingModification, optimisticModification]);
 
   const applyPillVisualStyle = (
     el: HTMLDivElement,

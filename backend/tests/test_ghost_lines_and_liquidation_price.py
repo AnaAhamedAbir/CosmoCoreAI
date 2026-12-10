@@ -411,6 +411,228 @@ class TestGhostLinesAndLiquidationPrice(unittest.TestCase):
             BracketOrderService.ACTIVE_ENTRY_BRACKETS.pop("entry_tp_only_1", None)
             BracketOrderService.KNOWN_TP_ORDER_IDS.discard("spot_tp_only_202")
 
+    def test_inflight_open_orders_poll_cannot_repoison_cache_after_invalidation(self):
+        from app.services.manual_trade_service import ManualTradeService
+
+        async def _run():
+            fake_rec = SimpleNamespace(
+                id=91, user_id=5, exchange="binance", api_key="k", secret_key="s", passphrase=None, is_enabled=True
+            )
+            fake_db = MagicMock()
+            fake_ex = MagicMock()
+            fake_ex.id = "binance"
+            fake_ex.markets = {}
+
+            async def _slow_fetch(sym, params=None):
+                # Simulate an SL edit invalidating the cache while this poll is mid-flight
+                ManualTradeService.invalidate_open_orders_cache(91, "BTC/FDUSD")
+                return [
+                    {
+                        "id": "sl_native_old",
+                        "status": "open",
+                        "type": "stop_loss_limit",
+                        "side": "sell",
+                        "price": 60000.0,
+                        "amount": 0.1,
+                        "remaining": 0.1,
+                        "filled": 0.0,
+                        "info": {"type": "STOP_LOSS_LIMIT"},
+                    }
+                ]
+
+            fake_ex.fetch_open_orders = AsyncMock(side_effect=_slow_fetch)
+            ManualTradeService._OPEN_ORDERS_CACHE.pop((91, "BTC/FDUSD"), None)
+            try:
+                with (
+                    patch.object(ManualTradeService, "_lookup_api_key_record", return_value=fake_rec),
+                    patch.object(ManualTradeService, "_get_exchange", AsyncMock(return_value=fake_ex)),
+                    patch("app.services.user_order_stream.ensure_user_order_stream", lambda *_, **__: None),
+                ):
+                    await ManualTradeService.get_open_limit_orders(
+                        db=fake_db,
+                        user_id=5,
+                        api_key_id=91,
+                        symbol="BTC/FDUSD",
+                        force_refresh=True,
+                    )
+                # Cache MUST stay empty so the next poll fetches fresh post-edit data instead of stale 60000.0
+                self.assertNotIn((91, "BTC/FDUSD"), ManualTradeService._OPEN_ORDERS_CACHE)
+            finally:
+                ManualTradeService._OPEN_ORDERS_CACHE.pop((91, "BTC/FDUSD"), None)
+                ManualTradeService._ORDER_META_CACHE.pop((91, "sl_native_old"), None)
+
+        asyncio.run(_run())
+
+    def test_retiring_disaster_sl_hidden_from_open_limit_orders_during_concurrent_replace(self):
+        from app.services.bracket_order_service import BracketOrderService
+        from app.services.manual_trade_service import ManualTradeService
+
+        async def _run():
+            fake_rec = SimpleNamespace(
+                id=92, user_id=6, exchange="binance", api_key="k", secret_key="s", passphrase=None, is_enabled=True
+            )
+            fake_db = MagicMock()
+            fake_ex = MagicMock()
+            fake_ex.id = "binance"
+            fake_ex.markets = {
+                "DOGE/USDT:USDT": {
+                    "id": "DOGEUSDT",
+                    "symbol": "DOGE/USDT:USDT",
+                    "linear": True,
+                    "inverse": False,
+                    "contractSize": 1.0,
+                }
+            }
+
+            async def _fetch_open(sym, params=None):
+                if params and params.get("stop"):
+                    return [
+                        {
+                            "id": "old_dis_retiring",
+                            "status": "open",
+                            "type": "stop_market",
+                            "side": "sell",
+                            "price": 0.0,
+                            "stopPrice": 0.1380,
+                            "amount": 100.0,
+                            "remaining": 100.0,
+                            "filled": 0.0,
+                            "info": {"orderType": "STOP_MARKET", "stopPrice": "0.1380"},
+                        },
+                        {
+                            "id": "new_dis_active",
+                            "status": "open",
+                            "type": "stop_market",
+                            "side": "sell",
+                            "price": 0.0,
+                            "stopPrice": 0.1410,
+                            "amount": 100.0,
+                            "remaining": 100.0,
+                            "filled": 0.0,
+                            "info": {"orderType": "STOP_MARKET", "stopPrice": "0.1410"},
+                        },
+                    ]
+                return []
+
+            fake_ex.fetch_open_orders = AsyncMock(side_effect=_fetch_open)
+            sl_id = "sl_retiring_test_1"
+            BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id] = {
+                "id": sl_id,
+                "api_key_id": 92,
+                "symbol": "DOGE/USDT:USDT",
+                "side": "sell",
+                "amount": 100.0,
+                "mode": "SMART_CHASE",
+                "trigger_price": 0.1425,
+                "price": 0.1425,
+                "disaster_sl_order_id": "new_dis_active",
+                "is_futures": True,
+                "cancelled": False,
+            }
+            BracketOrderService._register_known_disaster_sl_id("old_dis_retiring", ttl_seconds=30.0)
+            ManualTradeService._OPEN_ORDERS_CACHE.pop((92, "DOGE/USDT:USDT"), None)
+            try:
+                with (
+                    patch.object(ManualTradeService, "_lookup_api_key_record", return_value=fake_rec),
+                    patch.object(ManualTradeService, "_get_exchange", AsyncMock(return_value=fake_ex)),
+                    patch("app.services.user_order_stream.ensure_user_order_stream", lambda *_, **__: None),
+                    patch.object(ManualTradeService, "_prewarm_futures_trading_state", AsyncMock(return_value=None)),
+                ):
+                    res = await ManualTradeService.get_open_limit_orders(
+                        db=fake_db,
+                        user_id=6,
+                        api_key_id=92,
+                        symbol="DOGE/USDT:USDT",
+                        force_refresh=True,
+                    )
+                self.assertEqual(res.get("orders"), [])
+            finally:
+                BracketOrderService.ACTIVE_SOFTWARE_SL.pop(sl_id, None)
+                BracketOrderService._KNOWN_DISASTER_SL_IDS.pop("old_dis_retiring", None)
+                ManualTradeService._OPEN_ORDERS_CACHE.pop((92, "DOGE/USDT:USDT"), None)
+
+        asyncio.run(_run())
+
+    def test_trailing_sl_manual_drag_wider_does_not_snap_back(self):
+        from app.services.bracket_order_service import BracketOrderService
+
+        async def _run():
+            fake_ex = MagicMock()
+            fake_ex.id = "binance"
+            fake_ex.markets = {}
+            fake_ex.price_to_precision = lambda sym, px: f"{float(px):.4f}"
+            fake_rec = SimpleNamespace(id=93, user_id=7, exchange="binance")
+            sl_id = "sl_trailing_widen_test_1"
+
+            tick_prices = [102.0, 102.0, 101.0, 105.0]
+            tick_idx = 0
+            observed_triggers = []
+
+            async def _fake_fetch_ticker(ex, sym, require_last=False):
+                nonlocal tick_idx
+                if tick_idx == 1:
+                    # User manually drags Trailing SL WIDER (down from 100.98 to 98.00)
+                    await BracketOrderService.update_software_bracket(
+                        sl_id=sl_id,
+                        new_price=98.0,
+                        api_key_id=93,
+                        user_id=0,
+                        set_manual_override=True,
+                        send_notify=False,
+                    )
+                if tick_idx < len(tick_prices):
+                    px = tick_prices[tick_idx]
+                    tick_idx += 1
+                    return {"last": px, "bid": px, "ask": px}
+                # End loop cleanly after observing all ticks
+                BracketOrderService.ACTIVE_SOFTWARE_SL[sl_id]["cancelled"] = True
+                return {"last": 105.0, "bid": 105.0, "ask": 105.0}
+
+            orig_sleep = asyncio.sleep
+
+            async def _fast_sleep(_sec):
+                meta = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id)
+                if meta and tick_idx > 0:
+                    observed_triggers.append(float(meta.get("trigger_price") or 0.0))
+                await orig_sleep(0)
+
+            try:
+                with (
+                    patch.object(BracketOrderService, "_fetch_ticker_fast", side_effect=_fake_fetch_ticker),
+                    patch("app.services.bracket_order_service.asyncio.sleep", side_effect=_fast_sleep),
+                    patch("app.services.manual_trade_persistence.schedule_upsert_monitor", lambda *a, **kw: None),
+                    patch("app.services.manual_trade_persistence.schedule_update_monitor", lambda *a, **kw: None),
+                    patch("app.services.manual_trade_persistence.schedule_throttled_trailing_hwm", lambda *a, **kw: None),
+                ):
+                    await BracketOrderService._software_trailing_stop_loop(
+                        exchange=fake_ex,
+                        symbol="SOL/USDT",
+                        opposite_side="sell",
+                        amount=10.0,
+                        entry_price=100.0,
+                        mode="percentage",
+                        val=1.0,
+                        is_futures=False,
+                        user_id=0,
+                        api_key_record=fake_rec,
+                        sl_id=sl_id,
+                    )
+
+                # Tick 1 @ 102 -> 1% behind = 100.98
+                # Tick 2 @ 102 after manual drag to 98.0 -> MUST stay 98.0 (NOT snap back to 100.98!)
+                # Tick 3 @ 101 -> stays 98.0
+                # Tick 4 @ 105 -> trails upward smoothly from 98.0 (~100.8824)
+                self.assertGreaterEqual(len(observed_triggers), 4)
+                self.assertAlmostEqual(observed_triggers[0], 100.98, places=2)
+                self.assertAlmostEqual(observed_triggers[1], 98.0, places=2)
+                self.assertAlmostEqual(observed_triggers[2], 98.0, places=2)
+                self.assertGreater(observed_triggers[3], 100.5)
+                self.assertLess(observed_triggers[3], 101.2)
+            finally:
+                BracketOrderService.ACTIVE_SOFTWARE_SL.pop(sl_id, None)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

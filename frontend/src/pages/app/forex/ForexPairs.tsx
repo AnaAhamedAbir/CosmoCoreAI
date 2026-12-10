@@ -28,6 +28,7 @@ import { ForexQuantFootprintBar } from '@/components/features/forex/ForexQuantFo
 import {
   ForexCurrencyStrengthBar,
   ForexExecutionOverlayBar,
+  ForexExecutionReplayBar,
   ForexHawkesBar,
   ForexLiquidityHeatmapBar,
   ForexRegimeBar,
@@ -46,6 +47,7 @@ import {
   ForexBrokerAccount,
   ForexCandleItem,
   ForexCrossPairSmtResponse,
+  ForexExecutionAnalyticsResponse,
   ForexExecutionOverlayResponse,
   ForexFootprintResponse,
   ForexFootprintSummary,
@@ -186,6 +188,16 @@ const ForexPairs: React.FC = () => {
   const [showHeatmapDepth, setShowHeatmapDepth] = useState<boolean>(true);
   const [showHeatmapPools, setShowHeatmapPools] = useState<boolean>(true);
   const [showHeatmapFvgs, setShowHeatmapFvgs] = useState<boolean>(true);
+
+  // Modular Quant: Live Account Execution Overlay — MFE/MAE & Slippage Quant Analyzer (Module #8)
+  const [showExecutionReplay, setShowExecutionReplay] = useState<boolean>(false);
+  const [executionAnalyticsData, setExecutionAnalyticsData] = useState<ForexExecutionAnalyticsResponse | null>(null);
+  const [loadingExecutionAnalytics, setLoadingExecutionAnalytics] = useState<boolean>(false);
+  const [showReplayMfeMae, setShowReplayMfeMae] = useState<boolean>(true);
+  const [showReplaySltp, setShowReplaySltp] = useState<boolean>(true);
+  const [replayIncludePaper, setReplayIncludePaper] = useState<boolean>(true);
+  const [replayRefreshNonce, setReplayRefreshNonce] = useState<number>(0);
+  const replayForceRefreshRef = useRef<boolean>(false);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -393,7 +405,74 @@ const ForexPairs: React.FC = () => {
     setLiveHawkesSummary(null);
     setCrossPairSmtData(null);
     setLiquidityHeatmapData(null);
+    setExecutionAnalyticsData(null);
   }, [broker, symbol, timeframe]);
+
+  const isExecutionReplayActive = !isTradingViewMode && showExecutionReplay;
+  const activeExecutionAnalyticsData =
+    executionAnalyticsData &&
+    executionAnalyticsData.broker.toLowerCase() === broker.toLowerCase() &&
+    executionAnalyticsData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    executionAnalyticsData.timeframe === timeframe
+      ? executionAnalyticsData
+      : null;
+
+  // Fetch Live Account Execution Overlay (MFE/MAE & Slippage Quant Analyzer — Module #8)
+  useEffect(() => {
+    if (!brokersLoaded || !isExecutionReplayActive) return;
+    let cancelled = false;
+
+    const fetchExecutionReplay = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingExecutionAnalytics(true);
+      const shouldForce = replayForceRefreshRef.current;
+      replayForceRefreshRef.current = false;
+      try {
+        const res = await forexService.getExecutionAnalytics({
+          broker,
+          symbol,
+          timeframe,
+          limit: 300,
+          lookback_days: 30,
+          include_paper: replayIncludePaper,
+          force_refresh: shouldForce,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setExecutionAnalyticsData(res);
+        }
+      } catch (err) {
+        console.error('Execution analytics fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingExecutionAnalytics(false);
+      }
+    };
+
+    fetchExecutionReplay(true);
+    const pollMs = isThermalGuardActive ? 60000 : 30000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchExecutionReplay(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchExecutionReplay(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isExecutionReplayActive,
+    broker,
+    symbol,
+    timeframe,
+    replayIncludePaper,
+    activeBrokerAccount?.id,
+    replayRefreshNonce,
+    isThermalGuardActive,
+  ]);
 
   const isLiquidityHeatmapActive = !isTradingViewMode && showLiquidityHeatmap;
   const activeLiquidityHeatmapData =
@@ -1141,6 +1220,15 @@ const ForexPairs: React.FC = () => {
   const handleToggleHeatmapDepth = useCallback(() => setShowHeatmapDepth((v) => !v), []);
   const handleToggleHeatmapPools = useCallback(() => setShowHeatmapPools((v) => !v), []);
   const handleToggleHeatmapFvgs = useCallback(() => setShowHeatmapFvgs((v) => !v), []);
+  const handleToggleExecutionReplay = useCallback(() => setShowExecutionReplay((v) => !v), []);
+  const handleCloseExecutionReplay = useCallback(() => setShowExecutionReplay(false), []);
+  const handleToggleReplayMfeMae = useCallback(() => setShowReplayMfeMae((v) => !v), []);
+  const handleToggleReplaySltp = useCallback(() => setShowReplaySltp((v) => !v), []);
+  const handleToggleReplayIncludePaper = useCallback(() => setReplayIncludePaper((v) => !v), []);
+  const handleRefreshExecutionReplay = useCallback(() => {
+    replayForceRefreshRef.current = true;
+    setReplayRefreshNonce((n) => n + 1);
+  }, []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
@@ -1259,6 +1347,8 @@ const ForexPairs: React.FC = () => {
               onToggleCrossPairSmt={handleToggleCrossPairSmt}
               showLiquidityHeatmap={isLiquidityHeatmapActive}
               onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
+              showExecutionReplay={isExecutionReplayActive}
+              onToggleExecutionReplay={handleToggleExecutionReplay}
             />
 
             {/* Live Bid/Ask Quick Quote Pill */}
@@ -1669,6 +1759,22 @@ const ForexPairs: React.FC = () => {
         />
       )}
 
+      {/* Modular Quant: Live Account Execution Overlay — MFE/MAE & Slippage Quant Analyzer (Module #8) */}
+      {showChartOptions && isExecutionReplayActive && (
+        <ForexExecutionReplayBar
+          data={activeExecutionAnalyticsData}
+          loading={loadingExecutionAnalytics}
+          showMfeMae={showReplayMfeMae}
+          onToggleMfeMae={handleToggleReplayMfeMae}
+          showSltp={showReplaySltp}
+          onToggleSltp={handleToggleReplaySltp}
+          includePaper={replayIncludePaper}
+          onToggleIncludePaper={handleToggleReplayIncludePaper}
+          onRefresh={handleRefreshExecutionReplay}
+          onClose={handleCloseExecutionReplay}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
@@ -1728,6 +1834,8 @@ const ForexPairs: React.FC = () => {
                   onToggleCrossPairSmt={handleToggleCrossPairSmt}
                   showLiquidityHeatmap={isLiquidityHeatmapActive}
                   onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
+                  showExecutionReplay={isExecutionReplayActive}
+                  onToggleExecutionReplay={handleToggleExecutionReplay}
                 />
 
                 {!isTradingViewMode && (
@@ -2133,6 +2241,33 @@ const ForexPairs: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                {isExecutionReplayActive && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleReplayMfeMae}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showReplayMfeMae
+                          ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      MFE/MAE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleReplaySltp}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showReplaySltp
+                          ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-[#D4AF37]'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      SL/TP
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2236,6 +2371,10 @@ const ForexPairs: React.FC = () => {
                 showHeatmapDepth={showHeatmapDepth}
                 showHeatmapPools={showHeatmapPools}
                 showHeatmapFvgs={showHeatmapFvgs}
+                showExecutionReplay={isExecutionReplayActive}
+                executionAnalyticsData={activeExecutionAnalyticsData}
+                showReplayMfeMae={showReplayMfeMae}
+                showReplaySltp={showReplaySltp}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}
                 onToggleChartFullscreen={handleToggleChartFullscreen}
@@ -2341,7 +2480,10 @@ const ForexPairs: React.FC = () => {
             hmrPeriods={hmrPeriods}
             isCollapsed={!showPositions}
             onToggleCollapse={handleTogglePositions}
-            onRefresh={loadBrokerAndTerminalState}
+            onRefresh={() => {
+              loadBrokerAndTerminalState();
+              handleRefreshExecutionReplay();
+            }}
           />
         </section>
       </div>
@@ -2368,6 +2510,8 @@ const ForexPairs: React.FC = () => {
           onToggleCrossPairSmt={handleToggleCrossPairSmt}
           showLiquidityHeatmap={isLiquidityHeatmapActive}
           onToggleLiquidityHeatmap={handleToggleLiquidityHeatmap}
+          showExecutionReplay={isExecutionReplayActive}
+          onToggleExecutionReplay={handleToggleExecutionReplay}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}
@@ -2389,10 +2533,14 @@ const ForexPairs: React.FC = () => {
         hawkesSummary={isHawkesIcebergActive ? liveHawkesSummary || activeHawkesIcebergData?.summary || null : null}
         smtSummary={isCrossPairSmtActive ? activeCrossPairSmtData?.summary || null : null}
         heatmapSummary={isLiquidityHeatmapActive ? activeLiquidityHeatmapData?.summary || null : null}
+        executionAnalyticsSummary={isExecutionReplayActive ? activeExecutionAnalyticsData?.summary || null : null}
         accountBalance={accountSnap?.balance ?? 10000}
         brokerAccounts={brokerAccounts}
         selectedBrokerAccountId={activeBrokerAccount?.id}
-        onOrderExecuted={loadBrokerAndTerminalState}
+        onOrderExecuted={() => {
+          loadBrokerAndTerminalState();
+          handleRefreshExecutionReplay();
+        }}
       />
 
       <ForexDeployBotModal

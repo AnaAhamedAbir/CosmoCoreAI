@@ -13,6 +13,11 @@ from app.forex.services.quant.cross_pair_smt_engine import (
     evaluate_smt_bot_confirmation,
     resolve_smt_peer,
 )
+from app.forex.services.quant.execution_analytics_engine import (
+    assemble_broker_deals_to_trades,
+    build_execution_analytics_snapshot,
+    evaluate_execution_edge_bot_guard,
+)
 from app.forex.services.quant.execution_guard_overlay_engine import (
     build_execution_overlay_snapshot,
 )
@@ -49,13 +54,16 @@ __all__ = [
     "ForexHawkesTickStore",
     "ForexToxicityTickStore",
     "STRENGTH_BASKET_PAIRS",
+    "assemble_broker_deals_to_trades",
     "build_cross_pair_smt_snapshot",
+    "build_execution_analytics_snapshot",
     "build_execution_overlay_snapshot",
     "build_hawkes_iceberg_snapshot",
     "build_liquidity_heatmap_snapshot",
     "build_regime_cone_snapshot",
     "build_session_vwap_snapshot",
     "build_toxicity_vpin_snapshot",
+    "evaluate_execution_edge_bot_guard",
     "evaluate_hawkes_bot_confirmation",
     "evaluate_liquidity_heatmap_bot_confirmation",
     "evaluate_regime_bot_confirmation",

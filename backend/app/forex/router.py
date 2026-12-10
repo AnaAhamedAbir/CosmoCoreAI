@@ -5,8 +5,9 @@ Supports Exness Trader API v1.0.2 (Ed25519 + WebSocket) & OANDA v20 + Paper Mode
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
@@ -36,7 +37,9 @@ from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.quant import (
     STRENGTH_BASKET_PAIRS,
+    assemble_broker_deals_to_trades,
     build_cross_pair_smt_snapshot,
+    build_execution_analytics_snapshot,
     build_execution_overlay_snapshot,
     build_hawkes_iceberg_snapshot,
     build_liquidity_heatmap_snapshot,
@@ -51,6 +54,13 @@ from app.forex.services.ws_manager import forex_ws_manager
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Lightweight 30s per-account (deals, open_positions) cache so switching chart timeframes/pairs
+# causes zero redundant Exness `/v1/history/accounts/{id}/deals` or snapshot REST calls.
+_BROKER_DEALS_CACHE: Dict[
+    Tuple[int, str, int, int], Tuple[float, List[Dict[str, Any]], List[Dict[str, Any]]]
+] = {}
+_BROKER_DEALS_TTL_SEC = 30.0
 
 
 def _mask_secret(raw: str) -> str:
@@ -1231,6 +1241,170 @@ async def get_terminal_liquidity_heatmap(
         htf_candles=htf_candles,
         spot_override=spot_ov,
         num_bands=num_bands,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/execution-analytics", response_model=schemas.ForexExecutionAnalyticsResponse)
+async def get_terminal_execution_analytics(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(300, ge=60, le=600),
+    lookback_days: int = Query(30, ge=1, le=90),
+    include_paper: bool = Query(True),
+    force_refresh: bool = Query(False),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Live Account Execution Overlay (MFE / MAE & Slippage Quant Analyzer) — Module #8.
+    Assembles Exness `/v1/history/accounts/{id}/deals` (30s TTL cached) + open positions +
+    DB `ForexTrade` records onto cached OHLC candles to compute exact MFE/MAE excursion
+    brackets, fill slippage, cost drag, and quantitative SL/TP optimization insights.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    broker_l = (broker or "exness").strip().lower()
+    canon_sym = to_canonical_pair(symbol)
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker_l,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker_l, tenant_scope, canon_sym, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=15.0, min_count=min(limit, 180))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=canon_sym, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker execution-analytics candles failed for {broker_l}:{canon_sym} ({timeframe}), falling back: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker_l).get_candles(symbol=canon_sym, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker_l, final_scope, canon_sym, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    # 1. Fetch broker deal history + open positions (30s per-account TTL cache; zero extra Exness calls on TF/pair switches)
+    broker_deals: List[Dict[str, Any]] = []
+    open_positions: List[Dict[str, Any]] = []
+    if not isinstance(adapter, PaperForexBroker):
+        deals_cache_key = (current_user.id, broker_l, int(broker_account_id or 0), int(lookback_days))
+        now_mono = time.monotonic()
+        cached_deals = None if force_refresh else _BROKER_DEALS_CACHE.get(deals_cache_key)
+        if cached_deals and (now_mono - cached_deals[0]) <= _BROKER_DEALS_TTL_SEC:
+            broker_deals = cached_deals[1]
+            open_positions = cached_deals[2]
+        else:
+            try:
+                if isinstance(adapter, ExnessTraderAdapter):
+                    broker_deals = await adapter.get_trade_history(limit=200, lookback_days=lookback_days)
+                else:
+                    broker_deals = await adapter.get_trade_history(limit=200)
+            except Exception as e:
+                logger.warning(f"Execution analytics broker deal history skipped ({broker_l}): {e}")
+
+            try:
+                snap = await adapter.get_trading_snapshot()
+                open_positions = [p.__dict__ for p in (snap.get("positions") or [])]
+            except Exception:
+                open_positions = []
+
+            _BROKER_DEALS_CACHE[deals_cache_key] = (now_mono, broker_deals, open_positions)
+
+    # 2. Query user's own DB ForexTrade records for this canonical symbol (strict multi-tenant isolation)
+    raw_sym = canon_sym.replace("/", "")
+    pair_variants = list({
+        canon_sym,
+        raw_sym,
+        canon_sym.replace("/", "_"),
+        f"{raw_sym}m",
+        f"{raw_sym}M",
+        f"{raw_sym}c",
+        f"{raw_sym}r",
+    })
+    q = db.query(models.ForexTrade).filter(
+        models.ForexTrade.owner_id == current_user.id,
+        models.ForexTrade.pair.in_(pair_variants),
+    )
+    if not include_paper:
+        q = q.filter(models.ForexTrade.is_paper.is_(False))
+    if broker_account_id:
+        # Include trades tied to this broker account plus paper trades if enabled
+        if include_paper:
+            q = q.filter(
+                (models.ForexTrade.broker_account_id == broker_account_id)
+                | (models.ForexTrade.is_paper.is_(True))
+            )
+        else:
+            q = q.filter(models.ForexTrade.broker_account_id == broker_account_id)
+
+    db_rows = q.order_by(models.ForexTrade.id.desc()).limit(250).all()
+    db_trade_dicts = [
+        {
+            "id": r.id,
+            "bot_id": r.bot_id,
+            "external_position_id": r.external_position_id,
+            "pair": r.pair,
+            "side": r.side,
+            "lot_size": r.lot_size,
+            "entry_price": r.entry_price,
+            "exit_price": r.exit_price,
+            "stop_loss": r.stop_loss,
+            "take_profit": r.take_profit,
+            "pnl": r.pnl,
+            "commission": r.commission,
+            "swap_fee": r.swap_fee,
+            "is_paper": r.is_paper,
+            "status": r.status,
+            "comment": r.comment,
+            "opened_at": r.opened_at,
+            "closed_at": r.closed_at,
+        }
+        for r in db_rows
+    ]
+
+    assembled_trades = assemble_broker_deals_to_trades(
+        symbol=canon_sym,
+        broker_deals=broker_deals,
+        db_trades=db_trade_dicts,
+        open_positions=open_positions,
+        include_paper=include_paper,
+    )
+
+    live_tick = forex_ws_manager.get_cached_tick(broker_l, canon_sym)
+    spot_ov = live_tick.mid if (live_tick and live_tick.mid > 0) else None
+    spread_ov = live_tick.spread_pips if (live_tick and live_tick.spread_pips >= 0) else None
+
+    return build_execution_analytics_snapshot(
+        broker=broker_l,
+        symbol=canon_sym,
+        timeframe=timeframe,
+        candles=candles,
+        trades=assembled_trades,
+        spot_override=spot_ov,
+        live_spread_pips=spread_ov,
         is_simulated=is_sim,
     )
 

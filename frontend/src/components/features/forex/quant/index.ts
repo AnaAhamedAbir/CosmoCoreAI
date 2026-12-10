@@ -19,3 +19,6 @@ export { ForexCurrencyStrengthBar } from './ForexCurrencyStrengthBar';
 export { ForexLiquidityHeatmapPrimitive } from './ForexLiquidityHeatmapPrimitive';
 export type { ForexLiquidityHeatmapPrimitiveState } from './ForexLiquidityHeatmapPrimitive';
 export { ForexLiquidityHeatmapBar } from './ForexLiquidityHeatmapBar';
+export { ForexExecutionReplayPrimitive } from './ForexExecutionReplayPrimitive';
+export type { ForexExecutionReplayPrimitiveState } from './ForexExecutionReplayPrimitive';
+export { ForexExecutionReplayBar } from './ForexExecutionReplayBar';

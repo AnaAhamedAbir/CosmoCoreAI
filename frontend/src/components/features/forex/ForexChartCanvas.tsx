@@ -21,6 +21,7 @@ import {
 import {
   ForexCandleItem,
   ForexCrossPairSmtResponse,
+  ForexExecutionAnalyticsResponse,
   ForexExecutionOverlayResponse,
   ForexFootprintBar,
   ForexFootprintResponse,
@@ -44,6 +45,7 @@ import {
 } from './ForexFootprintPrimitive';
 import {
   ForexExecutionOverlayPrimitive,
+  ForexExecutionReplayPrimitive,
   ForexHawkesPrimitive,
   ForexLiquidityHeatmapPrimitive,
   ForexRegimeConePrimitive,
@@ -127,6 +129,10 @@ interface ForexChartCanvasProps {
   showHeatmapDepth?: boolean;
   showHeatmapPools?: boolean;
   showHeatmapFvgs?: boolean;
+  showExecutionReplay?: boolean;
+  executionAnalyticsData?: ForexExecutionAnalyticsResponse | null;
+  showReplayMfeMae?: boolean;
+  showReplaySltp?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
   onToggleChartFullscreen?: () => void;
@@ -367,6 +373,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   showHeatmapDepth = true,
   showHeatmapPools = true,
   showHeatmapFvgs = true,
+  showExecutionReplay = false,
+  executionAnalyticsData = null,
+  showReplayMfeMae = true,
+  showReplaySltp = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
   onToggleChartFullscreen,
@@ -400,6 +410,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const hawkesPrimitiveRef = useRef<ForexHawkesPrimitive | null>(null);
   const smtPrimitiveRef = useRef<ForexSmtPrimitive | null>(null);
   const heatmapPrimitiveRef = useRef<ForexLiquidityHeatmapPrimitive | null>(null);
+  const executionReplayPrimitiveRef = useRef<ForexExecutionReplayPrimitive | null>(null);
   const appliedRegimeOffsetRef = useRef<number | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
@@ -619,6 +630,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     mainSeries.attachPrimitive(hmPrimitive);
     heatmapPrimitiveRef.current = hmPrimitive;
 
+    const replayPrimitive = new ForexExecutionReplayPrimitive();
+    mainSeries.attachPrimitive(replayPrimitive);
+    executionReplayPrimitiveRef.current = replayPrimitive;
+
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
       priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
@@ -813,6 +828,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       hawkesPrimitiveRef.current = null;
       smtPrimitiveRef.current = null;
       heatmapPrimitiveRef.current = null;
+      executionReplayPrimitiveRef.current = null;
       appliedRegimeOffsetRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
@@ -916,6 +932,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         const prevHwkState = hawkesPrimitiveRef.current?.state ?? null;
         const prevSmtState = smtPrimitiveRef.current?.state ?? null;
         const prevHmState = heatmapPrimitiveRef.current?.state ?? null;
+        const prevReplayState = executionReplayPrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -932,6 +949,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         hawkesPrimitiveRef.current = null;
         smtPrimitiveRef.current = null;
         heatmapPrimitiveRef.current = null;
+        executionReplayPrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -1001,6 +1019,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         }
         ps.attachPrimitive(hmPrimitive);
         heatmapPrimitiveRef.current = hmPrimitive;
+
+        const replayPrimitive = new ForexExecutionReplayPrimitive();
+        if (prevReplayState) {
+          replayPrimitive.setState(prevReplayState);
+        }
+        ps.attachPrimitive(replayPrimitive);
+        executionReplayPrimitiveRef.current = replayPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -1744,6 +1769,41 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     showHawkesIceberg,
     showHawkesIntensityStrip,
     liquidityHeatmapData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const rp = executionReplayPrimitiveRef.current;
+    if (!rp) return;
+    const fpOffset = isFootprintActive && showFootprintDeltaStrip ? 38 : 0;
+    const toxOffset = showToxicityVpin && showToxThermalStrip ? 34 : 0;
+    const hwkOffset = showHawkesIceberg && showHawkesIntensityStrip ? 32 : 0;
+    rp.setState({
+      visible: Boolean(showExecutionReplay && hasCandles),
+      isDark,
+      data: executionAnalyticsData,
+      liveSpotPrice: liveTick?.mid ?? null,
+      showMfeMae: showReplayMfeMae,
+      showSltp: showReplaySltp,
+      showLabels: true,
+      bottomOffsetPx: fpOffset + toxOffset + hwkOffset,
+    });
+  }, [
+    showExecutionReplay,
+    hasCandles,
+    isDark,
+    executionAnalyticsData,
+    liveTick?.mid,
+    showReplayMfeMae,
+    showReplaySltp,
+    isFootprintActive,
+    showFootprintDeltaStrip,
+    showToxicityVpin,
+    showToxThermalStrip,
+    showHawkesIceberg,
+    showHawkesIntensityStrip,
     broker,
     symbol,
     timeframe,

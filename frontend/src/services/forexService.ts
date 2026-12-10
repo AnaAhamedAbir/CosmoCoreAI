@@ -662,6 +662,107 @@ export interface ForexLiquidityHeatmapResponse {
   summary: ForexLiquidityHeatmapSummary;
 }
 
+export interface ForexExecutionTradeOverlay {
+  trade_id: string;
+  position_id: string;
+  symbol: string;
+  side: 'BUY' | 'SELL' | string;
+  status: 'OPEN' | 'CLOSED' | string;
+  source: 'broker_deals' | 'db_live' | 'paper_db' | string;
+  is_paper: boolean;
+  lot_size: number;
+  entry_time: number;
+  exit_time: number;
+  entry_candle_time: number;
+  exit_candle_time: number;
+  in_chart_window: boolean;
+  entry_price: number;
+  exit_price: number;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  mfe_price: number;
+  mae_price: number;
+  mfe_time: number;
+  mae_time: number;
+  mfe_pips: number;
+  mae_pips: number;
+  realized_pips: number;
+  risk_pips?: number | null;
+  mfe_r?: number | null;
+  mae_r?: number | null;
+  realized_r?: number | null;
+  giveback_pips: number;
+  capture_efficiency_pct: number;
+  entry_precision_pct: number;
+  estimated_slippage_pips: number;
+  pnl_usd: number;
+  commission_usd: number;
+  swap_usd: number;
+  net_pnl_usd: number;
+  hold_minutes: number;
+  outcome: 'WIN' | 'LOSS' | 'BREAKEVEN' | 'OPEN' | string;
+  excursion_quality: string;
+  bot_id?: number | null;
+  comment?: string | null;
+}
+
+export interface ForexExecutionAnalyticsSummary {
+  total_trades: number;
+  closed_trades: number;
+  open_trades: number;
+  visible_on_chart_trades: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  expectancy_pips: number;
+  expectancy_usd: number;
+  gross_pnl_usd: number;
+  net_pnl_usd: number;
+  avg_mfe_pips: number;
+  avg_mae_pips: number;
+  median_mfe_pips: number;
+  median_mae_pips: number;
+  edge_ratio: number;
+  avg_capture_efficiency_pct: number;
+  avg_giveback_pips: number;
+  avg_entry_precision_pct: number;
+  avg_hold_minutes: number;
+  avg_slippage_pips: number;
+  max_adverse_slippage_pips: number;
+  total_commission_usd: number;
+  total_swap_usd: number;
+  total_cost_drag_usd: number;
+  estimated_slippage_cost_usd: number;
+  cost_drag_pct_of_gross: number;
+  current_losing_streak: number;
+  max_consecutive_losses: number;
+  optimal_sl_pips?: number | null;
+  optimal_tp_pips?: number | null;
+  optimal_rr_ratio?: number | null;
+  avg_actual_sl_pips?: number | null;
+  avg_actual_tp_pips?: number | null;
+  execution_grade: string;
+  sl_insight: string;
+  tp_insight: string;
+  slippage_insight: string;
+  data_source: string;
+}
+
+export interface ForexExecutionAnalyticsResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  is_simulated: boolean;
+  pip_size: number;
+  price_decimals: number;
+  chart_window_start: number;
+  chart_window_end: number;
+  trades: ForexExecutionTradeOverlay[];
+  summary: ForexExecutionAnalyticsSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -890,6 +991,20 @@ export const forexService = {
     broker_account_id?: number | null;
   }): Promise<ForexLiquidityHeatmapResponse> {
     const res = await apiClient.get('/forex/terminal/liquidity-heatmap', { params });
+    return res.data;
+  },
+
+  async getExecutionAnalytics(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    lookback_days?: number;
+    include_paper?: boolean;
+    force_refresh?: boolean;
+    broker_account_id?: number | null;
+  }): Promise<ForexExecutionAnalyticsResponse> {
+    const res = await apiClient.get('/forex/terminal/execution-analytics', { params });
     return res.data;
   },
 

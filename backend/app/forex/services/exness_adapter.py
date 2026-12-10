@@ -949,8 +949,9 @@ class ExnessTraderAdapter(BaseForexBroker):
             raw={"ack": ack, "operation": op_res},
         )
 
-    async def get_trade_history(self, limit: int = 50) -> List[Dict[str, Any]]:
-        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    async def get_trade_history(self, limit: int = 50, lookback_days: int = 7) -> List[Dict[str, Any]]:
+        days = max(1, min(int(lookback_days or 7), 90))
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         data = await self._request(
             "GET",
             f"/v1/history/accounts/{self.account_id}/deals",
@@ -961,18 +962,31 @@ class ExnessTraderAdapter(BaseForexBroker):
         for item in reversed(items):
             deal = item.get("deal") or {}
             profit_obj = deal.get("profit") or {}
+            swap_raw = deal.get("swap", 0)
+            if isinstance(swap_raw, dict):
+                swap_val = float(swap_raw.get("amount", 0) or 0)
+            else:
+                swap_val = float(swap_raw or 0)
+            comm_raw = deal.get("commission", 0)
+            if isinstance(comm_raw, dict):
+                comm_val = float(comm_raw.get("amount", 0) or 0)
+            else:
+                comm_val = float(comm_raw or 0)
             out.append({
                 "deal_id": deal.get("deal_id"),
                 "order_id": deal.get("order_id"),
                 "position_id": deal.get("position_id"),
                 "type": deal.get("type"),
+                "entry": deal.get("entry"),
                 "side": deal.get("direction"),
                 "symbol": to_canonical_pair(deal.get("instrument") or ""),
                 "volume": float(deal.get("volume", 0) or 0),
                 "price": float(deal.get("price", 0) or 0),
                 "profit": float(profit_obj.get("amount", 0) or 0),
                 "currency": profit_obj.get("currency", "USD"),
-                "commission": float(deal.get("commission", 0) or 0),
+                "commission": comm_val,
+                "swap": swap_val,
+                "comment": deal.get("comment"),
                 "time": deal.get("create_time") or item.get("event_time"),
             })
         return out

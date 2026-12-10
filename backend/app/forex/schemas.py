@@ -756,3 +756,107 @@ class ForexLiquidityHeatmapResponse(BaseModel):
     pools: List[ForexLiquidityPoolSchema]
     fvgs: List[ForexFvgZoneSchema]
     summary: ForexLiquidityHeatmapSummarySchema
+
+
+# ------------------------------------------------------------------
+# Live Account Execution Overlay (MFE / MAE & Slippage Quant Analyzer — Module #8)
+# ------------------------------------------------------------------
+class ForexExecutionTradeOverlaySchema(BaseModel):
+    trade_id: str
+    position_id: str
+    symbol: str
+    side: str
+    status: str
+    source: str
+    is_paper: bool
+    lot_size: float
+    entry_time: int
+    exit_time: int
+    entry_candle_time: int
+    exit_candle_time: int
+    in_chart_window: bool
+    entry_price: float
+    exit_price: float
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+    mfe_price: float
+    mae_price: float
+    mfe_time: int
+    mae_time: int
+    mfe_pips: float
+    mae_pips: float
+    realized_pips: float
+    risk_pips: Optional[float] = None
+    mfe_r: Optional[float] = None
+    mae_r: Optional[float] = None
+    realized_r: Optional[float] = None
+    giveback_pips: float
+    capture_efficiency_pct: float
+    entry_precision_pct: float
+    estimated_slippage_pips: float
+    pnl_usd: float
+    commission_usd: float
+    swap_usd: float
+    net_pnl_usd: float
+    hold_minutes: float
+    outcome: str
+    excursion_quality: str
+    bot_id: Optional[int] = None
+    comment: Optional[str] = None
+
+
+class ForexExecutionAnalyticsSummarySchema(BaseModel):
+    total_trades: int
+    closed_trades: int
+    open_trades: int
+    visible_on_chart_trades: int
+    wins: int
+    losses: int
+    breakevens: int
+    win_rate_pct: float
+    profit_factor: float
+    expectancy_pips: float
+    expectancy_usd: float
+    gross_pnl_usd: float
+    net_pnl_usd: float
+    avg_mfe_pips: float
+    avg_mae_pips: float
+    median_mfe_pips: float
+    median_mae_pips: float
+    edge_ratio: float
+    avg_capture_efficiency_pct: float
+    avg_giveback_pips: float
+    avg_entry_precision_pct: float
+    avg_hold_minutes: float
+    avg_slippage_pips: float
+    max_adverse_slippage_pips: float
+    total_commission_usd: float
+    total_swap_usd: float
+    total_cost_drag_usd: float
+    estimated_slippage_cost_usd: float
+    cost_drag_pct_of_gross: float
+    current_losing_streak: int
+    max_consecutive_losses: int
+    optimal_sl_pips: Optional[float] = None
+    optimal_tp_pips: Optional[float] = None
+    optimal_rr_ratio: Optional[float] = None
+    avg_actual_sl_pips: Optional[float] = None
+    avg_actual_tp_pips: Optional[float] = None
+    execution_grade: str
+    sl_insight: str
+    tp_insight: str
+    slippage_insight: str
+    data_source: str
+
+
+class ForexExecutionAnalyticsResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    is_simulated: bool
+    pip_size: float
+    price_decimals: int
+    chart_window_start: int
+    chart_window_end: int
+    trades: List[ForexExecutionTradeOverlaySchema]
+    summary: ForexExecutionAnalyticsSummarySchema

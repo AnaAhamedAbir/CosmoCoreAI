@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Calculator, GitCompareArrows, GripVertical, Loader2, Magnet, ShieldAlert, X, Zap } from 'lucide-react';
+import { AlertTriangle, Award, Calculator, GitCompareArrows, GripVertical, Loader2, Magnet, ShieldAlert, X, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
 import {
   ForexBrokerAccount,
   ForexCrossPairSmtSummary,
+  ForexExecutionAnalyticsSummary,
   ForexHawkesSummary,
   ForexLiquidityHeatmapSummary,
   ForexLiveTick,
@@ -24,6 +25,7 @@ interface ForexManualTradeModalProps {
   hawkesSummary?: ForexHawkesSummary | null;
   smtSummary?: ForexCrossPairSmtSummary | null;
   heatmapSummary?: ForexLiquidityHeatmapSummary | null;
+  executionAnalyticsSummary?: ForexExecutionAnalyticsSummary | null;
   accountBalance: number;
   brokerAccounts: ForexBrokerAccount[];
   selectedBrokerAccountId?: number | null;
@@ -40,6 +42,7 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
   hawkesSummary = null,
   smtSummary = null,
   heatmapSummary = null,
+  executionAnalyticsSummary = null,
   accountBalance,
   brokerAccounts,
   selectedBrokerAccountId,
@@ -328,6 +331,34 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
             />
           </div>
         </div>
+
+        {/* 1-Click MFE/MAE Quant SL/TP Calibration Hint (Module #8) */}
+        {executionAnalyticsSummary &&
+          executionAnalyticsSummary.total_trades > 0 &&
+          executionAnalyticsSummary.optimal_sl_pips != null &&
+          executionAnalyticsSummary.optimal_tp_pips != null && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-[10px] font-mono text-cyan-200">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Award className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="truncate">
+                  Quant Edge ({executionAnalyticsSummary.execution_grade}): SL{' '}
+                  <b>{executionAnalyticsSummary.optimal_sl_pips.toFixed(1)}p</b> · TP{' '}
+                  <b>{executionAnalyticsSummary.optimal_tp_pips.toFixed(1)}p</b>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSlPips(Math.round(executionAnalyticsSummary.optimal_sl_pips! * 10) / 10);
+                  setTpPips(Math.round(executionAnalyticsSummary.optimal_tp_pips! * 10) / 10);
+                }}
+                className="px-2 py-0.5 rounded bg-cyan-500 text-slate-950 font-black uppercase text-[9px] shrink-0 hover:bg-cyan-400 cursor-pointer"
+                title={executionAnalyticsSummary.sl_insight}
+              >
+                Apply
+              </button>
+            </div>
+          )}
 
         {/* Risk Guards */}
         <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300 bg-black/30 p-2 rounded-lg border border-white/5">

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, GitCompareArrows, Magnet, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
+import { Activity, BarChart2, Check, ChevronDown, Compass, Crosshair, Flame, Gauge, GitCompareArrows, Magnet, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
 
 export interface ForexIndicatorsDropdownProps {
   showVolume: boolean;
@@ -23,6 +23,8 @@ export interface ForexIndicatorsDropdownProps {
   onToggleCrossPairSmt?: () => void;
   showLiquidityHeatmap?: boolean;
   onToggleLiquidityHeatmap?: () => void;
+  showExecutionReplay?: boolean;
+  onToggleExecutionReplay?: () => void;
 }
 
 interface IndicatorItem {
@@ -62,6 +64,8 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
   onToggleCrossPairSmt,
   showLiquidityHeatmap = false,
   onToggleLiquidityHeatmap,
+  showExecutionReplay = false,
+  onToggleExecutionReplay,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 296 });
@@ -255,6 +259,21 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
             accentCls: 'text-amber-600 dark:text-[#D4AF37]',
             group: 'quant' as const,
             badge: 'BOOKMAP',
+          },
+        ]
+      : []),
+    ...(onToggleExecutionReplay
+      ? [
+          {
+            id: 'execution_replay',
+            label: 'Execution Replay (MFE/MAE)',
+            description: 'Account fills, MFE/MAE brackets, slippage & SL/TP opt',
+            active: showExecutionReplay,
+            onToggle: onToggleExecutionReplay,
+            icon: <Crosshair className="w-3.5 h-3.5" />,
+            accentCls: 'text-cyan-600 dark:text-cyan-400',
+            group: 'quant' as const,
+            badge: 'EDGE',
           },
         ]
       : []),

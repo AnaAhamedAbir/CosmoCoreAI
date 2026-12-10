@@ -6,6 +6,7 @@ Exchange Connection Pool ব্যবহার করে ultra-low latency order
 """
 
 import logging
+import re
 import time
 import asyncio
 from datetime import datetime, timezone
@@ -14,6 +15,10 @@ from sqlalchemy.orm import Session
 from app import models
 from app.core.security import decrypt_key
 from app.services.exchange_pool import get_or_create_exchange
+try:
+    import aiohttp
+except ImportError:
+    aiohttp = None
 try:
     from app.services.exchange_pool import is_ws_api_ready, prewarm_exchange_connections, schedule_ws_api_prewarm
 except ImportError:
@@ -33,6 +38,181 @@ except ImportError:
     import ccxt.async_support as ccxt
 
 logger = logging.getLogger(__name__)
+
+# Bounded stale-cache window for non-forced open-order chart overlay polls ONLY.
+# Position & balance reads NEVER serve stale cache so risk/PnL/margin numbers remain authoritative.
+_OPEN_ORDERS_STALE_FALLBACK_MAX_AGE = 8.0
+
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)\b(signature|api_?key|secret|passphrase|token)=([^&\s'\"}\]]+)"
+)
+
+
+def _sanitize_exchange_error_text(text: Any) -> str:
+    """Redact signed query parameters/credentials while preserving symbol, timestamp, and error codes."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    return _SENSITIVE_QUERY_RE.sub(r"\1=[REDACTED]", raw)
+
+
+def _format_exchange_error_for_log(exc: Exception) -> str:
+    """Format an exchange exception with its class, underlying transport cause, and redacted text."""
+    exc_name = type(exc).__name__
+    cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+    cause_tag = (
+        f" (cause={type(cause).__name__})"
+        if cause is not None and cause is not exc
+        else ""
+    )
+    sanitized = _sanitize_exchange_error_text(exc)
+    return f"{exc_name}{cause_tag}: {sanitized}" if sanitized else f"{exc_name}{cause_tag}"
+
+
+def _ccxt_exc_tuple(*names: str) -> Tuple[type, ...]:
+    """Safely resolve CCXT exception classes (works even when ccxt is lightweight-stubbed in unit tests)."""
+    found = []
+    for name in names:
+        cls = getattr(ccxt, name, None)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            found.append(cls)
+    return tuple(found)
+
+
+def _is_retryable_socket_drop(exc: Exception) -> bool:
+    """
+    Returns True ONLY for instant transport/keep-alive socket drops on read-only requests
+    (e.g. aiohttp.ServerDisconnectedError / ClientOSError / ClientPayloadError / ConnectionResetError).
+
+    Explicitly returns False for:
+    - RateLimitExceeded / DDoSProtection (429/418) — NEVER retry, protects shared SaaS IP!
+    - RequestTimeout — already waited full timeout; retrying would double hang time!
+    - AuthenticationError / PermissionDenied / BadRequest / InvalidOrder — non-transient!
+    - Any exchange error containing an HTTP status code or JSON error code body.
+    """
+    non_retryable = _ccxt_exc_tuple(
+        "RateLimitExceeded",
+        "DDoSProtection",
+        "RequestTimeout",
+        "AuthenticationError",
+        "PermissionDenied",
+        "AccountNotEnabled",
+        "AccountSuspended",
+        "BadSymbol",
+        "BadRequest",
+        "InvalidOrder",
+        "InsufficientFunds",
+    )
+    if non_retryable and isinstance(exc, non_retryable):
+        return False
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return False
+
+    # Inspect the exception chain (__cause__ / __context__) for an aiohttp or OS socket drop.
+    socket_drop_types = [ConnectionResetError, BrokenPipeError, ConnectionAbortedError]
+    if aiohttp is not None:
+        for attr in (
+            "ServerDisconnectedError",
+            "ClientConnectionResetError",
+            "ClientOSError",
+            "ClientPayloadError",
+        ):
+            cls = getattr(aiohttp, attr, None)
+            if isinstance(cls, type) and issubclass(cls, BaseException):
+                socket_drop_types.append(cls)
+    socket_drop_tuple = tuple(socket_drop_types)
+
+    seen = set()
+    cur: Optional[BaseException] = exc
+    found_socket_drop = False
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (asyncio.TimeoutError, TimeoutError)):
+            return False
+        if isinstance(cur, socket_drop_tuple):
+            found_socket_drop = True
+            break
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+
+    if not found_socket_drop:
+        return False
+
+    # Defensive guard: never retry if the message looks like an HTTP 4xx/5xx rate-limit or exchange JSON error.
+    msg = str(exc or "")
+    if '"code"' in msg or "'code'" in msg:
+        return False
+    return True
+
+
+async def _retry_readonly_on_socket_drop(
+    coro_factory,
+    *,
+    label: str,
+    exchange_name: str,
+    symbol: str,
+):
+    """
+    Executes a read-only exchange GET call and performs at most ONE immediate retry
+    when aiohttp hits a half-closed keep-alive TCP socket (e.g. ServerDisconnectedError).
+    """
+    try:
+        return await coro_factory()
+    except Exception as first_err:
+        if not _is_retryable_socket_drop(first_err):
+            raise
+        logger.warning(
+            f"[ReadRetry] Transient socket drop on {label} ({exchange_name} {symbol}): "
+            f"{_format_exchange_error_for_log(first_err)} — retrying once on fresh connection"
+        )
+        await asyncio.sleep(0.05)
+        return await coro_factory()
+
+
+def _classify_exchange_http_error(
+    exc: Exception,
+    exchange_name: str,
+    label: str,
+) -> Tuple[int, str]:
+    """
+    Maps upstream exchange exceptions to accurate SaaS HTTP status codes and clean,
+    signature-redacted user/operator error details.
+
+    Frontend interceptor contract (client.ts):
+    - NEVER return 401 for upstream exchange API-key auth errors (401 is reserved strictly
+      for CosmoCoreAI JWT session expiry; returning 401 would trigger JWT refresh/logout).
+      Use 403 Forbidden instead.
+    - NEVER return 502/504 for upstream exchange timeouts/drops (502/504 are reserved for
+      Nginx deployment/gateway errors and trigger the `app:version-updating` banner).
+      Use 503 Service Unavailable (without `maintenance_mode`) instead.
+    """
+    ex_upper = str(exchange_name or "Exchange").strip().upper()
+    sanitized = _sanitize_exchange_error_text(exc)
+
+    perm_cls = _ccxt_exc_tuple("PermissionDenied", "AccountNotEnabled", "AccountSuspended")
+    if perm_cls and isinstance(exc, perm_cls):
+        return 403, f"{label}: {ex_upper} API permission error"
+
+    auth_cls = _ccxt_exc_tuple("AuthenticationError")
+    if auth_cls and isinstance(exc, auth_cls):
+        return 403, f"{label}: {ex_upper} API authentication error"
+
+    rl_cls = _ccxt_exc_tuple("RateLimitExceeded", "DDoSProtection")
+    if rl_cls and isinstance(exc, rl_cls):
+        return 429, f"{label}: {ex_upper} rate limit reached, please wait briefly"
+
+    timeout_cls = _ccxt_exc_tuple("RequestTimeout")
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or (timeout_cls and isinstance(exc, timeout_cls)):
+        return 503, f"{label}: {ex_upper} request timed out"
+
+    unavail_cls = _ccxt_exc_tuple("ExchangeNotAvailable", "OnMaintenance", "NetworkError")
+    if (unavail_cls and isinstance(exc, unavail_cls)) or _is_retryable_socket_drop(exc):
+        return 503, f"{label}: {ex_upper} temporarily unreachable"
+
+    bad_cls = _ccxt_exc_tuple("BadSymbol", "BadRequest")
+    if bad_cls and isinstance(exc, bad_cls):
+        return 400, f"{label}: {sanitized}"
+
+    return 500, f"{label}: {sanitized}"
 
 
 async def _send_trade_fired_notification(
@@ -230,14 +410,15 @@ async def _maybe_emit_api_health_alert(
         if not is_exchange_auth_error(exc):
             return
         ex_label = str(exchange_name or "exchange")
+        safe_err = _sanitize_exchange_error_text(exc)[:250]
         await SystemNotificationService.emit(
             user_id=user_id,
             category="market_alerts",
             title="Exchange API Key Issue",
-            message=f"{ex_label.upper()} API authentication/permission error: {str(exc)[:250]}",
+            message=f"{ex_label.upper()} API authentication/permission error: {safe_err}",
             event_type="api_health",
             severity="critical",
-            meta={"exchange": ex_label, "error": str(exc)[:250]},
+            meta={"exchange": ex_label, "error": safe_err},
             dedup_key=f"api_health:{user_id}:{ex_label}:{int(time.time() // 300)}",
         )
     except Exception as notify_err:
@@ -858,7 +1039,12 @@ class ManualTradeService:
                     api_key_id, meta.get('is_futures', is_futures), max_age_seconds=2.5, is_inverse=is_inv
                 )
             if balance is None:
-                balance = await ManualTradeService._fetch_wallet_balance(exchange, symbol, meta, api_key_id=api_key_id)
+                balance = await _retry_readonly_on_socket_drop(
+                    lambda: ManualTradeService._fetch_wallet_balance(exchange, symbol, meta, api_key_id=api_key_id),
+                    label="balance",
+                    exchange_name=api_key_record.exchange,
+                    symbol=symbol,
+                )
             if is_futures:
                 pw_key = f"{api_key_id}_{symbol}"
                 now_pw = time.time()
@@ -968,8 +1154,15 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Fast balance fetch failed: {api_key_record.exchange} {e}")
-            raise HTTPException(status_code=500, detail=f"Balance Error: {str(e)}")
+            status_code, clean_detail = _classify_exchange_http_error(
+                e, api_key_record.exchange, "Balance Error"
+            )
+            log_detail = _format_exchange_error_for_log(e)
+            if status_code == 429:
+                logger.warning(f"Fast balance rate-limited ({api_key_record.exchange} {symbol}): {log_detail}")
+            else:
+                logger.error(f"Fast balance fetch failed ({api_key_record.exchange} {symbol}): {log_detail}")
+            raise HTTPException(status_code=status_code, detail=clean_detail)
 
     @staticmethod
     async def get_active_position(db: Session, user_id: int, api_key_id: int, symbol: str, force_refresh: bool = False, max_age_seconds: float = 1.5) -> dict:
@@ -1013,7 +1206,12 @@ class ManualTradeService:
             if is_inv:
                 pos_params['subType'] = 'inverse'
 
-            positions = await exchange.fetch_positions([symbol], pos_params)
+            positions = await _retry_readonly_on_socket_drop(
+                lambda: exchange.fetch_positions([symbol], pos_params),
+                label="positions",
+                exchange_name=api_key_record.exchange,
+                symbol=symbol,
+            )
             if isinstance(positions, list) and positions:
                 ManualTradeService._cache_position_risk_metadata(exchange, symbol, is_inv, positions)
             pw_key = f"{api_key_id}_{symbol}"
@@ -1146,8 +1344,15 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Fast position fetch failed: {api_key_record.exchange} {e}")
-            raise HTTPException(status_code=500, detail=f"Position Error: {str(e)}")
+            status_code, clean_detail = _classify_exchange_http_error(
+                e, api_key_record.exchange, "Position Error"
+            )
+            log_detail = _format_exchange_error_for_log(e)
+            if status_code == 429:
+                logger.warning(f"Fast position rate-limited ({api_key_record.exchange} {symbol}): {log_detail}")
+            else:
+                logger.error(f"Fast position fetch failed ({api_key_record.exchange} {symbol}): {log_detail}")
+            raise HTTPException(status_code=status_code, detail=clean_detail)
 
     @staticmethod
     def _extract_trigger_price(order_dict: dict, info_dict: dict = None) -> float:
@@ -1214,8 +1419,18 @@ class ManualTradeService:
                     asyncio.create_task(ManualTradeService._prewarm_futures_trading_state(exchange, symbol, is_inverse=is_inv))
             if is_futures and not is_inv:
                 std_res, stop_res = await asyncio.gather(
-                    exchange.fetch_open_orders(symbol),
-                    exchange.fetch_open_orders(symbol, params={'stop': True}),
+                    _retry_readonly_on_socket_drop(
+                        lambda: exchange.fetch_open_orders(symbol),
+                        label="open_orders",
+                        exchange_name=api_key_record.exchange,
+                        symbol=symbol,
+                    ),
+                    _retry_readonly_on_socket_drop(
+                        lambda: exchange.fetch_open_orders(symbol, params={'stop': True}),
+                        label="open_stop_orders",
+                        exchange_name=api_key_record.exchange,
+                        symbol=symbol,
+                    ),
                     return_exceptions=True,
                 )
                 if isinstance(std_res, Exception):
@@ -1224,9 +1439,17 @@ class ManualTradeService:
                 if not isinstance(stop_res, Exception) and stop_res:
                     raw_orders.extend(stop_res)
                 elif isinstance(stop_res, Exception):
-                    logger.debug(f'Failed to fetch conditional stop orders for {symbol}: {stop_res}')
+                    logger.debug(
+                        f"Failed to fetch conditional stop orders for {symbol}: "
+                        f"{_format_exchange_error_for_log(stop_res)}"
+                    )
             else:
-                raw_orders = await exchange.fetch_open_orders(symbol)
+                raw_orders = await _retry_readonly_on_socket_drop(
+                    lambda: exchange.fetch_open_orders(symbol),
+                    label="open_orders",
+                    exchange_name=api_key_record.exchange,
+                    symbol=symbol,
+                )
 
             # Exclude internal disaster SL orders that belong to active software Smart Chases
             # and index linked entry_price values for active TP orders (for Spot & multi-bracket P/L).
@@ -1343,15 +1566,43 @@ class ManualTradeService:
                     ManualTradeService._ORDER_META_CACHE[(int(api_key_id), order_id_str)] = (order_entry, now_ts)
 
             res = {"orders": orders, "symbol": symbol, "exchange": api_key_record.exchange}
-            ManualTradeService._OPEN_ORDERS_CACHE[cache_key] = (now_ts, res)
+            ManualTradeService._OPEN_ORDERS_CACHE[cache_key] = (time.time(), res)
             return res
 
         except HTTPException:
             raise
         except Exception as e:
+            status_code, clean_detail = _classify_exchange_http_error(
+                e, api_key_record.exchange, "Open Orders Error"
+            )
+            log_detail = _format_exchange_error_for_log(e)
+            if (
+                not force_refresh
+                and status_code in (503, 504)
+                and cache_key in ManualTradeService._OPEN_ORDERS_CACHE
+            ):
+                cached_ts, cached_res = ManualTradeService._OPEN_ORDERS_CACHE[cache_key]
+                age_sec = time.time() - cached_ts
+                if age_sec <= _OPEN_ORDERS_STALE_FALLBACK_MAX_AGE:
+                    logger.warning(
+                        f"Open limit orders transient failure ({api_key_record.exchange} {symbol}, "
+                        f"{log_detail}); serving bounded stale cache (age={age_sec:.2f}s)"
+                    )
+                    return {
+                        **cached_res,
+                        "stale": True,
+                        "stale_age_ms": int(age_sec * 1000),
+                    }
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Open limit orders fetch failed: {api_key_record.exchange} {e}")
-            raise HTTPException(status_code=500, detail=f"Open Orders Error: {str(e)}")
+            if status_code == 429:
+                logger.warning(
+                    f"Open limit orders rate-limited ({api_key_record.exchange} {symbol}): {log_detail}"
+                )
+            else:
+                logger.error(
+                    f"Open limit orders fetch failed ({api_key_record.exchange} {symbol}): {log_detail}"
+                )
+            raise HTTPException(status_code=status_code, detail=clean_detail)
 
     @staticmethod
     def _should_use_ohlcv_predictor(
@@ -3239,7 +3490,8 @@ class ManualTradeService:
         except HTTPException:
             raise
         except Exception as e:
-            err_str = str(e)
+            err_str = _sanitize_exchange_error_text(e)
+            log_err = _format_exchange_error_for_log(e)
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
             await _emit_manual_trade_in_app(
                 user_id=user_id,
@@ -3263,11 +3515,11 @@ class ManualTradeService:
                 ])
             )
             if is_exchange_rejection:
-                logger.warning(f"⚠️ Manual order rejected by exchange ({order_req.symbol}): {err_str}")
+                logger.warning(f"⚠️ Manual order rejected by exchange ({order_req.symbol}): {log_err}")
                 raise HTTPException(status_code=400, detail=f"Exchange Error: {err_str}")
             
             import traceback
-            logger.error(f"Internal order placement failure: {e}\n{traceback.format_exc()}")
+            logger.error(f"Internal order placement failure: {log_err}\n{_sanitize_exchange_error_text(traceback.format_exc())}")
             raise HTTPException(status_code=500, detail=f"Internal Server Error: {err_str}")
 
     @staticmethod
@@ -3676,7 +3928,8 @@ class ManualTradeService:
         except HTTPException:
             raise
         except Exception as e:
-            err_str = str(e)
+            err_str = _sanitize_exchange_error_text(e)
+            log_err = _format_exchange_error_for_log(e)
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
             await _emit_manual_trade_in_app(
                 user_id=user_id,
@@ -3700,10 +3953,10 @@ class ManualTradeService:
                 ])
             )
             if is_exchange_rejection:
-                logger.warning(f"⚠️ Order edit rejected by exchange ({symbol}): {err_str}")
+                logger.warning(f"⚠️ Order edit rejected by exchange ({symbol}): {log_err}")
                 raise HTTPException(status_code=400, detail=f"Order Edit Failed: {err_str}")
 
-            logger.error(f"Internal order edit error: {e}")
+            logger.error(f"Internal order edit error: {log_err}")
             raise HTTPException(status_code=500, detail=f"Order Edit Failed: {err_str}")
         finally:
             if tp_edit_guarded_sl_ids:
@@ -4682,8 +4935,8 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Emergency force order error ({symbol}): {e}")
-            raise HTTPException(status_code=400, detail=f"Emergency Force {side.upper()} Failed: {str(e)}")
+            logger.error(f"Emergency force order error ({symbol}): {_format_exchange_error_for_log(e)}")
+            raise HTTPException(status_code=400, detail=f"Emergency Force {side.upper()} Failed: {_sanitize_exchange_error_text(e)}")
 
     @staticmethod
     async def cancel_manual_order(
@@ -4880,8 +5133,8 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Error cancelling order {specific_oid} ({symbol}): {e}")
-            raise HTTPException(status_code=400, detail=f"Failed to cancel order: {str(e)}")
+            logger.error(f"Error cancelling order {specific_oid} ({symbol}): {_format_exchange_error_for_log(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to cancel order: {_sanitize_exchange_error_text(e)}")
 
     @staticmethod
     async def cancel_all_manual_orders(
@@ -5000,8 +5253,8 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Error cancelling all orders ({symbol}): {e}")
-            raise HTTPException(status_code=400, detail=f"Failed to cancel all orders: {str(e)}")
+            logger.error(f"Error cancelling all orders ({symbol}): {_format_exchange_error_for_log(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to cancel all orders: {_sanitize_exchange_error_text(e)}")
 
     @staticmethod
     async def close_active_position(
@@ -5224,7 +5477,7 @@ class ManualTradeService:
             raise
         except Exception as e:
             await _maybe_emit_api_health_alert(user_id, api_key_record.exchange, e)
-            logger.error(f"Error closing position ({symbol}): {e}")
-            raise HTTPException(status_code=400, detail=f"Failed to close position: {str(e)}")
+            logger.error(f"Error closing position ({symbol}): {_format_exchange_error_for_log(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to close position: {_sanitize_exchange_error_text(e)}")
 
 manual_trade_service = ManualTradeService()

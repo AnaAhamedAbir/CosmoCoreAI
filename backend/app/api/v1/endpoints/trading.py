@@ -1493,8 +1493,9 @@ async def get_api_key_balance(
     except HTTPException as he:
         raise he
     except Exception as e:
-        logger.error(f"Balance fetch failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Balance Error: {str(e)}")
+        from app.services.manual_trade_service import _format_exchange_error_for_log, _sanitize_exchange_error_text
+        logger.error(f"Balance fetch failed: {_format_exchange_error_for_log(e)}")
+        raise HTTPException(status_code=500, detail=f"Balance Error: {_sanitize_exchange_error_text(e)}")
 
 
 @router.get("/api-key-fees/{api_key_id}")
@@ -1548,25 +1549,30 @@ async def get_api_key_position(
     except HTTPException as he:
         raise he
     except Exception as e:
-        logger.error(f"Position fetch failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Position Error: {str(e)}")
+        from app.services.manual_trade_service import _format_exchange_error_for_log, _sanitize_exchange_error_text
+        logger.error(f"Position fetch failed: {_format_exchange_error_for_log(e)}")
+        raise HTTPException(status_code=500, detail=f"Position Error: {_sanitize_exchange_error_text(e)}")
 
 @router.get("/open-limit-orders/{api_key_id}")
 async def get_open_limit_orders(
     api_key_id: int,
     symbol: str,
+    force_refresh: bool = False,
     db: Session = Depends(deps.get_db),
     current_user: models.User = Depends(deps.get_current_user)
 ):
     """Fetch all open limit orders for a specific API key and symbol — used for chart overlay."""
     try:
         from app.services.manual_trade_service import manual_trade_service
-        return await manual_trade_service.get_open_limit_orders(db, current_user.id, api_key_id, symbol)
+        return await manual_trade_service.get_open_limit_orders(
+            db, current_user.id, api_key_id, symbol, force_refresh=force_refresh
+        )
     except HTTPException as he:
         raise he
     except Exception as e:
-        logger.error(f"Open orders fetch failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Open Orders Error: {str(e)}")
+        from app.services.manual_trade_service import _format_exchange_error_for_log, _sanitize_exchange_error_text
+        logger.error(f"Open orders fetch failed: {_format_exchange_error_for_log(e)}")
+        raise HTTPException(status_code=500, detail=f"Open Orders Error: {_sanitize_exchange_error_text(e)}")
 
 @router.get("/active-software-brackets/{api_key_id}")
 async def get_active_software_brackets(

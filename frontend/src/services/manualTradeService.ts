@@ -155,18 +155,23 @@ function _coalescedPoll<T>(key: string, fetcher: () => Promise<T>, bypassCache =
     if (cached && now - cached.ts < POLL_MICRO_CACHE_TTL_MS) {
       return Promise.resolve(cached.data as T);
     }
-  }
-  const existing = _inflightPolls.get(key);
-  if (existing) {
-    return existing as Promise<T>;
+    const existing = _inflightPolls.get(key);
+    if (existing) {
+      return existing as Promise<T>;
+    }
   }
   const p = fetcher()
     .then((data) => {
-      _pollMicroCache.set(key, { ts: Date.now(), data });
+      // Never micro-cache backend stale snapshots so recovery picks up fresh exchange data immediately.
+      if (!(data && typeof data === 'object' && (data as any).stale === true)) {
+        _pollMicroCache.set(key, { ts: Date.now(), data });
+      }
       return data;
     })
     .finally(() => {
-      _inflightPolls.delete(key);
+      if (_inflightPolls.get(key) === p) {
+        _inflightPolls.delete(key);
+      }
     });
   _inflightPolls.set(key, p);
   return p;
@@ -314,7 +319,8 @@ export const manualTradeService = {
     return _coalescedPoll(
       key,
       async () => {
-        const response = await api.get(`/trading/open-limit-orders/${apiKeyId}?symbol=${encodeURIComponent(symbol)}`);
+        const suffix = forceRefresh ? '&force_refresh=true' : '';
+        const response = await api.get(`/trading/open-limit-orders/${apiKeyId}?symbol=${encodeURIComponent(symbol)}${suffix}`);
         return response.data;
       },
       forceRefresh

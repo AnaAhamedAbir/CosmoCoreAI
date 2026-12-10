@@ -38,9 +38,14 @@ export const useOpenOrders = (
 ): OpenLimitOrder[] => {
   const [orders, setOrders] = useState<OpenLimitOrder[]>([]);
   const ordersRef = useRef<OpenLimitOrder[]>([]);
+  const lastExchangeOrdersRef = useRef<OpenLimitOrder[]>([]);
+  const lastSoftwareSlsRef = useRef<OpenLimitOrder[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isVisibleRef = useRef(typeof document !== 'undefined' ? document.visibilityState === 'visible' : true);
   const isMountedRef = useRef(true); // BUG-05: mount guard
+  const activeScopeRef = useRef<string>('');
+  const consecutiveOrderErrorsRef = useRef<number>(0);
+  const consecutiveSlErrorsRef = useRef<number>(0);
   // Short-lived optimistic tombstone IDs so in-flight HTTP polls cannot resurrect cancelled lines
   const tombstoneMapRef = useRef<Map<string, number>>(new Map());
   // Short-lived optimistic added/synced order lines so chart renders at 0ms even during in-flight HTTP polls
@@ -56,7 +61,7 @@ export const useOpenOrders = (
       ? Math.max(intervalMs ?? 2000, thermalProfile.timings.openOrdersPollMs)
       : intervalMs;
 
-  const fetchOrders = useCallback(async () => {
+  const fetchOrders = useCallback(async (forceRefresh: boolean = false) => {
     // BUG-05 fix: skip stale fetches after unmount, when disabled, or when tab is hidden
     if (
       !enabled ||
@@ -68,43 +73,78 @@ export const useOpenOrders = (
     ) {
       return;
     }
+    const requestScope = `${apiKeyId}:${String(symbol).trim().toUpperCase()}`;
     try {
       const numKey = Number(apiKeyId);
+      let openOrdersFailed = false;
+      let slFailed = false;
       const [openOrdersData, slData] = await Promise.all([
-        manualTradeService.getOpenLimitOrders(numKey, symbol).catch(() => ({ orders: [] })),
-        manualTradeService.getActiveSoftwareBrackets(numKey, symbol).catch(() => [])
+        manualTradeService.getOpenLimitOrders(numKey, symbol, forceRefresh).catch(() => {
+          openOrdersFailed = true;
+          return null;
+        }),
+        manualTradeService.getActiveSoftwareBrackets(numKey, symbol, forceRefresh).catch(() => {
+          slFailed = true;
+          return null;
+        })
       ]);
 
-      // Guard again after await — component may have unmounted or been disabled during the request
-      if (isMountedRef.current && enabled) {
+      // Guard again after await — component may have unmounted, disabled, or switched scope
+      if (isMountedRef.current && enabled && activeScopeRef.current === requestScope) {
         const now = Date.now();
         const tombstones = tombstoneMapRef.current;
         for (const [tid, exp] of tombstones.entries()) {
           if (exp <= now) tombstones.delete(tid);
         }
 
-        const limitOrders = (openOrdersData?.orders ?? (Array.isArray(openOrdersData) ? openOrdersData : [])).map((o: any) => ({
-          ...o,
-          entryPrice: o.entryPrice ? Number(o.entryPrice) : undefined,
-          isIceberg: Boolean(o.isIceberg),
-          icebergQty: o.icebergQty ? Number(o.icebergQty) : undefined
-        }));
-        const rawSLs = Array.isArray(slData) ? slData : [];
-        const softwareSLs = rawSLs
-          .filter((sl: any) => sl.status !== 'chasing' && sl.status !== 'pegging' && sl.type !== 'smart_peg')
-          .map((sl: any) => ({
-            id: String(sl.id),
-            side: sl.side,
-            price: Number(sl.trigger_price ?? sl.price ?? 0),
-            amount: Number(sl.amount ?? 0),
-            filled: 0,
-            remaining: Number(sl.amount ?? 0),
-            isSoftwareSL: true,
-            mode: sl.mode,
-            type: sl.type,
-            entryPrice: sl.entry_price ? Number(sl.entry_price) : undefined,
-          }))
-          .filter((sl: any) => sl.price > 0);
+        let limitOrders: OpenLimitOrder[];
+        if (openOrdersFailed) {
+          consecutiveOrderErrorsRef.current += 1;
+          // Preserve last confirmed exchange orders (including exchange STOP orders) across 1-2 transient blips
+          // so chart lines don't falsely vanish, even if triggered by a forced post-mutation refresh;
+          // tombstones & optimistic additions still apply below. Clear on sustained outage (> 2 failures).
+          limitOrders = consecutiveOrderErrorsRef.current <= 2 ? lastExchangeOrdersRef.current : [];
+          if (consecutiveOrderErrorsRef.current > 2) {
+            lastExchangeOrdersRef.current = [];
+          }
+        } else {
+          consecutiveOrderErrorsRef.current = 0;
+          limitOrders = (openOrdersData?.orders ?? (Array.isArray(openOrdersData) ? openOrdersData : [])).map((o: any) => ({
+            ...o,
+            entryPrice: o.entryPrice ? Number(o.entryPrice) : undefined,
+            isIceberg: Boolean(o.isIceberg),
+            icebergQty: o.icebergQty ? Number(o.icebergQty) : undefined
+          }));
+          lastExchangeOrdersRef.current = limitOrders;
+        }
+
+        let softwareSLs: OpenLimitOrder[];
+        if (slFailed) {
+          consecutiveSlErrorsRef.current += 1;
+          softwareSLs = consecutiveSlErrorsRef.current <= 2 ? lastSoftwareSlsRef.current : [];
+          if (consecutiveSlErrorsRef.current > 2) {
+            lastSoftwareSlsRef.current = [];
+          }
+        } else {
+          consecutiveSlErrorsRef.current = 0;
+          const rawSLs = Array.isArray(slData) ? slData : [];
+          softwareSLs = rawSLs
+            .filter((sl: any) => sl.status !== 'chasing' && sl.status !== 'pegging' && sl.type !== 'smart_peg')
+            .map((sl: any) => ({
+              id: String(sl.id),
+              side: sl.side,
+              price: Number(sl.trigger_price ?? sl.price ?? 0),
+              amount: Number(sl.amount ?? 0),
+              filled: 0,
+              remaining: Number(sl.amount ?? 0),
+              isSoftwareSL: true,
+              mode: sl.mode,
+              type: sl.type,
+              entryPrice: sl.entry_price ? Number(sl.entry_price) : undefined,
+            }))
+            .filter((sl: any) => sl.price > 0);
+          lastSoftwareSlsRef.current = softwareSLs;
+        }
         const deduped = new Map<string, OpenLimitOrder>();
         for (const o of limitOrders) {
           if (o?.id !== undefined && o?.id !== null && String(o.id) !== '') {
@@ -157,7 +197,7 @@ export const useOpenOrders = (
     const handleRefresh = () => {
       if (enabled) {
         manualTradeService.invalidatePollCache(apiKeyId);
-        fetchOrders();
+        fetchOrders(true);
       }
     };
     const handleOptimisticRemove = (e: Event) => {
@@ -184,6 +224,8 @@ export const useOpenOrders = (
         tombstoneMapRef.current.set(id, expiry);
         optimisticOrdersRef.current.delete(id);
       });
+      lastExchangeOrdersRef.current = lastExchangeOrdersRef.current.filter((o) => !targets.has(String(o.id)));
+      lastSoftwareSlsRef.current = lastSoftwareSlsRef.current.filter((o) => !targets.has(String(o.id)));
       setOrders((prev) => prev.filter((o) => !targets.has(String(o.id))));
     };
     const handleOptimisticClear = (e: Event) => {
@@ -197,6 +239,8 @@ export const useOpenOrders = (
         if (o?.id) tombstoneMapRef.current.set(String(o.id), expiry);
       }
       optimisticOrdersRef.current.clear();
+      lastExchangeOrdersRef.current = [];
+      lastSoftwareSlsRef.current = [];
       setOrders([]);
     };
     const handleOptimisticAdd = (e: Event) => {
@@ -288,7 +332,7 @@ export const useOpenOrders = (
       } else {
         tombstoneMapRef.current.clear();
       }
-      fetchOrders();
+      fetchOrders(true);
     };
 
     const handleOptimisticSwap = (event: Event) => {
@@ -359,18 +403,33 @@ export const useOpenOrders = (
   useEffect(() => {
     if (!enabled || !apiKeyId || !symbol) {
       isMountedRef.current = false;
+      activeScopeRef.current = '';
+      consecutiveOrderErrorsRef.current = 0;
+      consecutiveSlErrorsRef.current = 0;
+      lastExchangeOrdersRef.current = [];
+      lastSoftwareSlsRef.current = [];
       optimisticOrdersRef.current.clear();
       tombstoneMapRef.current.clear();
       setOrders([]);
       return;
     }
 
+    const nextScope = `${apiKeyId}:${String(symbol).trim().toUpperCase()}`;
+    const scopeChanged = activeScopeRef.current !== nextScope;
+    activeScopeRef.current = nextScope;
     isMountedRef.current = true; // BUG-05: mark mounted on (re)run
+    consecutiveOrderErrorsRef.current = 0;
+    consecutiveSlErrorsRef.current = 0;
     optimisticOrdersRef.current.clear();
     tombstoneMapRef.current.clear();
+    if (scopeChanged) {
+      lastExchangeOrdersRef.current = [];
+      lastSoftwareSlsRef.current = [];
+      setOrders([]);
+    }
 
     fetchOrders(); // Immediate fetch on mount or dependency change
-    timerRef.current = setInterval(fetchOrders, effectiveIntervalMs);
+    timerRef.current = setInterval(() => fetchOrders(false), effectiveIntervalMs);
 
     return () => {
       isMountedRef.current = false; // BUG-05: mark unmounted before cleanup

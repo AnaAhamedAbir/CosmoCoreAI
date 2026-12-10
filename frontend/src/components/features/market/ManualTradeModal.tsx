@@ -818,9 +818,21 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     isActivelyChasingOrPegging,
   };
 
+  const openOrdersErrStreakRef = React.useRef<number>(0);
+  const bracketsErrStreakRef = React.useRef<number>(0);
+  const lastOrderScopeRef = React.useRef<string>('');
+
   const fetchActiveBrackets = React.useCallback(async (forceOpenOrders = false) => {
     if (!selectedApi) return;
     if (!forceOpenOrders && typeof document !== 'undefined' && document.hidden) return;
+    const scope = `${selectedApi}:${String(activeSymbol || '').trim().toUpperCase()}`;
+    if (lastOrderScopeRef.current !== scope) {
+      lastOrderScopeRef.current = scope;
+      openOrdersErrStreakRef.current = 0;
+      bracketsErrStreakRef.current = 0;
+      setOpenLimitOrders([]);
+      setActiveBrackets([]);
+    }
     try {
       const now = Date.now();
       const isVisible = typeof document === 'undefined' || (!document.hidden && document.visibilityState === 'visible');
@@ -836,16 +848,44 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         if (forceOpenOrders) {
           manualTradeService.invalidatePollCache(Number(selectedApi));
         }
+        let bracketsFailed = false;
+        let openOrdersFailed = false;
         const [bracketsRes, openOrdersRes] = await Promise.all([
-          manualTradeService.getActiveSoftwareBrackets(Number(selectedApi), activeSymbol).catch(() => []),
-          manualTradeService.getOpenLimitOrders(Number(selectedApi), activeSymbol).catch(() => ({ orders: [] }))
+          manualTradeService.getActiveSoftwareBrackets(Number(selectedApi), activeSymbol, forceOpenOrders).catch(() => {
+            bracketsFailed = true;
+            return null;
+          }),
+          manualTradeService.getOpenLimitOrders(Number(selectedApi), activeSymbol, forceOpenOrders).catch(() => {
+            openOrdersFailed = true;
+            return null;
+          })
         ]);
-        setActiveBrackets(bracketsRes || []);
-        const ordersList = Array.isArray(openOrdersRes) ? openOrdersRes : (openOrdersRes?.orders || []);
-        setOpenLimitOrders(ordersList);
+        if (lastOrderScopeRef.current !== scope) return;
+        if (!bracketsFailed) {
+          bracketsErrStreakRef.current = 0;
+          setActiveBrackets(bracketsRes || []);
+        } else {
+          bracketsErrStreakRef.current += 1;
+          if (bracketsErrStreakRef.current > 2) {
+            setActiveBrackets([]);
+          }
+        }
+        if (!openOrdersFailed) {
+          openOrdersErrStreakRef.current = 0;
+          const ordersList = Array.isArray(openOrdersRes) ? openOrdersRes : (openOrdersRes?.orders || []);
+          setOpenLimitOrders(ordersList);
+        } else {
+          openOrdersErrStreakRef.current += 1;
+          if (openOrdersErrStreakRef.current > 2) {
+            setOpenLimitOrders([]);
+          }
+        }
       } else {
         const data = await manualTradeService.getActiveSoftwareBrackets(Number(selectedApi), activeSymbol);
-        setActiveBrackets(data || []);
+        if (lastOrderScopeRef.current === scope) {
+          bracketsErrStreakRef.current = 0;
+          setActiveBrackets(data || []);
+        }
       }
     } catch (err) {
       // silent background check

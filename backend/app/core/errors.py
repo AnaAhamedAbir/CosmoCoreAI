@@ -1,4 +1,5 @@
 import logging
+import re
 from fastapi import Request, HTTPException, status
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -6,22 +7,36 @@ from typing import Union
 
 logger = logging.getLogger(__name__)
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)\b(signature|api_?key|secret|passphrase|token)=([^&\s'\"}\]]+)"
+)
+
+
+def _redact_sensitive_detail(detail):
+    if isinstance(detail, str):
+        return _SENSITIVE_QUERY_RE.sub(r"\1=[REDACTED]", detail)
+    return detail
+
+
 async def http_exception_handler(request: Request, exc: HTTPException):
     """
     Handle standard HTTPExceptions.
     Returns structured JSON: {"error": true, "message": "...", "details": ...}
-    Logs 5xx HTTPExceptions at ERROR level so Sys Monitor always captures server errors.
+    Logs 5xx HTTPExceptions at ERROR level so Sys Monitor always captures server errors,
+    while redacting any signed query parameters defensively.
     """
+    safe_detail = _redact_sensitive_detail(exc.detail)
     if exc.status_code >= 500:
+        label = "Upstream Service Unavailable" if exc.status_code == 503 else "Server Error"
         logger.error(
-            f"HTTP {exc.status_code} Server Error on {request.method} {request.url.path}: {exc.detail}"
+            f"HTTP {exc.status_code} {label} on {request.method} {request.url.path}: {safe_detail}"
         )
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "error": True,
-            "message": exc.detail,
-            "detail": exc.detail,
+            "message": safe_detail,
+            "detail": safe_detail,
         },
     )
 

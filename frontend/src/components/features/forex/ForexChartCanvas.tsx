@@ -20,6 +20,7 @@ import {
 } from 'lightweight-charts';
 import {
   ForexCandleItem,
+  ForexCrossPairSmtResponse,
   ForexExecutionOverlayResponse,
   ForexFootprintBar,
   ForexFootprintResponse,
@@ -44,6 +45,7 @@ import {
   ForexHawkesPrimitive,
   ForexRegimeConePrimitive,
   ForexSessionVwapPrimitive,
+  ForexSmtPrimitive,
   ForexToxicityPrimitive,
 } from './quant';
 import {
@@ -111,6 +113,10 @@ interface ForexChartCanvasProps {
   showHawkesMarkers?: boolean;
   showHawkesIntensityStrip?: boolean;
   showHawkesLivePill?: boolean;
+  showCrossPairSmt?: boolean;
+  crossPairSmtData?: ForexCrossPairSmtResponse | null;
+  showSmtLines?: boolean;
+  showSmtSyntheticCurve?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
   onToggleChartFullscreen?: () => void;
@@ -340,6 +346,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   showHawkesMarkers = true,
   showHawkesIntensityStrip = true,
   showHawkesLivePill = true,
+  showCrossPairSmt = false,
+  crossPairSmtData = null,
+  showSmtLines = true,
+  showSmtSyntheticCurve = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
   onToggleChartFullscreen,
@@ -371,6 +381,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const regimeConePrimitiveRef = useRef<ForexRegimeConePrimitive | null>(null);
   const toxicityPrimitiveRef = useRef<ForexToxicityPrimitive | null>(null);
   const hawkesPrimitiveRef = useRef<ForexHawkesPrimitive | null>(null);
+  const smtPrimitiveRef = useRef<ForexSmtPrimitive | null>(null);
   const appliedRegimeOffsetRef = useRef<number | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
@@ -582,6 +593,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     mainSeries.attachPrimitive(hwkPrimitive);
     hawkesPrimitiveRef.current = hwkPrimitive;
 
+    const smtPrimitive = new ForexSmtPrimitive();
+    mainSeries.attachPrimitive(smtPrimitive);
+    smtPrimitiveRef.current = smtPrimitive;
+
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
       priceAxisPrimitiveRef.current?.tickNow(Math.floor(Date.now() / 1000));
@@ -774,6 +789,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       regimeConePrimitiveRef.current = null;
       toxicityPrimitiveRef.current = null;
       hawkesPrimitiveRef.current = null;
+      smtPrimitiveRef.current = null;
       appliedRegimeOffsetRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
@@ -875,6 +891,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         const prevRegState = regimeConePrimitiveRef.current?.state ?? null;
         const prevToxState = toxicityPrimitiveRef.current?.state ?? null;
         const prevHwkState = hawkesPrimitiveRef.current?.state ?? null;
+        const prevSmtState = smtPrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -889,6 +906,7 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         regimeConePrimitiveRef.current = null;
         toxicityPrimitiveRef.current = null;
         hawkesPrimitiveRef.current = null;
+        smtPrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -944,6 +962,13 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         }
         ps.attachPrimitive(hwkPrimitive);
         hawkesPrimitiveRef.current = hwkPrimitive;
+
+        const smtPrimitive = new ForexSmtPrimitive();
+        if (prevSmtState) {
+          smtPrimitive.setState(prevSmtState);
+        }
+        ps.attachPrimitive(smtPrimitive);
+        smtPrimitiveRef.current = smtPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -1613,6 +1638,40 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     showToxThermalStrip,
     showToxSkewPulse,
     hawkesIcebergData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const smt = smtPrimitiveRef.current;
+    if (!smt) return;
+    const fpOffset = isFootprintActive && showFootprintDeltaStrip ? 38 : 0;
+    const toxOffset = showToxicityVpin && showToxThermalStrip ? 34 : 0;
+    const hwkOffset = showHawkesIceberg && showHawkesIntensityStrip ? 32 : 0;
+    smt.setState({
+      enabled: Boolean(showCrossPairSmt && hasCandles),
+      isDark,
+      showSmtLines,
+      showSyntheticCurve: showSmtSyntheticCurve,
+      bottomOffsetPx: fpOffset + toxOffset + hwkOffset,
+      smtLines: crossPairSmtData?.smt_lines ?? [],
+      syntheticSeries: crossPairSmtData?.synthetic_series ?? [],
+      syntheticFv: crossPairSmtData?.synthetic_fv ?? null,
+    });
+  }, [
+    showCrossPairSmt,
+    hasCandles,
+    isDark,
+    showSmtLines,
+    showSmtSyntheticCurve,
+    isFootprintActive,
+    showFootprintDeltaStrip,
+    showToxicityVpin,
+    showToxThermalStrip,
+    showHawkesIceberg,
+    showHawkesIntensityStrip,
+    crossPairSmtData,
     broker,
     symbol,
     timeframe,

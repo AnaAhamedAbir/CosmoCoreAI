@@ -47,6 +47,14 @@ class ForexWebSocketManager:
         key = f"{str(broker or 'exness').lower()}:{to_canonical_pair(symbol)}"
         return self._live_ticks_cache.get(key)
 
+    def get_all_cached_ticks(self, broker: str) -> Dict[str, ForexTick]:
+        prefix = f"{str(broker or 'exness').lower()}:"
+        out: Dict[str, ForexTick] = {}
+        for k, v in list(self._live_ticks_cache.items()):
+            if k.startswith(prefix):
+                out[k[len(prefix) :]] = v
+        return out
+
     def _is_valid_tick(self, broker_name: str, tick: Optional[ForexTick]) -> bool:
         if not tick:
             return False

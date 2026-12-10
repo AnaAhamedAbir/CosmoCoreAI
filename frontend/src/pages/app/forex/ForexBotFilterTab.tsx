@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, Activity, Radar, Compass, Gauge, Flame, Zap } from 'lucide-react';
+import { Globe, Activity, Radar, Compass, Gauge, Flame, Zap, GitCompareArrows } from 'lucide-react';
 
 interface ForexBotFilterTabProps {
   useNewsFilter: boolean;
@@ -34,6 +34,10 @@ interface ForexBotFilterTabProps {
   setRequireHawkesGate?: (val: boolean) => void;
   hawkesGateMode?: 'balanced' | 'burst_confirm' | 'iceberg_guard';
   setHawkesGateMode?: (val: 'balanced' | 'burst_confirm' | 'iceberg_guard') => void;
+  requireSmtGate?: boolean;
+  setRequireSmtGate?: (val: boolean) => void;
+  smtGateMode?: 'balanced' | 'smt_strict' | 'strength_align';
+  setSmtGateMode?: (val: 'balanced' | 'smt_strict' | 'strength_align') => void;
 }
 
 export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
@@ -65,6 +69,10 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
   setRequireHawkesGate,
   hawkesGateMode = 'balanced',
   setHawkesGateMode,
+  requireSmtGate = false,
+  setRequireSmtGate,
+  smtGateMode = 'balanced',
+  setSmtGateMode,
 }) => {
   const handleSessionToggle = (sessionKey: string) => {
     setSessions((prev: any) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
@@ -421,6 +429,58 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
                         className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
                           hawkesGateMode === mId
                             ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireSmtGate && (
+            <div className="p-3 bg-indigo-500/10 rounded-xl border border-indigo-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-indigo-300 font-bold">
+                    <GitCompareArrows size={15} /> Auto SMT & 8-Currency Strength Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Blocks counter-SMT divergences & ensures entries align with G8 strong-vs-weak flows
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireSmtGate}
+                    onChange={(e) => setRequireSmtGate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                </div>
+              </label>
+
+              {requireSmtGate && setSmtGateMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Confirmation Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['balanced', 'Balanced'],
+                        ['smt_strict', 'SMT Strict'],
+                        ['strength_align', '8-FX Align'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setSmtGateMode(mId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          smtGateMode === mId
+                            ? 'bg-indigo-500 text-white'
                             : 'bg-black/40 text-gray-400 hover:text-white'
                         }`}
                       >

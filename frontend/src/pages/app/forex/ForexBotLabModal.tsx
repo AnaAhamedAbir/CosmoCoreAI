@@ -62,6 +62,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
   const [toxicityMaxSpreadZ, setToxicityMaxSpreadZ] = useState(2.5);
   const [requireHawkesGate, setRequireHawkesGate] = useState(false);
   const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
+  const [requireSmtGate, setRequireSmtGate] = useState(false);
+  const [smtGateMode, setSmtGateMode] = useState<'balanced' | 'smt_strict' | 'strength_align'>('balanced');
 
   if (!isOpen) return null;
 
@@ -106,6 +108,8 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
           require_hawkes_gate: requireHawkesGate,
           hawkes_gate_mode: hawkesGateMode,
           hawkes_sensitivity: 'balanced',
+          require_smt_gate: requireSmtGate,
+          smt_gate_mode: smtGateMode,
         },
       });
       onSuccess();
@@ -291,6 +295,10 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
               setRequireHawkesGate={setRequireHawkesGate}
               hawkesGateMode={hawkesGateMode}
               setHawkesGateMode={setHawkesGateMode}
+              requireSmtGate={requireSmtGate}
+              setRequireSmtGate={setRequireSmtGate}
+              smtGateMode={smtGateMode}
+              setSmtGateMode={setSmtGateMode}
             />
           )}
         </div>

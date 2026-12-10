@@ -23,14 +23,17 @@ def run_forex_bots_task():
         get_sub_timeframe,
     )
     from app.forex.services.quant import (
+        STRENGTH_BASKET_PAIRS,
         evaluate_hawkes_bot_confirmation,
         evaluate_regime_bot_confirmation,
         evaluate_session_vwap_bot_confirmation,
+        evaluate_smt_bot_confirmation,
         evaluate_toxicity_bot_confirmation,
         forex_hawkes_store,
         forex_toxicity_store,
         read_hawkes_telemetry_redis_sync,
         read_toxicity_telemetry_redis_sync,
+        resolve_smt_peer,
     )
     from app.forex.services.ws_manager import forex_ws_manager
     from app.forex.services.strategies import evaluate_forex_strategy
@@ -65,6 +68,7 @@ def run_forex_bots_task():
                             or bot_cfg_raw.get("require_regime_gate")
                             or bot_cfg_raw.get("require_toxicity_gate")
                             or bot_cfg_raw.get("require_hawkes_gate")
+                            or bot_cfg_raw.get("require_smt_gate")
                         )
                         else 60
                     )
@@ -366,6 +370,71 @@ def run_forex_bots_task():
                                     "Forex",
                                     "INFO",
                                     f"[ForexBot #{bot.id}] {hwk_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_smt_gate"):
+                            from app.forex.services.public_market_feed import public_forex_feed
+
+                            smt_mode = str(cfg.get("smt_gate_mode") or "balanced")
+                            bot_broker = bot.broker or "exness"
+                            bot_tf = bot.timeframe or "15m"
+                            peer_sym, _ = resolve_smt_peer(bot.pair)
+                            peer_candles = None
+                            try:
+                                peer_candles = await asyncio.wait_for(
+                                    broker.get_candles(symbol=peer_sym, timeframe=bot_tf, limit=120),
+                                    timeout=3.5,
+                                )
+                            except Exception:
+                                peer_candles = None
+                            # Fetch lightweight public basket for 8-currency strength alignment
+                            basket_map = {}
+                            if smt_mode in ("strength_align", "balanced"):
+                                try:
+                                    b_syms = [p for p in STRENGTH_BASKET_PAIRS if p not in (bot.pair, peer_sym)]
+                                    b_res = await asyncio.gather(
+                                        *(
+                                            asyncio.wait_for(
+                                                public_forex_feed.get_candles(symbol=p, timeframe=bot_tf, limit=30),
+                                                timeout=3.0,
+                                            )
+                                            for p in b_syms
+                                        ),
+                                        return_exceptions=True,
+                                    )
+                                    for p_sym, p_bars in zip(b_syms, b_res):
+                                        if not isinstance(p_bars, Exception) and p_bars:
+                                            basket_map[p_sym] = p_bars
+                                except Exception:
+                                    pass
+                            smt_ok, smt_reason, _ = evaluate_smt_bot_confirmation(
+                                broker=bot_broker,
+                                symbol=bot.pair,
+                                timeframe=bot_tf,
+                                signal=signal,
+                                primary_candles=candles,
+                                peer_candles=peer_candles,
+                                live_ticks=forex_ws_manager.get_all_cached_ticks(bot_broker),
+                                candles_by_symbol=basket_map,
+                                mode=smt_mode,
+                            )
+                            if not smt_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {smt_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {smt_reason}",
                                     source="bot",
                                 )
 

@@ -7,6 +7,12 @@ Each indicator/analytics module lives in its own self-contained file under
   2. An optional automated trading gate (`evaluate_*_bot_confirmation`) for ForexBotLab
 """
 
+from app.forex.services.quant.cross_pair_smt_engine import (
+    STRENGTH_BASKET_PAIRS,
+    build_cross_pair_smt_snapshot,
+    evaluate_smt_bot_confirmation,
+    resolve_smt_peer,
+)
 from app.forex.services.quant.execution_guard_overlay_engine import (
     build_execution_overlay_snapshot,
 )
@@ -38,6 +44,8 @@ from app.forex.services.quant.toxicity_vpin_engine import (
 __all__ = [
     "ForexHawkesTickStore",
     "ForexToxicityTickStore",
+    "STRENGTH_BASKET_PAIRS",
+    "build_cross_pair_smt_snapshot",
     "build_execution_overlay_snapshot",
     "build_hawkes_iceberg_snapshot",
     "build_regime_cone_snapshot",
@@ -46,6 +54,7 @@ __all__ = [
     "evaluate_hawkes_bot_confirmation",
     "evaluate_regime_bot_confirmation",
     "evaluate_session_vwap_bot_confirmation",
+    "evaluate_smt_bot_confirmation",
     "evaluate_toxicity_bot_confirmation",
     "forex_hawkes_store",
     "forex_toxicity_store",
@@ -53,4 +62,5 @@ __all__ = [
     "publish_toxicity_telemetry_redis",
     "read_hawkes_telemetry_redis_sync",
     "read_toxicity_telemetry_redis_sync",
+    "resolve_smt_peer",
 ]

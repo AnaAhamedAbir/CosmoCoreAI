@@ -615,3 +615,77 @@ class ForexHawkesIcebergResponse(BaseModel):
     bars: List[ForexHawkesBarSchema]
     markers: List[ForexHawkesEventMarkerSchema]
     summary: ForexHawkesSummarySchema
+
+
+# ==============================================================================
+# Modular Quant Engine #6: Auto SMT Divergence, Synthetic FV & 8-FX Strength
+# ==============================================================================
+class ForexSmtLineSchema(BaseModel):
+    start_time: int
+    start_price: float
+    end_time: int
+    end_price: float
+    kind: str
+    peer_symbol: str
+    peer_action: str
+    strength_score: float
+    is_recent: bool
+    label: str
+
+
+class ForexSyntheticPointSchema(BaseModel):
+    time: int
+    value: float
+
+
+class ForexCurrencyStrengthItemSchema(BaseModel):
+    currency: str
+    score: float
+    delta_bps: float
+    pairs_used: int
+    status: str
+    rank: int
+
+
+class ForexSyntheticFairValueSchema(BaseModel):
+    available: bool
+    formula: str
+    spot_price: float
+    synthetic_price: float
+    dislocation_pips: float
+    dislocation_bps: float
+    signal: str
+
+
+class ForexCrossPairSmtSummarySchema(BaseModel):
+    active_smt: str
+    active_smt_strength: float
+    smt_count: int
+    peer_correlation: float
+    lead_lag_status: str
+    base_currency: str
+    quote_currency: str
+    base_strength: float
+    quote_strength: float
+    pair_strength_spread: float
+    strongest_currency: str
+    weakest_currency: str
+    top_divergence_pair: str
+    pairs_sampled: int
+    recommended_action: str
+
+
+class ForexCrossPairSmtResponse(BaseModel):
+    broker: str
+    symbol: str
+    peer_symbol: str
+    correlation_sign: int
+    timeframe: str
+    decimals: int
+    pip_size: float
+    is_simulated: bool
+    smt_lines: List[ForexSmtLineSchema]
+    synthetic_series: List[ForexSyntheticPointSchema]
+    currency_strength: List[ForexCurrencyStrengthItemSchema]
+    synthetic_fv: ForexSyntheticFairValueSchema
+    summary: ForexCrossPairSmtSummarySchema

@@ -98,6 +98,14 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
                 HWK · {String(bot.config?.hawkes_gate_mode || 'balanced').replace(/_/g, ' ')}
               </span>
             )}
+            {bot.config?.require_smt_gate && (
+              <span
+                title={`Auto SMT Divergence & 8-FX Strength Gate (${bot.config?.smt_gate_mode || 'balanced'})`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-indigo-500/15 text-indigo-300 rounded-md border border-indigo-500/35 uppercase"
+              >
+                SMT · {String(bot.config?.smt_gate_mode || 'balanced').replace(/_/g, ' ')}
+              </span>
+            )}
           </div>
         </div>
         

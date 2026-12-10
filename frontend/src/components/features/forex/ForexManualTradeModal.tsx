@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Calculator, GripVertical, Loader2, ShieldAlert, X, Zap } from 'lucide-react';
+import { AlertTriangle, Calculator, GitCompareArrows, GripVertical, Loader2, ShieldAlert, X, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
 import {
   ForexBrokerAccount,
+  ForexCrossPairSmtSummary,
   ForexHawkesSummary,
   ForexLiveTick,
   ForexToxicitySummary,
@@ -20,6 +21,7 @@ interface ForexManualTradeModalProps {
   liveTick?: ForexLiveTick | null;
   toxicitySummary?: ForexToxicitySummary | null;
   hawkesSummary?: ForexHawkesSummary | null;
+  smtSummary?: ForexCrossPairSmtSummary | null;
   accountBalance: number;
   brokerAccounts: ForexBrokerAccount[];
   selectedBrokerAccountId?: number | null;
@@ -34,6 +36,7 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
   liveTick,
   toxicitySummary = null,
   hawkesSummary = null,
+  smtSummary = null,
   accountBalance,
   brokerAccounts,
   selectedBrokerAccountId,
@@ -380,6 +383,24 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
               <b className="uppercase">{hawkesSummary.active_event.replace(/_/g, ' ')}</b> · λ{' '}
               {hawkesSummary.burst_ratio.toFixed(1)}× · ER {Math.round(hawkesSummary.efficiency_ratio * 100)}% ·{' '}
               {hawkesSummary.recommended_action}
+            </div>
+          </div>
+        )}
+
+        {/* Live Cross-Pair SMT Divergence Alert (Module #6) */}
+        {smtSummary && smtSummary.active_smt && smtSummary.active_smt !== 'NONE' && (
+          <div
+            className={`flex items-start gap-2 p-2 rounded-lg border text-[10px] font-mono ${
+              smtSummary.active_smt === 'BULLISH_SMT'
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                : 'bg-rose-500/15 border-rose-500/45 text-rose-300'
+            }`}
+          >
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="leading-snug">
+              <b className="uppercase">{smtSummary.active_smt.replace(/_/g, ' ')}</b> · Strength{' '}
+              {smtSummary.pair_strength_spread >= 0 ? '+' : ''}
+              {smtSummary.pair_strength_spread.toFixed(0)} · {smtSummary.recommended_action}
             </div>
           </div>
         )}

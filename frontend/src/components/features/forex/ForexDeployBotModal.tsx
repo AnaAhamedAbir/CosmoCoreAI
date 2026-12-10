@@ -63,6 +63,8 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
   const [toxicityGateMode, setToxicityGateMode] = useState<'balanced' | 'strict' | 'vacuum_only'>('balanced');
   const [requireHawkesGate, setRequireHawkesGate] = useState(false);
   const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
+  const [requireSmtGate, setRequireSmtGate] = useState(false);
+  const [smtGateMode, setSmtGateMode] = useState<'balanced' | 'smt_strict' | 'strength_align'>('balanced');
   const [london, setLondon] = useState(true);
   const [ny, setNy] = useState(true);
   const matchingAccounts = brokerAccounts.filter((a) => a.broker.toLowerCase() === broker.toLowerCase());
@@ -120,6 +122,8 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
           require_hawkes_gate: requireHawkesGate,
           hawkes_gate_mode: hawkesGateMode,
           hawkes_sensitivity: 'balanced',
+          require_smt_gate: requireSmtGate,
+          smt_gate_mode: smtGateMode,
           trading_sessions: { london, ny, tokyo: false, sydney: false },
         },
       });
@@ -404,6 +408,41 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
                   className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
                     hawkesGateMode === mId
                       ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-black/40 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {mLabel}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 bg-indigo-500/10 p-2.5 rounded-xl border border-indigo-500/30 text-[11px]">
+          <label className="flex items-center gap-1.5 cursor-pointer text-indigo-300 font-bold">
+            <input
+              type="checkbox"
+              checked={requireSmtGate}
+              onChange={(e) => setRequireSmtGate(e.target.checked)}
+            />
+            <span>SMT & 8-FX Strength Gate</span>
+          </label>
+          {requireSmtGate && (
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['balanced', 'Bal'],
+                  ['smt_strict', 'SMT'],
+                  ['strength_align', '8-FX'],
+                ] as const
+              ).map(([mId, mLabel]) => (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => setSmtGateMode(mId)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
+                    smtGateMode === mId
+                      ? 'bg-indigo-500 text-white'
                       : 'bg-black/40 text-slate-400 hover:text-white'
                   }`}
                 >

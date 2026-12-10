@@ -389,6 +389,14 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                           HWK
                         </span>
                       )}
+                      {b.config?.require_smt_gate && (
+                        <span
+                          title={`Auto SMT Divergence & 8-FX Strength Gate (${b.config?.smt_gate_mode || 'balanced'})`}
+                          className="px-1 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          SMT
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       {b.broker.toUpperCase()} · {b.pair} · {b.lot_size}L

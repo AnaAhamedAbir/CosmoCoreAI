@@ -35,6 +35,8 @@ from app.forex.services.footprint_engine import (
 from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.quant import (
+    STRENGTH_BASKET_PAIRS,
+    build_cross_pair_smt_snapshot,
     build_execution_overlay_snapshot,
     build_hawkes_iceberg_snapshot,
     build_regime_cone_snapshot,
@@ -42,6 +44,7 @@ from app.forex.services.quant import (
     build_toxicity_vpin_snapshot,
     forex_hawkes_store,
     forex_toxicity_store,
+    resolve_smt_peer,
 )
 from app.forex.services.ws_manager import forex_ws_manager
 
@@ -1031,6 +1034,116 @@ async def get_terminal_hawkes_iceberg(
         sub_candles=sub_candles,
         sensitivity=sensitivity,
         live_store=forex_hawkes_store,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/cross-pair-smt", response_model=schemas.ForexCrossPairSmtResponse)
+async def get_terminal_cross_pair_smt(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(180, ge=40, le=450),
+    pivot_len: int = Query(3, ge=2, le=5),
+    peer_symbol: Optional[str] = Query(None),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Auto SMT Divergence, Triangular Synthetic Fair-Value & 8-Currency Strength Matrix (Module #6).
+    Reuses `forex_candle_cache`, `forex_ws_manager` multi-pair tick cache, and cached public basket
+    candles to avoid multiplying Exness REST API load.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed, public_forex_feed
+
+    broker_l = broker.lower()
+    canon_sym = to_canonical_pair(symbol)
+    resolved_peer, _ = resolve_smt_peer(canon_sym, peer_override=peer_symbol)
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker_l,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+
+    async def _get_pair_candles(target_sym: str, use_live_broker: bool, target_limit: int) -> List[Any]:
+        ck = forex_candle_cache.make_key(broker_l, tenant_scope if use_live_broker else "public", target_sym, timeframe)
+        cached_pair = forex_candle_cache.get(ck, ttl_sec=25.0, min_count=min(target_limit, 40))
+        if cached_pair is not None:
+            return cached_pair[1][-target_limit:]
+        # Also check public scope cache before hitting network
+        pub_ck = forex_candle_cache.make_key(broker_l, "public", target_sym, timeframe)
+        pub_cached = forex_candle_cache.get(pub_ck, ttl_sec=45.0, min_count=min(target_limit, 40))
+        if pub_cached is not None and not use_live_broker:
+            return pub_cached[1][-target_limit:]
+        try:
+            if use_live_broker and not is_sim:
+                raw_bars = await asyncio.wait_for(
+                    adapter.get_candles(symbol=target_sym, timeframe=timeframe, limit=target_limit),
+                    timeout=5.0,
+                )
+            else:
+                raw_bars = await asyncio.wait_for(
+                    public_forex_feed.get_candles(symbol=target_sym, timeframe=timeframe, limit=target_limit),
+                    timeout=5.0,
+                )
+            bars = PublicForexFeed.sanitize_candles(raw_bars or [])
+            if bars:
+                scope_store = tenant_scope if (use_live_broker and not is_sim) else "public"
+                forex_candle_cache.put(
+                    forex_candle_cache.make_key(broker_l, scope_store, target_sym, timeframe),
+                    bars,
+                    is_simulated=(not use_live_broker or is_sim),
+                    requested_limit=target_limit,
+                )
+                return bars[-target_limit:]
+        except Exception:
+            pass
+        try:
+            fallback_raw = await asyncio.wait_for(
+                PaperForexBroker(broker_l).get_candles(symbol=target_sym, timeframe=timeframe, limit=target_limit),
+                timeout=4.0,
+            )
+            return PublicForexFeed.sanitize_candles(fallback_raw or [])[-target_limit:]
+        except Exception:
+            return []
+
+    # Primary & SMT Peer use broker cache/feed; G8 strength basket uses cached public feed in parallel (zero Exness REST spam!)
+    basket_needed = [p for p in STRENGTH_BASKET_PAIRS if p not in (canon_sym, resolved_peer)]
+    primary_task = _get_pair_candles(canon_sym, use_live_broker=True, target_limit=limit)
+    peer_task = _get_pair_candles(resolved_peer, use_live_broker=True, target_limit=limit)
+    basket_tasks = [_get_pair_candles(p, use_live_broker=False, target_limit=60) for p in basket_needed]
+
+    all_results = await asyncio.gather(primary_task, peer_task, *basket_tasks, return_exceptions=True)
+    primary_candles = all_results[0] if not isinstance(all_results[0], Exception) else []
+    peer_candles = all_results[1] if not isinstance(all_results[1], Exception) else []
+
+    candles_by_symbol: Dict[str, List[Any]] = {}
+    if primary_candles:
+        candles_by_symbol[canon_sym] = primary_candles
+    if peer_candles:
+        candles_by_symbol[resolved_peer] = peer_candles
+    for sym_p, res_p in zip(basket_needed, all_results[2:]):
+        if not isinstance(res_p, Exception) and res_p:
+            candles_by_symbol[sym_p] = res_p
+
+    live_ticks = forex_ws_manager.get_all_cached_ticks(broker_l)
+
+    return build_cross_pair_smt_snapshot(
+        broker=broker_l,
+        symbol=canon_sym,
+        timeframe=timeframe,
+        primary_candles=primary_candles,
+        peer_candles=peer_candles,
+        peer_symbol_override=peer_symbol,
+        live_ticks=live_ticks,
+        candles_by_symbol=candles_by_symbol,
+        pivot_len=pivot_len,
         is_simulated=is_sim,
     )
 

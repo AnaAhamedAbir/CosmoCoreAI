@@ -525,6 +525,77 @@ export interface ForexHawkesIcebergResponse {
   summary: ForexHawkesSummary;
 }
 
+export interface ForexSmtLine {
+  start_time: number;
+  start_price: number;
+  end_time: number;
+  end_price: number;
+  kind: 'BULLISH_SMT' | 'BEARISH_SMT' | string;
+  peer_symbol: string;
+  peer_action: string;
+  strength_score: number;
+  is_recent: boolean;
+  label: string;
+}
+
+export interface ForexSyntheticPoint {
+  time: number;
+  value: number;
+}
+
+export interface ForexCurrencyStrengthItem {
+  currency: string;
+  score: number;
+  delta_bps: number;
+  pairs_used: number;
+  status: 'STRONG' | 'NEUTRAL' | 'WEAK' | string;
+  rank: number;
+}
+
+export interface ForexSyntheticFairValue {
+  available: boolean;
+  formula: string;
+  spot_price: number;
+  synthetic_price: number;
+  dislocation_pips: number;
+  dislocation_bps: number;
+  signal: 'UNDERVALUED_BUY' | 'OVERVALUED_SELL' | 'FAIR' | string;
+}
+
+export interface ForexCrossPairSmtSummary {
+  active_smt: 'BULLISH_SMT' | 'BEARISH_SMT' | 'NONE' | string;
+  active_smt_strength: number;
+  smt_count: number;
+  peer_correlation: number;
+  lead_lag_status: 'PRIMARY_LEADING' | 'PEER_LEADING' | 'SYNCED' | string;
+  base_currency: string;
+  quote_currency: string;
+  base_strength: number;
+  quote_strength: number;
+  pair_strength_spread: number;
+  strongest_currency: string;
+  weakest_currency: string;
+  top_divergence_pair: string;
+  pairs_sampled: number;
+  recommended_action: string;
+}
+
+export interface ForexCrossPairSmtResponse {
+  broker: string;
+  symbol: string;
+  peer_symbol: string;
+  correlation_sign: number;
+  timeframe: string;
+  decimals: number;
+  pip_size: number;
+  is_simulated: boolean;
+  smt_lines: ForexSmtLine[];
+  synthetic_series: ForexSyntheticPoint[];
+  currency_strength: ForexCurrencyStrengthItem[];
+  synthetic_fv: ForexSyntheticFairValue;
+  summary: ForexCrossPairSmtSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -728,6 +799,19 @@ export const forexService = {
     broker_account_id?: number | null;
   }): Promise<ForexHawkesIcebergResponse> {
     const res = await apiClient.get('/forex/terminal/hawkes-iceberg', { params });
+    return res.data;
+  },
+
+  async getCrossPairSmt(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    pivot_len?: number;
+    peer_symbol?: string;
+    broker_account_id?: number | null;
+  }): Promise<ForexCrossPairSmtResponse> {
+    const res = await apiClient.get('/forex/terminal/cross-pair-smt', { params });
     return res.data;
   },
 

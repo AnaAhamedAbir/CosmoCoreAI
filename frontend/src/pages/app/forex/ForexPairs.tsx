@@ -26,6 +26,7 @@ import { ForexChartCanvas, ForexChartStyle } from '@/components/features/forex/F
 import { ForexFootprintDisplayMode } from '@/components/features/forex/ForexFootprintPrimitive';
 import { ForexQuantFootprintBar } from '@/components/features/forex/ForexQuantFootprintBar';
 import {
+  ForexCurrencyStrengthBar,
   ForexExecutionOverlayBar,
   ForexHawkesBar,
   ForexRegimeBar,
@@ -43,6 +44,7 @@ import {
   ForexBotRecord,
   ForexBrokerAccount,
   ForexCandleItem,
+  ForexCrossPairSmtResponse,
   ForexExecutionOverlayResponse,
   ForexFootprintResponse,
   ForexFootprintSummary,
@@ -163,6 +165,14 @@ const ForexPairs: React.FC = () => {
   const [showHawkesMarkers, setShowHawkesMarkers] = useState<boolean>(true);
   const [showHawkesIntensityStrip, setShowHawkesIntensityStrip] = useState<boolean>(true);
   const [showHawkesLivePill, setShowHawkesLivePill] = useState<boolean>(true);
+
+  // Modular Quant: Auto SMT Divergence, Synthetic Fair-Value & 8-Currency Matrix State (Module #6)
+  const [showCrossPairSmt, setShowCrossPairSmt] = useState<boolean>(false);
+  const [crossPairSmtData, setCrossPairSmtData] = useState<ForexCrossPairSmtResponse | null>(null);
+  const [loadingCrossPairSmt, setLoadingCrossPairSmt] = useState<boolean>(false);
+  const [smtPivotLen, setSmtPivotLen] = useState<number>(3);
+  const [showSmtLines, setShowSmtLines] = useState<boolean>(true);
+  const [showSmtSyntheticCurve, setShowSmtSyntheticCurve] = useState<boolean>(true);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -368,7 +378,69 @@ const ForexPairs: React.FC = () => {
     setLiveToxicitySummary(null);
     setHawkesIcebergData(null);
     setLiveHawkesSummary(null);
+    setCrossPairSmtData(null);
   }, [broker, symbol, timeframe]);
+
+  const isCrossPairSmtActive = !isTradingViewMode && showCrossPairSmt;
+  const activeCrossPairSmtData =
+    crossPairSmtData &&
+    crossPairSmtData.broker.toLowerCase() === broker.toLowerCase() &&
+    crossPairSmtData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    crossPairSmtData.timeframe === timeframe
+      ? crossPairSmtData
+      : null;
+
+  // Fetch Auto SMT Divergence, Synthetic Fair-Value & 8-Currency Strength Matrix (Module #6)
+  useEffect(() => {
+    if (!brokersLoaded || !isCrossPairSmtActive) return;
+    let cancelled = false;
+
+    const fetchCrossPairSmt = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingCrossPairSmt(true);
+      try {
+        const res = await forexService.getCrossPairSmt({
+          broker,
+          symbol,
+          timeframe,
+          limit: 180,
+          pivot_len: smtPivotLen,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setCrossPairSmtData(res);
+        }
+      } catch (err) {
+        console.error('Cross-pair SMT fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingCrossPairSmt(false);
+      }
+    };
+
+    fetchCrossPairSmt(true);
+    const pollMs = isThermalGuardActive ? 45000 : 25000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchCrossPairSmt(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchCrossPairSmt(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isCrossPairSmtActive,
+    broker,
+    symbol,
+    timeframe,
+    smtPivotLen,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
 
   const isHawkesIcebergActive = !isTradingViewMode && showHawkesIceberg;
   const activeHawkesIcebergData =
@@ -985,6 +1057,10 @@ const ForexPairs: React.FC = () => {
   const handleToggleHawkesMarkers = useCallback(() => setShowHawkesMarkers((v) => !v), []);
   const handleToggleHawkesIntensityStrip = useCallback(() => setShowHawkesIntensityStrip((v) => !v), []);
   const handleToggleHawkesLivePill = useCallback(() => setShowHawkesLivePill((v) => !v), []);
+  const handleToggleCrossPairSmt = useCallback(() => setShowCrossPairSmt((v) => !v), []);
+  const handleCloseCrossPairSmt = useCallback(() => setShowCrossPairSmt(false), []);
+  const handleToggleSmtLines = useCallback(() => setShowSmtLines((v) => !v), []);
+  const handleToggleSmtSyntheticCurve = useCallback(() => setShowSmtSyntheticCurve((v) => !v), []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
@@ -1099,6 +1175,8 @@ const ForexPairs: React.FC = () => {
               onToggleToxicityVpin={handleToggleToxicityVpin}
               showHawkesIceberg={isHawkesIcebergActive}
               onToggleHawkesIceberg={handleToggleHawkesIceberg}
+              showCrossPairSmt={isCrossPairSmtActive}
+              onToggleCrossPairSmt={handleToggleCrossPairSmt}
             />
 
             {/* Live Bid/Ask Quick Quote Pill */}
@@ -1473,6 +1551,22 @@ const ForexPairs: React.FC = () => {
         />
       )}
 
+      {/* Modular Quant: Auto SMT Divergence, Synthetic Fair-Value & 8-Currency Strength Matrix (Module #6) */}
+      {showChartOptions && isCrossPairSmtActive && (
+        <ForexCurrencyStrengthBar
+          data={activeCrossPairSmtData}
+          loading={loadingCrossPairSmt}
+          pivotLen={smtPivotLen}
+          showSmtLines={showSmtLines}
+          showSyntheticCurve={showSmtSyntheticCurve}
+          onPivotLenChange={setSmtPivotLen}
+          onToggleSmtLines={handleToggleSmtLines}
+          onToggleSyntheticCurve={handleToggleSmtSyntheticCurve}
+          onSelectSymbol={setSymbol}
+          onClose={handleCloseCrossPairSmt}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
@@ -1528,6 +1622,8 @@ const ForexPairs: React.FC = () => {
                   onToggleToxicityVpin={handleToggleToxicityVpin}
                   showHawkesIceberg={isHawkesIcebergActive}
                   onToggleHawkesIceberg={handleToggleHawkesIceberg}
+                  showCrossPairSmt={isCrossPairSmtActive}
+                  onToggleCrossPairSmt={handleToggleCrossPairSmt}
                 />
 
                 {!isTradingViewMode && (
@@ -1841,6 +1937,49 @@ const ForexPairs: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                {isCrossPairSmtActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {[2, 3, 5].map((pl) => (
+                        <button
+                          key={pl}
+                          type="button"
+                          onClick={() => setSmtPivotLen(pl)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            smtPivotLen === pl
+                              ? 'bg-indigo-600 dark:bg-indigo-500 text-white'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          P{pl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleSmtLines}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showSmtLines
+                          ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      SMT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleSmtSyntheticCurve}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showSmtSyntheticCurve
+                          ? 'bg-indigo-500/15 border-indigo-500/45 text-indigo-700 dark:text-indigo-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      FV
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1933,6 +2072,10 @@ const ForexPairs: React.FC = () => {
                 showHawkesMarkers={showHawkesMarkers}
                 showHawkesIntensityStrip={showHawkesIntensityStrip}
                 showHawkesLivePill={showHawkesLivePill}
+                showCrossPairSmt={isCrossPairSmtActive}
+                crossPairSmtData={activeCrossPairSmtData}
+                showSmtLines={showSmtLines}
+                showSmtSyntheticCurve={showSmtSyntheticCurve}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}
                 onToggleChartFullscreen={handleToggleChartFullscreen}
@@ -2061,6 +2204,8 @@ const ForexPairs: React.FC = () => {
           onToggleToxicityVpin={handleToggleToxicityVpin}
           showHawkesIceberg={isHawkesIcebergActive}
           onToggleHawkesIceberg={handleToggleHawkesIceberg}
+          showCrossPairSmt={isCrossPairSmtActive}
+          onToggleCrossPairSmt={handleToggleCrossPairSmt}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}
@@ -2080,6 +2225,7 @@ const ForexPairs: React.FC = () => {
         liveTick={currentTick}
         toxicitySummary={isToxicityVpinActive ? liveToxicitySummary || activeToxicityVpinData?.summary || null : null}
         hawkesSummary={isHawkesIcebergActive ? liveHawkesSummary || activeHawkesIcebergData?.summary || null : null}
+        smtSummary={isCrossPairSmtActive ? activeCrossPairSmtData?.summary || null : null}
         accountBalance={accountSnap?.balance ?? 10000}
         brokerAccounts={brokerAccounts}
         selectedBrokerAccountId={activeBrokerAccount?.id}

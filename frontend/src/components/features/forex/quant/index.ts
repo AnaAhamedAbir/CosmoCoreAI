@@ -13,3 +13,6 @@ export { ForexToxicityBar } from './ForexToxicityBar';
 export { ForexHawkesPrimitive } from './ForexHawkesPrimitive';
 export type { ForexHawkesPrimitiveState } from './ForexHawkesPrimitive';
 export { ForexHawkesBar } from './ForexHawkesBar';
+export { ForexSmtPrimitive } from './ForexSmtPrimitive';
+export type { ForexSmtPrimitiveState } from './ForexSmtPrimitive';
+export { ForexCurrencyStrengthBar } from './ForexCurrencyStrengthBar';

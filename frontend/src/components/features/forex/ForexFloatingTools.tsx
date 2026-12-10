@@ -7,6 +7,7 @@ import {
   Crosshair,
   Flame,
   Gauge,
+  GitCompareArrows,
   GripVertical,
   Layers,
   Radar,
@@ -31,6 +32,8 @@ interface ForexFloatingToolsProps {
   onToggleToxicityVpin?: () => void;
   showHawkesIceberg?: boolean;
   onToggleHawkesIceberg?: () => void;
+  showCrossPairSmt?: boolean;
+  onToggleCrossPairSmt?: () => void;
   showEma: boolean;
   onToggleEma: () => void;
   showBidAskLines: boolean;
@@ -71,6 +74,8 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onToggleToxicityVpin,
   showHawkesIceberg = false,
   onToggleHawkesIceberg,
+  showCrossPairSmt = false,
+  onToggleCrossPairSmt,
   showEma,
   onToggleEma,
   showBidAskLines,
@@ -282,6 +287,24 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
                 <Zap className="w-4 h-4" />
               </button>
               <span className="text-[9px] font-mono text-cyan-700 dark:text-cyan-400">HWK</span>
+            </div>
+          )}
+
+          {onToggleCrossPairSmt && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleCrossPairSmt}
+                title="Toggle Auto SMT Divergence, Synthetic Fair-Value & 8-Currency Strength Matrix"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showCrossPairSmt
+                    ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-600 dark:border-indigo-500 text-white'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <GitCompareArrows className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-400">SMT</span>
             </div>
           )}
 

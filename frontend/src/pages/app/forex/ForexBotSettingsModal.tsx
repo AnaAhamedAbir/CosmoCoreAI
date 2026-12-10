@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { X, Settings, ShieldAlert, Target, Radar, Compass, Gauge, Flame, Zap } from 'lucide-react';
+import { X, Settings, ShieldAlert, Target, Radar, Compass, Gauge, Flame, Zap, GitCompareArrows } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { ForexBot } from '@/components/features/forex/ForexBotCard';
 import { forexService } from '@/services/forexService';
@@ -29,6 +29,8 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
   const [toxicityMaxSpreadZ, setToxicityMaxSpreadZ] = useState(2.5);
   const [requireHawkesGate, setRequireHawkesGate] = useState(false);
   const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
+  const [requireSmtGate, setRequireSmtGate] = useState(false);
+  const [smtGateMode, setSmtGateMode] = useState<'balanced' | 'smt_strict' | 'strength_align'>('balanced');
   const [isUpdating, setIsUpdating] = useState(false);
 
   useEffect(() => {
@@ -54,6 +56,9 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
       setRequireHawkesGate(Boolean(bot.config?.require_hawkes_gate));
       const hm = bot.config?.hawkes_gate_mode;
       setHawkesGateMode(hm === 'burst_confirm' || hm === 'iceberg_guard' ? hm : 'balanced');
+      setRequireSmtGate(Boolean(bot.config?.require_smt_gate));
+      const sm = bot.config?.smt_gate_mode;
+      setSmtGateMode(sm === 'smt_strict' || sm === 'strength_align' ? sm : 'balanced');
     }
   }, [bot]);
 
@@ -82,6 +87,8 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
           require_hawkes_gate: requireHawkesGate,
           hawkes_gate_mode: hawkesGateMode,
           hawkes_sensitivity: bot.config?.hawkes_sensitivity || 'balanced',
+          require_smt_gate: requireSmtGate,
+          smt_gate_mode: smtGateMode,
         },
       });
 
@@ -401,6 +408,47 @@ const ForexBotSettingsModal: React.FC<ForexBotSettingsModalProps> = ({ isOpen, o
                         className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
                           hawkesGateMode === mId
                             ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-3 p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-indigo-300">
+                  <GitCompareArrows size={14} /> Auto SMT & 8-FX Strength Gate
+                </span>
+                <input
+                  type="checkbox"
+                  checked={requireSmtGate}
+                  onChange={(e) => setRequireSmtGate(e.target.checked)}
+                  className="accent-indigo-400 w-4 h-4 cursor-pointer"
+                />
+              </label>
+              {requireSmtGate && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['balanced', 'Balanced'],
+                        ['smt_strict', 'SMT Strict'],
+                        ['strength_align', '8-FX'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setSmtGateMode(mId)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          smtGateMode === mId
+                            ? 'bg-indigo-500 text-white'
                             : 'bg-black/40 text-gray-400 hover:text-white'
                         }`}
                       >

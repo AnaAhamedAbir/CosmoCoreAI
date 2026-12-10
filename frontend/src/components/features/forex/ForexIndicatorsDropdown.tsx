@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
+import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, GitCompareArrows, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
 
 export interface ForexIndicatorsDropdownProps {
   showVolume: boolean;
@@ -19,6 +19,8 @@ export interface ForexIndicatorsDropdownProps {
   onToggleToxicityVpin?: () => void;
   showHawkesIceberg?: boolean;
   onToggleHawkesIceberg?: () => void;
+  showCrossPairSmt?: boolean;
+  onToggleCrossPairSmt?: () => void;
 }
 
 interface IndicatorItem {
@@ -54,6 +56,8 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
   onToggleToxicityVpin,
   showHawkesIceberg = false,
   onToggleHawkesIceberg,
+  showCrossPairSmt = false,
+  onToggleCrossPairSmt,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 296 });
@@ -217,6 +221,21 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
             accentCls: 'text-cyan-600 dark:text-cyan-400',
             group: 'quant' as const,
             badge: 'L1 HFT',
+          },
+        ]
+      : []),
+    ...(onToggleCrossPairSmt
+      ? [
+          {
+            id: 'cross_pair_smt',
+            label: 'SMT & 8-FX Strength',
+            description: 'Auto SMT lines, Synthetic FV & G8 matrix',
+            active: showCrossPairSmt,
+            onToggle: onToggleCrossPairSmt,
+            icon: <GitCompareArrows className="w-3.5 h-3.5" />,
+            accentCls: 'text-indigo-600 dark:text-indigo-400',
+            group: 'quant' as const,
+            badge: 'MULTI-FX',
           },
         ]
       : []),

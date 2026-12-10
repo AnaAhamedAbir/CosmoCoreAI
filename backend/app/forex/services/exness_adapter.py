@@ -1059,14 +1059,26 @@ class ExnessTraderAdapter(BaseForexBroker):
             raw={"ack": ack, "operation": op_res},
         )
 
-    async def get_trade_history(self, limit: int = 50, lookback_days: int = 7) -> List[Dict[str, Any]]:
-        days = max(1, min(int(lookback_days or 7), 90))
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        data = await self._request(
-            "GET",
-            f"/v1/history/accounts/{self.account_id}/deals",
-            query={"from": since, "limit": max(1, min(limit, 200))},
-        )
+    async def get_trade_history(self, limit: int = 50, lookback_days: int = 14) -> List[Dict[str, Any]]:
+        # Exness `/v1/history/accounts/{id}/deals` enforces an allowed history window (~14d max, 7d safe fallback).
+        days = max(1, min(int(lookback_days or 14), 14))
+        try:
+            since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            data = await self._request(
+                "GET",
+                f"/v1/history/accounts/{self.account_id}/deals",
+                query={"from": since, "limit": max(1, min(limit, 200))},
+            )
+        except RuntimeError as e:
+            if "REQUEST_INVALID_TIME_RANGE" in str(e) and days > 7:
+                since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                data = await self._request(
+                    "GET",
+                    f"/v1/history/accounts/{self.account_id}/deals",
+                    query={"from": since, "limit": max(1, min(limit, 200))},
+                )
+            else:
+                raise
         items = data.get("items") or []
         out = []
         for item in reversed(items):

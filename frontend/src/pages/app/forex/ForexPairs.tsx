@@ -432,7 +432,7 @@ const ForexPairs: React.FC = () => {
           symbol,
           timeframe,
           limit: 300,
-          lookback_days: 30,
+          lookback_days: 14,
           include_paper: replayIncludePaper,
           force_refresh: shouldForce,
           broker_account_id: activeBrokerAccount?.id,

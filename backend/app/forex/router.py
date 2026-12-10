@@ -1251,7 +1251,7 @@ async def get_terminal_execution_analytics(
     symbol: str = Query("EUR/USD"),
     timeframe: str = Query("15m"),
     limit: int = Query(300, ge=60, le=600),
-    lookback_days: int = Query(30, ge=1, le=90),
+    lookback_days: int = Query(14, ge=1, le=90),
     include_paper: bool = Query(True),
     force_refresh: bool = Query(False),
     broker_account_id: Optional[int] = Query(None),

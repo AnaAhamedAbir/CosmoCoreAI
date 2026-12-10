@@ -96,7 +96,7 @@ const ForexPairs: React.FC = () => {
   const [timeframe, setTimeframe] = useState<string>('15m');
   const [chartStyle, setChartStyle] = useState<ForexChartStyle>('candles');
   const [isTradingViewMode, setIsTradingViewMode] = useState<boolean>(false);
-  const [showWatchlist, setShowWatchlist] = useState<boolean>(true);
+  const [showWatchlist, setShowWatchlist] = useState<boolean>(false);
   const [showChartOptions, setShowChartOptions] = useState<boolean>(true);
   const [showPositions, setShowPositions] = useState<boolean>(true);
   const [isChartFullscreen, setIsChartFullscreen] = useState<boolean>(false);

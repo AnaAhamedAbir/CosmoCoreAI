@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, BarChart2, Check, ChevronDown, Compass, Gauge, Radar, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Activity, BarChart2, Check, ChevronDown, Compass, Flame, Gauge, Radar, ShieldAlert, SlidersHorizontal, Zap } from 'lucide-react';
 
 export interface ForexIndicatorsDropdownProps {
   showVolume: boolean;
@@ -15,6 +15,10 @@ export interface ForexIndicatorsDropdownProps {
   onToggleExecutionOverlay?: () => void;
   showRegimeCone?: boolean;
   onToggleRegimeCone?: () => void;
+  showToxicityVpin?: boolean;
+  onToggleToxicityVpin?: () => void;
+  showHawkesIceberg?: boolean;
+  onToggleHawkesIceberg?: () => void;
 }
 
 interface IndicatorItem {
@@ -46,6 +50,10 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
   onToggleExecutionOverlay,
   showRegimeCone = false,
   onToggleRegimeCone,
+  showToxicityVpin = false,
+  onToggleToxicityVpin,
+  showHawkesIceberg = false,
+  onToggleHawkesIceberg,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 296 });
@@ -179,6 +187,36 @@ export const ForexIndicatorsDropdown: React.FC<ForexIndicatorsDropdownProps> = (
             accentCls: 'text-violet-600 dark:text-violet-400',
             group: 'quant' as const,
             badge: 'QUANT',
+          },
+        ]
+      : []),
+    ...(onToggleToxicityVpin
+      ? [
+          {
+            id: 'toxicity_vpin',
+            label: 'Spread-Toxicity & VPIN',
+            description: 'Spread Z-Score, 50t VPIN & LP Quote-Skew',
+            active: showToxicityVpin,
+            onToggle: onToggleToxicityVpin,
+            icon: <Flame className="w-3.5 h-3.5" />,
+            accentCls: 'text-rose-600 dark:text-rose-400',
+            group: 'quant' as const,
+            badge: 'L1 MICRO',
+          },
+        ]
+      : []),
+    ...(onToggleHawkesIceberg
+      ? [
+          {
+            id: 'hawkes_iceberg',
+            label: 'Hawkes & Iceberg Radar',
+            description: 'Tick intensity λ(t), Algo Burst & Iceberg walls',
+            active: showHawkesIceberg,
+            onToggle: onToggleHawkesIceberg,
+            icon: <Zap className="w-3.5 h-3.5" />,
+            accentCls: 'text-cyan-600 dark:text-cyan-400',
+            group: 'quant' as const,
+            badge: 'L1 HFT',
           },
         ]
       : []),

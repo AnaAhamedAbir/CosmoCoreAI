@@ -401,6 +401,130 @@ export interface ForexRegimeConeResponse {
   summary: ForexRegimeConeSummary;
 }
 
+export interface ForexToxicityBarItem {
+  time: number;
+  toxicity_score: number;
+  vpin_pct: number;
+  spread_zscore: number;
+  avg_spread_pips: number;
+  max_spread_pips: number;
+  quote_skew: number;
+  ofi_pct: number;
+  regime: 'CLEAN' | 'ELEVATED' | 'TOXIC_FLOW' | 'LIQUIDITY_VACUUM' | string;
+  is_live: boolean;
+}
+
+export interface ForexLiquidityVacuumZone {
+  start_time: number;
+  end_time: number;
+  high_price: number;
+  low_price: number;
+  peak_toxicity: number;
+  peak_spread_zscore: number;
+  peak_vpin_pct: number;
+  severity: 'VACUUM' | 'TOXIC' | string;
+  dominant_flow: 'BUY_TOXIC' | 'SELL_TOXIC' | 'TWO_SIDED' | string;
+  label: string;
+}
+
+export interface ForexVpinBucketItem {
+  bucket_index: number;
+  end_time: number;
+  buy_ticks: number;
+  sell_ticks: number;
+  imbalance_pct: number;
+  signed_ofi_pct: number;
+  avg_spread_pips: number;
+}
+
+export interface ForexToxicitySummary {
+  toxicity_score: number;
+  toxicity_regime: 'CLEAN' | 'ELEVATED' | 'TOXIC_FLOW' | 'LIQUIDITY_VACUUM' | string;
+  vpin_pct: number;
+  signed_ofi_pct: number;
+  spread_pips: number;
+  session_baseline_spread_pips: number;
+  spread_zscore: number;
+  session: string;
+  quote_skew_score: number;
+  skew_label: 'BID_LED_BULL' | 'BID_LED_BEAR' | 'ASK_LED_BULL' | 'ASK_LED_BEAR' | 'BALANCED' | string;
+  bid_lead_pct: number;
+  ask_lead_pct: number;
+  widening_bias: 'ASK_FADE' | 'BID_FADE' | 'TWO_SIDED_PULL' | 'NEUTRAL' | string;
+  live_ticks_sampled: number;
+  vpin_buckets_completed: number;
+  vacuum_zones_count: number;
+  recommended_action: string;
+}
+
+export interface ForexToxicityVpinResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  decimals: number;
+  pip_size: number;
+  bucket_size: number;
+  is_simulated: boolean;
+  data_source: 'live_ticks' | 'hybrid' | 'candle_proxy' | 'empty' | string;
+  bars: ForexToxicityBarItem[];
+  vacuum_zones: ForexLiquidityVacuumZone[];
+  vpin_buckets: ForexVpinBucketItem[];
+  summary: ForexToxicitySummary;
+}
+
+export type ForexHawkesSensitivity = 'fast' | 'balanced' | 'smooth';
+
+export interface ForexHawkesBarItem {
+  time: number;
+  hawkes_lambda: number;
+  burst_ratio: number;
+  efficiency_ratio: number;
+  kyle_lambda_ratio: number;
+  event_type: 'ALGO_BURST_BUY' | 'ALGO_BURST_SELL' | 'ICEBERG_BID' | 'ICEBERG_ASK' | 'NONE' | string;
+  is_live: boolean;
+}
+
+export interface ForexHawkesEventMarker {
+  time: number;
+  price: number;
+  event_type: 'ALGO_BURST_BUY' | 'ALGO_BURST_SELL' | 'ICEBERG_BID' | 'ICEBERG_ASK' | string;
+  side: 'buy' | 'sell' | string;
+  burst_ratio: number;
+  efficiency_ratio: number;
+  kyle_lambda_ratio: number;
+  label: string;
+}
+
+export interface ForexHawkesSummary {
+  state: 'CALM' | 'ELEVATED' | 'BURST_ACTIVE' | 'ALGO_BURST' | 'ICEBERG_WALL' | string;
+  hawkes_lambda: number;
+  baseline_rate: number;
+  burst_ratio: number;
+  efficiency_ratio: number;
+  kyle_lambda_pips_per_tick: number;
+  kyle_lambda_ratio: number;
+  directional_bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | string;
+  active_event: 'ALGO_BURST_BUY' | 'ALGO_BURST_SELL' | 'ICEBERG_BID' | 'ICEBERG_ASK' | 'NONE' | string;
+  algo_bursts_count: number;
+  iceberg_walls_count: number;
+  live_ticks_sampled: number;
+  recommended_action: string;
+}
+
+export interface ForexHawkesIcebergResponse {
+  broker: string;
+  symbol: string;
+  timeframe: string;
+  decimals: number;
+  pip_size: number;
+  sensitivity: ForexHawkesSensitivity | string;
+  is_simulated: boolean;
+  data_source: 'live_ticks' | 'hybrid' | 'candle_proxy' | 'empty' | string;
+  bars: ForexHawkesBarItem[];
+  markers: ForexHawkesEventMarker[];
+  summary: ForexHawkesSummary;
+}
+
 export interface ForexLiveTick {
   symbol: string;
   bid: string;
@@ -580,6 +704,30 @@ export const forexService = {
     broker_account_id?: number | null;
   }): Promise<ForexRegimeConeResponse> {
     const res = await apiClient.get('/forex/terminal/regime-cone', { params });
+    return res.data;
+  },
+
+  async getToxicityVpin(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    bucket_size?: number;
+    broker_account_id?: number | null;
+  }): Promise<ForexToxicityVpinResponse> {
+    const res = await apiClient.get('/forex/terminal/toxicity-vpin', { params });
+    return res.data;
+  },
+
+  async getHawkesIceberg(params: {
+    broker: string;
+    symbol: string;
+    timeframe: string;
+    limit?: number;
+    sensitivity?: ForexHawkesSensitivity;
+    broker_account_id?: number | null;
+  }): Promise<ForexHawkesIcebergResponse> {
+    const res = await apiClient.get('/forex/terminal/hawkes-iceberg', { params });
     return res.data;
   },
 

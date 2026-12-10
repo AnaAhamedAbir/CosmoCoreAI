@@ -373,6 +373,22 @@ const ForexPositionsPanelInner: React.FC<ForexPositionsPanelProps> = ({
                           REG
                         </span>
                       )}
+                      {b.config?.require_toxicity_gate && (
+                        <span
+                          title={`Spread-Toxicity & VPIN Auto-Pause (${b.config?.toxicity_gate_mode || 'balanced'})`}
+                          className="px-1 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          VPIN
+                        </span>
+                      )}
+                      {b.config?.require_hawkes_gate && (
+                        <span
+                          title={`Hawkes Burst & Iceberg Wall Gate (${b.config?.hawkes_gate_mode || 'balanced'})`}
+                          className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[8px] font-mono font-black uppercase shrink-0"
+                        >
+                          HWK
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       {b.broker.toUpperCase()} · {b.pair} · {b.lot_size}L

@@ -23,9 +23,16 @@ def run_forex_bots_task():
         get_sub_timeframe,
     )
     from app.forex.services.quant import (
+        evaluate_hawkes_bot_confirmation,
         evaluate_regime_bot_confirmation,
         evaluate_session_vwap_bot_confirmation,
+        evaluate_toxicity_bot_confirmation,
+        forex_hawkes_store,
+        forex_toxicity_store,
+        read_hawkes_telemetry_redis_sync,
+        read_toxicity_telemetry_redis_sync,
     )
+    from app.forex.services.ws_manager import forex_ws_manager
     from app.forex.services.strategies import evaluate_forex_strategy
 
     db = SessionLocal()
@@ -56,6 +63,8 @@ def run_forex_bots_task():
                         if (
                             bot_cfg_raw.get("require_session_vwap_gate")
                             or bot_cfg_raw.get("require_regime_gate")
+                            or bot_cfg_raw.get("require_toxicity_gate")
+                            or bot_cfg_raw.get("require_hawkes_gate")
                         )
                         else 60
                     )
@@ -272,6 +281,91 @@ def run_forex_bots_task():
                                     "Forex",
                                     "INFO",
                                     f"[ForexBot #{bot.id}] {reg_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_toxicity_gate"):
+                            tox_mode = str(cfg.get("toxicity_gate_mode") or "balanced")
+                            tox_max_vpin = float(cfg.get("toxicity_max_vpin") or 70.0)
+                            tox_max_z = float(cfg.get("toxicity_max_spread_z") or 2.5)
+                            live_tick = forex_ws_manager.get_cached_tick(bot.broker or "exness", bot.pair)
+                            if live_tick is None:
+                                try:
+                                    live_tick = await asyncio.wait_for(broker.get_live_tick(bot.pair), timeout=2.5)
+                                except Exception:
+                                    live_tick = None
+                            redis_tox = (
+                                None
+                                if forex_toxicity_store.get_ticks(bot.broker or "exness", bot.pair)
+                                else read_toxicity_telemetry_redis_sync(bot.broker or "exness", bot.pair)
+                            )
+                            tox_ok, tox_reason, _ = evaluate_toxicity_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot.timeframe or "15m",
+                                signal=signal,
+                                candles=candles,
+                                mode=tox_mode,
+                                max_vpin_pct=tox_max_vpin,
+                                max_spread_zscore=tox_max_z,
+                                live_store=forex_toxicity_store,
+                                live_tick=live_tick,
+                                redis_telemetry=redis_tox,
+                            )
+                            if not tox_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {tox_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {tox_reason}",
+                                    source="bot",
+                                )
+
+                        if cfg.get("require_hawkes_gate"):
+                            hwk_mode = str(cfg.get("hawkes_gate_mode") or "balanced")
+                            hwk_sens = str(cfg.get("hawkes_sensitivity") or "balanced")
+                            redis_hwk = (
+                                None
+                                if forex_hawkes_store.get_ticks(bot.broker or "exness", bot.pair)
+                                else read_hawkes_telemetry_redis_sync(bot.broker or "exness", bot.pair)
+                            )
+                            hwk_ok, hwk_reason, _ = evaluate_hawkes_bot_confirmation(
+                                broker=bot.broker or "exness",
+                                symbol=bot.pair,
+                                timeframe=bot.timeframe or "15m",
+                                signal=signal,
+                                candles=candles,
+                                mode=hwk_mode,
+                                sensitivity=hwk_sens,
+                                live_store=forex_hawkes_store,
+                                redis_telemetry=redis_hwk,
+                            )
+                            if not hwk_ok:
+                                if bot.owner_id:
+                                    emit_user_log_sync(
+                                        bot.owner_id,
+                                        "Forex",
+                                        "WARN",
+                                        f"[ForexBot #{bot.id}] Skipped {signal.upper()} on {bot.pair} — {hwk_reason}",
+                                        source="bot",
+                                    )
+                                continue
+                            if bot.owner_id:
+                                emit_user_log_sync(
+                                    bot.owner_id,
+                                    "Forex",
+                                    "INFO",
+                                    f"[ForexBot #{bot.id}] {hwk_reason}",
                                     source="bot",
                                 )
 

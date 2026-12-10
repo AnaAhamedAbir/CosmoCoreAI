@@ -17,6 +17,14 @@ from app.forex.services.base_broker import ForexTick, HmrPeriodInfo, get_price_d
 from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory, PaperForexBroker
 from app.forex.services.footprint_engine import forex_footprint_store
 from app.forex.services.public_market_feed import public_forex_feed
+from app.forex.services.quant.hawkes_iceberg_engine import (
+    forex_hawkes_store,
+    publish_hawkes_telemetry_redis,
+)
+from app.forex.services.quant.toxicity_vpin_engine import (
+    forex_toxicity_store,
+    publish_toxicity_telemetry_redis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +196,10 @@ class ForexWebSocketManager:
                 last_exness_tick_ts[tick.symbol] = time.monotonic()
                 self._live_ticks_cache[f"{broker_name}:{tick.symbol}"] = tick
                 forex_footprint_store.ingest_tick(broker_name, tick)
+                forex_toxicity_store.ingest_tick(broker_name, tick)
+                forex_hawkes_store.ingest_tick(broker_name, tick)
+                await publish_toxicity_telemetry_redis(broker_name, tick.symbol)
+                await publish_hawkes_telemetry_redis(broker_name, tick.symbol)
                 dec = get_price_decimals(tick.symbol)
                 await self._broadcast_payload(
                     channel_key,
@@ -311,6 +323,10 @@ class ForexWebSocketManager:
                         or tick.mid != prev_tick.mid
                     ):
                         forex_footprint_store.ingest_tick(broker_name, tick)
+                        forex_toxicity_store.ingest_tick(broker_name, tick)
+                        forex_hawkes_store.ingest_tick(broker_name, tick)
+                        await publish_toxicity_telemetry_redis(broker_name, tick.symbol)
+                        await publish_hawkes_telemetry_redis(broker_name, tick.symbol)
                     dec = get_price_decimals(tick.symbol)
                     ticks_out.append({
                         "symbol": tick.symbol,

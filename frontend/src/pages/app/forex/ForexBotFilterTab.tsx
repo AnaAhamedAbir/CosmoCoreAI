@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, Activity, Radar, Compass, Gauge } from 'lucide-react';
+import { Globe, Activity, Radar, Compass, Gauge, Flame, Zap } from 'lucide-react';
 
 interface ForexBotFilterTabProps {
   useNewsFilter: boolean;
@@ -22,6 +22,18 @@ interface ForexBotFilterTabProps {
   setRequireRegimeGate?: (val: boolean) => void;
   regimeGateMode?: 'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop';
   setRegimeGateMode?: (val: 'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop') => void;
+  requireToxicityGate?: boolean;
+  setRequireToxicityGate?: (val: boolean) => void;
+  toxicityGateMode?: 'balanced' | 'strict' | 'vacuum_only';
+  setToxicityGateMode?: (val: 'balanced' | 'strict' | 'vacuum_only') => void;
+  toxicityMaxVpin?: number;
+  setToxicityMaxVpin?: (val: number) => void;
+  toxicityMaxSpreadZ?: number;
+  setToxicityMaxSpreadZ?: (val: number) => void;
+  requireHawkesGate?: boolean;
+  setRequireHawkesGate?: (val: boolean) => void;
+  hawkesGateMode?: 'balanced' | 'burst_confirm' | 'iceberg_guard';
+  setHawkesGateMode?: (val: 'balanced' | 'burst_confirm' | 'iceberg_guard') => void;
 }
 
 export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
@@ -41,6 +53,18 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
   setRequireRegimeGate,
   regimeGateMode = 'auto',
   setRegimeGateMode,
+  requireToxicityGate = false,
+  setRequireToxicityGate,
+  toxicityGateMode = 'balanced',
+  setToxicityGateMode,
+  toxicityMaxVpin = 70,
+  setToxicityMaxVpin,
+  toxicityMaxSpreadZ = 2.5,
+  setToxicityMaxSpreadZ,
+  requireHawkesGate = false,
+  setRequireHawkesGate,
+  hawkesGateMode = 'balanced',
+  setHawkesGateMode,
 }) => {
   const handleSessionToggle = (sessionKey: string) => {
     setSessions((prev: any) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
@@ -249,6 +273,154 @@ export const ForexBotFilterTab: React.FC<ForexBotFilterTabProps> = ({
                         className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
                           regimeGateMode === mId
                             ? 'bg-violet-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireToxicityGate && (
+            <div className="p-3 bg-rose-500/10 rounded-xl border border-rose-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-rose-300 font-bold">
+                    <Flame size={15} /> Spread-Toxicity & VPIN Auto-Pause Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Auto-pauses entries during LP Liquidity Vacuums (Spread Z-Score blowout) & toxic VPIN spikes
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireToxicityGate}
+                    onChange={(e) => setRequireToxicityGate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-500"></div>
+                </div>
+              </label>
+
+              {requireToxicityGate && setToxicityGateMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Protection Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['balanced', 'Balanced'],
+                        ['strict', 'Strict'],
+                        ['vacuum_only', 'Vacuum Only'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setToxicityGateMode(mId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          toxicityGateMode === mId
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {requireToxicityGate && setToxicityMaxVpin && toxicityGateMode !== 'vacuum_only' && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Max VPIN %</span>
+                  <div className="flex gap-1">
+                    {[60, 70, 80].map((vCap) => (
+                      <button
+                        key={vCap}
+                        type="button"
+                        onClick={() => setToxicityMaxVpin(vCap)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
+                          toxicityMaxVpin === vCap
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {vCap}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {requireToxicityGate && setToxicityMaxSpreadZ && toxicityGateMode !== 'vacuum_only' && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Max Spread Z-Score</span>
+                  <div className="flex gap-1">
+                    {[2.0, 2.5, 3.5].map((zCap) => (
+                      <button
+                        key={zCap}
+                        type="button"
+                        onClick={() => setToxicityMaxSpreadZ(zCap)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
+                          toxicityMaxSpreadZ === zCap
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-black/40 text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {zCap.toFixed(1)}σ
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {setRequireHawkesGate && (
+            <div className="p-3 bg-cyan-500/10 rounded-xl border border-cyan-500/30 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div className="pr-2">
+                  <span className="flex items-center gap-1.5 text-sm text-cyan-300 font-bold">
+                    <Zap size={15} /> Hawkes Burst & Iceberg Wall Gate
+                  </span>
+                  <span className="block text-xs text-gray-400 mt-1">
+                    Blocks entries into hidden Iceberg absorption walls or opposing HFT Algo Bursts
+                  </span>
+                </div>
+                <div className="relative inline-flex items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={requireHawkesGate}
+                    onChange={(e) => setRequireHawkesGate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"></div>
+                </div>
+              </label>
+
+              {requireHawkesGate && setHawkesGateMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  <span className="text-gray-300">Filter Mode</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['balanced', 'Balanced'],
+                        ['burst_confirm', 'Burst Only'],
+                        ['iceberg_guard', 'Iceberg Guard'],
+                      ] as const
+                    ).map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setHawkesGateMode(mId)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                          hawkesGateMode === mId
+                            ? 'bg-cyan-500 text-slate-950'
                             : 'bg-black/40 text-gray-400 hover:text-white'
                         }`}
                       >

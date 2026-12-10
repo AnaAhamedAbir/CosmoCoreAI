@@ -5,12 +5,14 @@ import {
   CalendarOff,
   Compass,
   Crosshair,
+  Flame,
   Gauge,
   GripVertical,
   Layers,
   Radar,
   ShieldAlert,
   Wrench,
+  Zap,
 } from 'lucide-react';
 
 interface ForexFloatingToolsProps {
@@ -25,6 +27,10 @@ interface ForexFloatingToolsProps {
   onToggleExecutionOverlay?: () => void;
   showRegimeCone?: boolean;
   onToggleRegimeCone?: () => void;
+  showToxicityVpin?: boolean;
+  onToggleToxicityVpin?: () => void;
+  showHawkesIceberg?: boolean;
+  onToggleHawkesIceberg?: () => void;
   showEma: boolean;
   onToggleEma: () => void;
   showBidAskLines: boolean;
@@ -61,6 +67,10 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
   onToggleExecutionOverlay,
   showRegimeCone = false,
   onToggleRegimeCone,
+  showToxicityVpin = false,
+  onToggleToxicityVpin,
+  showHawkesIceberg = false,
+  onToggleHawkesIceberg,
   showEma,
   onToggleEma,
   showBidAskLines,
@@ -236,6 +246,42 @@ const ForexFloatingToolsInner: React.FC<ForexFloatingToolsProps> = ({
                 <Gauge className="w-4 h-4" />
               </button>
               <span className="text-[9px] font-mono text-violet-600 dark:text-violet-400">REG</span>
+            </div>
+          )}
+
+          {onToggleToxicityVpin && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleToxicityVpin}
+                title="Toggle Spread-Toxicity, VPIN & LP Quote-Skew Radar"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showToxicityVpin
+                    ? 'bg-rose-600 dark:bg-rose-500 border-rose-600 dark:border-rose-500 text-white'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Flame className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-rose-600 dark:text-rose-400">VPIN</span>
+            </div>
+          )}
+
+          {onToggleHawkesIceberg && (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleHawkesIceberg}
+                title="Toggle Hawkes Tick-Intensity & Hidden Iceberg Detector"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  showHawkesIceberg
+                    ? 'bg-cyan-600 dark:bg-cyan-500 border-cyan-600 dark:border-cyan-500 text-white dark:text-slate-950'
+                    : 'bg-slate-100 dark:bg-[#0e1526] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Zap className="w-4 h-4" />
+              </button>
+              <span className="text-[9px] font-mono text-cyan-700 dark:text-cyan-400">HWK</span>
             </div>
           )}
 

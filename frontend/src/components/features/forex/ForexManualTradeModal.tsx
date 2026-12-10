@@ -1,10 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Calculator, GripVertical, Loader2, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, Calculator, GripVertical, Loader2, ShieldAlert, X, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
-import { ForexBrokerAccount, ForexLiveTick, forexService } from '@/services/forexService';
+import {
+  ForexBrokerAccount,
+  ForexHawkesSummary,
+  ForexLiveTick,
+  ForexToxicitySummary,
+  forexService,
+} from '@/services/forexService';
 
 interface ForexManualTradeModalProps {
   isOpen: boolean;
@@ -12,6 +18,8 @@ interface ForexManualTradeModalProps {
   broker: string;
   symbol: string;
   liveTick?: ForexLiveTick | null;
+  toxicitySummary?: ForexToxicitySummary | null;
+  hawkesSummary?: ForexHawkesSummary | null;
   accountBalance: number;
   brokerAccounts: ForexBrokerAccount[];
   selectedBrokerAccountId?: number | null;
@@ -24,6 +32,8 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
   broker,
   symbol,
   liveTick,
+  toxicitySummary = null,
+  hawkesSummary = null,
   accountBalance,
   brokerAccounts,
   selectedBrokerAccountId,
@@ -334,6 +344,45 @@ export const ForexManualTradeModal: React.FC<ForexManualTradeModalProps> = ({
             />
           </div>
         </div>
+
+        {/* Live Liquidity Vacuum / Toxic Flow Microstructure Alert (Module #4) */}
+        {toxicitySummary &&
+          (toxicitySummary.toxicity_regime === 'LIQUIDITY_VACUUM' ||
+            toxicitySummary.toxicity_regime === 'TOXIC_FLOW') && (
+            <div
+              className={`flex items-start gap-2 p-2 rounded-lg border text-[10px] font-mono ${
+                toxicitySummary.toxicity_regime === 'LIQUIDITY_VACUUM'
+                  ? 'bg-rose-500/15 border-rose-500/45 text-rose-300'
+                  : 'bg-orange-500/15 border-orange-500/45 text-orange-300'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="leading-snug">
+                <b className="uppercase">{toxicitySummary.toxicity_regime.replace(/_/g, ' ')}</b> · Z{' '}
+                {toxicitySummary.spread_zscore >= 0 ? '+' : ''}
+                {toxicitySummary.spread_zscore.toFixed(1)}σ · VPIN {toxicitySummary.vpin_pct.toFixed(0)}% ·{' '}
+                {toxicitySummary.recommended_action}
+              </div>
+            </div>
+          )}
+
+        {/* Live Hawkes Algo Burst / Hidden Iceberg Wall Alert (Module #5) */}
+        {hawkesSummary && hawkesSummary.active_event && hawkesSummary.active_event !== 'NONE' && (
+          <div
+            className={`flex items-start gap-2 p-2 rounded-lg border text-[10px] font-mono ${
+              hawkesSummary.active_event.startsWith('ICEBERG')
+                ? 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+                : 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="leading-snug">
+              <b className="uppercase">{hawkesSummary.active_event.replace(/_/g, ' ')}</b> · λ{' '}
+              {hawkesSummary.burst_ratio.toFixed(1)}× · ER {Math.round(hawkesSummary.efficiency_ratio * 100)}% ·{' '}
+              {hawkesSummary.recommended_action}
+            </div>
+          </div>
+        )}
 
         {feedback && (
           <div

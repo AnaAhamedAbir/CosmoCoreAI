@@ -27,8 +27,10 @@ import { ForexFootprintDisplayMode } from '@/components/features/forex/ForexFoot
 import { ForexQuantFootprintBar } from '@/components/features/forex/ForexQuantFootprintBar';
 import {
   ForexExecutionOverlayBar,
+  ForexHawkesBar,
   ForexRegimeBar,
   ForexSessionVwapBar,
+  ForexToxicityBar,
 } from '@/components/features/forex/quant';
 import { formatExnessPrice } from '@/components/features/forex/ForexPriceAxisPrimitive';
 import { ForexManualTradeModal } from '@/components/features/forex/ForexManualTradeModal';
@@ -44,11 +46,16 @@ import {
   ForexExecutionOverlayResponse,
   ForexFootprintResponse,
   ForexFootprintSummary,
+  ForexHawkesIcebergResponse,
+  ForexHawkesSensitivity,
+  ForexHawkesSummary,
   ForexLiveTick,
   ForexPendingOrderItem,
   ForexPositionItem,
   ForexRegimeConeResponse,
   ForexSessionVwapResponse,
+  ForexToxicitySummary,
+  ForexToxicityVpinResponse,
   ForexTradeRecord,
   ForexVwapAnchorMode,
   HmrPeriodItem,
@@ -136,6 +143,26 @@ const ForexPairs: React.FC = () => {
   const [regimeHorizonBars, setRegimeHorizonBars] = useState<number>(16);
   const [showRegConeEnvelope, setShowRegConeEnvelope] = useState<boolean>(true);
   const [showRegAdrRails, setShowRegAdrRails] = useState<boolean>(true);
+
+  // Modular Quant: Spread-Toxicity, VPIN & LP Quote-Skew Radar State (Module #4)
+  const [showToxicityVpin, setShowToxicityVpin] = useState<boolean>(false);
+  const [toxicityVpinData, setToxicityVpinData] = useState<ForexToxicityVpinResponse | null>(null);
+  const [liveToxicitySummary, setLiveToxicitySummary] = useState<ForexToxicitySummary | null>(null);
+  const [loadingToxicityVpin, setLoadingToxicityVpin] = useState<boolean>(false);
+  const [toxicityBucketSize, setToxicityBucketSize] = useState<number>(50);
+  const [showToxVacuumZones, setShowToxVacuumZones] = useState<boolean>(true);
+  const [showToxThermalStrip, setShowToxThermalStrip] = useState<boolean>(true);
+  const [showToxSkewPulse, setShowToxSkewPulse] = useState<boolean>(true);
+
+  // Modular Quant: Hawkes Tick-Intensity & Hidden Iceberg Detector State (Module #5)
+  const [showHawkesIceberg, setShowHawkesIceberg] = useState<boolean>(false);
+  const [hawkesIcebergData, setHawkesIcebergData] = useState<ForexHawkesIcebergResponse | null>(null);
+  const [liveHawkesSummary, setLiveHawkesSummary] = useState<ForexHawkesSummary | null>(null);
+  const [loadingHawkesIceberg, setLoadingHawkesIceberg] = useState<boolean>(false);
+  const [hawkesSensitivity, setHawkesSensitivity] = useState<ForexHawkesSensitivity>('balanced');
+  const [showHawkesMarkers, setShowHawkesMarkers] = useState<boolean>(true);
+  const [showHawkesIntensityStrip, setShowHawkesIntensityStrip] = useState<boolean>(true);
+  const [showHawkesLivePill, setShowHawkesLivePill] = useState<boolean>(true);
 
   // Modals
   const [isBrokerModalOpen, setIsBrokerModalOpen] = useState<boolean>(false);
@@ -337,7 +364,135 @@ const ForexPairs: React.FC = () => {
     setSessionVwapData(null);
     setExecutionOverlayData(null);
     setRegimeConeData(null);
+    setToxicityVpinData(null);
+    setLiveToxicitySummary(null);
+    setHawkesIcebergData(null);
+    setLiveHawkesSummary(null);
   }, [broker, symbol, timeframe]);
+
+  const isHawkesIcebergActive = !isTradingViewMode && showHawkesIceberg;
+  const activeHawkesIcebergData =
+    hawkesIcebergData &&
+    hawkesIcebergData.broker.toLowerCase() === broker.toLowerCase() &&
+    hawkesIcebergData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    hawkesIcebergData.timeframe === timeframe
+      ? hawkesIcebergData
+      : null;
+
+  // Fetch Hawkes Tick-Intensity & Hidden Iceberg snapshot (Module #5 — L1 arrivals + cached candles)
+  useEffect(() => {
+    if (!brokersLoaded || !isHawkesIcebergActive) return;
+    let cancelled = false;
+
+    const fetchHawkes = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingHawkesIceberg(true);
+      try {
+        const res = await forexService.getHawkesIceberg({
+          broker,
+          symbol,
+          timeframe,
+          limit: 250,
+          sensitivity: hawkesSensitivity,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setHawkesIcebergData(res);
+          setLiveHawkesSummary(res.summary);
+        }
+      } catch (err) {
+        console.error('Hawkes iceberg fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingHawkesIceberg(false);
+      }
+    };
+
+    fetchHawkes(true);
+    const pollMs = isThermalGuardActive ? 15000 : 6000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchHawkes(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchHawkes(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isHawkesIcebergActive,
+    broker,
+    symbol,
+    timeframe,
+    hawkesSensitivity,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
+
+  const isToxicityVpinActive = !isTradingViewMode && showToxicityVpin;
+  const activeToxicityVpinData =
+    toxicityVpinData &&
+    toxicityVpinData.broker.toLowerCase() === broker.toLowerCase() &&
+    toxicityVpinData.symbol.toUpperCase() === symbol.toUpperCase() &&
+    toxicityVpinData.timeframe === timeframe
+      ? toxicityVpinData
+      : null;
+
+  // Fetch Spread-Toxicity, VPIN & LP Quote-Skew Radar snapshot (Module #4 — L1 tick store + cached candles)
+  useEffect(() => {
+    if (!brokersLoaded || !isToxicityVpinActive) return;
+    let cancelled = false;
+
+    const fetchToxicityVpin = async (showSpinner: boolean) => {
+      if (showSpinner) setLoadingToxicityVpin(true);
+      try {
+        const res = await forexService.getToxicityVpin({
+          broker,
+          symbol,
+          timeframe,
+          limit: 250,
+          bucket_size: toxicityBucketSize,
+          broker_account_id: activeBrokerAccount?.id,
+        });
+        if (!cancelled) {
+          setToxicityVpinData(res);
+          setLiveToxicitySummary(res.summary);
+        }
+      } catch (err) {
+        console.error('Toxicity VPIN fetch failed', err);
+      } finally {
+        if (!cancelled && showSpinner) setLoadingToxicityVpin(false);
+      }
+    };
+
+    fetchToxicityVpin(true);
+    const pollMs = isThermalGuardActive ? 15000 : 6000;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) fetchToxicityVpin(false);
+    }, pollMs);
+    const onVis = () => {
+      if (!document.hidden) fetchToxicityVpin(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [
+    brokersLoaded,
+    isToxicityVpinActive,
+    broker,
+    symbol,
+    timeframe,
+    toxicityBucketSize,
+    activeBrokerAccount?.id,
+    isThermalGuardActive,
+  ]);
 
   const isRegimeConeActive = !isTradingViewMode && showRegimeCone;
   const activeRegimeConeData =
@@ -820,9 +975,25 @@ const ForexPairs: React.FC = () => {
   const handleCloseRegimeCone = useCallback(() => setShowRegimeCone(false), []);
   const handleToggleRegConeEnvelope = useCallback(() => setShowRegConeEnvelope((v) => !v), []);
   const handleToggleRegAdrRails = useCallback(() => setShowRegAdrRails((v) => !v), []);
+  const handleToggleToxicityVpin = useCallback(() => setShowToxicityVpin((v) => !v), []);
+  const handleCloseToxicityVpin = useCallback(() => setShowToxicityVpin(false), []);
+  const handleToggleToxVacuumZones = useCallback(() => setShowToxVacuumZones((v) => !v), []);
+  const handleToggleToxThermalStrip = useCallback(() => setShowToxThermalStrip((v) => !v), []);
+  const handleToggleToxSkewPulse = useCallback(() => setShowToxSkewPulse((v) => !v), []);
+  const handleToggleHawkesIceberg = useCallback(() => setShowHawkesIceberg((v) => !v), []);
+  const handleCloseHawkesIceberg = useCallback(() => setShowHawkesIceberg(false), []);
+  const handleToggleHawkesMarkers = useCallback(() => setShowHawkesMarkers((v) => !v), []);
+  const handleToggleHawkesIntensityStrip = useCallback(() => setShowHawkesIntensityStrip((v) => !v), []);
+  const handleToggleHawkesLivePill = useCallback(() => setShowHawkesLivePill((v) => !v), []);
   const handleZoomClusterView = useCallback(() => setZoomClusterSignal((n) => n + 1), []);
   const handleLiveFootprintSummary = useCallback((nextSum: ForexFootprintSummary) => {
     setLiveFootprintSummary(nextSum);
+  }, []);
+  const handleLiveToxicitySummary = useCallback((nextSum: ForexToxicitySummary) => {
+    setLiveToxicitySummary(nextSum);
+  }, []);
+  const handleLiveHawkesSummary = useCallback((nextSum: ForexHawkesSummary) => {
+    setLiveHawkesSummary(nextSum);
   }, []);
   const handleRegisterRawTickHandler = useCallback((handler: ((tick: ForexLiveTick) => void) | null) => {
     rawChartTickHandlerRef.current = handler;
@@ -924,6 +1095,10 @@ const ForexPairs: React.FC = () => {
               onToggleExecutionOverlay={handleToggleExecutionOverlay}
               showRegimeCone={isRegimeConeActive}
               onToggleRegimeCone={handleToggleRegimeCone}
+              showToxicityVpin={isToxicityVpinActive}
+              onToggleToxicityVpin={handleToggleToxicityVpin}
+              showHawkesIceberg={isHawkesIcebergActive}
+              onToggleHawkesIceberg={handleToggleHawkesIceberg}
             />
 
             {/* Live Bid/Ask Quick Quote Pill */}
@@ -1256,6 +1431,48 @@ const ForexPairs: React.FC = () => {
         />
       )}
 
+      {/* Modular Quant: Spread-Toxicity, VPIN & LP Quote-Skew Radar Ribbon (Module #4) */}
+      {showChartOptions && isToxicityVpinActive && (
+        <ForexToxicityBar
+          data={
+            activeToxicityVpinData
+              ? { ...activeToxicityVpinData, summary: liveToxicitySummary || activeToxicityVpinData.summary }
+              : null
+          }
+          loading={loadingToxicityVpin}
+          bucketSize={toxicityBucketSize}
+          showVacuumZones={showToxVacuumZones}
+          showThermalStrip={showToxThermalStrip}
+          showSkewPulse={showToxSkewPulse}
+          onBucketSizeChange={setToxicityBucketSize}
+          onToggleVacuumZones={handleToggleToxVacuumZones}
+          onToggleThermalStrip={handleToggleToxThermalStrip}
+          onToggleSkewPulse={handleToggleToxSkewPulse}
+          onClose={handleCloseToxicityVpin}
+        />
+      )}
+
+      {/* Modular Quant: Hawkes Tick-Intensity & Hidden Iceberg Detector Ribbon (Module #5) */}
+      {showChartOptions && isHawkesIcebergActive && (
+        <ForexHawkesBar
+          data={
+            activeHawkesIcebergData
+              ? { ...activeHawkesIcebergData, summary: liveHawkesSummary || activeHawkesIcebergData.summary }
+              : null
+          }
+          loading={loadingHawkesIceberg}
+          sensitivity={hawkesSensitivity}
+          showMarkers={showHawkesMarkers}
+          showIntensityStrip={showHawkesIntensityStrip}
+          showLivePill={showHawkesLivePill}
+          onSensitivityChange={setHawkesSensitivity}
+          onToggleMarkers={handleToggleHawkesMarkers}
+          onToggleIntensityStrip={handleToggleHawkesIntensityStrip}
+          onToggleLivePill={handleToggleHawkesLivePill}
+          onClose={handleCloseHawkesIceberg}
+        />
+      )}
+
       {/* Main Responsive Terminal Workspace:
           - Mobile/Tablet (< lg): Chart ON TOP -> Quick Trade Bar -> Watchlist (Arrow Collapsible) -> Positions Dock
           - Desktop (lg+): Left Watchlist Rail (Arrow Collapsible) + Right Chart Stage + Bottom Positions Dock */}
@@ -1301,6 +1518,16 @@ const ForexPairs: React.FC = () => {
                   onToggleEma={handleToggleEma}
                   showFootprint={isFootprintActive}
                   onToggleFootprint={handleToggleFootprint}
+                  showSessionVwap={isSessionVwapActive}
+                  onToggleSessionVwap={handleToggleSessionVwap}
+                  showExecutionOverlay={isExecutionOverlayActive}
+                  onToggleExecutionOverlay={handleToggleExecutionOverlay}
+                  showRegimeCone={isRegimeConeActive}
+                  onToggleRegimeCone={handleToggleRegimeCone}
+                  showToxicityVpin={isToxicityVpinActive}
+                  onToggleToxicityVpin={handleToggleToxicityVpin}
+                  showHawkesIceberg={isHawkesIcebergActive}
+                  onToggleHawkesIceberg={handleToggleHawkesIceberg}
                 />
 
                 {!isTradingViewMode && (
@@ -1522,6 +1749,98 @@ const ForexPairs: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                {isToxicityVpinActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {[25, 50, 100].map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => setToxicityBucketSize(sz)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            toxicityBucketSize === sz
+                              ? 'bg-rose-600 dark:bg-rose-500 text-white'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {sz}t
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleToxVacuumZones}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showToxVacuumZones
+                          ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Vacuum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleToxThermalStrip}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showToxThermalStrip
+                          ? 'bg-orange-500/15 border-orange-500/45 text-orange-700 dark:text-orange-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Strip
+                    </button>
+                  </>
+                )}
+
+                {isHawkesIcebergActive && (
+                  <>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/45 border border-slate-200 dark:border-white/10">
+                      {(
+                        [
+                          ['fast', 'Fast'],
+                          ['balanced', 'Bal'],
+                          ['smooth', 'Smth'],
+                        ] as [ForexHawkesSensitivity, string][]
+                      ).map(([sId, sLabel]) => (
+                        <button
+                          key={sId}
+                          type="button"
+                          onClick={() => setHawkesSensitivity(sId)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                            hawkesSensitivity === sId
+                              ? 'bg-cyan-600 dark:bg-cyan-500 text-white dark:text-slate-950'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {sLabel}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleHawkesMarkers}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showHawkesMarkers
+                          ? 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-amber-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Iceberg
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleHawkesIntensityStrip}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold cursor-pointer ${
+                        showHawkesIntensityStrip
+                          ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-700 dark:text-cyan-300'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      λ Strip
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1603,10 +1922,23 @@ const ForexPairs: React.FC = () => {
                 regimeConeData={activeRegimeConeData}
                 showRegimeConeEnvelope={showRegConeEnvelope}
                 showRegimeAdrRails={showRegAdrRails}
+                showToxicityVpin={isToxicityVpinActive}
+                toxicityVpinData={activeToxicityVpinData}
+                showToxVacuumZones={showToxVacuumZones}
+                showToxThermalStrip={showToxThermalStrip}
+                showToxSkewPulse={showToxSkewPulse}
+                showHawkesIceberg={isHawkesIcebergActive}
+                hawkesIcebergData={activeHawkesIcebergData}
+                hawkesSensitivity={hawkesSensitivity}
+                showHawkesMarkers={showHawkesMarkers}
+                showHawkesIntensityStrip={showHawkesIntensityStrip}
+                showHawkesLivePill={showHawkesLivePill}
                 zoomClusterSignal={zoomClusterSignal}
                 isChartFullscreen={isChartFullscreen}
                 onToggleChartFullscreen={handleToggleChartFullscreen}
                 onLiveFootprintSummary={handleLiveFootprintSummary}
+                onLiveToxicitySummary={handleLiveToxicitySummary}
+                onLiveHawkesSummary={handleLiveHawkesSummary}
                 onLoadOlderCandles={handleLoadOlderCandles}
                 onRegisterRawTickHandler={handleRegisterRawTickHandler}
               />
@@ -1725,6 +2057,10 @@ const ForexPairs: React.FC = () => {
           onToggleExecutionOverlay={handleToggleExecutionOverlay}
           showRegimeCone={isRegimeConeActive}
           onToggleRegimeCone={handleToggleRegimeCone}
+          showToxicityVpin={isToxicityVpinActive}
+          onToggleToxicityVpin={handleToggleToxicityVpin}
+          showHawkesIceberg={isHawkesIcebergActive}
+          onToggleHawkesIceberg={handleToggleHawkesIceberg}
           showEma={showEma}
           onToggleEma={handleToggleEma}
           showBidAskLines={showBidAskLines}
@@ -1742,6 +2078,8 @@ const ForexPairs: React.FC = () => {
         broker={broker}
         symbol={symbol}
         liveTick={currentTick}
+        toxicitySummary={isToxicityVpinActive ? liveToxicitySummary || activeToxicityVpinData?.summary || null : null}
+        hawkesSummary={isHawkesIcebergActive ? liveHawkesSummary || activeHawkesIcebergData?.summary || null : null}
         accountBalance={accountSnap?.balance ?? 10000}
         brokerAccounts={brokerAccounts}
         selectedBrokerAccountId={activeBrokerAccount?.id}

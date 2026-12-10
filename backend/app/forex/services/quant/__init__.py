@@ -18,11 +18,39 @@ from app.forex.services.quant.session_vwap_engine import (
     build_session_vwap_snapshot,
     evaluate_session_vwap_bot_confirmation,
 )
+from app.forex.services.quant.hawkes_iceberg_engine import (
+    ForexHawkesTickStore,
+    build_hawkes_iceberg_snapshot,
+    evaluate_hawkes_bot_confirmation,
+    forex_hawkes_store,
+    publish_hawkes_telemetry_redis,
+    read_hawkes_telemetry_redis_sync,
+)
+from app.forex.services.quant.toxicity_vpin_engine import (
+    ForexToxicityTickStore,
+    build_toxicity_vpin_snapshot,
+    evaluate_toxicity_bot_confirmation,
+    forex_toxicity_store,
+    publish_toxicity_telemetry_redis,
+    read_toxicity_telemetry_redis_sync,
+)
 
 __all__ = [
+    "ForexHawkesTickStore",
+    "ForexToxicityTickStore",
     "build_execution_overlay_snapshot",
+    "build_hawkes_iceberg_snapshot",
     "build_regime_cone_snapshot",
     "build_session_vwap_snapshot",
+    "build_toxicity_vpin_snapshot",
+    "evaluate_hawkes_bot_confirmation",
     "evaluate_regime_bot_confirmation",
     "evaluate_session_vwap_bot_confirmation",
+    "evaluate_toxicity_bot_confirmation",
+    "forex_hawkes_store",
+    "forex_toxicity_store",
+    "publish_hawkes_telemetry_redis",
+    "publish_toxicity_telemetry_redis",
+    "read_hawkes_telemetry_redis_sync",
+    "read_toxicity_telemetry_redis_sync",
 ]

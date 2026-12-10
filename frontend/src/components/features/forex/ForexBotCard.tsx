@@ -82,6 +82,22 @@ const ForexBotCard: React.FC<ForexBotCardProps> = ({ bot, onToggleStatus, onSett
                 REG · {String(bot.config?.regime_gate_mode || 'auto').replace(/_/g, ' ')}
               </span>
             )}
+            {bot.config?.require_toxicity_gate && (
+              <span
+                title={`Spread-Toxicity & VPIN Auto-Pause (${bot.config?.toxicity_gate_mode || 'balanced'}, max ${bot.config?.toxicity_max_vpin || 70}% VPIN, Z <= ${bot.config?.toxicity_max_spread_z || 2.5}σ)`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-rose-500/15 text-rose-300 rounded-md border border-rose-500/35 uppercase"
+              >
+                VPIN · {String(bot.config?.toxicity_gate_mode || 'balanced').replace(/_/g, ' ')}
+              </span>
+            )}
+            {bot.config?.require_hawkes_gate && (
+              <span
+                title={`Hawkes Burst & Iceberg Wall Gate (${bot.config?.hawkes_gate_mode || 'balanced'})`}
+                className="text-[10px] font-mono font-bold px-2 py-0.5 bg-cyan-500/15 text-cyan-300 rounded-md border border-cyan-500/35 uppercase"
+              >
+                HWK · {String(bot.config?.hawkes_gate_mode || 'balanced').replace(/_/g, ' ')}
+              </span>
+            )}
           </div>
         </div>
         

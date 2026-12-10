@@ -36,8 +36,12 @@ from app.forex.services.news import forex_news_service
 from app.forex.services.oanda_adapter import OandaV20Adapter
 from app.forex.services.quant import (
     build_execution_overlay_snapshot,
+    build_hawkes_iceberg_snapshot,
     build_regime_cone_snapshot,
     build_session_vwap_snapshot,
+    build_toxicity_vpin_snapshot,
+    forex_hawkes_store,
+    forex_toxicity_store,
 )
 from app.forex.services.ws_manager import forex_ws_manager
 
@@ -876,6 +880,157 @@ async def get_terminal_regime_cone(
         timeframe=timeframe,
         candles=candles,
         horizon_bars=horizon_bars,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/toxicity-vpin", response_model=schemas.ForexToxicityVpinResponse)
+async def get_terminal_toxicity_vpin(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(250, ge=40, le=600),
+    bucket_size: int = Query(50, ge=10, le=200),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Spread-Toxicity, VPIN & LP Quote-Skew Radar ("Liquidity Vacuum") — Module #4.
+    Powered by live L1 ticks from `forex_toxicity_store` + cached OHLC bars in `forex_candle_cache`
+    so live refreshes and bucket switches incur zero extra Exness REST load.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=15.0, min_count=min(limit, 150))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker toxicity-vpin candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker, final_scope, symbol, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    live_tick = forex_ws_manager.get_cached_tick(broker.lower(), symbol)
+    return build_toxicity_vpin_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        bucket_size=bucket_size,
+        live_store=forex_toxicity_store,
+        live_tick=live_tick,
+        is_simulated=is_sim,
+    )
+
+
+@router.get("/terminal/hawkes-iceberg", response_model=schemas.ForexHawkesIcebergResponse)
+async def get_terminal_hawkes_iceberg(
+    broker: str = Query("exness"),
+    symbol: str = Query("EUR/USD"),
+    timeframe: str = Query("15m"),
+    limit: int = Query(250, ge=40, le=600),
+    sensitivity: str = Query("balanced"),
+    broker_account_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: app_models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Modular Hawkes Tick-Intensity & Hidden Iceberg Detector (Kyle's Lambda Proxy) — Module #5.
+    Powered by live L1 tick inter-arrivals in `forex_hawkes_store` + cached OHLC bars in
+    `forex_candle_cache` with zero extra Exness REST load.
+    """
+    from app.forex.services.public_market_feed import PublicForexFeed
+
+    adapter = ForexBrokerFactory.resolve_for_user(
+        db=db,
+        user_id=current_user.id,
+        broker=broker,
+        broker_account_id=broker_account_id,
+        allow_paper_fallback=True,
+    )
+    is_sim = isinstance(adapter, PaperForexBroker)
+    tenant_scope = "public" if is_sim else f"u:{current_user.id}:a:{broker_account_id or 0}"
+    cache_key = forex_candle_cache.make_key(broker, tenant_scope, symbol, timeframe)
+    cached = forex_candle_cache.get(cache_key, ttl_sec=15.0, min_count=min(limit, 150))
+
+    if cached is not None:
+        is_sim, candles = cached
+        candles = candles[-limit:]
+    else:
+        try:
+            raw = await adapter.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            if not raw:
+                raise ValueError("Empty candle response")
+            candles = PublicForexFeed.sanitize_candles(raw)
+        except Exception as e:
+            if not is_sim:
+                logger.warning(
+                    f"Live broker hawkes-iceberg candles failed for {broker}:{symbol} ({timeframe}), falling back to public feed: {e}"
+                )
+            is_sim = True
+            raw = await PaperForexBroker(broker).get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+            candles = PublicForexFeed.sanitize_candles(raw)
+        if candles:
+            final_scope = "public" if is_sim else tenant_scope
+            forex_candle_cache.put(
+                forex_candle_cache.make_key(broker, final_scope, symbol, timeframe),
+                candles,
+                is_simulated=is_sim,
+                requested_limit=limit,
+            )
+
+    # Zero-REST sub-candle enrichment: reuse already-cached finer bars (15s/1m/5m) if present in cache
+    sub_candles = None
+    sub_info = get_sub_timeframe(timeframe)
+    if sub_info:
+        sub_tf, _ = sub_info
+        final_scope = "public" if is_sim else tenant_scope
+        sub_cached = forex_candle_cache.get(
+            forex_candle_cache.make_key(broker, final_scope, symbol, sub_tf),
+            ttl_sec=60.0,
+            min_count=20,
+        )
+        if sub_cached is not None:
+            _, sub_candles = sub_cached
+
+    return build_hawkes_iceberg_snapshot(
+        broker=broker.lower(),
+        symbol=symbol,
+        timeframe=timeframe,
+        candles=candles,
+        sub_candles=sub_candles,
+        sensitivity=sensitivity,
+        live_store=forex_hawkes_store,
         is_simulated=is_sim,
     )
 

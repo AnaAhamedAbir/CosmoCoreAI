@@ -59,6 +59,10 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
   const [sessionVwapMaxSigma, setSessionVwapMaxSigma] = useState(2.0);
   const [requireRegimeGate, setRequireRegimeGate] = useState(false);
   const [regimeGateMode, setRegimeGateMode] = useState<'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop'>('auto');
+  const [requireToxicityGate, setRequireToxicityGate] = useState(false);
+  const [toxicityGateMode, setToxicityGateMode] = useState<'balanced' | 'strict' | 'vacuum_only'>('balanced');
+  const [requireHawkesGate, setRequireHawkesGate] = useState(false);
+  const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
   const [london, setLondon] = useState(true);
   const [ny, setNy] = useState(true);
   const matchingAccounts = brokerAccounts.filter((a) => a.broker.toLowerCase() === broker.toLowerCase());
@@ -109,6 +113,13 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
           session_vwap_max_sigma: sessionVwapMaxSigma,
           require_regime_gate: requireRegimeGate,
           regime_gate_mode: regimeGateMode,
+          require_toxicity_gate: requireToxicityGate,
+          toxicity_gate_mode: toxicityGateMode,
+          toxicity_max_vpin: 70.0,
+          toxicity_max_spread_z: 2.5,
+          require_hawkes_gate: requireHawkesGate,
+          hawkes_gate_mode: hawkesGateMode,
+          hawkes_sensitivity: 'balanced',
           trading_sessions: { london, ny, tokyo: false, sydney: false },
         },
       });
@@ -323,6 +334,76 @@ export const ForexDeployBotModal: React.FC<ForexDeployBotModalProps> = ({
                   className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
                     regimeGateMode === mId
                       ? 'bg-violet-500 text-white'
+                      : 'bg-black/40 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {mLabel}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 bg-rose-500/10 p-2.5 rounded-xl border border-rose-500/30 text-[11px]">
+          <label className="flex items-center gap-1.5 cursor-pointer text-rose-300 font-bold">
+            <input
+              type="checkbox"
+              checked={requireToxicityGate}
+              onChange={(e) => setRequireToxicityGate(e.target.checked)}
+            />
+            <span>Toxic Flow & VPIN Pause</span>
+          </label>
+          {requireToxicityGate && (
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['balanced', 'Bal'],
+                  ['strict', 'Strict'],
+                  ['vacuum_only', 'Vac'],
+                ] as const
+              ).map(([mId, mLabel]) => (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => setToxicityGateMode(mId)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
+                    toxicityGateMode === mId
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-black/40 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {mLabel}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 bg-cyan-500/10 p-2.5 rounded-xl border border-cyan-500/30 text-[11px]">
+          <label className="flex items-center gap-1.5 cursor-pointer text-cyan-300 font-bold">
+            <input
+              type="checkbox"
+              checked={requireHawkesGate}
+              onChange={(e) => setRequireHawkesGate(e.target.checked)}
+            />
+            <span>Hawkes & Iceberg Wall Gate</span>
+          </label>
+          {requireHawkesGate && (
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['balanced', 'Bal'],
+                  ['burst_confirm', 'Burst'],
+                  ['iceberg_guard', 'Wall'],
+                ] as const
+              ).map(([mId, mLabel]) => (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => setHawkesGateMode(mId)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer ${
+                    hawkesGateMode === mId
+                      ? 'bg-cyan-500 text-slate-950'
                       : 'bg-black/40 text-slate-400 hover:text-white'
                   }`}
                 >

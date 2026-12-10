@@ -56,6 +56,12 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
   const [sessionVwapMaxSigma, setSessionVwapMaxSigma] = useState(2.0);
   const [requireRegimeGate, setRequireRegimeGate] = useState(false);
   const [regimeGateMode, setRegimeGateMode] = useState<'auto' | 'trend_only' | 'mean_revert_only' | 'avoid_chop'>('auto');
+  const [requireToxicityGate, setRequireToxicityGate] = useState(false);
+  const [toxicityGateMode, setToxicityGateMode] = useState<'balanced' | 'strict' | 'vacuum_only'>('balanced');
+  const [toxicityMaxVpin, setToxicityMaxVpin] = useState(70);
+  const [toxicityMaxSpreadZ, setToxicityMaxSpreadZ] = useState(2.5);
+  const [requireHawkesGate, setRequireHawkesGate] = useState(false);
+  const [hawkesGateMode, setHawkesGateMode] = useState<'balanced' | 'burst_confirm' | 'iceberg_guard'>('balanced');
 
   if (!isOpen) return null;
 
@@ -93,6 +99,13 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
           session_vwap_max_sigma: sessionVwapMaxSigma,
           require_regime_gate: requireRegimeGate,
           regime_gate_mode: regimeGateMode,
+          require_toxicity_gate: requireToxicityGate,
+          toxicity_gate_mode: toxicityGateMode,
+          toxicity_max_vpin: toxicityMaxVpin,
+          toxicity_max_spread_z: toxicityMaxSpreadZ,
+          require_hawkes_gate: requireHawkesGate,
+          hawkes_gate_mode: hawkesGateMode,
+          hawkes_sensitivity: 'balanced',
         },
       });
       onSuccess();
@@ -266,6 +279,18 @@ const ForexBotLabModal: React.FC<ForexBotLabModalProps> = ({
               setRequireRegimeGate={setRequireRegimeGate}
               regimeGateMode={regimeGateMode}
               setRegimeGateMode={setRegimeGateMode}
+              requireToxicityGate={requireToxicityGate}
+              setRequireToxicityGate={setRequireToxicityGate}
+              toxicityGateMode={toxicityGateMode}
+              setToxicityGateMode={setToxicityGateMode}
+              toxicityMaxVpin={toxicityMaxVpin}
+              setToxicityMaxVpin={setToxicityMaxVpin}
+              toxicityMaxSpreadZ={toxicityMaxSpreadZ}
+              setToxicityMaxSpreadZ={setToxicityMaxSpreadZ}
+              requireHawkesGate={requireHawkesGate}
+              setRequireHawkesGate={setRequireHawkesGate}
+              hawkesGateMode={hawkesGateMode}
+              setHawkesGateMode={setHawkesGateMode}
             />
           )}
         </div>

@@ -24,10 +24,15 @@ import {
   ForexFootprintBar,
   ForexFootprintResponse,
   ForexFootprintSummary,
+  ForexHawkesIcebergResponse,
+  ForexHawkesSensitivity,
+  ForexHawkesSummary,
   ForexLiveTick,
   ForexPositionItem,
   ForexRegimeConeResponse,
   ForexSessionVwapResponse,
+  ForexToxicitySummary,
+  ForexToxicityVpinResponse,
 } from '@/services/forexService';
 import { ForexFootprintInspector } from './ForexFootprintInspector';
 import {
@@ -36,8 +41,10 @@ import {
 } from './ForexFootprintPrimitive';
 import {
   ForexExecutionOverlayPrimitive,
+  ForexHawkesPrimitive,
   ForexRegimeConePrimitive,
   ForexSessionVwapPrimitive,
+  ForexToxicityPrimitive,
 } from './quant';
 import {
   detectMarketOffGaps,
@@ -93,10 +100,23 @@ interface ForexChartCanvasProps {
   regimeConeData?: ForexRegimeConeResponse | null;
   showRegimeConeEnvelope?: boolean;
   showRegimeAdrRails?: boolean;
+  showToxicityVpin?: boolean;
+  toxicityVpinData?: ForexToxicityVpinResponse | null;
+  showToxVacuumZones?: boolean;
+  showToxThermalStrip?: boolean;
+  showToxSkewPulse?: boolean;
+  showHawkesIceberg?: boolean;
+  hawkesIcebergData?: ForexHawkesIcebergResponse | null;
+  hawkesSensitivity?: ForexHawkesSensitivity;
+  showHawkesMarkers?: boolean;
+  showHawkesIntensityStrip?: boolean;
+  showHawkesLivePill?: boolean;
   zoomClusterSignal?: number;
   isChartFullscreen?: boolean;
   onToggleChartFullscreen?: () => void;
   onLiveFootprintSummary?: (summary: ForexFootprintSummary) => void;
+  onLiveToxicitySummary?: (summary: ForexToxicitySummary) => void;
+  onLiveHawkesSummary?: (summary: ForexHawkesSummary) => void;
   onLoadOlderCandles?: (oldestTimeSec: number) => void;
   onRegisterRawTickHandler?: (handler: ((tick: ForexLiveTick) => void) | null) => void;
 }
@@ -309,10 +329,23 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   regimeConeData = null,
   showRegimeConeEnvelope = true,
   showRegimeAdrRails = true,
+  showToxicityVpin = false,
+  toxicityVpinData = null,
+  showToxVacuumZones = true,
+  showToxThermalStrip = true,
+  showToxSkewPulse = true,
+  showHawkesIceberg = false,
+  hawkesIcebergData = null,
+  hawkesSensitivity = 'balanced',
+  showHawkesMarkers = true,
+  showHawkesIntensityStrip = true,
+  showHawkesLivePill = true,
   zoomClusterSignal = 0,
   isChartFullscreen = false,
   onToggleChartFullscreen,
   onLiveFootprintSummary,
+  onLiveToxicitySummary,
+  onLiveHawkesSummary,
   onLoadOlderCandles,
   onRegisterRawTickHandler,
 }) => {
@@ -336,6 +369,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const sessionVwapPrimitiveRef = useRef<ForexSessionVwapPrimitive | null>(null);
   const executionOverlayPrimitiveRef = useRef<ForexExecutionOverlayPrimitive | null>(null);
   const regimeConePrimitiveRef = useRef<ForexRegimeConePrimitive | null>(null);
+  const toxicityPrimitiveRef = useRef<ForexToxicityPrimitive | null>(null);
+  const hawkesPrimitiveRef = useRef<ForexHawkesPrimitive | null>(null);
   const appliedRegimeOffsetRef = useRef<number | null>(null);
 
   const bidLineRef = useRef<IPriceLine | null>(null);
@@ -360,6 +395,18 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   const precisionRef = useRef<number>(getExnessPriceSpec(symbol).precision);
   const onLoadOlderRef = useRef(onLoadOlderCandles);
   const onLiveFootprintSummaryRef = useRef(onLiveFootprintSummary);
+  const onLiveToxicitySummaryRef = useRef(onLiveToxicitySummary);
+  const onLiveHawkesSummaryRef = useRef(onLiveHawkesSummary);
+  const lastToxSummarySyncMsRef = useRef<number>(0);
+  const lastHawkesSummarySyncMsRef = useRef<number>(0);
+  const toxicityActiveRef = useRef<boolean>(false);
+  toxicityActiveRef.current = Boolean(showToxicityVpin);
+  const hawkesActiveRef = useRef<boolean>(false);
+  hawkesActiveRef.current = Boolean(showHawkesIceberg);
+  const toxicityPipSizeRef = useRef<number>(0.0001);
+  toxicityPipSizeRef.current =
+    toxicityVpinData?.pip_size ??
+    (symbol.toUpperCase().includes('JPY') ? 0.01 : symbol.toUpperCase().startsWith('XAU') ? 0.1 : 0.0001);
 
   useEffect(() => {
     onLoadOlderRef.current = onLoadOlderCandles;
@@ -368,6 +415,14 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   useEffect(() => {
     onLiveFootprintSummaryRef.current = onLiveFootprintSummary;
   }, [onLiveFootprintSummary]);
+
+  useEffect(() => {
+    onLiveToxicitySummaryRef.current = onLiveToxicitySummary;
+  }, [onLiveToxicitySummary]);
+
+  useEffect(() => {
+    onLiveHawkesSummaryRef.current = onLiveHawkesSummary;
+  }, [onLiveHawkesSummary]);
 
   const [hoverBar, setHoverBar] = useState<ForexCandleItem | null>(null);
   const [liveLatestBar, setLiveLatestBar] = useState<ForexCandleItem | null>(null);
@@ -518,6 +573,14 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     const regPrimitive = new ForexRegimeConePrimitive();
     mainSeries.attachPrimitive(regPrimitive);
     regimeConePrimitiveRef.current = regPrimitive;
+
+    const toxPrimitive = new ForexToxicityPrimitive();
+    mainSeries.attachPrimitive(toxPrimitive);
+    toxicityPrimitiveRef.current = toxPrimitive;
+
+    const hwkPrimitive = new ForexHawkesPrimitive();
+    mainSeries.attachPrimitive(hwkPrimitive);
+    hawkesPrimitiveRef.current = hwkPrimitive;
 
     const countdownInterval = window.setInterval(() => {
       if (document.hidden) return;
@@ -709,6 +772,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       sessionVwapPrimitiveRef.current = null;
       executionOverlayPrimitiveRef.current = null;
       regimeConePrimitiveRef.current = null;
+      toxicityPrimitiveRef.current = null;
+      hawkesPrimitiveRef.current = null;
       appliedRegimeOffsetRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
@@ -808,6 +873,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         const prevSvState = sessionVwapPrimitiveRef.current?.state ?? null;
         const prevExecState = executionOverlayPrimitiveRef.current?.state ?? null;
         const prevRegState = regimeConePrimitiveRef.current?.state ?? null;
+        const prevToxState = toxicityPrimitiveRef.current?.state ?? null;
+        const prevHwkState = hawkesPrimitiveRef.current?.state ?? null;
         if (ps) {
           chart.removeSeries(ps);
         }
@@ -820,6 +887,8 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         sessionVwapPrimitiveRef.current = null;
         executionOverlayPrimitiveRef.current = null;
         regimeConePrimitiveRef.current = null;
+        toxicityPrimitiveRef.current = null;
+        hawkesPrimitiveRef.current = null;
 
         ps = createMainSeries(chart, desiredKind, precision, minMove);
         priceSeriesRef.current = ps;
@@ -861,6 +930,20 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         }
         ps.attachPrimitive(regPrimitive);
         regimeConePrimitiveRef.current = regPrimitive;
+
+        const toxPrimitive = new ForexToxicityPrimitive();
+        if (prevToxState) {
+          toxPrimitive.setState(prevToxState);
+        }
+        ps.attachPrimitive(toxPrimitive);
+        toxicityPrimitiveRef.current = toxPrimitive;
+
+        const hwkPrimitive = new ForexHawkesPrimitive();
+        if (prevHwkState) {
+          hwkPrimitive.setState(prevHwkState);
+        }
+        ps.attachPrimitive(hwkPrimitive);
+        hawkesPrimitiveRef.current = hwkPrimitive;
       }
 
       // IMPORTANT (Lightweight Charts v5): Update ALL series data BEFORE calling applyOptions({ priceFormat })!
@@ -1217,6 +1300,36 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
         onLiveFootprintSummaryRef.current(updatedSummary);
       }
     }
+
+    if (toxicityActiveRef.current && !marketClosed && Number.isFinite(bid) && Number.isFinite(ask)) {
+      const spreadVal = parseFloat(tick.spread);
+      const updatedTox = toxicityPrimitiveRef.current?.applyLiveTick(
+        bucketSec,
+        bid,
+        ask,
+        Number.isFinite(spreadVal) ? spreadVal : 0,
+        toxicityPipSizeRef.current,
+        Boolean(tick.is_fallback)
+      );
+      if (updatedTox && onLiveToxicitySummaryRef.current && nowMs - lastToxSummarySyncMsRef.current >= 1000) {
+        lastToxSummarySyncMsRef.current = nowMs;
+        onLiveToxicitySummaryRef.current(updatedTox);
+      }
+    }
+
+    if (hawkesActiveRef.current && !marketClosed && Number.isFinite(bid) && Number.isFinite(ask)) {
+      const updatedHwk = hawkesPrimitiveRef.current?.applyLiveTick(
+        bucketSec,
+        bid,
+        ask,
+        nowMs,
+        Boolean(tick.is_fallback)
+      );
+      if (updatedHwk && onLiveHawkesSummaryRef.current && nowMs - lastHawkesSummarySyncMsRef.current >= 1000) {
+        lastHawkesSummarySyncMsRef.current = nowMs;
+        onLiveHawkesSummaryRef.current(updatedHwk);
+      }
+    }
   };
 
   // Register direct raw WebSocket tick handler with parent.
@@ -1434,6 +1547,78 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
   ]);
 
   useEffect(() => {
+    toxicityPrimitiveRef.current?.resetLiveClientState();
+    hawkesPrimitiveRef.current?.resetLiveClientState();
+  }, [broker, symbol, timeframe]);
+
+  useEffect(() => {
+    const tox = toxicityPrimitiveRef.current;
+    if (!tox) return;
+    tox.setState({
+      enabled: Boolean(showToxicityVpin && hasCandles),
+      isDark,
+      showVacuumZones: showToxVacuumZones,
+      showThermalStrip: showToxThermalStrip,
+      showSkewPulse: showToxSkewPulse,
+      hasBottomOffset: Boolean(isFootprintActive && showFootprintDeltaStrip),
+      bars: toxicityVpinData?.bars ?? [],
+      vacuumZones: toxicityVpinData?.vacuum_zones ?? [],
+      summary: toxicityVpinData?.summary ?? null,
+    });
+  }, [
+    showToxicityVpin,
+    hasCandles,
+    isDark,
+    showToxVacuumZones,
+    showToxThermalStrip,
+    showToxSkewPulse,
+    isFootprintActive,
+    showFootprintDeltaStrip,
+    toxicityVpinData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
+    const hwk = hawkesPrimitiveRef.current;
+    if (!hwk) return;
+    const fpOffset = isFootprintActive && showFootprintDeltaStrip ? 38 : 0;
+    const toxOffset = showToxicityVpin && showToxThermalStrip ? 34 : 0;
+    const topOffset = showToxicityVpin && showToxSkewPulse ? 24 : 0;
+    hwk.setState({
+      enabled: Boolean(showHawkesIceberg && hasCandles),
+      isDark,
+      sensitivity: hawkesSensitivity,
+      showMarkers: showHawkesMarkers,
+      showIntensityStrip: showHawkesIntensityStrip,
+      showLivePill: showHawkesLivePill,
+      bottomOffsetPx: fpOffset + toxOffset,
+      topPillOffsetPx: topOffset,
+      bars: hawkesIcebergData?.bars ?? [],
+      markers: hawkesIcebergData?.markers ?? [],
+      summary: hawkesIcebergData?.summary ?? null,
+    });
+  }, [
+    showHawkesIceberg,
+    hasCandles,
+    isDark,
+    hawkesSensitivity,
+    showHawkesMarkers,
+    showHawkesIntensityStrip,
+    showHawkesLivePill,
+    isFootprintActive,
+    showFootprintDeltaStrip,
+    showToxicityVpin,
+    showToxThermalStrip,
+    showToxSkewPulse,
+    hawkesIcebergData,
+    broker,
+    symbol,
+    timeframe,
+  ]);
+
+  useEffect(() => {
     if (!isFootprintActive) {
       setHoverFpBar(null);
       setPinnedFpBar(null);
@@ -1454,13 +1639,24 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
       });
     }
 
-    // Tighten Y-axis scale margins when Footprint or hidden Volume frees bottom space
+    // Tighten Y-axis scale margins while preserving breathing room for Footprint Delta Strip / Toxicity / Hawkes Strips
     const chart = chartRef.current;
     if (chart) {
+      const hasToxStrip = Boolean(showToxicityVpin && showToxThermalStrip);
+      const hasHwkStrip = Boolean(showHawkesIceberg && showHawkesIntensityStrip);
+      const extraStrips = (hasToxStrip ? 0.07 : 0) + (hasHwkStrip ? 0.07 : 0);
+      const baseBottom = isFootprintActive
+        ? showFootprintDeltaStrip
+          ? 0.14
+          : 0.08
+        : showVolume
+          ? 0.18
+          : 0.08;
+      const bottomMargin = Math.min(0.32, baseBottom + extraStrips);
       chart.priceScale('right').applyOptions({
         scaleMargins: isFootprintActive
-          ? { top: 0.08, bottom: showFootprintDeltaStrip ? 0.14 : 0.08 }
-          : { top: 0.14, bottom: showVolume ? 0.20 : 0.08 },
+          ? { top: 0.08, bottom: bottomMargin }
+          : { top: 0.14, bottom: bottomMargin },
       });
     }
 
@@ -1493,6 +1689,10 @@ const ForexChartCanvasInner: React.FC<ForexChartCanvasProps> = ({
     showFootprintAbsorption,
     showFootprintDeltaStrip,
     showVolume,
+    showToxicityVpin,
+    showToxThermalStrip,
+    showHawkesIceberg,
+    showHawkesIntensityStrip,
     hasCandles,
   ]);
 

@@ -487,3 +487,131 @@ class ForexRegimeConeResponse(BaseModel):
     is_simulated: bool
     cone_points: List[ForexRegimeConePointSchema]
     summary: ForexRegimeConeSummarySchema
+
+
+# ==============================================================================
+# Modular Quant Engine #4: Spread-Toxicity, VPIN & LP Quote-Skew Schemas
+# ==============================================================================
+class ForexToxicityBarSchema(BaseModel):
+    time: int
+    toxicity_score: float
+    vpin_pct: float
+    spread_zscore: float
+    avg_spread_pips: float
+    max_spread_pips: float
+    quote_skew: float
+    ofi_pct: float
+    regime: str
+    is_live: bool
+
+
+class ForexLiquidityVacuumZoneSchema(BaseModel):
+    start_time: int
+    end_time: int
+    high_price: float
+    low_price: float
+    peak_toxicity: float
+    peak_spread_zscore: float
+    peak_vpin_pct: float
+    severity: str
+    dominant_flow: str
+    label: str
+
+
+class ForexVpinBucketSchema(BaseModel):
+    bucket_index: int
+    end_time: int
+    buy_ticks: int
+    sell_ticks: int
+    imbalance_pct: float
+    signed_ofi_pct: float
+    avg_spread_pips: float
+
+
+class ForexToxicitySummarySchema(BaseModel):
+    toxicity_score: float
+    toxicity_regime: str
+    vpin_pct: float
+    signed_ofi_pct: float
+    spread_pips: float
+    session_baseline_spread_pips: float
+    spread_zscore: float
+    session: str
+    quote_skew_score: float
+    skew_label: str
+    bid_lead_pct: float
+    ask_lead_pct: float
+    widening_bias: str
+    live_ticks_sampled: int
+    vpin_buckets_completed: int
+    vacuum_zones_count: int
+    recommended_action: str
+
+
+class ForexToxicityVpinResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    decimals: int
+    pip_size: float
+    bucket_size: int
+    is_simulated: bool
+    data_source: str
+    bars: List[ForexToxicityBarSchema]
+    vacuum_zones: List[ForexLiquidityVacuumZoneSchema]
+    vpin_buckets: List[ForexVpinBucketSchema]
+    summary: ForexToxicitySummarySchema
+
+
+# ==============================================================================
+# Modular Quant Engine #5: Hawkes Tick-Intensity & Hidden Iceberg Schemas
+# ==============================================================================
+class ForexHawkesBarSchema(BaseModel):
+    time: int
+    hawkes_lambda: float
+    burst_ratio: float
+    efficiency_ratio: float
+    kyle_lambda_ratio: float
+    event_type: str
+    is_live: bool
+
+
+class ForexHawkesEventMarkerSchema(BaseModel):
+    time: int
+    price: float
+    event_type: str
+    side: str
+    burst_ratio: float
+    efficiency_ratio: float
+    kyle_lambda_ratio: float
+    label: str
+
+
+class ForexHawkesSummarySchema(BaseModel):
+    state: str
+    hawkes_lambda: float
+    baseline_rate: float
+    burst_ratio: float
+    efficiency_ratio: float
+    kyle_lambda_pips_per_tick: float
+    kyle_lambda_ratio: float
+    directional_bias: str
+    active_event: str
+    algo_bursts_count: int
+    iceberg_walls_count: int
+    live_ticks_sampled: int
+    recommended_action: str
+
+
+class ForexHawkesIcebergResponse(BaseModel):
+    broker: str
+    symbol: str
+    timeframe: str
+    decimals: int
+    pip_size: float
+    sensitivity: str
+    is_simulated: bool
+    data_source: str
+    bars: List[ForexHawkesBarSchema]
+    markers: List[ForexHawkesEventMarkerSchema]
+    summary: ForexHawkesSummarySchema

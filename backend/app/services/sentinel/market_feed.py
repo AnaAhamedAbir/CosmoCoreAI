@@ -38,6 +38,7 @@ SPOT_WS_URLS = (
 )
 FUTURES_WS_URLS = (
     "wss://fstream.binance.com/market/ws/!miniTicker@arr",
+    "wss://fstream.binance.com/ws/!miniTicker@arr",
 )
 
 COMMON_QUOTES = ("USDT", "USDC", "FDUSD", "BUSD", "BTC", "ETH", "BNB", "EUR", "TRY", "TUSD")
@@ -272,21 +273,27 @@ class SentinelMarketFeed:
         while self._running:
             url = urls[url_idx % len(urls)]
             try:
+                # Binance !miniTicker@arr streams push ticks every ~1s and send server-side PING frames
+                # (auto-ponged by `websockets`). Disabling client-initiated pings avoids false-positive
+                # 1011 keepalive timeouts when Binance Futures edges delay client pongs, while the 45s
+                # ws.recv() watchdog below still detects truly stalled sockets reliably.
                 async with websockets.connect(
                     url,
-                    ping_interval=20,
-                    ping_timeout=20,
+                    ping_interval=None,
+                    ping_timeout=None,
+                    open_timeout=15,
+                    close_timeout=5,
                     max_size=8 * 1024 * 1024,
                 ) as ws:
                     if market == "spot":
                         self.spot_connected = True
                     else:
                         self.futures_connected = True
-                    reconnect_delay = 1.5
                     logger.info(f"🔗 Sentinel {market} live ticker WS connected ({url}).")
 
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=45.0)
+                        reconnect_delay = 1.5
                         self._ingest_ticker_array(market, raw)
             except asyncio.CancelledError:
                 break

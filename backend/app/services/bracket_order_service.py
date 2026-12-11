@@ -284,6 +284,46 @@ class BracketOrderService:
                 return await exchange.fetch_order(oid_str, symbol, params={'stop': True})
 
     @staticmethod
+    def _is_non_retryable_conditional_error(err: Exception) -> bool:
+        """
+        Returns True for definitive exchange-state rejections (e.g. -2021 Order would immediately trigger,
+        -2022 ReduceOnly rejected, -2019 Margin insufficient, -4045 Max stop orders, -4164 Min notional)
+        where retrying another endpoint with identical parameters cannot succeed and only adds latency.
+        """
+        msg = str(err or '').lower()
+        return any(token in msg for token in (
+            '"code":-2021',
+            '"code": -2021',
+            'code=-2021',
+            'code: -2021',
+            'order would immediately trigger',
+            '"code":-2022',
+            '"code": -2022',
+            'reduceonly order is rejected',
+            '"code":-2019',
+            '"code": -2019',
+            'margin is insufficient',
+            '"code":-4045',
+            '"code": -4045',
+            'reach max stop order limit',
+            '"code":-4164',
+            '"code": -4164',
+            'notional must be no smaller',
+        ))
+
+    @staticmethod
+    def _sync_live_disaster_id(sl_meta: Optional[dict], fallback_id: Optional[str] = None) -> Optional[str]:
+        """
+        Single source of truth for a software SL monitor's active native/disaster SL order ID.
+        Returns `None` cleanly once `sl_meta['disaster_sl_order_id']` is cleared (e.g. after old native SL
+        was cancelled and replacement failed with -2021) so dead IDs are never resurrected.
+        """
+        if isinstance(sl_meta, dict) and 'disaster_sl_order_id' in sl_meta:
+            val = sl_meta.get('disaster_sl_order_id')
+            return str(val) if val else None
+        return str(fallback_id) if fallback_id else None
+
+    @staticmethod
     async def _place_futures_conditional_order(
         exchange,
         symbol: str,
@@ -296,9 +336,11 @@ class BracketOrderService:
     ) -> dict:
         """
         Bullet-proof placement for Futures conditional orders (STOP_MARKET, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET).
-        Bypasses CCXT 4.5.76's broken `create_order_ws` (which leaks `stopPrice` into `algoOrder.place`),
+        Bypasses CCXT's broken `create_order_ws` (which leaks `stopPrice` into `algoOrder.place`),
         tries standard REST `exchange.create_order`, and automatically falls back to raw Binance
-        `fapiPrivatePostAlgoOrder` / `fapiPrivatePostOrder` / `dapiPrivatePostOrder` if needed.
+        `fapiPrivatePostAlgoOrder` (USDⓈ-M Linear) or `dapiPrivatePostOrder` (COIN-M Inverse) if needed.
+        Fast-fails on definitive exchange rejections (e.g. -2021) and never calls deprecated
+        `fapiPrivatePostOrder` for USDⓈ-M conditional orders (which always fails with -4120 and masks the real error).
         """
         if not getattr(exchange, 'markets', None):
             try:
@@ -349,6 +391,8 @@ class BracketOrderService:
             except Exception as e1:
                 last_err = e1
                 logger.warning(f"⚠️ [Futures Conditional] Tier-1 create_order({order_type}) failed for {symbol}: {e1}")
+                if BracketOrderService._is_non_retryable_conditional_error(e1):
+                    raise e1
 
         # Tier 2: Direct Binance fapiPrivatePostAlgoOrder (USDⓈ-M Linear Conditional Algo Endpoint)
         native_sym = BracketOrderService._resolve_native_futures_symbol(exchange, symbol, is_inverse=is_inverse)
@@ -379,37 +423,40 @@ class BracketOrderService:
                 last_err = e2
                 logger.warning(f"⚠️ [Futures Conditional] Tier-2 fapiPrivatePostAlgoOrder({order_type}) failed for {symbol}: {e2}")
 
-        # Tier 3: Direct Binance Standard Order Endpoint (dapiPrivatePostOrder for COIN-M / fapiPrivatePostOrder fallback)
-        post_method_name = 'dapiPrivatePostOrder' if is_inverse else 'fapiPrivatePostOrder'
-        post_method = getattr(exchange, post_method_name, None)
-        if post_method and callable(post_method):
-            try:
-                std_req = {
-                    'symbol': native_sym,
-                    'side': side.upper(),
-                    'type': order_type.upper(),
-                    'quantity': str(int(prec_amount)) if is_inverse else str(prec_amount),
-                }
-                if stop_str is not None:
-                    std_req['stopPrice'] = stop_str
-                if callback_rate is not None:
-                    std_req['callbackRate'] = str(callback_rate)
-                if params.get('positionSide'):
-                    std_req['positionSide'] = str(params['positionSide']).upper()
-                elif params.get('reduceOnly'):
-                    std_req['reduceOnly'] = 'true'
-
-                raw_std = await post_method(std_req)
-                std_id = raw_std.get('orderId') or raw_std.get('algoId')
-                if std_id:
-                    logger.info(f"✅ [Futures Conditional] Tier-3 {post_method_name}({order_type}) succeeded! ID: {std_id}")
-                    return {'id': str(std_id), 'info': raw_std, 'status': 'open'}
-            except Exception as e3:
-                last_err = e3
-                logger.warning(f"⚠️ [Futures Conditional] Tier-3 {post_method_name}({order_type}) failed for {symbol}: {e3}")
-
-        # Tier 4: Final attempt via CCXT create_order if inverse skipped Tier 1
+        # Tier 3: Direct Binance Standard Order Endpoint — COIN-M Inverse ONLY (/dapi/v1/order).
+        # USDⓈ-M Linear permanently moved conditional orders to /fapi/v1/algoOrder; calling
+        # fapiPrivatePostOrder on Linear always returns -4120 and masks the real Tier-1/Tier-2 error.
         if is_inverse:
+            post_method = getattr(exchange, 'dapiPrivatePostOrder', None)
+            if post_method and callable(post_method):
+                try:
+                    std_req = {
+                        'symbol': native_sym,
+                        'side': side.upper(),
+                        'type': order_type.upper(),
+                        'quantity': str(int(prec_amount)),
+                    }
+                    if stop_str is not None:
+                        std_req['stopPrice'] = stop_str
+                    if callback_rate is not None:
+                        std_req['callbackRate'] = str(callback_rate)
+                    if params.get('positionSide'):
+                        std_req['positionSide'] = str(params['positionSide']).upper()
+                    elif params.get('reduceOnly'):
+                        std_req['reduceOnly'] = 'true'
+
+                    raw_std = await post_method(std_req)
+                    std_id = raw_std.get('orderId') or raw_std.get('algoId')
+                    if std_id:
+                        logger.info(f"✅ [Futures Conditional] Tier-3 dapiPrivatePostOrder({order_type}) succeeded! ID: {std_id}")
+                        return {'id': str(std_id), 'info': raw_std, 'status': 'open'}
+                except Exception as e3:
+                    last_err = e3
+                    logger.warning(f"⚠️ [Futures Conditional] Tier-3 dapiPrivatePostOrder({order_type}) failed for {symbol}: {e3}")
+                    if BracketOrderService._is_non_retryable_conditional_error(e3):
+                        raise e3
+
+            # Tier 4: Final attempt via CCXT create_order if inverse skipped Tier 1
             try:
                 res = await exchange.create_order(symbol, order_type, side, prec_amount, None, dict(params))
                 if res and res.get('id'):
@@ -1727,7 +1774,7 @@ class BracketOrderService:
         disaster_order_id = sl_meta.get('disaster_sl_order_id')
         max_dev = float(sl_meta.get('max_deviation_pct') or 1.0)
         is_native_fixed_stop = str(mode or '').strip().upper() in ('STOP', 'FIXED', 'STOP_MARKET')
-        if disaster_order_id and exchange and is_futures:
+        if exchange and is_futures and (disaster_order_id or is_native_fixed_stop):
             seq = int(sl_meta.get('_disaster_seq', 0)) + 1
             sl_meta['_disaster_seq'] = seq
             lock = sl_meta.get('_disaster_lock')
@@ -1743,17 +1790,18 @@ class BracketOrderService:
                         if sl_id not in BracketOrderService.ACTIVE_SOFTWARE_SL or sl_meta.get('cancelled'):
                             return
                         curr_dis_id = sl_meta.get('disaster_sl_order_id')
-                        if not curr_dis_id:
+                        if not curr_dis_id and not is_native_fixed_stop:
                             return
 
                         # Keep the retiring disaster SL registered as internal even if concurrent
                         # placement overwrites sl_meta['disaster_sl_order_id'] before cancel settles.
-                        BracketOrderService._register_known_disaster_sl_id(str(curr_dis_id), ttl_seconds=30.0)
-                        try:
-                            from app.services.user_order_stream import mark_order_replaced
-                            mark_order_replaced(str(curr_dis_id), ttl_seconds=6.0)
-                        except Exception:
-                            pass
+                        if curr_dis_id:
+                            BracketOrderService._register_known_disaster_sl_id(str(curr_dis_id), ttl_seconds=30.0)
+                            try:
+                                from app.services.user_order_stream import mark_order_replaced
+                                mark_order_replaced(str(curr_dis_id), ttl_seconds=6.0)
+                            except Exception:
+                                pass
 
                         order_ex = exchange
                         api_key_rec = sl_meta.get('api_key_record')
@@ -1807,16 +1855,35 @@ class BracketOrderService:
                                     BracketOrderService._register_known_disaster_sl_id(new_dis_id)
                                 return res
 
-                            cancel_task = BracketOrderService._cancel_futures_order_universal(
-                                order_ex, curr_dis_id, symbol, is_conditional=True
-                            )
-                            place_task = _place_and_bind_disaster(disaster_params)
-                            _, d_res = await asyncio.gather(cancel_task, place_task, return_exceptions=True)
-                            if isinstance(d_res, Exception) or not isinstance(d_res, dict) or not d_res.get('id'):
-                                if sl_meta.get('_disaster_seq') == my_seq and not sl_meta.get('cancelled'):
+                            cancel_res = None
+                            if curr_dis_id:
+                                cancel_task = BracketOrderService._cancel_futures_order_universal(
+                                    order_ex, curr_dis_id, symbol, is_conditional=True
+                                )
+                                place_task = _place_and_bind_disaster(disaster_params)
+                                cancel_res, d_res = await asyncio.gather(cancel_task, place_task, return_exceptions=True)
+                            else:
+                                try:
                                     d_res = await _place_and_bind_disaster(disaster_params)
+                                except Exception as init_place_err:
+                                    d_res = init_place_err
+
+                            should_retry_place = (
+                                curr_dis_id is not None
+                                and (isinstance(d_res, Exception) or not isinstance(d_res, dict) or not d_res.get('id'))
+                                and not (
+                                    isinstance(d_res, Exception)
+                                    and BracketOrderService._is_non_retryable_conditional_error(d_res)
+                                )
+                            )
+                            if should_retry_place and sl_meta.get('_disaster_seq') == my_seq and not sl_meta.get('cancelled'):
+                                try:
+                                    d_res = await _place_and_bind_disaster(disaster_params)
+                                except Exception as retry_err:
+                                    d_res = retry_err
+
                             if isinstance(d_res, dict) and d_res.get('id'):
-                                sl_meta['disaster_sl_order_id'] = d_res.get('id')
+                                sl_meta['disaster_sl_order_id'] = str(d_res.get('id'))
                                 BracketOrderService._register_known_disaster_sl_id(str(d_res.get('id')))
                                 try:
                                     from app.services.manual_trade_persistence import schedule_update_monitor
@@ -1826,7 +1893,31 @@ class BracketOrderService:
                                     )
                                 except Exception:
                                     pass
-                                logger.info(f"🛡️ Replaced Native Disaster SL at {disaster_price_prec} (New ID: {d_res.get('id')})")
+                                action_lbl = "Replaced" if curr_dis_id else "Re-armed"
+                                logger.info(f"🛡️ {action_lbl} Native Disaster SL at {disaster_price_prec} (New ID: {d_res.get('id')})")
+                            else:
+                                # Old native SL was cancelled (or already absent) and new native placement failed:
+                                # clear stale disaster_sl_order_id so Software Fixed SL fallback immediately protects the trade!
+                                cancel_err_low = str(cancel_res).lower() if isinstance(cancel_res, Exception) else ''
+                                old_sl_gone = (
+                                    curr_dis_id is not None
+                                    and (
+                                        not isinstance(cancel_res, Exception)
+                                        or any(tok in cancel_err_low for tok in ('unknown order', '-2011', '-2013', 'does not exist'))
+                                    )
+                                )
+                                if old_sl_gone and str(sl_meta.get('disaster_sl_order_id') or '') == str(curr_dis_id):
+                                    sl_meta['disaster_sl_order_id'] = None
+                                    try:
+                                        from app.services.manual_trade_persistence import schedule_update_monitor
+                                        schedule_update_monitor(sl_id, fields={'disaster_sl_order_id': None})
+                                    except Exception:
+                                        pass
+                                logger.warning(
+                                    f"⚠️ Failed to {'replace' if curr_dis_id else 're-arm'} native disaster SL "
+                                    f"at {disaster_price_prec} ({d_res}). "
+                                    f"{'Switched to Software Fixed SL Fallback!' if old_sl_gone or not curr_dis_id else 'Retained previous Native SL.'}"
+                                )
                         finally:
                             BracketOrderService._clear_pending_disaster_scope(scope_api_id, symbol, side)
                 except Exception as d_err:
@@ -4562,10 +4653,19 @@ class BracketOrderService:
 
         try:
             while True:
+                sl_meta_pre = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id)
                 aw_active_pre = str(
-                    (BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id) or {}).get('anti_wick_mode') or anti_wick_mode or 'instant'
+                    (sl_meta_pre or {}).get('anti_wick_mode') or anti_wick_mode or 'instant'
                 ).lower() != 'instant'
-                await asyncio.sleep(0.35 if aw_active_pre else 1.5)
+                sw_fallback_pre = bool(
+                    is_futures
+                    and not BracketOrderService._sync_live_disaster_id(sl_meta_pre, disaster_sl_order_id)
+                )
+                fast_poll_pre = aw_active_pre or sw_fallback_pre
+                # When Futures Native SL failed (e.g. -2021 price already crossed SL), evaluate price
+                # immediately on tick 0 instead of sleeping 1.5s blind before checking the trigger.
+                if not (loop_tick == 0 and sw_fallback_pre):
+                    await asyncio.sleep(0.35 if fast_poll_pre else 1.5)
                 loop_tick += 1
                 sl_meta = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sl_id)
                 if not sl_meta or sl_meta.get('cancelled'):
@@ -4577,7 +4677,7 @@ class BracketOrderService:
                         entry_order_id=(sl_meta.get('entry_order_id') if sl_meta else entry_order_id),
                         tp_order_id=((sl_meta.get('tp_order_id') if sl_meta else None) or tp_order_id),
                     )
-                    curr_disaster = (sl_meta.get('disaster_sl_order_id') if sl_meta else None) or disaster_sl_order_id
+                    curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                     if curr_disaster:
                         await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                     return
@@ -4589,10 +4689,9 @@ class BracketOrderService:
                     if sl_meta.get('amount') is not None:
                         amount = float(sl_meta['amount'])
                     tp_order_id = BracketOrderService._sync_live_tp_id(sl_meta)
-                    if sl_meta.get('disaster_sl_order_id'):
-                        disaster_sl_order_id = sl_meta['disaster_sl_order_id']
+                    disaster_sl_order_id = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
 
-                    should_poll_rest = (not aw_active_pre) or (loop_tick % 4 == 1)
+                    should_poll_rest = (not fast_poll_pre) or (loop_tick % 4 == 1)
                     has_ws_fixed_tp_fill = bool(sl_meta.get('ws_tp_filled_order'))
                     # 1. Check if TP order filled on exchange (with Post-TP residual position reconciliation)
                     curr_tp_id = tp_order_id
@@ -4612,7 +4711,7 @@ class BracketOrderService:
                             should_mark_terminal = True
                             terminal_status = 'completed'
                             terminal_reason = 'fixed_sl_tp_filled'
-                            curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                            curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                             if curr_disaster:
                                 await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                             return
@@ -4622,7 +4721,7 @@ class BracketOrderService:
                             amount = float(sl_meta['amount'])
 
                     # 2. Check if native SL order filled on futures (conditional/algo order aware)
-                    curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                    curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                     if curr_disaster and should_poll_rest:
                         try:
                             sl_chk = (
@@ -4657,8 +4756,9 @@ class BracketOrderService:
                         except Exception:
                             pass
 
-                    # 3. Check if position was closed externally (after initial indexing grace period of 5 ticks / ~7.5s)
-                    if should_poll_rest and loop_tick > 5:
+                    # 3. Check if position was closed externally (after initial indexing grace period of ~7.5s)
+                    pos_grace_ticks = 20 if fast_poll_pre else 5
+                    if should_poll_rest and loop_tick > pos_grace_ticks:
                         pos_open = await BracketOrderService._check_position_still_open(
                             exchange=exchange,
                             symbol=symbol,
@@ -4726,7 +4826,7 @@ class BracketOrderService:
                                 )
 
                     # 5. If Spot (or Futures when Anti-Wick software guard is active or native STOP_MARKET placement failed), check trigger condition
-                    curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                    curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                     aw_mode_curr = str(sl_meta.get('anti_wick_mode') or anti_wick_mode or 'instant').lower()
                     aw_dwell_curr = float(sl_meta.get('anti_wick_dwell_seconds') if sl_meta.get('anti_wick_dwell_seconds') is not None else anti_wick_dwell_seconds)
                     aw_tf_curr = str(sl_meta.get('anti_wick_timeframe') or anti_wick_timeframe or '1m').lower()
@@ -5000,7 +5100,7 @@ class BracketOrderService:
                     entry_order_id=(sl_meta.get('entry_order_id') if sl_meta else entry_order_id),
                     tp_order_id=((sl_meta.get('tp_order_id') if sl_meta else None) or tp_order_id),
                 )
-                curr_disaster = (sl_meta.get('disaster_sl_order_id') if sl_meta else None) or disaster_sl_order_id
+                curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                 if curr_disaster:
                     await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                 if sl_id in BracketOrderService.ACTIVE_SOFTWARE_SL:
@@ -5017,8 +5117,7 @@ class BracketOrderService:
             tp_order_id = live_sc_tp_id
             if sl_meta.get('tp_price'):
                 tp_price = float(sl_meta['tp_price'])
-            if sl_meta.get('disaster_sl_order_id'):
-                disaster_sl_order_id = sl_meta['disaster_sl_order_id']
+            disaster_sl_order_id = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
             curr_amount = float(sl_meta.get('amount') if (sl_meta and sl_meta.get('amount') is not None) else amount)
             curr_sl_price = float(sl_meta.get('trigger_price') if (sl_meta and sl_meta.get('trigger_price') is not None) else sl_price)
             if sl_meta.get('max_attempts') is not None:
@@ -5147,7 +5246,7 @@ class BracketOrderService:
                             default_amount=curr_amount,
                             context_label="Smart Chase monitor",
                         ):
-                            curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                            curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                             if curr_disaster:
                                 await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                             sl_triggered = False
@@ -5167,7 +5266,7 @@ class BracketOrderService:
                             )
                             if not pos_still_open:
                                 logger.info(f"🚫 Position closed externally before Smart Chase SL trigger for {symbol}. Skipping Smart Chase.")
-                                curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                                curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                                 if curr_disaster:
                                     await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                                 BracketOrderService._mark_entry_bracket_closed(
@@ -5252,7 +5351,7 @@ class BracketOrderService:
                             tp_order_id = curr_tp_id
 
                         # Check if Disaster SL already filled on exchange
-                        curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                        curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                         if not tp_or_disaster_filled and should_run_periodic and curr_disaster and is_futures:
                             try:
                                 dis_chk = await BracketOrderService._fetch_futures_order_universal(
@@ -5288,7 +5387,7 @@ class BracketOrderService:
 
                     if tp_or_disaster_filled:
                         logger.info(f"🚫 Position closed externally (TP filled or position closed). Canceling Smart Chase monitor for {symbol}.")
-                        curr_disaster = sl_meta.get('disaster_sl_order_id') or disaster_sl_order_id
+                        curr_disaster = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
                         if curr_disaster:
                             await BracketOrderService._cancel_futures_order_universal(exchange, curr_disaster, symbol)
                         BracketOrderService._mark_entry_bracket_closed(
@@ -5329,7 +5428,7 @@ class BracketOrderService:
         curr_entry_id = (sl_meta.get('entry_order_id') if sl_meta else None) or entry_order_id
         if sl_meta and sl_meta.get('entry_price'):
             entry_price = float(sl_meta['entry_price'])
-        curr_disaster_id = (sl_meta.get('disaster_sl_order_id') if sl_meta else None) or disaster_sl_order_id
+        curr_disaster_id = BracketOrderService._sync_live_disaster_id(sl_meta, disaster_sl_order_id)
         curr_tp_id = (sl_meta.get('tp_order_id') if sl_meta else None) or tp_order_id
         curr_sl_price = float(sl_meta.get('trigger_price') if (sl_meta and sl_meta.get('trigger_price') is not None) else sl_price)
         curr_amount = float(sl_meta.get('amount') if (sl_meta and sl_meta.get('amount') is not None) else amount)

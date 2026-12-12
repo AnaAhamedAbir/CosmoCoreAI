@@ -456,6 +456,8 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
             ? settings.tradingZoneMtfTimeframe
             : 'auto',
         tradingZoneL2Confluence: settings.tradingZoneL2Confluence !== false,
+        tradingZoneCvdFusion: settings.tradingZoneCvdFusion !== false,
+        tradingZoneLiqFusion: settings.tradingZoneLiqFusion !== false,
         tradingZoneShowHud: settings.tradingZoneShowHud !== false,
         tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts !== false,
     };
@@ -774,6 +776,8 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         tradingZoneShowMtf: true,
         tradingZoneMtfTimeframe: 'auto',
         tradingZoneL2Confluence: true,
+        tradingZoneCvdFusion: true,
+        tradingZoneLiqFusion: true,
         tradingZoneShowHud: true,
         tradingZoneEnableAlerts: true,
     };

@@ -386,7 +386,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             showFootprint ||
             ((showHeatmap || indicatorSettings.showHeatmap) && orderFlowConfig.showCandleBias) ||
             indicatorSettings.showQuantumAI ||
-            (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm)
+            (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm) ||
+            (isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneCvdFusion !== false)
     );
     const { vpvrData, cvdData, cvdMeta, footprintData, loading: orderFlowLoading } = useOrderFlowData(
         symbol,
@@ -4210,6 +4211,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         const tzAtrMult = indicatorSettings.tradingZoneAtrMult ?? 0.45;
         const tzIncludeHistorical = Boolean(indicatorSettings.tradingZoneShowHistorical);
         const tzUseL2 = isProUser && indicatorSettings.tradingZoneL2Confluence !== false;
+        const tzUseCvd = isProUser && indicatorSettings.tradingZoneCvdFusion !== false;
+        const tzUseLiq = isProUser && indicatorSettings.tradingZoneLiqFusion !== false;
 
         const syncMtfZone = (ltfResult: TradingZoneResult) => {
             if (!isProUser || indicatorSettings.tradingZoneShowMtf === false) {
@@ -4274,14 +4277,14 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             }
             const now = Date.now();
             const l2RefreshMs = isThermalGuard ? 8000 : 4000;
-            const cvdArr = cvdDataRef.current;
+            const cvdArr = tzUseCvd ? cvdDataRef.current : null;
             const cvdLen = Array.isArray(cvdArr) ? cvdArr.length : 0;
-            const cvdLast = cvdLen > 0 ? Number(cvdArr[cvdLen - 1]?.value ?? 0) : 0;
-            const gmLive = autoFiboLiveRef.current.godModeData;
+            const cvdLast = cvdLen > 0 ? Number(cvdArr![cvdLen - 1]?.value ?? 0) : 0;
+            const gmLive = tzUseLiq ? autoFiboLiveRef.current.godModeData : null;
             const gmPoolsLen = Array.isArray(gmLive?.liquidation_pools) ? gmLive.liquidation_pools.length : 0;
             const gmDiv = gmLive?.candle_orderflow?.divergence || '';
             const ofSig = isProUser
-                ? `${cvdLen}:${cvdLast.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmPoolsLen}:${gmDiv}`
+                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${gmDiv}`
                 : '';
             // Refresh on candle version change, opportunistic Order-Flow change, or throttled L2 interval
             if (
@@ -4303,11 +4306,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 includeHistorical: tzIncludeHistorical,
                 orderbook: tzUseL2 ? liveOrderbookRef.current : null,
             });
-            const result = isProUser
+            const result = isProUser && (tzUseCvd || tzUseLiq)
                 ? applyTradingZoneOrderFlowFusion(baseResult, {
-                    cvdData: cvdDataRef.current,
-                    cvdMeta: cvdMetaRef.current,
-                    godModeData: autoFiboLiveRef.current.godModeData,
+                    cvdData: tzUseCvd ? cvdDataRef.current : null,
+                    cvdMeta: tzUseCvd ? cvdMetaRef.current : null,
+                    godModeData: tzUseLiq ? autoFiboLiveRef.current.godModeData : null,
                 })
                 : baseResult;
             setTradingZoneData(result);
@@ -4372,6 +4375,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         indicatorSettings.tradingZoneShowMtf,
         indicatorSettings.tradingZoneMtfTimeframe,
         indicatorSettings.tradingZoneL2Confluence,
+        indicatorSettings.tradingZoneCvdFusion,
+        indicatorSettings.tradingZoneLiqFusion,
         indicatorSettings.tradingZoneEnableAlerts,
         candlesReadyTick,
         symbol,

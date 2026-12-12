@@ -332,6 +332,8 @@ export interface IndicatorSettings {
     tradingZoneShowMtf?: boolean;
     tradingZoneMtfTimeframe?: string;
     tradingZoneL2Confluence?: boolean;
+    tradingZoneCvdFusion?: boolean;
+    tradingZoneLiqFusion?: boolean;
     tradingZoneShowHud?: boolean;
     tradingZoneEnableAlerts?: boolean;
 }
@@ -2238,6 +2240,24 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">L2 Wall Boost</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group" title="Confirms breakouts with live True CVD delta & warns on CVD divergence">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneCvdFusion !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneCvdFusion: settings.tradingZoneCvdFusion === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">True CVD Fusion</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group" title="Detects Liquidation Pool Magnets & Sweep Trap Risk when Liq Heatmap is active">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneLiqFusion !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneLiqFusion: settings.tradingZoneLiqFusion === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Liq Pool Magnet</span>
                                         </label>
                                         <label className="flex items-center cursor-pointer group">
                                             <input

@@ -656,7 +656,13 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                             {(config.heatmapHistoryMode !== 'fade' ||
                                 config.heatmapMinIntensityPct !== 18 ||
                                 Math.abs(config.heatmapOpacity - 0.78) > 0.02 ||
-                                config.heatmapShowPulledWalls) && (
+                                config.heatmapShowPulledWalls ||
+                                !config.heatmapLivePulse ||
+                                !config.heatmapDepthCurve ||
+                                !config.heatmapWhaleRays ||
+                                !config.heatmapDomGauge ||
+                                !config.heatmapMiniRibbon ||
+                                !config.heatmapAbsorptionHalo) && (
                                 <button
                                     type="button"
                                     onClick={() =>
@@ -665,6 +671,12 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                             heatmapMinIntensityPct: 18,
                                             heatmapOpacity: 0.78,
                                             heatmapShowPulledWalls: false,
+                                            heatmapLivePulse: true,
+                                            heatmapDepthCurve: true,
+                                            heatmapWhaleRays: true,
+                                            heatmapDomGauge: true,
+                                            heatmapMiniRibbon: true,
+                                            heatmapAbsorptionHalo: true,
                                         })
                                     }
                                     className="text-[9px] font-bold text-cyan-500 hover:underline cursor-pointer"
@@ -746,6 +758,69 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                             className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500 bg-slate-200 dark:bg-white/15"
                             aria-label="L2 Heatmap Opacity"
                         />
+                    </div>
+
+                    {/* Live Visual Premium Effects */}
+                    <div className="space-y-1.5 pt-1.5 border-t border-slate-200 dark:border-white/10">
+                        <div className="text-[9.5px] text-slate-500 dark:text-slate-400 font-bold uppercase">
+                            Live Order-Flow Visuals
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Live Pulse +Δ</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapLivePulse !== false}
+                                    onChange={() => onUpdateConfig({ heatmapLivePulse: config.heatmapLivePulse === false })}
+                                    className="w-3 h-3 rounded accent-cyan-500 cursor-pointer"
+                                />
+                            </label>
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Depth Curve</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapDepthCurve !== false}
+                                    onChange={() => onUpdateConfig({ heatmapDepthCurve: config.heatmapDepthCurve === false })}
+                                    className="w-3 h-3 rounded accent-cyan-500 cursor-pointer"
+                                />
+                            </label>
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Whale Rays %</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapWhaleRays !== false}
+                                    onChange={() => onUpdateConfig({ heatmapWhaleRays: config.heatmapWhaleRays === false })}
+                                    className="w-3 h-3 rounded accent-cyan-500 cursor-pointer"
+                                />
+                            </label>
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Bid/Ask Gauge</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapDomGauge !== false}
+                                    onChange={() => onUpdateConfig({ heatmapDomGauge: config.heatmapDomGauge === false })}
+                                    className="w-3 h-3 rounded accent-cyan-500 cursor-pointer"
+                                />
+                            </label>
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Live Strip</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapMiniRibbon !== false}
+                                    onChange={() => onUpdateConfig({ heatmapMiniRibbon: config.heatmapMiniRibbon === false })}
+                                    className="w-3 h-3 rounded accent-cyan-500 cursor-pointer"
+                                />
+                            </label>
+                            <label className="flex items-center justify-between px-1.5 py-1 rounded border border-slate-200 dark:border-white/10 cursor-pointer">
+                                <span className="text-[9.5px] text-slate-600 dark:text-slate-300 font-bold">Absorb Halo</span>
+                                <input
+                                    type="checkbox"
+                                    checked={config.heatmapAbsorptionHalo !== false}
+                                    onChange={() => onUpdateConfig({ heatmapAbsorptionHalo: config.heatmapAbsorptionHalo === false })}
+                                    className="w-3 h-3 rounded accent-purple-500 cursor-pointer"
+                                />
+                            </label>
+                        </div>
                     </div>
 
                     {/* Pulled / Spoof Outlines Toggle */}

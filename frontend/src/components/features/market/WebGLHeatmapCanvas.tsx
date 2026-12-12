@@ -9,6 +9,13 @@ import { alignCandleBucketSec, intervalToSec } from '../../../utils/candleTime';
 import type { HeatmapHistoryMode, HeatmapMode, HeatmapPalette, HeatmapRenderEngine } from '../../../types/orderflow';
 import type { HeatmapDataPoint, HeatmapLevel } from './LiquidityHeatmapRenderer';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
+import {
+    computeBidAskDominance,
+    findAbsorptionCollisions,
+    LadderPulseTracker,
+    PULSE_TTL_MS,
+    selectTopWhaleRays,
+} from '../../../utils/heatmapVisualEffects';
 import { OrderFlowRenderSyncPrimitive } from './OrderFlowRenderSyncPrimitive';
 
 interface WebGLHeatmapCanvasProps {
@@ -24,6 +31,12 @@ interface WebGLHeatmapCanvasProps {
     minIntensityPct?: number;
     opacity?: number;
     showPulledWalls?: boolean;
+    livePulse?: boolean;
+    depthCurve?: boolean;
+    whaleRays?: boolean;
+    domGauge?: boolean;
+    miniRibbon?: boolean;
+    absorptionHalo?: boolean;
     showVolumeDots?: boolean;
     minDotNotionalUsd?: number;
     symbol?: string;
@@ -144,6 +157,12 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     minIntensityPct = 18,
     opacity = 0.78,
     showPulledWalls = false,
+    livePulse = true,
+    depthCurve = true,
+    whaleRays = true,
+    domGauge = true,
+    miniRibbon = true,
+    absorptionHalo = true,
     showVolumeDots = true,
     minDotNotionalUsd = 10000,
     symbol,
@@ -166,7 +185,23 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         barWidth: number;
         latestBarX: number;
         latestBarSec: number;
-    }>({ stripStart: 0, stripW: 0, barWidth: 10, latestBarX: 0, latestBarSec: 0 });
+        latestBarRight: number;
+        ladderRight: number;
+        effNormCap: number;
+        effBucket: number;
+        coalescedLadder: HeatmapLevel[];
+    }>({
+        stripStart: 0,
+        stripW: 0,
+        barWidth: 10,
+        latestBarX: 0,
+        latestBarSec: 0,
+        latestBarRight: 0,
+        ladderRight: 0,
+        effNormCap: 1,
+        effBucket: 0,
+        coalescedLadder: [],
+    });
 
     const glStateRef = useRef<{
         gl: WebGL2RenderingContext;
@@ -200,6 +235,18 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     opacityRef.current = opacity;
     const showPulledRef = useRef<boolean>(showPulledWalls);
     showPulledRef.current = showPulledWalls;
+    const livePulseRef = useRef<boolean>(livePulse);
+    livePulseRef.current = livePulse;
+    const depthCurveRef = useRef<boolean>(depthCurve);
+    depthCurveRef.current = depthCurve;
+    const whaleRaysRef = useRef<boolean>(whaleRays);
+    whaleRaysRef.current = whaleRays;
+    const domGaugeRef = useRef<boolean>(domGauge);
+    domGaugeRef.current = domGauge;
+    const miniRibbonRef = useRef<boolean>(miniRibbon);
+    miniRibbonRef.current = miniRibbon;
+    const absorptionHaloRef = useRef<boolean>(absorptionHalo);
+    absorptionHaloRef.current = absorptionHalo;
     const dotsRef = useRef(showVolumeDots);
     dotsRef.current = showVolumeDots;
     const minDotNotionalRef = useRef(minDotNotionalUsd);
@@ -211,15 +258,32 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     const colorbarRef = useRef(showColorbar);
     colorbarRef.current = showColorbar;
 
-    // Continuous Sub-Second Bookmap timeline + Trade Volume Dots ring buffers
+    // Continuous Sub-Second Bookmap / Candle Mini-Ribbon timeline + Trade Volume Dots + Live Pulse tracker
     const bookmapSlicesRef = useRef<BookmapSlice[]>([]);
+    const candleMiniSlicesRef = useRef<BookmapSlice[]>([]);
     const bubblesRef = useRef<VolumeDotBubble[]>([]);
+    const pulseTrackerRef = useRef<LadderPulseTracker>(new LadderPulseTracker());
+    const pulseDecayTimerRef = useRef<number | null>(null);
+    const haloDecayTimerRef = useRef<number | null>(null);
 
     // Clear history ONLY when switching trading symbol/exchange (and reset stale bar layout on interval change)
     useEffect(() => {
         bookmapSlicesRef.current = [];
+        candleMiniSlicesRef.current = [];
         bubblesRef.current = [];
-        layoutMetaRef.current = { stripStart: 0, stripW: 0, barWidth: 10, latestBarX: 0, latestBarSec: 0 };
+        pulseTrackerRef.current.reset();
+        layoutMetaRef.current = {
+            stripStart: 0,
+            stripW: 0,
+            barWidth: 10,
+            latestBarX: 0,
+            latestBarSec: 0,
+            latestBarRight: 0,
+            ladderRight: 0,
+            effNormCap: 1,
+            effBucket: 0,
+            coalescedLadder: [],
+        };
     }, [symbol, exchange]);
 
     useEffect(() => {
@@ -227,9 +291,8 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         layoutMetaRef.current.latestBarX = 0;
     }, [interval]);
 
-    // Pre-seed Bookmap immediately + record sub-second L2 slices (thermal-throttled on Galaxy A34 / Redmi Pad 2 Pro)
+    // Pre-seed Bookmap OR Candle Mini-Ribbon slices + ingest Live Order Pulse events (no 60fps loop!)
     useEffect(() => {
-        if (mode !== 'bookmap') return;
         if (typeof document !== 'undefined' && document.hidden) return;
         const latestLevels =
             liveLevels && liveLevels.length > 0
@@ -240,25 +303,69 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         if (!latestLevels || latestLevels.length === 0) return;
 
         const thermal = isThermalGuardActive();
-        const sliceStepMs = thermal ? 360 : 180;
-        const maxSlices = thermal ? 85 : 220;
         const nowMs = Date.now();
-        const slices = bookmapSlicesRef.current;
-        if (slices.length === 0) {
-            // Seed two slices so the ribbon is visible instantaneously when clicking Live Map
-            slices.push({ tsMs: nowMs - sliceStepMs, levels: latestLevels });
-            slices.push({ tsMs: nowMs, levels: latestLevels });
-        } else if (nowMs - slices[slices.length - 1].tsMs < sliceStepMs) {
-            slices[slices.length - 1] = { tsMs: nowMs, levels: latestLevels };
-        } else {
-            slices.push({ tsMs: nowMs, levels: latestLevels });
-            if (slices.length > maxSlices) slices.splice(0, slices.length - maxSlices);
-        }
-    }, [mode, liveLevels, data]);
 
-    // Subscribe to lossless trade batches for coalesced Bookmap Whale Volume Dots
+        // 1. Live Pulse delta tracking (+Added / -Pulled)
+        if (livePulse) {
+            const addedPulse = pulseTrackerRef.current.ingest(latestLevels, bucketSize, nowMs);
+            if (addedPulse && typeof window !== 'undefined') {
+                if (pulseDecayTimerRef.current !== null) {
+                    window.clearTimeout(pulseDecayTimerRef.current);
+                }
+                // One-shot repaint after TTL expires so glow/ghost cleanly clears without polling
+                pulseDecayTimerRef.current = window.setTimeout(() => {
+                    pulseDecayTimerRef.current = null;
+                    if (typeof document === 'undefined' || !document.hidden) {
+                        primitiveRef.current?.requestUpdate();
+                    }
+                }, PULSE_TTL_MS + 80);
+            }
+        }
+
+        // 2. Bookmap full ribbon OR compact Candle-mode Mini Ribbon slices
+        if (mode === 'bookmap') {
+            const sliceStepMs = thermal ? 360 : 180;
+            const maxSlices = thermal ? 85 : 220;
+            const slices = bookmapSlicesRef.current;
+            if (slices.length === 0) {
+                slices.push({ tsMs: nowMs - sliceStepMs, levels: latestLevels });
+                slices.push({ tsMs: nowMs, levels: latestLevels });
+            } else if (nowMs - slices[slices.length - 1].tsMs < sliceStepMs) {
+                slices[slices.length - 1] = { tsMs: nowMs, levels: latestLevels };
+            } else {
+                slices.push({ tsMs: nowMs, levels: latestLevels });
+                if (slices.length > maxSlices) slices.splice(0, slices.length - maxSlices);
+            }
+        } else if (miniRibbon) {
+            const sliceStepMs = thermal ? 500 : 260;
+            const maxSlices = thermal ? 28 : 52;
+            const slices = candleMiniSlicesRef.current;
+            if (slices.length === 0) {
+                slices.push({ tsMs: nowMs - sliceStepMs, levels: latestLevels });
+                slices.push({ tsMs: nowMs, levels: latestLevels });
+            } else if (nowMs - slices[slices.length - 1].tsMs < sliceStepMs) {
+                slices[slices.length - 1] = { tsMs: nowMs, levels: latestLevels };
+            } else {
+                slices.push({ tsMs: nowMs, levels: latestLevels });
+                if (slices.length > maxSlices) slices.splice(0, slices.length - maxSlices);
+            }
+        }
+    }, [mode, miniRibbon, livePulse, bucketSize, liveLevels, data]);
+
     useEffect(() => {
-        if (!symbol || !exchange || !showVolumeDots) return;
+        return () => {
+            if (pulseDecayTimerRef.current !== null && typeof window !== 'undefined') {
+                window.clearTimeout(pulseDecayTimerRef.current);
+            }
+            if (haloDecayTimerRef.current !== null && typeof window !== 'undefined') {
+                window.clearTimeout(haloDecayTimerRef.current);
+            }
+        };
+    }, []);
+
+    // Subscribe to lossless trade batches for coalesced Bookmap Whale Volume Dots & Absorption Halos
+    useEffect(() => {
+        if (!symbol || !exchange || (!showVolumeDots && !absorptionHalo)) return;
         let lastRepaintAt = 0;
         let repaintTimer: number | null = null;
         const scheduleSafeRepaint = () => {
@@ -336,6 +443,18 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 }
             }
             scheduleSafeRepaint();
+            // Schedule a single post-window cleanup repaint so Absorption Halos fade cleanly in quiet markets
+            if (absorptionHaloRef.current && typeof window !== 'undefined') {
+                if (haloDecayTimerRef.current !== null) {
+                    window.clearTimeout(haloDecayTimerRef.current);
+                }
+                haloDecayTimerRef.current = window.setTimeout(() => {
+                    haloDecayTimerRef.current = null;
+                    if (typeof document === 'undefined' || !document.hidden) {
+                        dotsPrimitiveRef.current?.requestUpdate();
+                    }
+                }, 12200);
+            }
         });
         return () => {
             if (repaintTimer !== null && typeof window !== 'undefined') {
@@ -343,7 +462,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
             }
             unsub();
         };
-    }, [symbol, exchange, showVolumeDots]);
+    }, [symbol, exchange, showVolumeDots, absorptionHalo]);
 
     // Initialize offscreen WebGL2 GPU instanced quad pipeline
     useEffect(() => {
@@ -566,7 +685,11 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const maxLevelsPerCol = barSpacing < 3 ? 8 : barSpacing < 6 ? 12 : barSpacing < 12 ? 18 : 28;
 
                 // Coalesce raw levels into non-overlapping zoom-aware bands & keep top-N strongest per column
-                const coalesceLevels = (rawLevels: HeatmapLevel[], capN: number): HeatmapLevel[] => {
+                const coalesceLevels = (
+                    rawLevels: HeatmapLevel[],
+                    capN: number,
+                    cutoffOverride?: number
+                ): HeatmapLevel[] => {
                     if (!rawLevels || rawLevels.length === 0) return [];
                     let source = rawLevels;
                     if (mergeFactor > 1 && renderStep > 0) {
@@ -610,10 +733,11 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
 
                     // Effective cap scales proportionally to merged bin count so zoom-out stays clean
                     const effCap = normCap * (mergeFactor > 1 ? Math.pow(mergeFactor, 0.78) : 1);
+                    const effCutoff = cutoffOverride !== undefined ? cutoffOverride : minIntensity;
                     const filtered: HeatmapLevel[] = [];
                     for (let j = 0; j < source.length; j++) {
                         const lv = source[j];
-                        if (lv.volume / effCap >= minIntensity) {
+                        if (lv.volume / effCap >= effCutoff) {
                             filtered.push(lv);
                         }
                     }
@@ -746,24 +870,44 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         const intensity = Math.min(1, lv.volume / effNormCap);
                         const y = series.priceToCoordinate(lv.price);
                         if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
+                        const cellY = Math.floor(y - cellHeight / 2);
+                        const cellH = Math.ceil(cellHeight);
                         if (intensity >= minIntensity) {
                             const curved = Math.pow(intensity, 0.82);
                             pushQuad(
                                 drawX,
-                                Math.floor(y - cellHeight / 2),
+                                cellY,
                                 drawW,
-                                Math.ceil(cellHeight),
+                                cellH,
                                 getRgbaTuple(curved, lv.type, activePalette, dark, userOpacity)
                             );
+                        }
+                        if (
+                            showPulled &&
+                            lv.peakVolume &&
+                            lv.pulledDelta &&
+                            lv.peakVolume >= effNormCap * 0.55 &&
+                            lv.pulledDelta < -lv.peakVolume * 0.45 &&
+                            barWidth >= 4
+                        ) {
+                            pulledBoxes.push({
+                                x: drawX + 0.5,
+                                y: cellY + 0.5,
+                                w: Math.max(1, drawW - 1),
+                                h: Math.max(1, cellH - 1),
+                            });
                         }
                     }
                 }
 
-                // 2. Continuous Sub-Second Bookmap Ribbon
+                // 2. Continuous Sub-Second Bookmap Ribbon OR Candle-Mode Mini Live Ribbon
                 const ladderRight = timeWidth - 2;
                 const latestVis = visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1] : null;
+                const latestBarRight = latestVis ? latestVis.x + barWidth / 2 : 0;
+                const ladderMaxWidth = Math.min(72, Math.max(28, timeWidth * 0.085));
                 let stripStart = 0;
                 let stripW = 0;
+
                 if (activeMode === 'bookmap' && slices.length > 0) {
                     stripStart = latestVis
                         ? Math.min(ladderRight - 90, Math.max(timeWidth * 0.52, latestVis.x + barWidth / 2 + 2))
@@ -790,6 +934,37 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                             );
                         }
                     }
+                } else if (
+                    activeMode === 'candle' &&
+                    miniRibbonRef.current &&
+                    candleMiniSlicesRef.current.length > 1 &&
+                    ladderRight - latestBarRight > ladderMaxWidth + 46
+                ) {
+                    // Compact 38px-46px live scrolling L2 tape immediately left of the resting ladder (zero candle overlap)
+                    const miniSlices = candleMiniSlicesRef.current;
+                    stripW = Math.min(46, Math.max(28, Math.floor((ladderRight - latestBarRight - ladderMaxWidth) * 0.45)));
+                    stripStart = ladderRight - ladderMaxWidth - stripW - 6;
+                    const sliceW = Math.max(1.5, stripW / miniSlices.length);
+                    for (let s = 0; s < miniSlices.length; s++) {
+                        const sx = stripStart + s * sliceW;
+                        const ageOp = userOpacity * (0.32 + 0.68 * (s / Math.max(1, miniSlices.length - 1)));
+                        const lvs = coalesceLevels(miniSlices[s].levels, Math.min(14, maxLevelsPerCol));
+                        for (let j = 0; j < lvs.length; j++) {
+                            const lv = lvs[j];
+                            const intensity = Math.min(1, lv.volume / effNormCap);
+                            if (intensity < minIntensity) continue;
+                            const y = series.priceToCoordinate(lv.price);
+                            if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
+                            const curved = Math.pow(intensity, 0.82);
+                            pushQuad(
+                                sx,
+                                Math.floor(y - cellHeight / 2),
+                                Math.ceil(sliceW + 0.4),
+                                Math.ceil(cellHeight),
+                                getRgbaTuple(curved, lv.type, activePalette, dark, ageOp)
+                            );
+                        }
+                    }
                 }
 
                 // 3. Live Right-Edge Resting Liquidity Ladder quads
@@ -802,9 +977,13 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                             ? latestVis.pt.levels
                             : [];
                 const ladderLevels = coalesceLevels(rawLadderLevels, 36);
-                const ladderMaxWidth = Math.min(72, Math.max(28, timeWidth * 0.085));
-                const latestBarRight = latestVis ? latestVis.x + barWidth / 2 : 0;
-                const labelCandidates: Array<{ y: number; intensity: number; notional: number; type: 'bid' | 'ask' }> = [];
+                const labelCandidates: Array<{
+                    y: number;
+                    intensity: number;
+                    notional: number;
+                    type: 'bid' | 'ask';
+                    distPct?: number;
+                }> = [];
 
                 if (ladderLevels.length > 0 && ladderRight > latestBarRight + 4) {
                     for (let j = 0; j < ladderLevels.length; j++) {
@@ -861,6 +1040,216 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.drawImage(glCanvas, 0, 0, cssW, cssH);
                 }
 
+                // 3B. Cumulative Depth Silhouette behind right-edge ladder (Bookmap/TradingLite mountain profile)
+                const domStats = computeBidAskDominance(rawLadderLevels);
+                const refMidPrice =
+                    domStats && domStats.bestBid > 0 && domStats.bestAsk > 0
+                        ? (domStats.bestBid + domStats.bestAsk) / 2
+                        : sampleLv.length > 0
+                          ? sampleLv[Math.floor(sampleLv.length / 2)].price
+                          : 0;
+
+                const depthCurveLevels = coalesceLevels(rawLadderLevels, 64, 0.02);
+                if (depthCurveRef.current && depthCurveLevels.length >= 4 && ladderRight > latestBarRight + 10) {
+                    const drawDepthSide = (side: 'bid' | 'ask') => {
+                        const sideLvs = depthCurveLevels
+                            .filter((lv) => lv.type === side && lv.volume > 0)
+                            .sort((a, b) => (side === 'bid' ? b.price - a.price : a.price - b.price));
+                        if (sideLvs.length < 2) return;
+
+                        let cumVol = 0;
+                        const pts: Array<{ x: number; y: number }> = [];
+                        const maxCum = sideLvs.reduce((acc, l) => acc + l.volume, 0);
+                        if (maxCum <= 0) return;
+
+                        for (let i = 0; i < sideLvs.length; i++) {
+                            const y = series.priceToCoordinate(sideLvs[i].price);
+                            if (y === null || y < 4 || y > cssH - 4) continue;
+                            cumVol += sideLvs[i].volume;
+                            const frac = Math.min(1, cumVol / maxCum);
+                            const x = ladderRight - frac * (ladderMaxWidth * 1.12);
+                            pts.push({ x, y });
+                        }
+                        if (pts.length < 2) return;
+
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.moveTo(ladderRight, pts[0].y);
+                        for (let i = 0; i < pts.length; i++) {
+                            ctx.lineTo(pts[i].x, pts[i].y);
+                        }
+                        ctx.lineTo(ladderRight, pts[pts.length - 1].y);
+                        ctx.closePath();
+
+                        const fillCol =
+                            side === 'bid'
+                                ? (dark ? 'rgba(16, 185, 129, 0.11)' : 'rgba(5, 150, 105, 0.09)')
+                                : (dark ? 'rgba(244, 63, 94, 0.11)' : 'rgba(225, 29, 72, 0.09)');
+                        const strokeCol =
+                            side === 'bid'
+                                ? (dark ? 'rgba(52, 211, 153, 0.42)' : 'rgba(5, 150, 105, 0.45)')
+                                : (dark ? 'rgba(251, 113, 133, 0.42)' : 'rgba(225, 29, 72, 0.45)');
+
+                        ctx.fillStyle = fillCol;
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.moveTo(pts[0].x, pts[0].y);
+                        for (let i = 1; i < pts.length; i++) {
+                            ctx.lineTo(pts[i].x, pts[i].y);
+                        }
+                        ctx.strokeStyle = strokeCol;
+                        ctx.lineWidth = 1.1;
+                        ctx.stroke();
+                        ctx.restore();
+                    };
+
+                    drawDepthSide('bid');
+                    drawDepthSide('ask');
+                }
+
+                // 3C. Top-2 Bid / Top-2 Ask Whale Wall Laser Rays + % Distance
+                if (whaleRaysRef.current && ladderLevels.length > 0 && ladderRight > latestBarRight + 16) {
+                    const rays = selectTopWhaleRays(ladderLevels, effNormCap, refMidPrice);
+                    const rayStartX = Math.max(0, latestBarRight + 4);
+                    for (let r = 0; r < rays.length; r++) {
+                        const ray = rays[r];
+                        const ry = series.priceToCoordinate(ray.price);
+                        if (ry === null || ry < 10 || ry > cssH - 10) continue;
+
+                        ctx.save();
+                        ctx.setLineDash([3, 4]);
+                        ctx.strokeStyle =
+                            ray.type === 'bid'
+                                ? (dark ? 'rgba(52, 211, 153, 0.28)' : 'rgba(5, 150, 105, 0.28)')
+                                : (dark ? 'rgba(251, 113, 133, 0.28)' : 'rgba(225, 29, 72, 0.28)');
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(rayStartX, ry);
+                        ctx.lineTo(ladderRight - 4, ry);
+                        ctx.stroke();
+                        ctx.restore();
+
+                        // Enrich matching right-edge label candidate with exact % distance
+                        const existingCand = labelCandidates.find((c) => Math.abs(c.y - ry) < 10);
+                        if (existingCand) {
+                            existingCand.distPct = ray.distPct;
+                        } else {
+                            labelCandidates.push({
+                                y: ry,
+                                intensity: Math.max(0.65, ray.intensity),
+                                notional: ray.notional,
+                                type: ray.type,
+                                distPct: ray.distPct,
+                            });
+                        }
+                    }
+                }
+
+                // 3D. Live Order Pulse (+Added Glow / -Pulled Ghost Trail + Delta Tags)
+                const occupiedRightYs: number[] = [];
+                if (livePulseRef.current && ladderRight > latestBarRight + 8) {
+                    const pulses = pulseTrackerRef.current.getActivePulses(Date.now());
+                    const placedPulseYs: number[] = [];
+                    for (let p = 0; p < pulses.length; p++) {
+                        const pl = pulses[p];
+                        const py = series.priceToCoordinate(pl.price);
+                        if (py === null || py < 34 || py > cssH - 8) continue;
+                        const fade = 1 - pl.ageFrac;
+                        const pw = Math.min(ladderMaxWidth, Math.max(14, (pl.notional / Math.max(effNormCap * refMidPrice, 1)) * ladderMaxWidth * 0.7));
+                        const rx = ladderRight - pw;
+                        const ry = Math.floor(py - Math.max(2.5, cellHeight * 0.45));
+                        const rh = Math.max(4, Math.ceil(cellHeight * 0.9));
+
+                        ctx.save();
+                        if (pl.kind === 'added') {
+                            ctx.strokeStyle =
+                                pl.type === 'bid'
+                                    ? `rgba(110, 231, 183, ${(0.88 * fade).toFixed(2)})`
+                                    : `rgba(253, 224, 71, ${(0.88 * fade).toFixed(2)})`;
+                            ctx.lineWidth = 1.6;
+                            ctx.strokeRect(rx, ry, pw, rh);
+                        } else {
+                            ctx.setLineDash([2, 2]);
+                            ctx.strokeStyle = `rgba(244, 114, 182, ${(0.78 * fade).toFixed(2)})`;
+                            ctx.fillStyle = `rgba(244, 114, 182, ${(0.14 * fade).toFixed(2)})`;
+                            ctx.lineWidth = 1.1;
+                            ctx.fillRect(rx, ry, pw, rh);
+                            ctx.strokeRect(rx, ry, pw, rh);
+                        }
+                        ctx.restore();
+
+                        // Compact +$Added / -$Pulled tag positioned safely left of whale notional tags
+                        if (placedPulseYs.length < 2 && !placedPulseYs.some((y0) => Math.abs(y0 - py) < 15)) {
+                            placedPulseYs.push(py);
+                            occupiedRightYs.push(py);
+                            const sign = pl.kind === 'added' ? '+' : '-';
+                            const tag = `${sign}$${formatCompactOrderflowNumber(Math.abs(pl.deltaUsd))}`;
+                            ctx.save();
+                            ctx.font = 'bold 8.5px monospace';
+                            ctx.textAlign = 'right';
+                            ctx.textBaseline = 'middle';
+                            const tw = ctx.measureText(tag).width;
+                            const tx = ladderRight - Math.max(ladderMaxWidth + 8, 96);
+                            if (tx - tw > latestBarRight + 4) {
+                                ctx.fillStyle = dark ? `rgba(5, 8, 16, ${(0.82 * fade).toFixed(2)})` : `rgba(255, 255, 255, ${(0.9 * fade).toFixed(2)})`;
+                                ctx.fillRect(tx - tw - 4, py - 6, tw + 6, 12);
+                                ctx.fillStyle =
+                                    pl.kind === 'added'
+                                        ? (dark ? `rgba(110, 231, 183, ${fade.toFixed(2)})` : `rgba(4, 120, 87, ${fade.toFixed(2)})`)
+                                        : (dark ? `rgba(244, 114, 182, ${fade.toFixed(2)})` : `rgba(190, 24, 93, ${fade.toFixed(2)})`);
+                                ctx.fillText(tag, tx, py);
+                            }
+                            ctx.restore();
+                        }
+                    }
+                }
+
+                // 3E. Live Bid/Ask Dominance Gauge Pill + Spread Equilibrium Beam
+                if (domGaugeRef.current && domStats && timeWidth > 240 && cssH > 120) {
+                    const gaugeW = 114;
+                    const gx = ladderRight - gaugeW - 2;
+                    const gy = 8;
+                    ctx.save();
+                    ctx.fillStyle = dark ? 'rgba(7, 11, 20, 0.84)' : 'rgba(255, 255, 255, 0.92)';
+                    ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.14)';
+                    ctx.lineWidth = 1;
+                    ctx.fillRect(gx, gy, gaugeW, 20);
+                    ctx.strokeRect(gx, gy, gaugeW, 20);
+
+                    ctx.font = 'bold 8px monospace';
+                    ctx.textBaseline = 'top';
+                    ctx.textAlign = 'left';
+                    ctx.fillStyle = dark ? '#34d399' : '#059669';
+                    ctx.fillText(`B ${domStats.bidPct}%`, gx + 5, gy + 3);
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = dark ? '#fb7185' : '#e11d48';
+                    ctx.fillText(`A ${domStats.askPct}%`, gx + gaugeW - 5, gy + 3);
+
+                    const barX = gx + 5;
+                    const barY = gy + 14;
+                    const barTotalW = gaugeW - 10;
+                    const bidW = Math.round((domStats.bidPct / 100) * barTotalW);
+                    ctx.fillStyle = '#10b981';
+                    ctx.fillRect(barX, barY, bidW, 3);
+                    ctx.fillStyle = '#f43f5e';
+                    ctx.fillRect(barX + bidW, barY, barTotalW - bidW, 3);
+                    ctx.restore();
+
+                    // Spread equilibrium beam between Best Bid & Best Ask on the ladder
+                    if (domStats.bestBid > 0 && domStats.bestAsk > domStats.bestBid && ladderRight > latestBarRight + 10) {
+                        const yBid = series.priceToCoordinate(domStats.bestBid);
+                        const yAsk = series.priceToCoordinate(domStats.bestAsk);
+                        if (yBid !== null && yAsk !== null) {
+                            const yTop = Math.min(yBid, yAsk);
+                            const beamH = Math.max(2, Math.abs(yBid - yAsk));
+                            ctx.save();
+                            ctx.fillStyle = dark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.12)';
+                            ctx.fillRect(ladderRight - ladderMaxWidth, yTop, ladderMaxWidth, beamH);
+                            ctx.restore();
+                        }
+                    }
+                }
+
                 // Draw dashed Spoof/Pulled wall outlines on top of heatmap cells
                 if (pulledBoxes.length > 0) {
                     ctx.save();
@@ -874,29 +1263,39 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.restore();
                 }
 
-                // Save active layout geometry so the top-layer Dots primitive shares exact coordinates
+                // Save active layout geometry so the top-layer Dots & Absorption Halo primitive shares exact coordinates
                 layoutMetaRef.current = {
                     stripStart,
                     stripW,
                     barWidth,
                     latestBarX: latestVis ? latestVis.x : cssW * 0.78,
                     latestBarSec: latestVis ? Number(latestVis.pt.time) : 0,
+                    latestBarRight,
+                    ladderRight,
+                    effNormCap,
+                    effBucket,
+                    coalescedLadder: ladderLevels,
                 };
 
-                // Draw Right-Edge Notional Tags with anti-collision
+                // Draw Right-Edge Notional Tags (+ optional % Distance on Top Whale Rays) with anti-collision
                 if (labelCandidates.length > 0) {
                     labelCandidates.sort((a, b) => b.intensity - a.intensity);
-                    const placedYs: number[] = [];
+                    const placedYs: number[] = [...occupiedRightYs];
                     ctx.font = 'bold 9px monospace';
                     ctx.textAlign = 'right';
                     ctx.textBaseline = 'middle';
                     for (let k = 0; k < labelCandidates.length; k++) {
                         const cand = labelCandidates[k];
+                        if (cand.y < 34) continue; // Keep clear of top-right Bid/Ask Dominance Gauge
                         if (placedYs.some((py) => Math.abs(py - cand.y) < 14)) continue;
                         placedYs.push(cand.y);
-                        const label = `$${formatCompactOrderflowNumber(cand.notional)}`;
+                        const distStr =
+                            cand.distPct !== undefined && Math.abs(cand.distPct) >= 0.01
+                                ? ` (${cand.distPct >= 0 ? '+' : ''}${cand.distPct.toFixed(2)}%)`
+                                : '';
+                        const label = `$${formatCompactOrderflowNumber(cand.notional)}${distStr}`;
                         const tw = ctx.measureText(label).width;
-                        ctx.fillStyle = dark ? 'rgba(5, 8, 16, 0.78)' : 'rgba(255, 255, 255, 0.88)';
+                        ctx.fillStyle = dark ? 'rgba(5, 8, 16, 0.80)' : 'rgba(255, 255, 255, 0.90)';
                         ctx.fillRect(ladderRight - tw - 6, cand.y - 6, tw + 5, 12);
                         ctx.fillStyle =
                             cand.type === 'bid'
@@ -943,7 +1342,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
      */
     const drawDotsOverlayTarget = useCallback(
         (target: CanvasRenderingTarget2D) => {
-            if (!chart || !series || !dotsRef.current || bubblesRef.current.length === 0) return;
+            if (!chart || !series || (!dotsRef.current && !absorptionHaloRef.current) || bubblesRef.current.length === 0) return;
             target.useMediaCoordinateSpace((scope) => {
                 const ctx = scope.context;
                 const cssW = scope.mediaSize.width;
@@ -961,6 +1360,50 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const slices = activeMode === 'bookmap' ? bookmapSlicesRef.current : [];
                 const meta = layoutMetaRef.current;
                 const barWidth = meta.barWidth > 0 ? meta.barWidth : Math.max(4, (cssW / Math.max(1, logicalRange.to - logicalRange.from)) * 0.96);
+
+                // Smart Absorption Halo Rings when live market trades collide with strong resting walls
+                if (absorptionHaloRef.current && meta.ladderRight > meta.latestBarRight + 10) {
+                    const liveLadder =
+                        meta.coalescedLadder.length > 0
+                            ? meta.coalescedLadder
+                            : liveLevelsRef.current && liveLevelsRef.current.length > 0
+                              ? liveLevelsRef.current
+                              : slices.length > 0
+                                ? slices[slices.length - 1].levels
+                                : [];
+                    const halos = findAbsorptionCollisions(
+                        bubbles,
+                        liveLadder,
+                        meta.effNormCap || 1,
+                        meta.effBucket || 0,
+                        Date.now()
+                    );
+                    for (let h = 0; h < halos.length; h++) {
+                        const hl = halos[h];
+                        const hy = series.priceToCoordinate(hl.price);
+                        if (hy === null || hy < 12 || hy > cssH - 12) continue;
+                        const hx = Math.max(meta.latestBarRight + 8, meta.ladderRight - 22);
+                        const fade = 1 - hl.ageFrac;
+                        const baseR = 8 + hl.ageFrac * 7;
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.arc(hx, hy, baseR, 0, Math.PI * 2);
+                        ctx.strokeStyle = hl.isBuy
+                            ? `rgba(52, 211, 153, ${(0.82 * fade).toFixed(2)})`
+                            : `rgba(251, 113, 133, ${(0.82 * fade).toFixed(2)})`;
+                        ctx.lineWidth = 1.8;
+                        ctx.stroke();
+
+                        ctx.beginPath();
+                        ctx.arc(hx, hy, baseR + 4.5, 0, Math.PI * 2);
+                        ctx.strokeStyle = `rgba(192, 132, 252, ${(0.55 * fade).toFixed(2)})`;
+                        ctx.lineWidth = 1.1;
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+
+                if (!dotsRef.current) return;
 
                 let maxBubbleNotional = Math.max(minNotional, 1);
                 for (let b = 0; b < bubbles.length; b++) {
@@ -1096,6 +1539,12 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         minIntensityPct,
         opacity,
         showPulledWalls,
+        livePulse,
+        depthCurve,
+        whaleRays,
+        domGauge,
+        miniRibbon,
+        absorptionHalo,
         showVolumeDots,
         minDotNotionalUsd,
         interval,

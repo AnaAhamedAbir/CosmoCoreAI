@@ -13,6 +13,12 @@ export interface OrderFlowViewConfig {
     heatmapMinIntensityPct: number; // 5..70% P98 cutoff (higher = cleaner, whale-only)
     heatmapOpacity: number; // 0.25..1.0 global alpha scale
     heatmapShowPulledWalls: boolean; // Pink dashed pulled/spoof outlines
+    heatmapLivePulse: boolean; // +Added / -Pulled live order glow & ghost trail
+    heatmapDepthCurve: boolean; // Smooth cumulative depth silhouette behind ladder
+    heatmapWhaleRays: boolean; // Top-2 Bid/Ask whale laser rays + % distance
+    heatmapDomGauge: boolean; // Live Bid/Ask dominance pill + spread beam
+    heatmapMiniRibbon: boolean; // Compact live L2 tape strip in Candle mode
+    heatmapAbsorptionHalo: boolean; // Halo ring when market trades collide with resting walls
     showVolumeDots: boolean;
     minDotNotionalUsd: number; // 0 = all trades, 10000 = $10K+, etc.
     showCandleBias: boolean; // Per-candle Buy/Sell dominance pill above top wick + Next candle flow bias
@@ -37,6 +43,12 @@ export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
     heatmapMinIntensityPct: 18,
     heatmapOpacity: 0.78,
     heatmapShowPulledWalls: false,
+    heatmapLivePulse: true,
+    heatmapDepthCurve: true,
+    heatmapWhaleRays: true,
+    heatmapDomGauge: true,
+    heatmapMiniRibbon: true,
+    heatmapAbsorptionHalo: true,
     showVolumeDots: true,
     minDotNotionalUsd: 10000,
     showCandleBias: true,
@@ -79,6 +91,12 @@ export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
                     ? Math.min(1.0, Math.max(0.2, Number(parsed.heatmapOpacity)))
                     : 0.78,
             heatmapShowPulledWalls: Boolean(parsed?.heatmapShowPulledWalls),
+            heatmapLivePulse: parsed?.heatmapLivePulse !== undefined ? Boolean(parsed.heatmapLivePulse) : true,
+            heatmapDepthCurve: parsed?.heatmapDepthCurve !== undefined ? Boolean(parsed.heatmapDepthCurve) : true,
+            heatmapWhaleRays: parsed?.heatmapWhaleRays !== undefined ? Boolean(parsed.heatmapWhaleRays) : true,
+            heatmapDomGauge: parsed?.heatmapDomGauge !== undefined ? Boolean(parsed.heatmapDomGauge) : true,
+            heatmapMiniRibbon: parsed?.heatmapMiniRibbon !== undefined ? Boolean(parsed.heatmapMiniRibbon) : true,
+            heatmapAbsorptionHalo: parsed?.heatmapAbsorptionHalo !== undefined ? Boolean(parsed.heatmapAbsorptionHalo) : true,
             minDotNotionalUsd:
                 Number.isFinite(Number(parsed?.minDotNotionalUsd)) && Number(parsed.minDotNotionalUsd) >= 0
                     ? Number(parsed.minDotNotionalUsd)

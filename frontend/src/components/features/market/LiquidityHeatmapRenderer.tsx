@@ -33,6 +33,12 @@ interface LiquidityHeatmapRendererProps {
     minIntensityPct?: number;
     opacity?: number;
     showPulledWalls?: boolean;
+    livePulse?: boolean;
+    depthCurve?: boolean;
+    whaleRays?: boolean;
+    domGauge?: boolean;
+    miniRibbon?: boolean;
+    absorptionHalo?: boolean;
     showVolumeDots?: boolean;
     minDotNotionalUsd?: number;
     symbol?: string;
@@ -61,6 +67,12 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
     minIntensityPct = 18,
     opacity = 0.78,
     showPulledWalls = false,
+    livePulse = true,
+    depthCurve = true,
+    whaleRays = true,
+    domGauge = true,
+    miniRibbon = true,
+    absorptionHalo = true,
     showVolumeDots = true,
     minDotNotionalUsd = 10000,
     symbol,
@@ -85,6 +97,12 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
             minIntensityPct={minIntensityPct}
             opacity={opacity}
             showPulledWalls={showPulledWalls}
+            livePulse={livePulse}
+            depthCurve={depthCurve}
+            whaleRays={whaleRays}
+            domGauge={domGauge}
+            miniRibbon={miniRibbon}
+            absorptionHalo={absorptionHalo}
             showVolumeDots={showVolumeDots}
             minDotNotionalUsd={minDotNotionalUsd}
             symbol={symbol}

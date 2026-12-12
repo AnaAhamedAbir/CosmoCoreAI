@@ -10,6 +10,8 @@
  * - Extracts up to 3 prior broken Historical Zones and supports Multi-Timeframe (MTF) Zone Confluence.
  */
 
+import type { OrderFlowFusionSummary } from './tradingZoneOrderFlowFusion';
+
 export type TradingZoneSensitivity = 'tight' | 'balanced' | 'wide';
 
 export type TradingZoneState =
@@ -135,6 +137,7 @@ export interface TradingZoneResult {
     latestEvent: TradingZoneEvent | null;
     historicalZones: TradingZoneBox[];
     calculatedAtBar: number;
+    orderFlowFusion?: OrderFlowFusionSummary;
 }
 
 export interface TradingZoneOptions {

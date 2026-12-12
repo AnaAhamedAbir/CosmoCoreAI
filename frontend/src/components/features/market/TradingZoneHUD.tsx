@@ -302,8 +302,8 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                         </button>
                     </div>
 
-                    {/* MTF & L2 Wall Confluence Chips */}
-                    {(mtfBadge || data.l2Confluence.active) && (
+                    {/* MTF, L2 Wall, & Opportunistic Order-Flow / Liquidation Chips */}
+                    {(mtfBadge || data.l2Confluence.active || data.orderFlowFusion?.active) && (
                         <div className="flex flex-wrap items-center gap-1">
                             {mtfBadge && (
                                 <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${mtfBadge.cls}`}>
@@ -321,6 +321,36 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                                     }`}
                                 >
                                     L2 {formatCompactUsd(data.l2Confluence.bidWallUsd)}B / {formatCompactUsd(data.l2Confluence.askWallUsd)}A
+                                </span>
+                            )}
+                            {data.orderFlowFusion?.cvdActive && (
+                                <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                        data.orderFlowFusion.cvdStatus === 'ORGANIC_BULL'
+                                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                            : data.orderFlowFusion.cvdStatus === 'ORGANIC_BEAR'
+                                                ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                                : data.orderFlowFusion.cvdStatus === 'BEAR_DIVERGENCE' || data.orderFlowFusion.cvdStatus === 'BULL_DIVERGENCE'
+                                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35'
+                                                    : 'bg-slate-500/10 text-slate-600 dark:text-gray-300 border-slate-500/25'
+                                    }`}
+                                >
+                                    {data.orderFlowFusion.cvdLabel}
+                                </span>
+                            )}
+                            {data.orderFlowFusion?.liqActive && (
+                                <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                        data.orderFlowFusion.liqFlag === 'LIQ_SWEEP_TRAP_RISK'
+                                            ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
+                                            : data.orderFlowFusion.liqFlag === 'SHORT_LIQ_MAGNET'
+                                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                                : data.orderFlowFusion.liqFlag === 'LONG_LIQ_MAGNET'
+                                                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                                    : 'bg-slate-500/10 text-slate-600 dark:text-gray-300 border-slate-500/25'
+                                    }`}
+                                >
+                                    {data.orderFlowFusion.liqLabel}
                                 </span>
                             )}
                         </div>

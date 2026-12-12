@@ -75,6 +75,7 @@ import {
     TradingZoneMtfConfluence,
     TradingZoneResult,
 } from '../../utils/tradingZonePro';
+import { applyTradingZoneOrderFlowFusion } from '../../utils/tradingZoneOrderFlowFusion';
 import { SessionsRenderer } from '../../components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '../../components/features/market/SupertrendRenderer';
 import { UTBotPrimitive } from '../../components/features/market/UTBotPrimitive';
@@ -459,6 +460,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     footprintDataRef.current = footprintData;
     const cvdDataRef = useRef(cvdData);
     cvdDataRef.current = cvdData;
+    const cvdMetaRef = useRef(cvdMeta);
+    cvdMetaRef.current = cvdMeta;
     const showHeatmapOverlay = Boolean(showHeatmap || indicatorSettings.showHeatmap);
     const { heatmapData: realHeatmapData, bucketSize: heatmapBucketSize } = useHeatmapData(
         symbol,
@@ -4200,6 +4203,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         let isCancelled = false;
         let lastVersion = -1;
         let lastCalcAt = 0;
+        let lastOfSig = '';
 
         const tzLookback = indicatorSettings.tradingZoneLookback ?? 80;
         const tzSensitivity = indicatorSettings.tradingZoneSensitivity || 'balanced';
@@ -4270,20 +4274,42 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             }
             const now = Date.now();
             const l2RefreshMs = isThermalGuard ? 8000 : 4000;
-            // Refresh on candle version change or throttled L2 interval (8s mobile/tablet thermal guard, 4s desktop)
-            if (!force && lastVersion === candlesVersionRef.current && (!tzUseL2 || now - lastCalcAt < l2RefreshMs)) {
+            const cvdArr = cvdDataRef.current;
+            const cvdLen = Array.isArray(cvdArr) ? cvdArr.length : 0;
+            const cvdLast = cvdLen > 0 ? Number(cvdArr[cvdLen - 1]?.value ?? 0) : 0;
+            const gmLive = autoFiboLiveRef.current.godModeData;
+            const gmPoolsLen = Array.isArray(gmLive?.liquidation_pools) ? gmLive.liquidation_pools.length : 0;
+            const gmDiv = gmLive?.candle_orderflow?.divergence || '';
+            const ofSig = isProUser
+                ? `${cvdLen}:${cvdLast.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmPoolsLen}:${gmDiv}`
+                : '';
+            // Refresh on candle version change, opportunistic Order-Flow change, or throttled L2 interval
+            if (
+                !force &&
+                lastVersion === candlesVersionRef.current &&
+                ofSig === lastOfSig &&
+                (!tzUseL2 || now - lastCalcAt < l2RefreshMs)
+            ) {
                 return;
             }
             lastVersion = candlesVersionRef.current;
             lastCalcAt = now;
+            lastOfSig = ofSig;
 
-            const result = calculateTradingZonePro(candles, {
+            const baseResult = calculateTradingZonePro(candles, {
                 lookback: tzLookback,
                 sensitivity: tzSensitivity,
                 atrMultiplier: tzAtrMult,
                 includeHistorical: tzIncludeHistorical,
                 orderbook: tzUseL2 ? liveOrderbookRef.current : null,
             });
+            const result = isProUser
+                ? applyTradingZoneOrderFlowFusion(baseResult, {
+                    cvdData: cvdDataRef.current,
+                    cvdMeta: cvdMetaRef.current,
+                    godModeData: autoFiboLiveRef.current.godModeData,
+                })
+                : baseResult;
             setTradingZoneData(result);
 
             if (result) {

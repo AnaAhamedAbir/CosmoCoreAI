@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { HelpCircle, SlidersHorizontal, ZoomIn, X } from 'lucide-react';
 import type {
     FootprintMode,
+    HeatmapHistoryMode,
     HeatmapPalette,
     OrderFlowViewConfig,
 } from '../../../types/orderflow';
@@ -52,6 +53,17 @@ const DOT_QUICK_PRESETS = [
 ];
 const DEFAULT_BIAS_LOOKBACK = 10;
 const BIAS_LOOKBACK_PRESETS = [5, 10, 15, 25, 50, 100];
+const HEATMAP_HISTORY_MODES: Array<{ id: HeatmapHistoryMode; label: string; desc: string }> = [
+    { id: 'live', label: 'Live Only', desc: 'Zero history clutter' },
+    { id: 'fade', label: 'Fade*', desc: 'Recent 48 bars smooth' },
+    { id: 'full', label: 'Full', desc: 'All visible bars' },
+];
+const HEATMAP_FILTER_PRESETS: Array<{ val: number; label: string }> = [
+    { val: 5, label: 'All (5%)' },
+    { val: 18, label: 'Clean (18%)*' },
+    { val: 30, label: 'Whales (30%)' },
+    { val: 55, label: 'Mega (55%)' },
+];
 
 function formatDotThresholdLabel(val: number): string {
     if (!Number.isFinite(val) || val <= 0) return 'All';
@@ -90,7 +102,7 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
     leftOffset = 8,
     compact = false,
 }) => {
-    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide' | 'dots' | 'bias'>('none');
+    const [openPanel, setOpenPanel] = useState<'none' | 'tune' | 'guide' | 'dots' | 'bias' | 'l2tune'>('none');
     const [capabilities, setCapabilities] = useState<{
         storage_backend?: string;
         clickhouse_enabled?: boolean;
@@ -221,6 +233,23 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                                 N:{config.candleBiasLookback}
                             </button>
                         )}
+                        <button
+                            type="button"
+                            onClick={() => setOpenPanel((p) => (p === 'l2tune' ? 'none' : 'l2tune'))}
+                            className={`px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
+                                openPanel === 'l2tune'
+                                    ? 'bg-cyan-500 text-slate-950'
+                                    : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20'
+                            }`}
+                            title="L2 Heatmap Clarity: History Fade, Noise Filter, Opacity & Pulled Walls"
+                        >
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                            <span>
+                                {config.heatmapHistoryMode === 'live'
+                                    ? 'Live'
+                                    : `${config.heatmapHistoryMode === 'fade' ? 'Fade' : 'Full'}·${config.heatmapMinIntensityPct}%`}
+                            </span>
+                        </button>
                         <button
                             type="button"
                             onClick={() =>
@@ -612,6 +641,128 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
             )}
 
             {/* Beginner-Friendly Visual Guide Popover */}
+            {/* L2 Heatmap Clarity & De-Clutter Popover */}
+            {openPanel === 'l2tune' && showHeatmap && (
+                <div
+                    className="w-[295px] sm:w-[335px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-3 font-mono text-[10.5px] space-y-2.5"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                >
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1.5">
+                        <span className="font-black text-cyan-500 uppercase tracking-wider">
+                            L2 Heatmap Clarity
+                        </span>
+                        <div className="flex items-center gap-2">
+                            {(config.heatmapHistoryMode !== 'fade' ||
+                                config.heatmapMinIntensityPct !== 18 ||
+                                Math.abs(config.heatmapOpacity - 0.78) > 0.02 ||
+                                config.heatmapShowPulledWalls) && (
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        onUpdateConfig({
+                                            heatmapHistoryMode: 'fade',
+                                            heatmapMinIntensityPct: 18,
+                                            heatmapOpacity: 0.78,
+                                            heatmapShowPulledWalls: false,
+                                        })
+                                    }
+                                    className="text-[9px] font-bold text-cyan-500 hover:underline cursor-pointer"
+                                >
+                                    Reset Std
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setOpenPanel('none')}
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* History Mode */}
+                    <div className="space-y-1">
+                        <div className="text-[9.5px] text-slate-500 dark:text-slate-400 font-bold uppercase">
+                            History Display Mode
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                            {HEATMAP_HISTORY_MODES.map((hm) => (
+                                <button
+                                    key={hm.id}
+                                    type="button"
+                                    onClick={() => onUpdateConfig({ heatmapHistoryMode: hm.id })}
+                                    title={hm.desc}
+                                    className={`py-1 px-1.5 rounded border text-[9.5px] font-bold cursor-pointer ${
+                                        config.heatmapHistoryMode === hm.id
+                                            ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                            : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40'
+                                    }`}
+                                >
+                                    {hm.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Noise Filter Cutoff */}
+                    <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px]">
+                            <span className="text-slate-500 dark:text-slate-400 font-bold uppercase">Wall Strength Cutoff</span>
+                            <span className="font-black text-cyan-500">{config.heatmapMinIntensityPct}%+</span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                            {HEATMAP_FILTER_PRESETS.map((fp) => (
+                                <button
+                                    key={fp.val}
+                                    type="button"
+                                    onClick={() => onUpdateConfig({ heatmapMinIntensityPct: fp.val })}
+                                    className={`py-1 px-1 rounded border text-[9px] font-bold cursor-pointer ${
+                                        config.heatmapMinIntensityPct === fp.val
+                                            ? 'bg-indigo-500 text-white border-indigo-400'
+                                            : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-indigo-500/40'
+                                    }`}
+                                >
+                                    {fp.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Opacity Slider */}
+                    <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px]">
+                            <span className="text-slate-500 dark:text-slate-400 font-bold uppercase">Heatmap Opacity</span>
+                            <span className="font-black text-cyan-500">{Math.round((config.heatmapOpacity || 0.78) * 100)}%</span>
+                        </div>
+                        <input
+                            type="range"
+                            min={25}
+                            max={100}
+                            step={5}
+                            value={Math.round((config.heatmapOpacity || 0.78) * 100)}
+                            onChange={(e) => onUpdateConfig({ heatmapOpacity: Number(e.target.value) / 100 })}
+                            className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500 bg-slate-200 dark:bg-white/15"
+                            aria-label="L2 Heatmap Opacity"
+                        />
+                    </div>
+
+                    {/* Pulled / Spoof Outlines Toggle */}
+                    <label className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-white/10 cursor-pointer">
+                        <span className="text-[10px] text-slate-600 dark:text-slate-300 font-bold">
+                            Show Pink Spoof/Pulled Boxes
+                        </span>
+                        <input
+                            type="checkbox"
+                            checked={Boolean(config.heatmapShowPulledWalls)}
+                            onChange={() => onUpdateConfig({ heatmapShowPulledWalls: !config.heatmapShowPulledWalls })}
+                            className="w-3.5 h-3.5 rounded accent-pink-500 cursor-pointer"
+                        />
+                    </label>
+                </div>
+            )}
+
             {openPanel === 'guide' && (
                 <div className="w-[295px] sm:w-[340px] rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-2xl p-3 font-mono text-[10.5px] space-y-1.5">
                     <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-1.5">

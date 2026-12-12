@@ -1,6 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
-import type { HeatmapMode, HeatmapRenderEngine } from '../../../types/orderflow';
+import type { HeatmapHistoryMode, HeatmapMode, HeatmapRenderEngine } from '../../../types/orderflow';
 import { WebGLHeatmapCanvas } from './WebGLHeatmapCanvas';
 
 export type HeatmapPalette = 'emerald-amber' | 'bookmap' | 'ice-fire' | 'viridis';
@@ -29,6 +29,10 @@ interface LiquidityHeatmapRendererProps {
     palette?: HeatmapPalette;
     mode?: HeatmapMode;
     renderEngine?: HeatmapRenderEngine;
+    historyMode?: HeatmapHistoryMode;
+    minIntensityPct?: number;
+    opacity?: number;
+    showPulledWalls?: boolean;
     showVolumeDots?: boolean;
     minDotNotionalUsd?: number;
     symbol?: string;
@@ -53,6 +57,10 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
     palette = 'emerald-amber',
     mode = 'candle',
     renderEngine = 'webgl2',
+    historyMode = 'fade',
+    minIntensityPct = 18,
+    opacity = 0.78,
+    showPulledWalls = false,
     showVolumeDots = true,
     minDotNotionalUsd = 10000,
     symbol,
@@ -73,6 +81,10 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
             palette={palette}
             mode={mode}
             renderEngine={glFallback ? 'canvas2d' : renderEngine}
+            historyMode={historyMode}
+            minIntensityPct={minIntensityPct}
+            opacity={opacity}
+            showPulledWalls={showPulledWalls}
             showVolumeDots={showVolumeDots}
             minDotNotionalUsd={minDotNotionalUsd}
             symbol={symbol}

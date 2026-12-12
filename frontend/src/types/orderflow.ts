@@ -3,11 +3,16 @@ export type FootprintViewMode = 'pro' | 'signal';
 export type HeatmapPalette = 'emerald-amber' | 'bookmap' | 'ice-fire' | 'viridis';
 export type HeatmapMode = 'candle' | 'bookmap';
 export type HeatmapRenderEngine = 'webgl2' | 'canvas2d';
+export type HeatmapHistoryMode = 'live' | 'fade' | 'full';
 
 export interface OrderFlowViewConfig {
     heatmapPalette: HeatmapPalette;
     heatmapMode: HeatmapMode;
     heatmapRenderEngine: HeatmapRenderEngine;
+    heatmapHistoryMode: HeatmapHistoryMode;
+    heatmapMinIntensityPct: number; // 5..70% P98 cutoff (higher = cleaner, whale-only)
+    heatmapOpacity: number; // 0.25..1.0 global alpha scale
+    heatmapShowPulledWalls: boolean; // Pink dashed pulled/spoof outlines
     showVolumeDots: boolean;
     minDotNotionalUsd: number; // 0 = all trades, 10000 = $10K+, etc.
     showCandleBias: boolean; // Per-candle Buy/Sell dominance pill above top wick + Next candle flow bias
@@ -28,6 +33,10 @@ export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
     heatmapPalette: 'emerald-amber',
     heatmapMode: 'candle',
     heatmapRenderEngine: 'webgl2',
+    heatmapHistoryMode: 'fade',
+    heatmapMinIntensityPct: 18,
+    heatmapOpacity: 0.78,
+    heatmapShowPulledWalls: false,
     showVolumeDots: true,
     minDotNotionalUsd: 10000,
     showCandleBias: true,
@@ -55,6 +64,21 @@ export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
         return {
             ...DEFAULT_ORDERFLOW_CONFIG,
             ...(parsed && typeof parsed === 'object' ? parsed : {}),
+            heatmapHistoryMode:
+                parsed?.heatmapHistoryMode === 'live' ||
+                parsed?.heatmapHistoryMode === 'fade' ||
+                parsed?.heatmapHistoryMode === 'full'
+                    ? parsed.heatmapHistoryMode
+                    : 'fade',
+            heatmapMinIntensityPct:
+                Number.isFinite(Number(parsed?.heatmapMinIntensityPct)) && Number(parsed.heatmapMinIntensityPct) >= 0
+                    ? Math.min(75, Math.max(0, Math.round(Number(parsed.heatmapMinIntensityPct))))
+                    : 18,
+            heatmapOpacity:
+                Number.isFinite(Number(parsed?.heatmapOpacity)) && Number(parsed.heatmapOpacity) > 0
+                    ? Math.min(1.0, Math.max(0.2, Number(parsed.heatmapOpacity)))
+                    : 0.78,
+            heatmapShowPulledWalls: Boolean(parsed?.heatmapShowPulledWalls),
             minDotNotionalUsd:
                 Number.isFinite(Number(parsed?.minDotNotionalUsd)) && Number(parsed.minDotNotionalUsd) >= 0
                     ? Number(parsed.minDotNotionalUsd)

@@ -6,7 +6,7 @@ import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { safeDetachPrimitive } from '@/utils/chartLifecycle';
 import { subscribeLiveTradeBatch } from '@/services/liveMarketHub';
 import { alignCandleBucketSec, intervalToSec } from '../../../utils/candleTime';
-import type { HeatmapMode, HeatmapPalette, HeatmapRenderEngine } from '../../../types/orderflow';
+import type { HeatmapHistoryMode, HeatmapMode, HeatmapPalette, HeatmapRenderEngine } from '../../../types/orderflow';
 import type { HeatmapDataPoint, HeatmapLevel } from './LiquidityHeatmapRenderer';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import { OrderFlowRenderSyncPrimitive } from './OrderFlowRenderSyncPrimitive';
@@ -20,6 +20,10 @@ interface WebGLHeatmapCanvasProps {
     palette?: HeatmapPalette;
     mode?: HeatmapMode;
     renderEngine?: HeatmapRenderEngine;
+    historyMode?: HeatmapHistoryMode;
+    minIntensityPct?: number;
+    opacity?: number;
+    showPulledWalls?: boolean;
     showVolumeDots?: boolean;
     minDotNotionalUsd?: number;
     symbol?: string;
@@ -70,9 +74,10 @@ function getRgbaTuple(
     curved: number,
     side: 'bid' | 'ask',
     palette: HeatmapPalette,
-    isDark: boolean
+    isDark: boolean,
+    opacityScale: number = 1.0
 ): [number, number, number, number] {
-    const aScale = isDark ? 1.0 : 0.88;
+    const aScale = (isDark ? 1.0 : 0.88) * opacityScale;
     if (palette === 'bookmap') {
         if (curved < 0.32) {
             return isDark
@@ -135,6 +140,10 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     palette = 'emerald-amber',
     mode = 'candle',
     renderEngine = 'webgl2',
+    historyMode = 'fade',
+    minIntensityPct = 18,
+    opacity = 0.78,
+    showPulledWalls = false,
     showVolumeDots = true,
     minDotNotionalUsd = 10000,
     symbol,
@@ -183,6 +192,14 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     modeRef.current = mode;
     const engineRef = useRef(renderEngine);
     engineRef.current = renderEngine;
+    const historyModeRef = useRef<HeatmapHistoryMode>(historyMode);
+    historyModeRef.current = historyMode;
+    const minIntensityRef = useRef<number>(minIntensityPct);
+    minIntensityRef.current = minIntensityPct;
+    const opacityRef = useRef<number>(opacity);
+    opacityRef.current = opacity;
+    const showPulledRef = useRef<boolean>(showPulledWalls);
+    showPulledRef.current = showPulledWalls;
     const dotsRef = useRef(showVolumeDots);
     dotsRef.current = showVolumeDots;
     const minDotNotionalRef = useRef(minDotNotionalUsd);
@@ -456,6 +473,9 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const points = dataRef.current;
                 const activeMode = modeRef.current;
                 const activePalette = paletteRef.current;
+                const activeHistoryMode = historyModeRef.current;
+                const userOpacity = Math.min(1.0, Math.max(0.2, opacityRef.current || 0.78));
+                const showPulled = Boolean(showPulledRef.current);
                 const dark = isDarkRef.current;
                 const timeWidth = cssW;
                 const visibleBars = Math.max(1, logicalRange.to - logicalRange.from);
@@ -470,10 +490,21 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         const x = timeScale.timeToCoordinate(pt.time as any);
                         if (x === null || x < -barSpacing * 2 || x > timeWidth + barSpacing * 2) continue;
                         visiblePoints.push({ pt, x });
-                        for (let j = 0; j < pt.levels.length; j++) {
-                            const v = pt.levels[j].volume;
-                            if (v > 0) allVols.push(v);
-                        }
+                    }
+                }
+
+                // Calibrate P98 normalization strictly from the active display window (Live / Fade / Full)
+                const maxFadeBars = 48;
+                const normStartIdx =
+                    activeHistoryMode === 'live'
+                        ? Math.max(0, visiblePoints.length - 1)
+                        : activeHistoryMode === 'fade'
+                          ? Math.max(0, visiblePoints.length - maxFadeBars)
+                          : 0;
+                for (let i = normStartIdx; i < visiblePoints.length; i++) {
+                    const lvs = visiblePoints[i].pt.levels;
+                    for (let j = 0; j < lvs.length; j++) {
+                        if (lvs[j].volume > 0) allVols.push(lvs[j].volume);
                     }
                 }
 
@@ -483,6 +514,11 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         const v = slices[s].levels[j].volume;
                         if (v > 0) allVols.push(v);
                     }
+                }
+
+                const liveBookLvs = liveLevelsRef.current || [];
+                for (let j = 0; j < liveBookLvs.length; j++) {
+                    if (liveBookLvs[j].volume > 0) allVols.push(liveBookLvs[j].volume);
                 }
 
                 if (allVols.length === 0) return;
@@ -496,22 +532,98 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                         ? visiblePoints[visiblePoints.length - 1].pt.levels
                         : slices.length > 0
                           ? slices[slices.length - 1].levels
-                          : [];
-                const effBucket =
+                          : liveBookLvs;
+                let effBucket =
                     (visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1].pt.bucketSize : 0) ||
                     bucketRef.current ||
                     0;
-                let cellHeight = 5;
+                if (effBucket <= 0 && sampleLv.length >= 2) {
+                    const midIdx = Math.floor(sampleLv.length / 2);
+                    const diff = Math.abs(sampleLv[midIdx].price - sampleLv[Math.max(0, midIdx - 1)].price);
+                    if (diff > 0) effBucket = diff;
+                }
+
+                // Measure true pixel distance per raw bucket near mid-sample (works in linear & log scales)
+                let rawBucketPx = 5;
                 if (effBucket > 0 && sampleLv.length > 0) {
-                    const y1 = series.priceToCoordinate(sampleLv[0].price);
-                    const y2 = series.priceToCoordinate(sampleLv[0].price + effBucket);
+                    const refPx = sampleLv[Math.floor(sampleLv.length / 2)].price;
+                    const y1 = series.priceToCoordinate(refPx);
+                    const y2 = series.priceToCoordinate(refPx + effBucket);
                     if (y1 !== null && y2 !== null) {
-                        cellHeight = Math.max(2.5, Math.min(16, Math.abs(y1 - y2)));
+                        rawBucketPx = Math.max(0.35, Math.abs(y1 - y2));
                     }
                 }
 
-                const barWidth = Math.max(2, barSpacing * 0.96);
-                const minIntensity = barSpacing < 2 ? 0.14 : 0.05;
+                // Coalesce adjacent price buckets dynamically when zoomed out (< 4.5px per bucket)
+                const mergeFactor = rawBucketPx < 4.5 ? Math.max(1, Math.ceil(4.5 / rawBucketPx)) : 1;
+                const renderStep = effBucket > 0 ? effBucket * mergeFactor : 0;
+                const cellHeight = Math.max(3.5, Math.min(28, rawBucketPx * mergeFactor * 0.92));
+
+                const barWidth = Math.max(2, barSpacing * 0.94);
+                const baseCutoff = Math.max(0.02, Math.min(0.75, (minIntensityRef.current ?? 18) / 100));
+                const zoomPenalty = barSpacing < 2.5 ? 0.14 : barSpacing < 5 ? 0.06 : 0;
+                const minIntensity = Math.min(0.8, baseCutoff + zoomPenalty);
+                const maxLevelsPerCol = barSpacing < 3 ? 8 : barSpacing < 6 ? 12 : barSpacing < 12 ? 18 : 28;
+
+                // Coalesce raw levels into non-overlapping zoom-aware bands & keep top-N strongest per column
+                const coalesceLevels = (rawLevels: HeatmapLevel[], capN: number): HeatmapLevel[] => {
+                    if (!rawLevels || rawLevels.length === 0) return [];
+                    let source = rawLevels;
+                    if (mergeFactor > 1 && renderStep > 0) {
+                        const grouped = new Map<
+                            string,
+                            {
+                                price: number;
+                                volume: number;
+                                notional: number;
+                                type: 'bid' | 'ask';
+                                peakVolume: number;
+                                pulledDelta: number;
+                            }
+                        >();
+                        for (let j = 0; j < rawLevels.length; j++) {
+                            const lv = rawLevels[j];
+                            if (lv.volume <= 0) continue;
+                            const snapped = Math.round(lv.price / renderStep) * renderStep;
+                            const key = `${lv.type}:${snapped.toFixed(8)}`;
+                            const ex = grouped.get(key);
+                            const notVal = lv.notional || lv.price * lv.volume;
+                            if (ex) {
+                                // Keep grid-aligned snapped price so adjacent coalesced bands never overlap vertically
+                                ex.volume += lv.volume;
+                                ex.notional += notVal;
+                                if (lv.peakVolume && lv.peakVolume > ex.peakVolume) ex.peakVolume = lv.peakVolume;
+                                if (lv.pulledDelta && lv.pulledDelta < ex.pulledDelta) ex.pulledDelta = lv.pulledDelta;
+                            } else {
+                                grouped.set(key, {
+                                    price: snapped,
+                                    volume: lv.volume,
+                                    notional: notVal,
+                                    type: lv.type,
+                                    peakVolume: lv.peakVolume || 0,
+                                    pulledDelta: lv.pulledDelta || 0,
+                                });
+                            }
+                        }
+                        source = Array.from(grouped.values());
+                    }
+
+                    // Effective cap scales proportionally to merged bin count so zoom-out stays clean
+                    const effCap = normCap * (mergeFactor > 1 ? Math.pow(mergeFactor, 0.78) : 1);
+                    const filtered: HeatmapLevel[] = [];
+                    for (let j = 0; j < source.length; j++) {
+                        const lv = source[j];
+                        if (lv.volume / effCap >= minIntensity) {
+                            filtered.push(lv);
+                        }
+                    }
+                    if (filtered.length > capN) {
+                        filtered.sort((a, b) => b.volume - a.volume);
+                        return filtered.slice(0, capN);
+                    }
+                    return filtered;
+                };
+                const effNormCap = normCap * (mergeFactor > 1 ? Math.pow(mergeFactor, 0.78) : 1);
 
                 const glState = engineRef.current === 'webgl2' ? glStateRef.current : null;
                 const glCanvas = glCanvasRef.current;
@@ -568,37 +680,81 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
 
                 const pulledBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
 
-                // 1. Candle-aligned historical + live heatmap cells
-                for (let i = 0; i < visiblePoints.length; i++) {
-                    const { pt, x } = visiblePoints[i];
+                // 1. Candle-aligned historical + live heatmap cells (respects History Mode: Live / Fade / Full)
+                if (activeHistoryMode !== 'live' && visiblePoints.length > 0) {
+                    const startHistIdx =
+                        activeHistoryMode === 'fade' ? Math.max(0, visiblePoints.length - maxFadeBars) : 0;
+                    const spanCount = Math.max(1, visiblePoints.length - 1 - startHistIdx);
+
+                    for (let i = startHistIdx; i < visiblePoints.length; i++) {
+                        const { pt, x } = visiblePoints[i];
+                        const drawX = Math.floor(x - barWidth / 2);
+                        const drawW = Math.ceil(barWidth);
+
+                        // Smooth quadratic age fade in 'fade' mode so recent walls pop and old bars stay quiet
+                        const ageFrac = activeHistoryMode === 'fade' ? (i - startHistIdx) / spanCount : 1.0;
+                        const colOpacity =
+                            activeHistoryMode === 'fade'
+                                ? userOpacity * (0.22 + 0.78 * Math.pow(ageFrac, 1.35))
+                                : userOpacity;
+
+                        const cols = coalesceLevels(pt.levels, maxLevelsPerCol);
+                        for (let j = 0; j < cols.length; j++) {
+                            const lv = cols[j];
+                            const intensity = Math.min(1, lv.volume / effNormCap);
+                            const y = series.priceToCoordinate(lv.price);
+                            if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
+                            const cellY = Math.floor(y - cellHeight / 2);
+                            const cellH = Math.ceil(cellHeight);
+
+                            if (intensity >= minIntensity) {
+                                const curved = Math.pow(intensity, 0.82);
+                                pushQuad(
+                                    drawX,
+                                    cellY,
+                                    drawW,
+                                    cellH,
+                                    getRgbaTuple(curved, lv.type, activePalette, dark, colOpacity)
+                                );
+                            }
+
+                            if (
+                                showPulled &&
+                                lv.peakVolume &&
+                                lv.pulledDelta &&
+                                lv.peakVolume >= effNormCap * 0.55 &&
+                                lv.pulledDelta < -lv.peakVolume * 0.45 &&
+                                barWidth >= 4
+                            ) {
+                                pulledBoxes.push({
+                                    x: drawX + 0.5,
+                                    y: cellY + 0.5,
+                                    w: Math.max(1, drawW - 1),
+                                    h: Math.max(1, cellH - 1),
+                                });
+                            }
+                        }
+                    }
+                } else if (activeHistoryMode === 'live' && visiblePoints.length > 0) {
+                    // Live Only mode: render ONLY the latest live candle column softly behind the live bar
+                    const { pt, x } = visiblePoints[visiblePoints.length - 1];
                     const drawX = Math.floor(x - barWidth / 2);
                     const drawW = Math.ceil(barWidth);
-                    for (let j = 0; j < pt.levels.length; j++) {
-                        const lv = pt.levels[j];
-                        const intensity = Math.min(1, lv.volume / normCap);
+                    const cols = coalesceLevels(pt.levels, maxLevelsPerCol);
+                    for (let j = 0; j < cols.length; j++) {
+                        const lv = cols[j];
+                        const intensity = Math.min(1, lv.volume / effNormCap);
                         const y = series.priceToCoordinate(lv.price);
                         if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
-                        const cellY = Math.floor(y - cellHeight / 2);
-                        const cellH = Math.ceil(cellHeight);
-
                         if (intensity >= minIntensity) {
-                            const curved = Math.pow(intensity, 0.68);
-                            pushQuad(drawX, cellY, drawW, cellH, getRgbaTuple(curved, lv.type, activePalette, dark));
-                        }
-
-                        if (
-                            lv.peakVolume &&
-                            lv.pulledDelta &&
-                            lv.peakVolume >= normCap * 0.55 &&
-                            lv.pulledDelta < -lv.peakVolume * 0.45 &&
-                            barWidth >= 4
-                        ) {
-                            pulledBoxes.push({
-                                x: drawX + 0.5,
-                                y: cellY + 0.5,
-                                w: Math.max(1, drawW - 1),
-                                h: Math.max(1, cellH - 1),
-                            });
+                            const curved = Math.pow(intensity, 0.82);
+                            pushQuad(
+                                drawX,
+                                Math.floor(y - cellHeight / 2),
+                                drawW,
+                                Math.ceil(cellHeight),
+                                getRgbaTuple(curved, lv.type, activePalette, dark, userOpacity)
+                            );
                         }
                     }
                 }
@@ -617,27 +773,27 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
 
                     for (let s = 0; s < slices.length; s++) {
                         const sx = stripStart + s * sliceW;
-                        const lvs = slices[s].levels;
+                        const lvs = coalesceLevels(slices[s].levels, maxLevelsPerCol);
                         for (let j = 0; j < lvs.length; j++) {
                             const lv = lvs[j];
-                            const intensity = Math.min(1, lv.volume / normCap);
-                            if (intensity < 0.06) continue;
+                            const intensity = Math.min(1, lv.volume / effNormCap);
+                            if (intensity < minIntensity) continue;
                             const y = series.priceToCoordinate(lv.price);
                             if (y === null || y < -cellHeight || y > cssH + cellHeight) continue;
-                            const curved = Math.pow(intensity, 0.68);
+                            const curved = Math.pow(intensity, 0.82);
                             pushQuad(
                                 sx,
                                 Math.floor(y - cellHeight / 2),
                                 Math.ceil(sliceW + 0.5),
                                 Math.ceil(cellHeight),
-                                getRgbaTuple(curved, lv.type, activePalette, dark)
+                                getRgbaTuple(curved, lv.type, activePalette, dark, userOpacity)
                             );
                         }
                     }
                 }
 
                 // 3. Live Right-Edge Resting Liquidity Ladder quads
-                const ladderLevels =
+                const rawLadderLevels =
                     slices.length > 0
                         ? slices[slices.length - 1].levels
                         : liveLevelsRef.current && liveLevelsRef.current.length > 0
@@ -645,6 +801,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                           : latestVis
                             ? latestVis.pt.levels
                             : [];
+                const ladderLevels = coalesceLevels(rawLadderLevels, 36);
                 const ladderMaxWidth = Math.min(72, Math.max(28, timeWidth * 0.085));
                 const latestBarRight = latestVis ? latestVis.x + barWidth / 2 : 0;
                 const labelCandidates: Array<{ y: number; intensity: number; notional: number; type: 'bid' | 'ask' }> = [];
@@ -652,8 +809,8 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 if (ladderLevels.length > 0 && ladderRight > latestBarRight + 4) {
                     for (let j = 0; j < ladderLevels.length; j++) {
                         const lv = ladderLevels[j];
-                        const intensity = Math.min(1, lv.volume / normCap);
-                        if (intensity < 0.07) continue;
+                        const intensity = Math.min(1, lv.volume / effNormCap);
+                        if (intensity < Math.max(0.08, minIntensity * 0.75)) continue;
                         const y = series.priceToCoordinate(lv.price);
                         if (y === null || y < 8 || y > cssH - 8) continue;
                         const w = Math.max(3, Math.pow(intensity, 0.78) * ladderMaxWidth);
@@ -665,10 +822,16 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                             ry,
                             w,
                             rh,
-                            getRgbaTuple(Math.min(1, Math.pow(intensity, 0.65) + 0.12), lv.type, activePalette, dark)
+                            getRgbaTuple(
+                                Math.min(1, Math.pow(intensity, 0.72) + 0.12),
+                                lv.type,
+                                activePalette,
+                                dark,
+                                Math.min(1.0, userOpacity + 0.12)
+                            )
                         );
 
-                        if (intensity >= 0.6 && cellHeight >= 4.5) {
+                        if (intensity >= 0.64 && cellHeight >= 4.0) {
                             labelCandidates.push({
                                 y,
                                 intensity,
@@ -729,7 +892,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.textBaseline = 'middle';
                     for (let k = 0; k < labelCandidates.length; k++) {
                         const cand = labelCandidates[k];
-                        if (placedYs.some((py) => Math.abs(py - cand.y) < 13)) continue;
+                        if (placedYs.some((py) => Math.abs(py - cand.y) < 14)) continue;
                         placedYs.push(cand.y);
                         const label = `$${formatCompactOrderflowNumber(cand.notional)}`;
                         const tw = ctx.measureText(label).width;
@@ -766,7 +929,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                     ctx.textBaseline = 'bottom';
                     ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.9)' : 'rgba(51, 65, 85, 0.9)';
                     const engineTag = glState ? 'GPU' : '2D';
-                    const modeTag = activeMode === 'bookmap' ? 'BOOKMAP' : 'L2';
+                    const modeTag = activeMode === 'bookmap' ? 'BOOKMAP' : activeHistoryMode === 'live' ? 'LIVE' : 'L2';
                     ctx.fillText(`${modeTag}·${engineTag} (P98: ${formatCompactOrderflowNumber(normCap)})`, barX, barY - 2);
                 }
             });
@@ -922,7 +1085,24 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     useEffect(() => {
         primitiveRef.current?.requestUpdate();
         dotsPrimitiveRef.current?.requestUpdate();
-    }, [data, liveLevels, bucketSize, palette, mode, renderEngine, showVolumeDots, minDotNotionalUsd, interval, isDark, showColorbar, glReady]);
+    }, [
+        data,
+        liveLevels,
+        bucketSize,
+        palette,
+        mode,
+        renderEngine,
+        historyMode,
+        minIntensityPct,
+        opacity,
+        showPulledWalls,
+        showVolumeDots,
+        minDotNotionalUsd,
+        interval,
+        isDark,
+        showColorbar,
+        glReady,
+    ]);
 
     // Primitive draws directly into Lightweight Charts' pane canvas — zero separate DOM overlay needed!
     return null;

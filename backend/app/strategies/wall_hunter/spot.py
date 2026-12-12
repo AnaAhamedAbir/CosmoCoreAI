@@ -23,6 +23,8 @@ from app.strategies.helpers.dual_engine_analyzer import DualEngineTracker
 from app.strategies.helpers.trading_session_filter import TradingSessionTracker
 from app.strategies.helpers.wick_sr_tracker import WickSRTracker
 from app.strategies.helpers.wick_sr_standalone_listener import WickSRStandaloneListener
+from app.strategies.helpers.trading_zone_tracker import TradingZoneTracker
+from app.strategies.helpers.trading_zone_standalone_listener import TradingZoneStandaloneListener
 from app.strategies.helpers.fibo_tp_calculator import calculate_fibo_extension_tp
 from app.strategies.helpers.vwap_sd_tracker import VWAPSDTracker
 from app.strategies.helpers.vwap_sd_standalone_listener import VWAPSDStandaloneListener
@@ -283,6 +285,25 @@ class WallHunterBot(BaseWallHunterBot):
         ) if self.enable_wick_sr else None
         
         self.wick_sr_listener = WickSRStandaloneListener(self)
+        
+        # --- NEW: Auto Trading Zone & Breakout/Breakdown Strategy ---
+        self.enable_trading_zone = config.get("enable_trading_zone", False)
+        self.trading_zone_timeframe = config.get("trading_zone_timeframe", "15m")
+        self.trading_zone_lookback = int(config.get("trading_zone_lookback", 80) or 80)
+        self.trading_zone_sensitivity = config.get("trading_zone_sensitivity", "balanced")
+        self.trading_zone_atr_multiplier = float(config.get("trading_zone_atr_multiplier", 0.45) or 0.45)
+        self.trading_zone_min_confidence = int(config.get("trading_zone_min_confidence", 62) or 62)
+        self.trading_zone_enable_fakeout = bool(config.get("trading_zone_enable_fakeout", True))
+        self.trading_zone_tracker = TradingZoneTracker(
+            timeframe=self.trading_zone_timeframe,
+            lookback=self.trading_zone_lookback,
+            sensitivity=self.trading_zone_sensitivity,
+            atr_multiplier=self.trading_zone_atr_multiplier,
+            min_confidence=self.trading_zone_min_confidence,
+            enable_fakeout_reversals=self.trading_zone_enable_fakeout,
+        ) if self.enable_trading_zone else None
+        self.trading_zone_listener = TradingZoneStandaloneListener(self)
+        self._trading_zone_task = None
         
         # --- NEW: VWAP SD Confluence Snipe ---
         self.enable_vwap_sd_snipe = config.get("enable_vwap_sd_snipe", False)
@@ -790,6 +811,11 @@ class WallHunterBot(BaseWallHunterBot):
             self._wick_sr_task = asyncio.create_task(self.wick_sr_listener.start())
         else:
             self._wick_sr_task = None
+
+        if self.enable_trading_zone:
+            self._trading_zone_task = asyncio.create_task(self.trading_zone_listener.start())
+        else:
+            self._trading_zone_task = None
             
         if self.enable_vwap_sd_snipe:
             self._vwap_sd_task = asyncio.create_task(self.vwap_sd_listener.start())
@@ -1040,6 +1066,42 @@ class WallHunterBot(BaseWallHunterBot):
                     # If a wick signal just executed and opened a position, move to the next tick safely
                     if self.active_pos:
                         continue
+
+                    # === AUTO TRADING ZONE & BREAKOUT/BREAKDOWN TRIGGER ===
+                    if not self.active_pos and getattr(self, 'enable_trading_zone', False) and getattr(self, 'trading_zone_tracker', None):
+                        tz_sig = self.trading_zone_tracker.evaluate_signal()
+                        if tz_sig:
+                            target_side = 'buy' if tz_sig['action'] == 'BUY' else 'sell'
+                            strat_mode = getattr(self, 'strategy_mode', 'long')
+                            allowed = True
+                            if strat_mode != 'auto':
+                                expected_side = 'sell' if strat_mode == 'short' else 'buy'
+                                if target_side != expected_side:
+                                    self.logger.info(
+                                        f"🚫 Trading Zone ({tz_sig['signal_type']}) rejected! "
+                                        f"Strategy Mode ({strat_mode.upper()}) only allows {expected_side.upper()} entries."
+                                    )
+                                    allowed = False
+                            if allowed and strat_mode == 'auto':
+                                has_bal = await self.spot_bidirectional_executor.validate_balance_for_side(target_side)
+                                if not has_bal:
+                                    allowed = False
+                            if allowed:
+                                self.logger.info(
+                                    f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
+                                    f"@ {tz_sig['entry_price']} | Score: {tz_sig['confidence']}% | TP1: {tz_sig['tp1']} | SL: {tz_sig['stop_loss']}"
+                                )
+                                if self.enable_proxy_wall:
+                                    try:
+                                        native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
+                                        native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
+                                        await self.execute_snipe(tz_sig['entry_price'], target_side, native_mid, native_book['bids'][0][0], native_book['asks'][0][0])
+                                    except Exception as e:
+                                        self.logger.warning(f"Aborting Trading Zone proxy snipe: {e}")
+                                else:
+                                    await self.execute_snipe(tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask)
+                        if self.active_pos:
+                            continue
 
                     # === ICEBERG DETECTION PRIORITY (runs independently of enable_wall_trigger) ===
                     if self.enable_iceberg_trigger:

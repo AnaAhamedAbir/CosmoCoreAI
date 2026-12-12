@@ -9,6 +9,7 @@ from app.strategies.helpers.dual_engine_analyzer import DualEngineTracker
 from app.strategies.helpers.dual_engine_standalone_listener import DualEngineStandaloneListener
 from app.strategies.helpers.btc_correlation_tracker import BtcCorrelationTracker
 from app.strategies.helpers.wick_sr_tracker import WickSRTracker
+from app.strategies.helpers.trading_zone_tracker import TradingZoneTracker
 from app.strategies.helpers.vwap_sd_tracker import VWAPSDTracker
 from app.strategies.helpers.vwap_sd_standalone_listener import VWAPSDStandaloneListener
 from app.strategies.helpers.ml_l2_predictor import MLL2Predictor
@@ -782,6 +783,73 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
     if "auto_fibo_target_level" in new_config and new_config["auto_fibo_target_level"] != getattr(self, "auto_fibo_target_level", 1.618):
         self.auto_fibo_target_level = new_config.get("auto_fibo_target_level", 1.618)
         updates.append(f"Auto-Fibo Target Level: {self.auto_fibo_target_level}")
+
+    # --- Auto Trading Zone & Breakout/Breakdown Strategy Live Update ---
+    tz_reset_needed = False
+    if "enable_trading_zone" in new_config and new_config["enable_trading_zone"] != getattr(self, "enable_trading_zone", False):
+        self.enable_trading_zone = bool(new_config.get("enable_trading_zone", False))
+        updates.append(f"Auto Trading Zone Strategy: {'ON' if self.enable_trading_zone else 'OFF'}")
+        if self.enable_trading_zone:
+            if not getattr(self, "trading_zone_tracker", None):
+                self.trading_zone_tracker = TradingZoneTracker(
+                    timeframe=getattr(self, "trading_zone_timeframe", "15m"),
+                    lookback=getattr(self, "trading_zone_lookback", 80),
+                    sensitivity=getattr(self, "trading_zone_sensitivity", "balanced"),
+                    atr_multiplier=getattr(self, "trading_zone_atr_multiplier", 0.45),
+                    min_confidence=getattr(self, "trading_zone_min_confidence", 62),
+                    enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
+                )
+            if getattr(self, "trading_zone_listener", None) and (
+                not getattr(self, "_trading_zone_task", None) or self._trading_zone_task.done()
+            ):
+                self.trading_zone_listener.tracker = self.trading_zone_tracker
+                self._trading_zone_task = _spawn_if_running(self, self.trading_zone_listener.start())
+        else:
+            if getattr(self, "trading_zone_listener", None) and getattr(self.trading_zone_listener, "running", False):
+                _spawn_if_running(self, self.trading_zone_listener.stop())
+            if getattr(self, "_trading_zone_task", None) and not self._trading_zone_task.done():
+                self._trading_zone_task.cancel()
+            self._trading_zone_task = None
+
+    if "trading_zone_timeframe" in new_config and new_config["trading_zone_timeframe"] != getattr(self, "trading_zone_timeframe", "15m"):
+        self.trading_zone_timeframe = str(new_config.get("trading_zone_timeframe") or "15m")
+        updates.append(f"Trading Zone TF: {self.trading_zone_timeframe}")
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.timeframe = self.trading_zone_timeframe
+            tz_reset_needed = True
+
+    if "trading_zone_lookback" in new_config and new_config["trading_zone_lookback"] != getattr(self, "trading_zone_lookback", 80):
+        self.trading_zone_lookback = max(20, min(500, int(new_config.get("trading_zone_lookback") or 80)))
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.lookback = self.trading_zone_lookback
+            tz_reset_needed = True
+
+    if "trading_zone_sensitivity" in new_config and new_config["trading_zone_sensitivity"] != getattr(self, "trading_zone_sensitivity", "balanced"):
+        self.trading_zone_sensitivity = str(new_config.get("trading_zone_sensitivity") or "balanced")
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.sensitivity = self.trading_zone_sensitivity
+            tz_reset_needed = True
+
+    if "trading_zone_atr_multiplier" in new_config and new_config["trading_zone_atr_multiplier"] != getattr(self, "trading_zone_atr_multiplier", 0.45):
+        self.trading_zone_atr_multiplier = max(0.15, min(2.0, float(new_config.get("trading_zone_atr_multiplier") or 0.45)))
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.atr_multiplier = self.trading_zone_atr_multiplier
+            tz_reset_needed = True
+
+    if "trading_zone_min_confidence" in new_config and new_config["trading_zone_min_confidence"] != getattr(self, "trading_zone_min_confidence", 62):
+        self.trading_zone_min_confidence = max(20, min(99, int(new_config.get("trading_zone_min_confidence") or 62)))
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.min_confidence = self.trading_zone_min_confidence
+
+    if "trading_zone_enable_fakeout" in new_config and new_config["trading_zone_enable_fakeout"] != getattr(self, "trading_zone_enable_fakeout", True):
+        self.trading_zone_enable_fakeout = bool(new_config.get("trading_zone_enable_fakeout", True))
+        if getattr(self, "trading_zone_tracker", None):
+            self.trading_zone_tracker.enable_fakeout_reversals = self.trading_zone_enable_fakeout
+
+    if tz_reset_needed and getattr(self, "trading_zone_tracker", None):
+        self.trading_zone_tracker.reset_state()
+        if getattr(self, "trading_zone_listener", None):
+            self.trading_zone_listener.trigger_refresh()
 
     if "auto_fibo_timeframe" in new_config and new_config["auto_fibo_timeframe"] != getattr(self, "auto_fibo_timeframe", "5m"):
         self.auto_fibo_timeframe = new_config.get("auto_fibo_timeframe", "5m")

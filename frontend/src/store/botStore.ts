@@ -164,6 +164,19 @@ export interface WickSrSyncPayload {
     timestamp: number;
 }
 
+export interface TradingZoneSyncPayload {
+    symbol: string;
+    timeframe: string;
+    targetPrice: number;
+    bias: 'long' | 'short' | 'auto';
+    lookback: number;
+    sensitivity: 'tight' | 'balanced' | 'wide';
+    atrMultiplier: number;
+    minConfidence: number;
+    enableFakeout: boolean;
+    timestamp: number;
+}
+
 interface BotState {
     activeWallHunterId: number | null;
     setActiveWallHunterId: (id: number | null) => void;
@@ -198,6 +211,8 @@ interface BotState {
     setPendingDeltaDivergenceSync: (payload: DeltaDivergenceSyncPayload | null) => void;
     pendingWickSrSync: WickSrSyncPayload | null;
     setPendingWickSrSync: (payload: WickSrSyncPayload | null) => void;
+    pendingTradingZoneSync: TradingZoneSyncPayload | null;
+    setPendingTradingZoneSync: (payload: TradingZoneSyncPayload | null) => void;
     indicatorSettings: IndicatorSettings;
     setIndicatorSettings: (settings: Partial<IndicatorSettings>) => void;
     indicatorSettingsByChartId: Record<string, IndicatorSettings>;
@@ -425,6 +440,24 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         wickSRShowFlipped: settings.wickSRShowFlipped !== false,
         wickSRShowHud: settings.wickSRShowHud !== false,
         wickSROrderbookConfluence: settings.wickSROrderbookConfluence !== false,
+        showTradingZone: Boolean(settings.showTradingZone),
+        tradingZoneLookback: Math.min(500, Math.max(20, Math.floor(Number(settings.tradingZoneLookback) || 80))),
+        tradingZoneSensitivity: (['tight', 'balanced', 'wide'].includes(String(settings.tradingZoneSensitivity))
+            ? settings.tradingZoneSensitivity
+            : 'balanced') as 'tight' | 'balanced' | 'wide',
+        tradingZoneAtrMult: Number.isFinite(Number(settings.tradingZoneAtrMult)) && Number(settings.tradingZoneAtrMult) > 0
+            ? Math.min(2.0, Math.max(0.15, Number(settings.tradingZoneAtrMult)))
+            : 0.45,
+        tradingZoneShowTargets: settings.tradingZoneShowTargets !== false,
+        tradingZoneShowFakeouts: settings.tradingZoneShowFakeouts !== false,
+        tradingZoneShowHistorical: Boolean(settings.tradingZoneShowHistorical),
+        tradingZoneShowMtf: settings.tradingZoneShowMtf !== false,
+        tradingZoneMtfTimeframe: typeof settings.tradingZoneMtfTimeframe === 'string' && settings.tradingZoneMtfTimeframe
+            ? settings.tradingZoneMtfTimeframe
+            : 'auto',
+        tradingZoneL2Confluence: settings.tradingZoneL2Confluence !== false,
+        tradingZoneShowHud: settings.tradingZoneShowHud !== false,
+        tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts !== false,
     };
 };
 
@@ -730,6 +763,19 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         lsaShowHistoricalZones: true,
         lsaShowHudSummary: true,
         lsaEnableAlerts: false,
+        // ── Auto Trading Zone & Breakout/Breakdown Pro ──
+        showTradingZone: false,
+        tradingZoneLookback: 80,
+        tradingZoneSensitivity: 'balanced',
+        tradingZoneAtrMult: 0.45,
+        tradingZoneShowTargets: true,
+        tradingZoneShowFakeouts: true,
+        tradingZoneShowHistorical: false,
+        tradingZoneShowMtf: true,
+        tradingZoneMtfTimeframe: 'auto',
+        tradingZoneL2Confluence: true,
+        tradingZoneShowHud: true,
+        tradingZoneEnableAlerts: true,
     };
 
 /**
@@ -768,6 +814,7 @@ export const CLEAN_INDICATOR_SETTINGS: IndicatorSettings = sanitizeIndicatorSett
     showVWAPSD: false,
     showAetherFlow: false,
     showLiquiditySweepAbsorption: false,
+    showTradingZone: false,
 });
 
 export const useBotStore = create<BotState>()(
@@ -810,6 +857,8 @@ export const useBotStore = create<BotState>()(
             setPendingDeltaDivergenceSync: (payload) => set({ pendingDeltaDivergenceSync: payload }),
             pendingWickSrSync: null,
             setPendingWickSrSync: (payload) => set({ pendingWickSrSync: payload }),
+            pendingTradingZoneSync: null,
+            setPendingTradingZoneSync: (payload) => set({ pendingTradingZoneSync: payload }),
             indicatorSettings: DEFAULT_INDICATOR_SETTINGS,
             indicatorSettingsByChartId: {
                 main: DEFAULT_INDICATOR_SETTINGS,
@@ -874,6 +923,7 @@ export const useBotStore = create<BotState>()(
                 state.pendingEmaSync = null;
                 state.pendingSmcSync = null;
                 state.pendingWickSrSync = null;
+                state.pendingTradingZoneSync = null;
                 const migrateUtBotPreset = (cfg: IndicatorSettings): IndicatorSettings => {
                     let next = cfg;
                     if (!next.utBotPresetVersion || next.utBotPresetVersion < 2) {

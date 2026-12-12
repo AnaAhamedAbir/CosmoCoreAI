@@ -1,7 +1,7 @@
 # ==========================================
 # Stage 1: Build the React app (Node.js)
 # ==========================================
-FROM node:22-alpine as builder
+FROM node:22-alpine AS builder
 
 # Set working directory
 WORKDIR /app
@@ -10,8 +10,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --legacy-peer-deps
 
-# Copy source files and build
+# Copy source files and build (4GB heap prevents V8 OOM on large CCXT/Chart bundles)
 COPY . .
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 # This will output the optimized static files to the /app/dist directory
 RUN npm run build
 

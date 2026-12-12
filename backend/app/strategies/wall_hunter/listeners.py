@@ -109,6 +109,24 @@ class WallHunterListenersMixin:
                     else:
                         wick_sr_status = " | 🔥 WickSR [Initializing...]"
 
+                # Auto Trading Zone live status
+                tz_status = ""
+                if getattr(self, 'enable_trading_zone', False) and getattr(self, 'trading_zone_tracker', None):
+                    tz_res = self.trading_zone_tracker.latest_result
+                    if tz_res:
+                        tz_az = tz_res.get("active_zone") or {}
+                        tz_status = (
+                            f" | 🎯 TradingZone [{self.trading_zone_tracker.timeframe}]: "
+                            f"{tz_res.get('state_label', tz_res.get('state'))} "
+                            f"(Score:{tz_res.get('confirmation_score', 0)}% Sqz:{tz_res.get('squeeze_score', 0)}% "
+                            f"Bias:{tz_res.get('bias_pct', 50)}% | "
+                            f"BRK:{tz_res.get('breakout_zone', {}).get('trigger_price', 0):.6g} / "
+                            f"BKD:{tz_res.get('breakdown_zone', {}).get('trigger_price', 0):.6g} | "
+                            f"Q{tz_az.get('quality_score', 0)})"
+                        )
+                    else:
+                        tz_status = f" | 🎯 TradingZone [{self.trading_zone_tracker.timeframe}: Initializing...]"
+
                 extra_str = f" | {' | '.join(extras)}" if extras else ""
 
                 # Session status for heartbeat
@@ -130,7 +148,7 @@ class WallHunterListenersMixin:
                 mode_label = "Futures" if getattr(self, 'trading_mode', 'spot') == 'futures' or hasattr(self, 'leverage') else "Spot"
                 self.logger.info(
                     f"💓 [{mode_label}Hunter {self.bot_id}] monitoring {self.symbol} ({mode_label} Mode)"
-                    f"{extra_str}{de_status}{wick_sr_status}{session_tag}{pos_status}..."
+                    f"{extra_str}{de_status}{wick_sr_status}{tz_status}{session_tag}{pos_status}..."
                 )
                 await asyncio.sleep(10)
             except Exception as e:

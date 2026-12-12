@@ -67,6 +67,14 @@ import { calculateEMA, calculateBollingerBands, BollingerBandsDataPoint, calcula
 import { TrendFinderRenderer } from '../../components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '../../components/features/market/TrendFinderHUD';
 import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, TrendMtfConfluence } from '../../utils/adaptiveTrendPro';
+import { TradingZoneRenderer } from '../../components/features/market/TradingZoneRenderer';
+import { TradingZoneHUD, TradingZoneBotSyncPayload } from '../../components/features/market/TradingZoneHUD';
+import {
+    calculateTradingZonePro,
+    evaluateMtfTradingZone,
+    TradingZoneMtfConfluence,
+    TradingZoneResult,
+} from '../../utils/tradingZonePro';
 import { SessionsRenderer } from '../../components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '../../components/features/market/SupertrendRenderer';
 import { UTBotPrimitive } from '../../components/features/market/UTBotPrimitive';
@@ -251,7 +259,7 @@ interface ChartDragBracketEntry {
 const chartDragBracketRegistry = new Map<string, ChartDragBracketEntry>();
 
 // Chart Component
-const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot }) => {
+const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void; onToggleTradingZoneAlerts?: () => void; onSyncTradingZoneToBot?: (payload: TradingZoneBotSyncPayload) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot, onToggleTradingZoneAlerts, onSyncTradingZoneToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -506,6 +514,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     });
     const [bbData, setBbData] = useState<BollingerBandsDataPoint[]>([]);
     const [vwapSDData, setVwapSDData] = useState<VWAPSDDataPoint[]>([]);
+    const [tradingZoneData, setTradingZoneData] = useState<TradingZoneResult | null>(null);
+    const [tradingZoneMtfData, setTradingZoneMtfData] = useState<TradingZoneMtfConfluence | null>(null);
+    const tradingZoneInitedRef = useRef<boolean>(false);
+    const tradingZoneContextKeyRef = useRef<string>('');
+    const lastAlertedTradingZoneRef = useRef<string>('');
+    const liveOrderbookRef = useRef<{ bids: any[]; asks: any[]; walls: any[] }>({ bids: [], asks: [], walls: [] });
+    liveOrderbookRef.current = { bids, asks, walls };
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
     const [tooltipPos, setTooltipPos] = useState<{ x: number, y: number } | null>(null);
 
@@ -4164,6 +4179,185 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         formatDisplayPrice
     ]);
 
+    // Auto Trading Zone & Breakout/Breakdown Pro Calculation (Active Zone + Squeeze + Fakeout Trap + MTF + L2 Boost + Alerts)
+    useEffect(() => {
+        if (!indicatorSettings.showTradingZone) {
+            setTradingZoneData(null);
+            setTradingZoneMtfData(null);
+            tradingZoneInitedRef.current = false;
+            tradingZoneContextKeyRef.current = '';
+            return;
+        }
+
+        const ctxKey = `${exchange}:${symbol.toUpperCase()}:${interval}`;
+        if (tradingZoneContextKeyRef.current !== ctxKey) {
+            tradingZoneContextKeyRef.current = ctxKey;
+            tradingZoneInitedRef.current = false;
+            setTradingZoneData(null);
+            setTradingZoneMtfData(null);
+        }
+
+        let isCancelled = false;
+        let lastVersion = -1;
+        let lastCalcAt = 0;
+
+        const tzLookback = indicatorSettings.tradingZoneLookback ?? 80;
+        const tzSensitivity = indicatorSettings.tradingZoneSensitivity || 'balanced';
+        const tzAtrMult = indicatorSettings.tradingZoneAtrMult ?? 0.45;
+        const tzIncludeHistorical = Boolean(indicatorSettings.tradingZoneShowHistorical);
+        const tzUseL2 = isProUser && indicatorSettings.tradingZoneL2Confluence !== false;
+
+        const syncMtfZone = (ltfResult: TradingZoneResult) => {
+            if (!isProUser || indicatorSettings.tradingZoneShowMtf === false) {
+                setTradingZoneMtfData(null);
+                return;
+            }
+            const configuredTf = indicatorSettings.tradingZoneMtfTimeframe || 'auto';
+            const htf = configuredTf === 'auto' ? getDefaultMtfTimeframe(interval) : configuredTf;
+            if (!htf || htf === interval) {
+                setTradingZoneMtfData(null);
+                return;
+            }
+            const cacheKey = `${exchange}:${symbol.toUpperCase()}:${htf}`;
+            const cached = htfCandlesCacheRef.current[cacheKey];
+            const now = Date.now();
+            if (cached && now - cached.lastFetch < 60000 && cached.candles.length >= 20) {
+                const conf = evaluateMtfTradingZone(
+                    ltfResult,
+                    cached.candles,
+                    htf,
+                    tzLookback,
+                    tzSensitivity,
+                    tzAtrMult
+                );
+                if (!isCancelled) setTradingZoneMtfData(conf);
+                return;
+            }
+
+            const reqSym = symbol.toUpperCase();
+            const reqEx = exchange;
+            const reqInt = interval;
+            marketDepthService.getOHLCV(reqSym, reqEx, htf, 240)
+                .then((fetched) => {
+                    if (
+                        isCancelled ||
+                        activeSymbolRef.current.toUpperCase() !== reqSym ||
+                        activeExchangeRef.current !== reqEx ||
+                        activeIntervalRef.current !== reqInt
+                    ) return;
+                    const formatted = sanitizeAndSortCandles(Array.isArray(fetched) ? fetched : []);
+                    htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
+                    const conf = evaluateMtfTradingZone(
+                        ltfResult,
+                        formatted,
+                        htf,
+                        tzLookback,
+                        tzSensitivity,
+                        tzAtrMult
+                    );
+                    if (!isCancelled) setTradingZoneMtfData(conf);
+                })
+                .catch(() => {});
+        };
+
+        const runTradingZoneCalc = (force: boolean = false) => {
+            if (isCancelled || (!force && document.hidden)) return;
+            const candles = allCandlesRef.current;
+            if (!candles || candles.length < 20) {
+                setTradingZoneData(null);
+                setTradingZoneMtfData(null);
+                return;
+            }
+            const now = Date.now();
+            const l2RefreshMs = isThermalGuard ? 8000 : 4000;
+            // Refresh on candle version change or throttled L2 interval (8s mobile/tablet thermal guard, 4s desktop)
+            if (!force && lastVersion === candlesVersionRef.current && (!tzUseL2 || now - lastCalcAt < l2RefreshMs)) {
+                return;
+            }
+            lastVersion = candlesVersionRef.current;
+            lastCalcAt = now;
+
+            const result = calculateTradingZonePro(candles, {
+                lookback: tzLookback,
+                sensitivity: tzSensitivity,
+                atrMultiplier: tzAtrMult,
+                includeHistorical: tzIncludeHistorical,
+                orderbook: tzUseL2 ? liveOrderbookRef.current : null,
+            });
+            setTradingZoneData(result);
+
+            if (result) {
+                syncMtfZone(result);
+
+                // Sound + Toast alerts once per newly triggered Breakout / Breakdown / Fakeout / Coiling state
+                if (indicatorSettings.tradingZoneEnableAlerts !== false) {
+                    const alertableStates = [
+                        'BREAKOUT_CONFIRMED',
+                        'BREAKDOWN_CONFIRMED',
+                        'FAKEOUT_BULL_TRAP',
+                        'FAKEOUT_BEAR_TRAP',
+                        'COILING',
+                    ];
+                    if (alertableStates.includes(result.state)) {
+                        const bucketTime = result.latestEvent?.time ?? result.activeZone.endTime;
+                        const alertKey = `${symbol.toUpperCase()}:${interval}:${result.state}:${bucketTime}`;
+                        if (!tradingZoneInitedRef.current) {
+                            lastAlertedTradingZoneRef.current = alertKey;
+                        } else if (lastAlertedTradingZoneRef.current !== alertKey) {
+                            lastAlertedTradingZoneRef.current = alertKey;
+                            const isBullish =
+                                result.state === 'BREAKOUT_CONFIRMED' || result.state === 'FAKEOUT_BEAR_TRAP';
+                            const grade = result.confirmationScore >= 78 ? 'A+' : result.confirmationScore >= 60 ? 'B' : 'C';
+                            playTrendSignalSound(isBullish ? 'buy' : 'sell', grade);
+                            const msg = `${symbol.toUpperCase()} (${interval}) · Trading Zone ${result.stateLabel} (${result.confirmationScore}%) @ ${formatDisplayPrice(result.currentPrice)}`;
+                            if (result.state === 'COILING') {
+                                toast(msg, { icon: '⚡', duration: 4000 });
+                            } else if (isBullish) {
+                                toast.success(msg, { duration: 4500 });
+                            } else {
+                                toast.error(msg, { duration: 4500 });
+                            }
+                        }
+                    }
+                }
+                tradingZoneInitedRef.current = true;
+            } else {
+                setTradingZoneMtfData(null);
+            }
+        };
+
+        runTradingZoneCalc(true);
+
+        const cleanup = startStaggeredInterval(
+            () => runTradingZoneCalc(false),
+            Math.round((isThermalGuard ? 2000 : 1000) * thermalIntervalScale),
+            staggerDelayMs
+        );
+        return () => {
+            isCancelled = true;
+            cleanup();
+        };
+    }, [
+        indicatorSettings.showTradingZone,
+        indicatorSettings.tradingZoneLookback,
+        indicatorSettings.tradingZoneSensitivity,
+        indicatorSettings.tradingZoneAtrMult,
+        indicatorSettings.tradingZoneShowHistorical,
+        indicatorSettings.tradingZoneShowMtf,
+        indicatorSettings.tradingZoneMtfTimeframe,
+        indicatorSettings.tradingZoneL2Confluence,
+        indicatorSettings.tradingZoneEnableAlerts,
+        candlesReadyTick,
+        symbol,
+        exchange,
+        interval,
+        isThermalGuard,
+        thermalIntervalScale,
+        staggerDelayMs,
+        formatDisplayPrice,
+        isProUser
+    ]);
+
     // Update horizontal price lines for walls intelligently without blindly clearing
     const lastWallLinesSyncRef = useRef<number>(0);
     useEffect(() => {
@@ -6007,6 +6201,21 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + (showHeatmapOverlay || showFootprint ? 38 : 0)}
                         />
                     )}
+                    {indicatorSettings.showTradingZone && (
+                        <TradingZoneRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            data={tradingZoneData}
+                            visible={Boolean(indicatorSettings.showTradingZone)}
+                            showTargets={indicatorSettings.tradingZoneShowTargets !== false}
+                            showFakeouts={indicatorSettings.tradingZoneShowFakeouts !== false}
+                            showHistorical={Boolean(indicatorSettings.tradingZoneShowHistorical)}
+                            showHud={indicatorSettings.tradingZoneShowHud !== false}
+                            isThermalGuard={isThermalGuard}
+                            topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + (showHeatmapOverlay || showFootprint ? 38 : 0)}
+                            formatPrice={formatDisplayPrice}
+                        />
+                    )}
                     {showFootprint && (
                         <FootprintRenderer
                             chart={chartRef.current}
@@ -6328,6 +6537,31 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             formatPrice={formatDisplayPrice}
                             onToggleAlerts={() => onToggleTrendFinderAlerts?.()}
                             onSyncToBot={() => onSyncTrendFinderToBot?.(trendFinderData.period)}
+                        />
+                    )}
+                    {indicatorSettings.showTradingZone && isActiveChart && indicatorSettings.tradingZoneShowHud !== false && tradingZoneData && (
+                        <TradingZoneHUD
+                            chartId={chartId}
+                            symbol={symbol}
+                            interval={interval}
+                            visible={true}
+                            data={tradingZoneData}
+                            mtfConfluence={tradingZoneMtfData}
+                            showMtf={isProUser && indicatorSettings.tradingZoneShowMtf !== false}
+                            isProUser={isProUser}
+                            alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            topOffset={indicatorSettings.showEMA && Object.keys(mtfEmaValues).length > 0 && !deviceProfile.isPhoneMobileUI ? 38 : 8}
+                            rightOffset={indicatorSettings.showSessions ? 228 : 8}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleTradingZoneAlerts?.()}
+                            onCreatePriceAlert={onCreateDeltaPriceAlert}
+                            onSnapPrice={(px, label) => {
+                                onChartBackgroundClick?.(px);
+                                toast.success(`🎯 Snapped ${label} @ ${formatDisplayPrice(px)} to Manual Trade`);
+                            }}
+                            onSyncToBot={(payload) => onSyncTradingZoneToBot?.(payload)}
                         />
                     )}
                     {indicatorSettings.showEMA && isActiveChart && indicatorSettings.emaShowHud !== false && emaCloudData?.telemetry && (
@@ -7563,6 +7797,7 @@ const OrderFlowChartPanel = React.memo<{
     const setPendingTpoSync = useBotStore(state => state.setPendingTpoSync);
     const setPendingDeltaDivSync = useBotStore(state => state.setPendingDeltaDivergenceSync);
     const setPendingWickSrSync = useBotStore(state => state.setPendingWickSrSync);
+    const setPendingTradingZoneSync = useBotStore(state => state.setPendingTradingZoneSync);
     const { userProfile } = useSettings();
     const isProUser = Boolean(
         userProfile?.is_superuser ||
@@ -8117,6 +8352,27 @@ const OrderFlowChartPanel = React.memo<{
                             toast.success(`Synced UT Bot (${indicatorSettings.utBotSensitivity}, ATR ${indicatorSettings.utBotAtrPeriod}) to WallHunter`);
                         }}
                         onToggleTrendFinderAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, trendFinderEnableAlerts: !indicatorSettings.trendFinderEnableAlerts })}
+                        onToggleTradingZoneAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, tradingZoneEnableAlerts: indicatorSettings.tradingZoneEnableAlerts === false })}
+                        onSyncTradingZoneToBot={(payload) => {
+                            if (!isProUser) {
+                                toast.error('Trading Zone Bot Sync requires a Pro or Enterprise plan.');
+                                return;
+                            }
+                            setPendingTradingZoneSync({
+                                symbol: config.symbol,
+                                timeframe: config.interval,
+                                targetPrice: payload.targetPrice,
+                                bias: payload.bias,
+                                lookback: indicatorSettings.tradingZoneLookback ?? 80,
+                                sensitivity: indicatorSettings.tradingZoneSensitivity || 'balanced',
+                                atrMultiplier: indicatorSettings.tradingZoneAtrMult ?? 0.45,
+                                minConfidence: Math.max(50, Math.min(85, payload.confluenceScore || 62)),
+                                enableFakeout: indicatorSettings.tradingZoneShowFakeouts !== false,
+                                timestamp: Date.now(),
+                            });
+                            setIsWallHunterOpen(true);
+                            toast.success(`🎯 Synced Auto Trading Zone (${payload.stateLabel} · ${payload.bias.toUpperCase()} @ ${formatDisplayPrice(payload.targetPrice)}) to WallHunter`);
+                        }}
                         onSyncTrendFinderToBot={(detectedPeriod) => {
                             const mode = indicatorSettings.trendFinderMode || 'auto';
                             const syncLookback = mode === 'fixed'

@@ -323,6 +323,15 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         enableDynamicWickTp: false,
         dynamicTpFrontrunPct: 0.0,
 
+        // --- NEW: Auto Trading Zone & Breakout/Breakdown Strategy ---
+        enableTradingZone: false,
+        tradingZoneTimeframe: '15m',
+        tradingZoneLookback: 80,
+        tradingZoneSensitivity: 'balanced' as 'tight' | 'balanced' | 'wide',
+        tradingZoneAtrMultiplier: 0.45,
+        tradingZoneMinConfidence: 62,
+        tradingZoneEnableFakeout: true,
+
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
         autoFiboTargetLevel: 0.236,
@@ -604,6 +613,15 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                             enableDynamicWickTp: c.enable_dynamic_wick_tp !== undefined ? c.enable_dynamic_wick_tp : false,
                             dynamicTpFrontrunPct: c.dynamic_tp_frontrun_pct !== undefined ? c.dynamic_tp_frontrun_pct : 0.0,
 
+                            // Auto Trading Zone & Breakout/Breakdown Strategy
+                            enableTradingZone: c.enable_trading_zone !== undefined ? c.enable_trading_zone : false,
+                            tradingZoneTimeframe: c.trading_zone_timeframe || '15m',
+                            tradingZoneLookback: c.trading_zone_lookback || 80,
+                            tradingZoneSensitivity: (['tight', 'balanced', 'wide'].includes(c.trading_zone_sensitivity) ? c.trading_zone_sensitivity : 'balanced') as 'tight' | 'balanced' | 'wide',
+                            tradingZoneAtrMultiplier: c.trading_zone_atr_multiplier !== undefined ? c.trading_zone_atr_multiplier : 0.45,
+                            tradingZoneMinConfidence: c.trading_zone_min_confidence !== undefined ? c.trading_zone_min_confidence : 62,
+                            tradingZoneEnableFakeout: c.trading_zone_enable_fakeout !== undefined ? c.trading_zone_enable_fakeout : true,
+
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
                             autoFiboTargetLevel: c.auto_fibo_target_level !== undefined ? c.auto_fibo_target_level : 0.236,
@@ -863,6 +881,25 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                         }
                         useBotStore.getState().setPendingWickSrSync(null);
                     }
+                    const pendingTzSync = useBotStore.getState().pendingTradingZoneSync;
+                    if (pendingTzSync && pendingTzSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingTzSync.timestamp < 60000) {
+                        const supportedTzTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+                        setForm(prev => ({
+                            ...prev,
+                            enableTradingZone: true,
+                            tradingZoneTimeframe: supportedTzTfs.includes(pendingTzSync.timeframe) ? pendingTzSync.timeframe : prev.tradingZoneTimeframe,
+                            tradingZoneLookback: Math.max(20, Math.min(500, Number(pendingTzSync.lookback || 80))),
+                            tradingZoneSensitivity: pendingTzSync.sensitivity || 'balanced',
+                            tradingZoneAtrMultiplier: Math.max(0.15, Math.min(2.0, Number(pendingTzSync.atrMultiplier || 0.45))),
+                            tradingZoneMinConfidence: Math.max(20, Math.min(99, Number(pendingTzSync.minConfidence || 62))),
+                            tradingZoneEnableFakeout: pendingTzSync.enableFakeout !== false,
+                            positionDirection: symbol.includes(':') ? pendingTzSync.bias : prev.positionDirection,
+                        }));
+                        if (symbol.includes(':')) {
+                            setStrategyMode(pendingTzSync.bias);
+                        }
+                        useBotStore.getState().setPendingTradingZoneSync(null);
+                    }
                 });
             } catch (e) { }
         }
@@ -1035,6 +1072,29 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         }
         useBotStore.getState().setPendingWickSrSync(null);
     }, [isOpen, symbol, pendingWickSyncLive]);
+
+    const pendingTzSyncLive = useBotStore(state => state.pendingTradingZoneSync);
+    useEffect(() => {
+        if (!isOpen || !hasLoadedBotRef.current || !pendingTzSyncLive) return;
+        if (pendingTzSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
+        if (Date.now() - pendingTzSyncLive.timestamp >= 60000) return;
+        const supportedTzTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+        setForm(prev => ({
+            ...prev,
+            enableTradingZone: true,
+            tradingZoneTimeframe: supportedTzTfs.includes(pendingTzSyncLive.timeframe) ? pendingTzSyncLive.timeframe : prev.tradingZoneTimeframe,
+            tradingZoneLookback: Math.max(20, Math.min(500, Number(pendingTzSyncLive.lookback || 80))),
+            tradingZoneSensitivity: pendingTzSyncLive.sensitivity || 'balanced',
+            tradingZoneAtrMultiplier: Math.max(0.15, Math.min(2.0, Number(pendingTzSyncLive.atrMultiplier || 0.45))),
+            tradingZoneMinConfidence: Math.max(20, Math.min(99, Number(pendingTzSyncLive.minConfidence || 62))),
+            tradingZoneEnableFakeout: pendingTzSyncLive.enableFakeout !== false,
+            positionDirection: symbol.includes(':') ? pendingTzSyncLive.bias : prev.positionDirection,
+        }));
+        if (symbol.includes(':')) {
+            setStrategyMode(pendingTzSyncLive.bias);
+        }
+        useBotStore.getState().setPendingTradingZoneSync(null);
+    }, [isOpen, symbol, pendingTzSyncLive]);
 
     useEffect(() => {
         if (isOpen) {
@@ -1424,7 +1484,8 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                 form.enableIcebergTrigger ||
                 form.enableVWAPSDSnipe ||
                 form.enableDualEngine ||
-                form.enableWickSr;
+                form.enableWickSr ||
+                form.enableTradingZone;
 
             if (
                 !hasPrimaryTrigger &&
@@ -1647,6 +1708,15 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                     enable_wick_sr_oib: form.enableWickSrOib,
                     enable_dynamic_wick_tp: form.enableDynamicWickTp,
                     dynamic_tp_frontrun_pct: form.dynamicTpFrontrunPct,
+
+                    // Auto Trading Zone & Breakout/Breakdown Strategy
+                    enable_trading_zone: form.enableTradingZone,
+                    trading_zone_timeframe: form.tradingZoneTimeframe,
+                    trading_zone_lookback: form.tradingZoneLookback,
+                    trading_zone_sensitivity: form.tradingZoneSensitivity,
+                    trading_zone_atr_multiplier: form.tradingZoneAtrMultiplier,
+                    trading_zone_min_confidence: form.tradingZoneMinConfidence,
+                    trading_zone_enable_fakeout: form.tradingZoneEnableFakeout,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,
@@ -1873,6 +1943,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         form.enableUtBot,
         form.enableSupertrendBot,
         form.enableWickSr,
+        form.enableTradingZone,
         form.enableDualEngine,
         !form.tradingSessions.includes('None'),
     ].filter(Boolean).length;
@@ -3779,6 +3850,102 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                 </div>
                                             )}
 
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Auto Trading Zone & Breakout/Breakdown Strategy Card */}
+                            <div className={`border rounded-lg p-2.5 transition-colors cursor-pointer ${form.enableTradingZone ? 'bg-indigo-500/10 border-indigo-500/40' : 'bg-white/5 border-white/10 hover:border-indigo-500/30'}`}>
+                                <div className="flex items-center justify-between" onClick={() => handleFormChange('enableTradingZone', !form.enableTradingZone)}>
+                                    <div className="flex items-center gap-2">
+                                        <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${form.enableTradingZone ? 'bg-indigo-500/20 text-indigo-400' : 'bg-white/5 text-gray-500'}`}>
+                                            <span className="text-sm">🎯</span>
+                                        </div>
+                                        <div>
+                                            <div className="flex items-center gap-1.5">
+                                                <h4 className="text-[13px] font-black text-white uppercase tracking-wider">Auto Trading Zone &amp; Breakout</h4>
+                                                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">PRO</span>
+                                            </div>
+                                            <p className="text-[10px] text-gray-400">24/7 auto-trade Breakouts, Breakdowns &amp; Fakeout Traps</p>
+                                        </div>
+                                    </div>
+                                    <div className={`w-8 h-4 rounded-full p-0.5 transition-colors duration-200 ${form.enableTradingZone ? 'bg-indigo-500' : 'bg-gray-700'}`}>
+                                        <div className={`w-3 h-3 bg-white rounded-full shadow-md transform transition-transform duration-200 ${form.enableTradingZone ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                                    </div>
+                                </div>
+
+                                {form.enableTradingZone && (
+                                    <div className="mt-2.5 pt-2.5 border-t border-white/10 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                                        <div>
+                                            <label className="text-[9px] text-gray-400 uppercase font-bold block mb-1">Timeframe</label>
+                                            <select
+                                                className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-bold outline-none focus:border-indigo-400"
+                                                value={form.tradingZoneTimeframe}
+                                                onChange={(e) => handleFormChange('tradingZoneTimeframe', e.target.value)}
+                                            >
+                                                {['1m', '5m', '15m', '1h', '4h', '1d'].map((tf) => (
+                                                    <option key={tf} value={tf}>{tf}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="text-[9px] text-gray-400 uppercase font-bold block mb-1">Sensitivity</label>
+                                            <select
+                                                className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-bold outline-none focus:border-indigo-400 capitalize"
+                                                value={form.tradingZoneSensitivity}
+                                                onChange={(e) => handleFormChange('tradingZoneSensitivity', e.target.value as 'tight' | 'balanced' | 'wide')}
+                                            >
+                                                <option value="tight">Tight</option>
+                                                <option value="balanced">Balanced</option>
+                                                <option value="wide">Wide</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="text-[9px] text-gray-400 uppercase font-bold block mb-1">Lookback Bars</label>
+                                            <input
+                                                type="number"
+                                                min={20}
+                                                max={500}
+                                                className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
+                                                value={form.tradingZoneLookback}
+                                                onChange={(e) => handleFormChange('tradingZoneLookback', Math.max(20, Math.min(500, parseInt(e.target.value, 10) || 80)))}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[9px] text-gray-400 uppercase font-bold block mb-1">Min Confidence %</label>
+                                            <input
+                                                type="number"
+                                                min={20}
+                                                max={99}
+                                                className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
+                                                value={form.tradingZoneMinConfidence}
+                                                onChange={(e) => handleFormChange('tradingZoneMinConfidence', Math.max(20, Math.min(99, parseInt(e.target.value, 10) || 62)))}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[9px] text-gray-400 uppercase font-bold block mb-1">ATR Corridor ×</label>
+                                            <input
+                                                type="number"
+                                                min={0.15}
+                                                max={2.0}
+                                                step={0.05}
+                                                className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
+                                                value={form.tradingZoneAtrMultiplier}
+                                                onChange={(e) => handleFormChange('tradingZoneAtrMultiplier', Math.max(0.15, Math.min(2.0, parseFloat(e.target.value) || 0.45)))}
+                                            />
+                                        </div>
+                                        <div
+                                            className={`flex items-center justify-between p-1.5 rounded-lg cursor-pointer transition-colors ${form.tradingZoneEnableFakeout ? 'bg-purple-500/15 border border-purple-500/35' : 'bg-white/5 border border-white/10'}`}
+                                            onClick={() => handleFormChange('tradingZoneEnableFakeout', !form.tradingZoneEnableFakeout)}
+                                        >
+                                            <div>
+                                                <span className="text-[9.5px] font-black text-purple-300 uppercase block">Fakeout Reversals</span>
+                                                <span className="text-[8.5px] text-gray-400 block">Trade Bull/Bear Traps</span>
+                                            </div>
+                                            <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${form.tradingZoneEnableFakeout ? 'bg-purple-500' : 'bg-gray-700'}`}>
+                                                <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${form.tradingZoneEnableFakeout ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                            </div>
                                         </div>
                                     </div>
                                 )}

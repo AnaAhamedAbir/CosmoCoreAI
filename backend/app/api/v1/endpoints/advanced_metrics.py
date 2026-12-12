@@ -9,6 +9,7 @@ from app.core.rate_limiter import rate_limit_by_ip
 from app.core.redis import redis_manager
 from app.services.advanced_metrics_service import advanced_metrics_service
 from app.services.smart_sr_service import detect_smart_sr_with_meta
+from app.services.trading_zone_service import detect_trading_zone_with_meta
 from app.services.market_depth_service import market_depth_service
 
 router = APIRouter()
@@ -724,4 +725,92 @@ async def get_smart_support_resistance(
         return payload
     except Exception as e:
         logger.error(f"Failed to calculate Smart S&R for {symbol}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get(
+    "/trading-zone",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_trading_zone", max_requests=90, window_seconds=60))],
+)
+async def get_auto_trading_zone(
+    symbol: str = Query(..., description="Trading pair"),
+    exchange: str = Query("binance", description="Exchange ID"),
+    timeframe: str = Query("15m", description="Chart timeframe"),
+    lookback: int = Query(80, ge=20, le=500, description="Lookback candle window"),
+    sensitivity: str = Query("balanced", description="Zone sensitivity: tight | balanced | wide"),
+    atr_multiplier: float = Query(0.45, ge=0.15, le=2.0, description="ATR band & trigger corridor multiplier"),
+    mtf_timeframe: Optional[str] = Query("auto", description="HTF confluence timeframe (auto | 15m | 1h | 4h | 1d | none)"),
+    include_orderbook: bool = Query(True, description="Include L2 Orderbook wall pressure boost (Pro)"),
+    include_historical: bool = Query(False, description="Include up to 3 prior broken zones"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
+):
+    """Get Auto Trading Zone, Volatility Squeeze, Breakout/Breakdown Corridors & Fakeout Trap intelligence."""
+    try:
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "smart_sr_pro_enabled", False)) or bool(
+            getattr(current_user, "is_superuser", False) if current_user is not None else False
+        )
+
+        clean_tf = str(timeframe or "15m").strip().lower()
+        clean_sens = sensitivity if sensitivity in ("tight", "balanced", "wide") else "balanced"
+        eff_lookback = lookback if pro_unlocked else min(120, lookback)
+        eff_ob = bool(include_orderbook) if pro_unlocked else False
+        eff_mtf = mtf_timeframe if pro_unlocked else None
+
+        entitlement_notice = None
+        if not pro_unlocked and (include_orderbook or (mtf_timeframe and mtf_timeframe != "none") or lookback > 120):
+            entitlement_notice = (
+                "Pro plan required for L2 Orderbook Wall Boost, MTF Zone Confluence, extended lookback & Bot Sync."
+            )
+
+        norm_sym = str(symbol or "").strip().upper()
+        _, internal_ex = market_depth_service.normalize_exchange_id(exchange, norm_sym)
+        cache_key = (
+            f"adv_trading_zone:{internal_ex}:{norm_sym}:{clean_tf}:{eff_lookback}:"
+            f"{clean_sens}:{atr_multiplier:.2f}:{eff_mtf or 'none'}:"
+            f"{int(eff_ob)}:{int(include_historical)}:{int(pro_unlocked)}"
+        )
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                cached = await redis.get(cache_key)
+                if cached:
+                    raw_s = cached.decode("utf-8", errors="ignore") if isinstance(cached, (bytes, bytearray)) else str(cached)
+                    return json.loads(raw_s)
+            except Exception:
+                pass
+
+        result = await detect_trading_zone_with_meta(
+            symbol=norm_sym,
+            exchange_id=exchange,
+            timeframe=clean_tf,
+            lookback=eff_lookback,
+            sensitivity=clean_sens,
+            atr_multiplier=atr_multiplier,
+            mtf_timeframe=eff_mtf,
+            include_orderbook=eff_ob,
+            include_historical=include_historical,
+        )
+        meta = dict(result.get("meta") or {})
+        meta["plan_tier"] = plan_tier
+        meta["pro_unlocked"] = pro_unlocked
+        if entitlement_notice:
+            meta["entitlement_notice"] = entitlement_notice
+
+        payload = {
+            "status": "success",
+            "data": result.get("data"),
+            "mtf": result.get("mtf"),
+            "meta": meta,
+        }
+        if redis:
+            try:
+                await redis.setex(cache_key, 3, json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                pass
+        return payload
+    except Exception as e:
+        logger.error(f"Failed to calculate Trading Zone for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

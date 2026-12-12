@@ -7,7 +7,7 @@ import { formatFootprintVolume } from '../../../utils/volumeFormatter';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import { OrderFlowRenderSyncPrimitive } from './OrderFlowRenderSyncPrimitive';
 
-import type { FootprintViewMode } from '../../../types/orderflow';
+import type { FootprintViewMode, FootprintLayoutStyle } from '../../../types/orderflow';
 
 export type FootprintMode = 'bid-ask' | 'delta' | 'imbalance';
 
@@ -49,6 +49,7 @@ interface FootprintRendererProps {
     visible: boolean;
     mode?: FootprintMode;
     viewMode?: FootprintViewMode;
+    layoutStyle?: FootprintLayoutStyle;
     showHistogramBars?: boolean;
     showSignalCallouts?: boolean;
     showDevelopingPoc?: boolean;
@@ -80,6 +81,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
     visible,
     mode = 'bid-ask',
     viewMode = 'pro',
+    layoutStyle = 'overlay',
     showHistogramBars = true,
     showSignalCallouts = true,
     showDevelopingPoc = true,
@@ -97,6 +99,8 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
     modeRef.current = mode;
     const viewModeRef = useRef<FootprintViewMode>(viewMode);
     viewModeRef.current = viewMode;
+    const layoutStyleRef = useRef<FootprintLayoutStyle>(layoutStyle);
+    layoutStyleRef.current = layoutStyle;
     const showBarsRef = useRef<boolean>(showHistogramBars);
     showBarsRef.current = showHistogramBars;
     const showCalloutsRef = useRef<boolean>(showSignalCallouts);
@@ -133,7 +137,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, cssW, cssH);
 
-        if (!candles || candles.length === 0) return;
+        if ((!candles || candles.length === 0) && layoutStyleRef.current !== 'atas') return;
 
         try {
             const timeScale = chart.timeScale();
@@ -147,6 +151,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             const dark = isDarkRef.current;
             const activeMode = modeRef.current;
             const activeViewMode = viewModeRef.current;
+            const activeLayoutStyle = layoutStyleRef.current;
             const drawHistogramBars = showBarsRef.current;
             const drawSignalCallouts = showCalloutsRef.current;
 
@@ -169,17 +174,117 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                 visibleCandles.push({ idx: i, candle, x });
             }
 
-            if (visibleCandles.length === 0) return;
-
             spacings.sort((a, b) => a - b);
             const candleSpacing =
                 spacings.length > 0 ? spacings[Math.floor(spacings.length / 2)] : avgBarSpacing;
-            const isZoomedIn = candleSpacing >= 34;
+            const isZoomedIn = candleSpacing >= (activeLayoutStyle === 'atas' ? 32 : 34);
+            const isAtasSide = activeLayoutStyle === 'atas' && isZoomedIn;
 
             ctx.save();
             ctx.beginPath();
             ctx.rect(leftOff, 0, timeWidth, cssH);
             ctx.clip();
+
+            // ATAS Side-by-Side Candlestick Layer: draws crisp candles cleanly on the left spine
+            // of each slot (and standard centered candles when zoomed out or on older bars without clusters)
+            if (activeLayoutStyle === 'atas') {
+                const footprintBarTimes = new Set<number>();
+                if (isAtasSide) {
+                    for (let i = 0; i < visibleCandles.length; i++) {
+                        footprintBarTimes.add(Number(visibleCandles[i].candle.time));
+                    }
+                }
+                const seriesDataFn = (series as any)?.data;
+                const seriesBars: Array<{ time: number; open?: number; high?: number; low?: number; close?: number }> =
+                    typeof seriesDataFn === 'function' ? seriesDataFn.call(series) || [] : [];
+                const visTimeRange = timeScale.getVisibleRange();
+                let startBarIdx = 0;
+                if (visTimeRange && typeof visTimeRange.from === 'number' && seriesBars.length > 64) {
+                    let lo = 0;
+                    let hi = seriesBars.length - 1;
+                    while (lo < hi) {
+                        const mid = (lo + hi) >> 1;
+                        if (Number(seriesBars[mid]?.time) < Number(visTimeRange.from)) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    startBarIdx = Math.max(0, lo - 4);
+                }
+
+                const barsToRender = seriesBars.length > 0 ? seriesBars : candles;
+                const loopStart = seriesBars.length > 0 ? startBarIdx : 0;
+                const slotMaxW = Math.max(24, candleSpacing * 0.92);
+                const atasColW = Math.min(11, Math.max(5, Math.floor(candleSpacing * 0.14)));
+
+                for (let b = loopStart; b < barsToRender.length; b++) {
+                    const bar = barsToRender[b] as any;
+                    if (!bar) continue;
+                    const barTime = Number(bar.time);
+                    const rawBarX = timeScale.timeToCoordinate(bar.time as any);
+                    if (rawBarX === null) continue;
+                    if (rawBarX > timeWidth + 140) {
+                        if (visTimeRange && typeof visTimeRange.to === 'number' && barTime > Number(visTimeRange.to)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (rawBarX < -140) continue;
+
+                    const oVal = Number(bar.open ?? bar.close ?? bar.low);
+                    const hVal = Number(bar.high);
+                    const lVal = Number(bar.low);
+                    const cVal = Number(bar.close ?? bar.open ?? bar.high);
+                    if (!Number.isFinite(oVal) || !Number.isFinite(hVal) || !Number.isFinite(lVal) || !Number.isFinite(cVal)) {
+                        continue;
+                    }
+
+                    const highY = series.priceToCoordinate(hVal);
+                    const lowY = series.priceToCoordinate(lVal);
+                    const openY = series.priceToCoordinate(oVal);
+                    const closeY = series.priceToCoordinate(cVal);
+                    if (highY === null || lowY === null || openY === null || closeY === null) continue;
+
+                    const barX = rawBarX + leftOff;
+                    const hasAtasClusterHere = isAtasSide && footprintBarTimes.has(barTime);
+                    const isBull = cVal >= oVal;
+                    const cColor = isBull ? '#22c55e' : '#ef4444';
+
+                    let cCenterX = barX;
+                    let bodyW = Math.max(1, Math.min(14, Math.floor(candleSpacing * 0.72)));
+
+                    if (hasAtasClusterHere) {
+                        const slotLeftX = barX - slotMaxW / 2;
+                        cCenterX = slotLeftX + atasColW / 2;
+                        bodyW = Math.max(4, atasColW - 2);
+
+                        // Subtle ATAS divider between left candle spine and right cluster table
+                        const divX = Math.round(slotLeftX + atasColW + 1) + 0.5;
+                        ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(100, 116, 139, 0.22)';
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(divX, Math.min(highY, lowY));
+                        ctx.lineTo(divX, Math.max(highY, lowY));
+                        ctx.stroke();
+                    }
+
+                    const wickX = Math.round(cCenterX) + 0.5;
+                    ctx.strokeStyle = cColor;
+                    ctx.lineWidth = bodyW >= 5 ? 1.3 : 1;
+                    ctx.beginPath();
+                    ctx.moveTo(wickX, highY);
+                    ctx.lineTo(wickX, lowY);
+                    ctx.stroke();
+
+                    const bodyTop = Math.min(openY, closeY);
+                    const bodyH = Math.max(1.5, Math.abs(closeY - openY));
+                    ctx.fillStyle = cColor;
+                    ctx.fillRect(cCenterX - bodyW / 2, bodyTop, bodyW, bodyH);
+                }
+            }
+
+            if (visibleCandles.length === 0) {
+                ctx.restore();
+                return;
+            }
 
             const isCompactWidth = timeWidth < 460;
             const pocFont = isCompactWidth ? FONT_POC_2X_COMPACT : FONT_POC_2X;
@@ -405,6 +510,13 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
 
                 // Clamp boxWidth strictly inside candleSpacing * 0.92 so neighboring candles NEVER collide
                 const maxAllowedW = Math.max(24, candleSpacing * 0.92);
+                const atasCandleColW = isAtasSide ? Math.min(11, Math.max(5, Math.floor(candleSpacing * 0.14))) : 0;
+                const atasCandleGap = isAtasSide ? 3 : 0;
+                const slotLeftX = x - maxAllowedW / 2;
+                const clusterLeftX = isAtasSide ? slotLeftX + atasCandleColW + atasCandleGap : slotLeftX;
+                const clusterAvailW = isAtasSide
+                    ? Math.max(20, maxAllowedW - atasCandleColW - atasCandleGap)
+                    : maxAllowedW;
 
                 for (let r = 0; r < renderRows.length; r++) {
                     const row = renderRows[r];
@@ -425,18 +537,23 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         activeMode === 'delta'
                             ? formatCompactOrderflowNumber(rowDelta, true).length + 2
                             : bidStr.length + sepStr.length + askStr.length + 2;
-                    const boxWidth = Math.min(maxAllowedW, Math.max(30, totalChars * charWidth + 8));
-                    const boxX = x - boxWidth / 2;
+                    const boxWidth = Math.min(
+                        clusterAvailW,
+                        Math.max(isAtasSide ? 24 : 30, totalChars * charWidth + (isAtasSide ? 6 : 8))
+                    );
+                    const boxX = isAtasSide ? clusterLeftX : x - boxWidth / 2;
+                    const boxCenterX = boxX + boxWidth / 2;
                     const boxY = row.y - boxHeight / 2;
 
                     // 1. Absorption Glow
                     if (row.isAbsorption) {
                         const radius = isZoomedIn ? boxWidth * 0.65 : 14;
-                        const grad = ctx.createRadialGradient(x, row.y, 1, x, row.y, radius);
+                        const glowX = isAtasSide ? boxCenterX : x;
+                        const grad = ctx.createRadialGradient(glowX, row.y, 1, glowX, row.y, radius);
                         grad.addColorStop(0, dark ? 'rgba(168, 85, 247, 0.36)' : 'rgba(147, 51, 234, 0.25)');
                         grad.addColorStop(1, 'rgba(168, 85, 247, 0)');
                         ctx.fillStyle = grad;
-                        ctx.fillRect(x - radius, row.y - boxHeight, radius * 2, boxHeight * 2);
+                        ctx.fillRect(glowX - radius, row.y - boxHeight, radius * 2, boxHeight * 2);
                     }
 
                     // 2. Stacked Imbalance Horizontal S/R Zone Ray
@@ -496,11 +613,11 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         const askBarW = Math.min(maxSideW, (row.askVolume / mergedMaxRowVol) * maxSideW * 1.45);
                         if (bidBarW > 1) {
                             ctx.fillStyle = dark ? 'rgba(244, 63, 94, 0.34)' : 'rgba(225, 29, 72, 0.24)';
-                            ctx.fillRect(x - bidBarW, boxY + 1, bidBarW, boxHeight - 2);
+                            ctx.fillRect(boxCenterX - bidBarW, boxY + 1, bidBarW, boxHeight - 2);
                         }
                         if (askBarW > 1) {
                             ctx.fillStyle = dark ? 'rgba(16, 185, 129, 0.34)' : 'rgba(5, 150, 105, 0.24)';
-                            ctx.fillRect(x, boxY + 1, askBarW, boxHeight - 2);
+                            ctx.fillRect(boxCenterX, boxY + 1, askBarW, boxHeight - 2);
                         }
                     }
 
@@ -531,10 +648,15 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                     // 5. Unfinished Auction Marker
                     if (row.isUnfinishedAuction) {
                         ctx.font = FONT_STAR;
-                        ctx.textAlign = 'right';
                         ctx.textBaseline = 'middle';
                         ctx.fillStyle = dark ? '#fbbf24' : '#d97706';
-                        ctx.fillText('★', boxX - 2, row.y);
+                        if (isAtasSide) {
+                            ctx.textAlign = 'left';
+                            ctx.fillText('★', boxX + boxWidth + 2, row.y);
+                        } else {
+                            ctx.textAlign = 'right';
+                            ctx.fillText('★', boxX - 2, row.y);
+                        }
                     }
 
                     // 6. Monospace Cluster Digits OR Clean Signal Mode Tags
@@ -562,7 +684,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                               : row.isAskImbalance
                                 ? (dark ? '#6ee7b7' : '#065f46')
                                 : (dark ? '#fda4af' : '#9f1239');
-                        ctx.fillText(sigTag, x, row.y, Math.max(12, boxWidth - 4));
+                        ctx.fillText(sigTag, boxCenterX, row.y, Math.max(12, boxWidth - 4));
                     } else if (activeMode === 'delta') {
                         const dLabel = formatCompactOrderflowNumber(rowDelta, true);
                         ctx.font = row.isImbalance ? FONT_CELL_BOLD : FONT_CELL;
@@ -571,14 +693,14 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                             rowDelta >= 0
                                 ? (dark ? '#6ee7b7' : '#047857')
                                 : (dark ? '#fda4af' : '#be123c');
-                        ctx.fillText(dLabel, x, row.y, Math.max(10, boxWidth - 4));
+                        ctx.fillText(dLabel, boxCenterX, row.y, Math.max(10, boxWidth - 4));
                     } else {
                         const halfW = Math.max(8, boxWidth / 2 - 5);
                         // Divider '×' centered
                         ctx.font = FONT_CELL;
                         ctx.textAlign = 'center';
                         ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.7)' : 'rgba(71, 85, 105, 0.7)';
-                        ctx.fillText(sepStr, x, row.y);
+                        ctx.fillText(sepStr, boxCenterX, row.y);
 
                         // Bid Volume (left of divider) — independent isBidImbalance highlight
                         ctx.font = row.isBidImbalance ? FONT_CELL_BOLD : FONT_CELL;
@@ -586,7 +708,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillStyle = row.isBidImbalance
                             ? (dark ? '#fda4af' : '#9f1239')
                             : (dark ? '#f87171' : '#e11d48');
-                        ctx.fillText(bidStr, x - 4, row.y, halfW);
+                        ctx.fillText(bidStr, boxCenterX - 4, row.y, halfW);
 
                         // Ask Volume (right of divider) — independent isAskImbalance highlight
                         ctx.font = row.isAskImbalance ? FONT_CELL_BOLD : FONT_CELL;
@@ -594,7 +716,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillStyle = row.isAskImbalance
                             ? (dark ? '#6ee7b7' : '#065f46')
                             : (dark ? '#4ade80' : '#059669');
-                        ctx.fillText(askStr, x + 4, row.y, halfW);
+                        ctx.fillText(askStr, boxCenterX + 4, row.y, halfW);
                     }
                     ctx.restore();
 
@@ -713,7 +835,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             if (latestVis && latestVis.candle.pocPrice) {
                 const livePocY = series.priceToCoordinate(latestVis.candle.pocPrice);
                 if (livePocY !== null && livePocY >= 12 && livePocY <= cssH - 12) {
-                    const pocAnchorX = latestVis.x + Math.min(48, Math.max(18, candleSpacing * 0.52));
+                    const pocAnchorX = latestVis.x + Math.min(120, Math.max(18, candleSpacing * 0.52));
                     drawPocPill('POC', pocAnchorX, livePocY, 'left', 'poc');
                 }
             }
@@ -746,6 +868,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
         visible,
         mode,
         viewMode,
+        layoutStyle,
         showHistogramBars,
         showSignalCallouts,
         isDark,

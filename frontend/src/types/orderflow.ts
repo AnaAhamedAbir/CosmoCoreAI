@@ -1,5 +1,6 @@
 export type FootprintMode = 'bid-ask' | 'delta' | 'imbalance';
 export type FootprintViewMode = 'pro' | 'signal';
+export type FootprintLayoutStyle = 'overlay' | 'atas';
 export type HeatmapPalette = 'emerald-amber' | 'bookmap' | 'ice-fire' | 'viridis';
 export type HeatmapMode = 'candle' | 'bookmap';
 export type HeatmapRenderEngine = 'webgl2' | 'canvas2d';
@@ -25,6 +26,7 @@ export interface OrderFlowViewConfig {
     candleBiasLookback: number; // Number of recent candles to annotate & sum for Next candle bias (3..100)
     footprintMode: FootprintMode;
     footprintViewMode: FootprintViewMode;
+    footprintLayout: FootprintLayoutStyle;
     tickStep: number; // 0 = auto price-adaptive
     imbalanceRatio: number; // e.g. 3.0 = 300%
     stackedCount: number; // e.g. 3 consecutive diagonal imbalances
@@ -55,6 +57,7 @@ export const DEFAULT_ORDERFLOW_CONFIG: OrderFlowViewConfig = {
     candleBiasLookback: 10,
     footprintMode: 'bid-ask',
     footprintViewMode: 'pro',
+    footprintLayout: 'overlay',
     tickStep: 0,
     imbalanceRatio: 3.0,
     stackedCount: 3,
@@ -102,6 +105,7 @@ export function loadOrderFlowViewConfig(): OrderFlowViewConfig {
                     ? Number(parsed.minDotNotionalUsd)
                     : 10000,
             showCandleBias: parsed?.showCandleBias !== undefined ? Boolean(parsed.showCandleBias) : true,
+            footprintLayout: parsed?.footprintLayout === 'atas' ? 'atas' : 'overlay',
             candleBiasLookback:
                 Number.isFinite(Number(parsed?.candleBiasLookback)) && Number(parsed.candleBiasLookback) >= 3
                     ? Math.min(100, Math.max(3, Math.round(Number(parsed.candleBiasLookback))))

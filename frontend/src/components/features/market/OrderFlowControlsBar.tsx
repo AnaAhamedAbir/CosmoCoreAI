@@ -306,6 +306,22 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                         </button>
                         <button
                             type="button"
+                            onClick={() =>
+                                onUpdateConfig({
+                                    footprintLayout: config.footprintLayout === 'atas' ? 'overlay' : 'atas',
+                                })
+                            }
+                            className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                                config.footprintLayout === 'atas'
+                                    ? 'bg-cyan-500 text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                            title="Layout: Overlay (Behind Candle) vs ATAS (Candle Left + Footprint Beside)"
+                        >
+                            {config.footprintLayout === 'atas' ? 'ATAS' : 'Overlay'}
+                        </button>
+                        <button
+                            type="button"
                             onClick={onFitFootprintZoom}
                             className="px-1.5 py-0.5 rounded font-bold text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/15 inline-flex items-center gap-0.5 cursor-pointer"
                             title="Auto-Zoom chart to last 18 candles for crisp Footprint legibility"
@@ -356,6 +372,35 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                         >
                             <X className="w-3.5 h-3.5" />
                         </button>
+                    </div>
+
+                    {/* Candle Layout Style (Behind vs ATAS Beside) */}
+                    <div>
+                        <div className="text-[9.5px] text-slate-400 font-bold mb-1">Cluster Layout Style</div>
+                        <div className="grid grid-cols-2 gap-1">
+                            <button
+                                type="button"
+                                onClick={() => onUpdateConfig({ footprintLayout: 'overlay' })}
+                                className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                                    config.footprintLayout !== 'atas'
+                                        ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
+                                }`}
+                            >
+                                Behind Candle
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onUpdateConfig({ footprintLayout: 'atas' })}
+                                className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                                    config.footprintLayout === 'atas'
+                                        ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                        : 'border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
+                                }`}
+                            >
+                                ATAS Beside
+                            </button>
+                        </div>
                     </div>
 
                     {/* Manual Tick Grouping */}

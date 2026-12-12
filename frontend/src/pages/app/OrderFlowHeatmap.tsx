@@ -568,14 +568,15 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const handleFitFootprintZoom = useCallback(() => {
         const ts = chartRef.current?.timeScale?.();
         if (!ts) return;
+        const isAtas = orderFlowConfigRef.current.footprintLayout === 'atas';
         const count = allCandlesRef.current.length;
         if (count > 0) {
             ts.setVisibleLogicalRange({
-                from: Math.max(0, count - 18),
+                from: Math.max(0, count - (isAtas ? 14 : 18)),
                 to: count + 2,
             });
         } else {
-            ts.applyOptions({ barSpacing: 44 });
+            ts.applyOptions({ barSpacing: isAtas ? 54 : 44 });
         }
     }, []);
 
@@ -624,27 +625,36 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     useEffect(() => {
         const series = candlestickSeriesRef.current;
         if (!series) return;
+        const isAtas = Boolean(showFootprint && orderFlowConfig.footprintLayout === 'atas');
         const dim = Boolean(showFootprint && orderFlowConfig.dimCandles);
         series.applyOptions(
-            dim
+            isAtas
                 ? {
-                      upColor: 'rgba(34, 197, 94, 0.14)',
-                      downColor: 'rgba(239, 68, 68, 0.14)',
-                      borderVisible: true,
-                      borderUpColor: 'rgba(34, 197, 94, 0.55)',
-                      borderDownColor: 'rgba(239, 68, 68, 0.55)',
-                      wickUpColor: 'rgba(34, 197, 94, 0.6)',
-                      wickDownColor: 'rgba(239, 68, 68, 0.6)',
-                  }
-                : {
-                      upColor: '#22c55e',
-                      downColor: '#ef4444',
+                      upColor: 'rgba(0, 0, 0, 0)',
+                      downColor: 'rgba(0, 0, 0, 0)',
                       borderVisible: false,
-                      wickUpColor: '#22c55e',
-                      wickDownColor: '#ef4444',
+                      wickUpColor: 'rgba(0, 0, 0, 0)',
+                      wickDownColor: 'rgba(0, 0, 0, 0)',
                   }
+                : dim
+                  ? {
+                        upColor: 'rgba(34, 197, 94, 0.14)',
+                        downColor: 'rgba(239, 68, 68, 0.14)',
+                        borderVisible: true,
+                        borderUpColor: 'rgba(34, 197, 94, 0.55)',
+                        borderDownColor: 'rgba(239, 68, 68, 0.55)',
+                        wickUpColor: 'rgba(34, 197, 94, 0.6)',
+                        wickDownColor: 'rgba(239, 68, 68, 0.6)',
+                    }
+                  : {
+                        upColor: '#22c55e',
+                        downColor: '#ef4444',
+                        borderVisible: false,
+                        wickUpColor: '#22c55e',
+                        wickDownColor: '#ef4444',
+                    }
         );
-    }, [showFootprint, orderFlowConfig.dimCandles]);
+    }, [showFootprint, orderFlowConfig.dimCandles, orderFlowConfig.footprintLayout]);
 
     const [axisOffsets, setAxisOffsets] = useState<{ left: number; right: number }>({ left: 0, right: 64 });
     const measureAxisOffsetsRef = useRef<() => void>(() => {});
@@ -770,15 +780,16 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             },
         });
 
+        const initialAtas = Boolean(showFootprintRef.current && orderFlowConfigRef.current.footprintLayout === 'atas');
         const initialDim = Boolean(showFootprintRef.current && orderFlowConfigRef.current.dimCandles);
         const candlestickSeries = chart.addSeries(CandlestickSeries, {
-            upColor: initialDim ? 'rgba(34, 197, 94, 0.14)' : '#22c55e',
-            downColor: initialDim ? 'rgba(239, 68, 68, 0.14)' : '#ef4444',
-            borderVisible: initialDim,
+            upColor: initialAtas ? 'rgba(0, 0, 0, 0)' : initialDim ? 'rgba(34, 197, 94, 0.14)' : '#22c55e',
+            downColor: initialAtas ? 'rgba(0, 0, 0, 0)' : initialDim ? 'rgba(239, 68, 68, 0.14)' : '#ef4444',
+            borderVisible: initialAtas ? false : initialDim,
             borderUpColor: 'rgba(34, 197, 94, 0.55)',
             borderDownColor: 'rgba(239, 68, 68, 0.55)',
-            wickUpColor: initialDim ? 'rgba(34, 197, 94, 0.6)' : '#22c55e',
-            wickDownColor: initialDim ? 'rgba(239, 68, 68, 0.6)' : '#ef4444',
+            wickUpColor: initialAtas ? 'rgba(0, 0, 0, 0)' : initialDim ? 'rgba(34, 197, 94, 0.6)' : '#22c55e',
+            wickDownColor: initialAtas ? 'rgba(0, 0, 0, 0)' : initialDim ? 'rgba(239, 68, 68, 0.6)' : '#ef4444',
             priceScaleId: 'right',
             lastValueVisible: false,
             priceLineVisible: false,
@@ -6265,6 +6276,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             visible={showFootprint}
                             mode={orderFlowConfig.footprintMode}
                             viewMode={orderFlowConfig.footprintViewMode}
+                            layoutStyle={orderFlowConfig.footprintLayout}
                             showHistogramBars={orderFlowConfig.showHistogramBars}
                             showSignalCallouts={orderFlowConfig.showSignalCallouts}
                             leftAxisOffset={axisOffsets.left}

@@ -123,6 +123,37 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         return w;
     }
 
+    private _drawAlignedRailPill(
+        ctx: CanvasRenderingContext2D,
+        x: number,
+        y: number,
+        w: number,
+        title: string,
+        priceText: string,
+        bgColor: string,
+        borderColor: string,
+        textColor: string,
+        font: string
+    ) {
+        ctx.save();
+        ctx.font = font;
+        const padX = 7;
+        const h = 16;
+        this._drawRoundedRect(ctx, x, y - h / 2, w, h, 4);
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = textColor;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(title, x + padX, y + 0.5);
+        ctx.textAlign = 'right';
+        ctx.fillText(priceText, x + w - padX, y + 0.5);
+        ctx.restore();
+    }
+
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const {
             chart,
@@ -225,8 +256,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
         const xStart = activeSpanX.x1;
         const xLive = activeSpanX.x2;
-        // Project slightly past live bar only when live bar is inside the right viewport
-        const xRight = Math.min(width - 4, Math.max(xLive + 72, xStart + 60));
+        // End the range box just past the live candle so aligned labels sit cleanly outside the box
+        const xRight = Math.min(width - 4, Math.max(xLive + 16, xStart + 60));
         const boxW = Math.max(12, xRight - xStart);
         const boxH = Math.max(4, yZoneBot - yZoneTop);
 
@@ -234,6 +265,18 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         const isBreakout = data.state === 'BREAKOUT_CONFIRMED';
         const isBreakdown = data.state === 'BREAKDOWN_CONFIRMED';
         const isFakeout = data.state === 'FAKEOUT_BULL_TRAP' || data.state === 'FAKEOUT_BEAR_TRAP';
+
+        interface RailItem {
+            rawY: number;
+            drawY: number;
+            title: string;
+            priceText: string;
+            bg: string;
+            border: string;
+            fg: string;
+            lineColor: string;
+        }
+        const railItems: RailItem[] = [];
 
         // 2A. Main Current Trading Zone Box Fill
         const zoneFill = isCoiling
@@ -280,21 +323,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             ctx.stroke();
             ctx.restore();
 
-            if (boxW >= 110 && boxH >= 34) {
-                const pocText = `POC ${formatPrice(az.poc)}`;
-                ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
-                const pw = ctx.measureText(pocText).width + 10;
-                this._drawPill(
-                    ctx,
-                    Math.max(xStart + 4, xRight - pw - 4),
-                    yPoc,
-                    pocText,
-                    isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.94)',
-                    isDark ? 'rgba(250, 204, 21, 0.45)' : 'rgba(202, 138, 4, 0.5)',
-                    isDark ? '#fde047' : '#a16207',
-                    '700 8.5px ui-monospace, SFMono-Regular, monospace'
-                );
-            }
+            railItems.push({
+                rawY: yPoc,
+                drawY: yPoc,
+                title: '◆ POC',
+                priceText: formatPrice(az.poc),
+                bg: isDark ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.95)',
+                border: isDark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.60)',
+                fg: isDark ? '#fde047' : '#a16207',
+                lineColor: isDark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.60)',
+            });
         }
 
         // Zone Header Pill inside top-left of Trading Zone
@@ -351,21 +389,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.stroke();
                 ctx.restore();
 
-                const brkLabel = `▲ BREAKOUT ${formatPrice(data.breakoutZone.triggerPrice)}`;
-                ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
-                const bw = ctx.measureText(brkLabel).width + 12;
-                const pillX = Math.max(xStart + 4, Math.min(width - bw - 8, xRight - bw - 4));
-                const pillY = Math.max(12, Math.min(height - 12, yBrkTrigger - 10));
-                this._drawPill(
-                    ctx,
-                    pillX,
-                    pillY,
-                    brkLabel,
-                    isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)',
-                    isDark ? 'rgba(52, 211, 153, 0.75)' : 'rgba(5, 150, 105, 0.65)',
-                    isDark ? '#6ee7b7' : '#047857',
-                    '700 9px ui-monospace, SFMono-Regular, monospace'
-                );
+                railItems.push({
+                    rawY: yBrkTrigger,
+                    drawY: yBrkTrigger,
+                    title: '▲ BREAKOUT',
+                    priceText: formatPrice(data.breakoutZone.triggerPrice),
+                    bg: isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)',
+                    border: isDark ? 'rgba(52, 211, 153, 0.75)' : 'rgba(5, 150, 105, 0.65)',
+                    fg: isDark ? '#6ee7b7' : '#047857',
+                    lineColor: isDark ? 'rgba(52, 211, 153, 0.72)' : 'rgba(5, 150, 105, 0.65)',
+                });
             }
         }
 
@@ -407,32 +440,25 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.stroke();
                 ctx.restore();
 
-                const bkdLabel = `▼ BREAKDOWN ${formatPrice(data.breakdownZone.triggerPrice)}`;
-                ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
-                const bw = ctx.measureText(bkdLabel).width + 12;
-                const pillX = Math.max(xStart + 4, Math.min(width - bw - 8, xRight - bw - 4));
-                const pillY = Math.max(12, Math.min(height - 12, yBkdTrigger + 10));
-                this._drawPill(
-                    ctx,
-                    pillX,
-                    pillY,
-                    bkdLabel,
-                    isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)',
-                    isDark ? 'rgba(251, 113, 133, 0.75)' : 'rgba(225, 29, 72, 0.65)',
-                    isDark ? '#fda4af' : '#be123c',
-                    '700 9px ui-monospace, SFMono-Regular, monospace'
-                );
+                railItems.push({
+                    rawY: yBkdTrigger,
+                    drawY: yBkdTrigger,
+                    title: '▼ BREAKDOWN',
+                    priceText: formatPrice(data.breakdownZone.triggerPrice),
+                    bg: isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)',
+                    border: isDark ? 'rgba(251, 113, 133, 0.75)' : 'rgba(225, 29, 72, 0.65)',
+                    fg: isDark ? '#fda4af' : '#be123c',
+                    lineColor: isDark ? 'rgba(251, 113, 133, 0.72)' : 'rgba(225, 29, 72, 0.65)',
+                });
             }
         }
 
-        // 5. Projected Measured Move Targets (TP1 / TP2 on right projection)
+        // 5. Projected Measured Move Targets (TP1 / TP2 queued onto unified right rail)
         if (showTargets) {
-            const projX1 = Math.max(xStart, xLive - 10);
-            const projX2 = xRight;
-            const drawTargetLine = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean) => {
+            const addTargetToRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean) => {
                 const y = series.priceToCoordinate(price);
                 if (y === null || y < 8 || y > height - 8) return;
-                const alpha = emphasized ? 0.85 : 0.38;
+                const alpha = emphasized ? 0.85 : 0.45;
                 const stroke =
                     side === 'bull'
                         ? (isDark ? `rgba(52, 211, 153, ${alpha})` : `rgba(5, 150, 105, ${alpha})`)
@@ -441,30 +467,27 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.save();
                 ctx.setLineDash([2, 3]);
                 ctx.strokeStyle = stroke;
-                ctx.lineWidth = emphasized ? 1.2 : 0.9;
+                ctx.lineWidth = emphasized ? 1.15 : 0.9;
                 ctx.beginPath();
-                ctx.moveTo(projX1, y);
-                ctx.lineTo(projX2, y);
+                ctx.moveTo(Math.max(xStart, xLive - 6), y);
+                ctx.lineTo(xRight, y);
                 ctx.stroke();
                 ctx.restore();
 
-                if (emphasized) {
-                    const text = `${label} ${formatPrice(price)}`;
-                    ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
-                    const tw = ctx.measureText(text).width + 10;
-                    this._drawPill(
-                        ctx,
-                        Math.max(4, Math.min(width - tw - 6, projX2 - tw)),
-                        y,
-                        text,
-                        isDark ? 'rgba(10, 14, 23, 0.86)' : 'rgba(255, 255, 255, 0.92)',
-                        stroke,
-                        side === 'bull'
-                            ? (isDark ? '#6ee7b7' : '#047857')
-                            : (isDark ? '#fda4af' : '#be123c'),
-                        '700 8.5px ui-monospace, SFMono-Regular, monospace'
-                    );
-                }
+                railItems.push({
+                    rawY: y,
+                    drawY: y,
+                    title: label,
+                    priceText: formatPrice(price),
+                    bg: emphasized
+                        ? (isDark ? 'rgba(10, 14, 23, 0.90)' : 'rgba(255, 255, 255, 0.95)')
+                        : (isDark ? 'rgba(10, 14, 23, 0.72)' : 'rgba(255, 255, 255, 0.82)'),
+                    border: stroke,
+                    fg: side === 'bull'
+                        ? (isDark ? (emphasized ? '#6ee7b7' : 'rgba(110, 231, 183, 0.78)') : (emphasized ? '#047857' : 'rgba(4, 120, 87, 0.75)'))
+                        : (isDark ? (emphasized ? '#fda4af' : 'rgba(253, 164, 175, 0.78)') : (emphasized ? '#be123c' : 'rgba(190, 18, 60, 0.75)')),
+                    lineColor: stroke,
+                });
             };
 
             const emphasizeBull =
@@ -472,13 +495,20 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const emphasizeBear =
                 isBreakdown || data.state === 'TESTING_LOWER' || data.biasDirection !== 'bullish';
 
-            drawTargetLine(data.breakoutTargets.tp1, 'BRK TP1', 'bull', emphasizeBull);
-            drawTargetLine(data.breakoutTargets.tp2, 'BRK TP2', 'bull', isBreakout);
-            drawTargetLine(data.breakdownTargets.tp1, 'BKD TP1', 'bear', emphasizeBear);
-            drawTargetLine(data.breakdownTargets.tp2, 'BKD TP2', 'bear', isBreakdown);
+            addTargetToRail(data.breakoutTargets.tp1, 'BRK TP1', 'bull', emphasizeBull);
+            addTargetToRail(data.breakoutTargets.tp2, 'BRK TP2', 'bull', emphasizeBull);
+            addTargetToRail(data.breakdownTargets.tp1, 'BKD TP1', 'bear', emphasizeBear);
+            addTargetToRail(data.breakdownTargets.tp2, 'BKD TP2', 'bear', emphasizeBear);
         }
 
-        // 6. On-Chart Event Markers (Breakout / Breakdown / Fakeout Trap)
+        // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
+        let latestVisibleTrap: {
+            kind: string;
+            label: string;
+            price: number;
+            y: number;
+        } | null = null;
+
         if (data.events.length > 0) {
             for (const ev of data.events) {
                 const isTrap = ev.kind === 'FAKEOUT_BULL_TRAP' || ev.kind === 'FAKEOUT_BEAR_TRAP';
@@ -489,32 +519,126 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 if (ex === null || ey === null || ex < 4 || ex > width - 4) continue;
 
                 const isUpMarker = ev.kind === 'BREAKOUT' || ev.kind === 'FAKEOUT_BULL_TRAP';
-                const markerY = clampY(isUpMarker ? ey - 16 : ey + 16, 14, height - 14);
+                const gy = clampY(isUpMarker ? ey - 7 : ey + 7, 8, height - 8);
+                const glyphColor = isTrap ? '#c084fc' : ev.side === 'bull' ? '#34d399' : '#fb7185';
 
-                const bg = isTrap
-                    ? (isDark ? 'rgba(126, 34, 206, 0.92)' : 'rgba(243, 232, 255, 0.96)')
-                    : ev.side === 'bull'
-                        ? (isDark ? 'rgba(6, 95, 70, 0.92)' : 'rgba(209, 250, 229, 0.96)')
-                        : (isDark ? 'rgba(159, 18, 57, 0.92)' : 'rgba(255, 228, 230, 0.96)');
+                // Clean 4px diamond/triangle glyph on the bar without overlapping text pills on candles
+                ctx.save();
+                ctx.fillStyle = glyphColor;
+                ctx.strokeStyle = isDark ? '#090b10' : '#ffffff';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                if (isTrap) {
+                    ctx.moveTo(ex, gy - 4);
+                    ctx.lineTo(ex + 4, gy);
+                    ctx.lineTo(ex, gy + 4);
+                    ctx.lineTo(ex - 4, gy);
+                } else if (ev.side === 'bull') {
+                    ctx.moveTo(ex, gy - 4);
+                    ctx.lineTo(ex + 4, gy + 3);
+                    ctx.lineTo(ex - 4, gy + 3);
+                } else {
+                    ctx.moveTo(ex, gy + 4);
+                    ctx.lineTo(ex + 4, gy - 3);
+                    ctx.lineTo(ex - 4, gy - 3);
+                }
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+                ctx.restore();
 
-                const border = isTrap
-                    ? '#c084fc'
-                    : ev.side === 'bull'
-                        ? '#34d399'
-                        : '#fb7185';
+                if (isTrap) {
+                    latestVisibleTrap = {
+                        kind: ev.kind,
+                        label: ev.label,
+                        price: ev.price,
+                        y: ey,
+                    };
+                }
+            }
+        }
 
-                const fg = isTrap
-                    ? (isDark ? '#f3e8ff' : '#6b21a8')
-                    : ev.side === 'bull'
-                        ? (isDark ? '#a7f3d0' : '#065f46')
-                        : (isDark ? '#fecdd3' : '#9f1239');
+        if (showFakeouts && latestVisibleTrap) {
+            railItems.push({
+                rawY: latestVisibleTrap.y,
+                drawY: latestVisibleTrap.y,
+                title: `⚠ ${latestVisibleTrap.label}`,
+                priceText: formatPrice(latestVisibleTrap.price),
+                bg: isDark ? 'rgba(107, 33, 168, 0.90)' : 'rgba(243, 232, 255, 0.96)',
+                border: isDark ? 'rgba(192, 132, 252, 0.80)' : 'rgba(147, 51, 234, 0.65)',
+                fg: isDark ? '#f3e8ff' : '#6b21a8',
+                lineColor: isDark ? 'rgba(192, 132, 252, 0.72)' : 'rgba(147, 51, 234, 0.65)',
+            });
+        }
 
-                const tag = isTrap ? `⚠ ${ev.label}` : `${ev.label} ${ev.confidence}%`;
-                ctx.font = '800 8.5px Inter, system-ui, sans-serif';
-                const tw = ctx.measureText(tag).width + 12;
-                const px = Math.max(4, Math.min(width - tw - 4, ex - tw / 2));
+        // 7. Render Unified Vertically Aligned Label Stack OUTSIDE the Range Box
+        if (railItems.length > 0) {
+            const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
+            ctx.font = railFont;
+            let maxColW = 112;
+            for (const item of railItems) {
+                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
+                if (w > maxColW) maxColW = w;
+            }
+            const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
+            const labelColX = Math.max(6, Math.min(width - colWidth - 6, xRight + 12));
 
-                this._drawPill(ctx, px, markerY, tag, bg, border, fg, '800 8.5px Inter, system-ui, sans-serif');
+            // Sort top-to-bottom and resolve vertical overlaps (minGap = 19px)
+            railItems.sort((a, b) => a.rawY - b.rawY);
+            const minGap = 19;
+            const topBound = 12;
+            const botBound = Math.max(topBound + minGap, height - 12);
+
+            for (let i = 0; i < railItems.length; i++) {
+                railItems[i].drawY = clampY(railItems[i].rawY, topBound, botBound);
+                if (i > 0 && railItems[i].drawY - railItems[i - 1].drawY < minGap) {
+                    railItems[i].drawY = railItems[i - 1].drawY + minGap;
+                }
+            }
+            // Push up from bottom if overflowed
+            if (railItems[railItems.length - 1].drawY > botBound) {
+                railItems[railItems.length - 1].drawY = botBound;
+                for (let i = railItems.length - 2; i >= 0; i--) {
+                    if (railItems[i + 1].drawY - railItems[i].drawY < minGap) {
+                        railItems[i].drawY = railItems[i + 1].drawY - minGap;
+                    }
+                }
+            }
+
+            // Draw leader lines from range box edge (xRight) to labelColX + aligned uniform-width pills
+            const hasRightSpace = labelColX >= xRight + 4;
+            for (const item of railItems) {
+                if (hasRightSpace) {
+                    const elbowX = xRight + Math.max(4, Math.floor((labelColX - xRight) * 0.45));
+                    ctx.save();
+                    ctx.setLineDash([2, 2]);
+                    ctx.strokeStyle = item.lineColor;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(xRight, item.rawY);
+                    if (Math.abs(item.drawY - item.rawY) <= 1) {
+                        ctx.lineTo(labelColX, item.drawY);
+                    } else {
+                        ctx.lineTo(elbowX, item.rawY);
+                        ctx.lineTo(elbowX, item.drawY);
+                        ctx.lineTo(labelColX, item.drawY);
+                    }
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
+                this._drawAlignedRailPill(
+                    ctx,
+                    labelColX,
+                    item.drawY,
+                    colWidth,
+                    item.title,
+                    item.priceText,
+                    item.bg,
+                    item.border,
+                    item.fg,
+                    railFont
+                );
             }
         }
 

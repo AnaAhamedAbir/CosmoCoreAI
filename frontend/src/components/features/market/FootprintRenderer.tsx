@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { useTheme } from '@/context/ThemeContext';
-import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { safeDetachPrimitive } from '@/utils/chartLifecycle';
 import { formatFootprintVolume } from '../../../utils/volumeFormatter';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
@@ -57,13 +56,13 @@ interface FootprintRendererProps {
     leftAxisOffset?: number;
 }
 
-const FONT_CELL = 'bold 9px monospace';
-const FONT_CELL_BOLD = '900 9.5px monospace';
-const FONT_BADGE = 'bold 8.5px monospace';
-const FONT_MICRO = 'bold 8px monospace';
+const FONT_CELL = '700 9.5px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const FONT_CELL_BOLD = '800 10px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const FONT_BADGE = '700 9px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const FONT_MICRO = '700 8.5px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const FONT_STAR = 'bold 11px monospace';
-const FONT_POC_2X = '900 16px monospace';
-const FONT_POC_2X_COMPACT = '900 12px monospace';
+const FONT_POC_2X = '900 16px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const FONT_POC_2X_COMPACT = '900 12px "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
 /**
  * Exocharts / ATAS-Style Institutional Footprint Renderer:
@@ -121,8 +120,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
         if (!ctx) return;
 
         const candles = dataRef.current;
-        const maxDpr = isThermalGuardActive() ? 1.35 : 2;
-        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const cssW = canvas.clientWidth || canvas.parentElement?.clientWidth || 0;
         const cssH = canvas.clientHeight || canvas.parentElement?.clientHeight || 0;
         if (cssW <= 0 || cssH <= 0) return;
@@ -134,7 +132,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             canvas.height = targetH;
         }
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.setTransform(targetW / cssW, 0, 0, targetH / cssH, 0, 0);
         ctx.clearRect(0, 0, cssW, cssH);
 
         if ((!candles || candles.length === 0) && layoutStyleRef.current !== 'atas') return;
@@ -177,7 +175,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             spacings.sort((a, b) => a - b);
             const candleSpacing =
                 spacings.length > 0 ? spacings[Math.floor(spacings.length / 2)] : avgBarSpacing;
-            const isZoomedIn = candleSpacing >= (activeLayoutStyle === 'atas' ? 32 : 34);
+            const isZoomedIn = candleSpacing >= (activeLayoutStyle === 'atas' ? 26 : 34);
             const isAtasSide = activeLayoutStyle === 'atas' && isZoomedIn;
 
             ctx.save();
@@ -256,14 +254,29 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         cCenterX = slotLeftX + atasColW / 2;
                         bodyW = Math.max(4, atasColW - 2);
 
-                        // Subtle ATAS divider between left candle spine and right cluster table
+                        // Full-height crisp Open-Close left spine strip + subtle divider
                         const divX = Math.round(slotLeftX + atasColW + 1) + 0.5;
-                        ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(100, 116, 139, 0.22)';
+                        ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.20)' : 'rgba(100, 116, 139, 0.20)';
                         ctx.lineWidth = 1;
                         ctx.beginPath();
                         ctx.moveTo(divX, Math.min(highY, lowY));
                         ctx.lineTo(divX, Math.max(highY, lowY));
                         ctx.stroke();
+
+                        // Left spine high/low wick stays clean & tight
+                        const wickX = Math.round(cCenterX) + 0.5;
+                        ctx.strokeStyle = cColor;
+                        ctx.lineWidth = 1.2;
+                        ctx.beginPath();
+                        ctx.moveTo(wickX, highY);
+                        ctx.lineTo(wickX, lowY);
+                        ctx.stroke();
+
+                        const bodyTop = Math.min(openY, closeY);
+                        const bodyH = Math.max(2, Math.abs(closeY - openY));
+                        ctx.fillStyle = cColor;
+                        ctx.fillRect(cCenterX - bodyW / 2, bodyTop, bodyW, bodyH);
+                        continue;
                     }
 
                     const wickX = Math.round(cCenterX) + 0.5;
@@ -425,8 +438,8 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
             ctx.font = FONT_CELL;
             ctx.textBaseline = 'middle';
             const charWidth = ctx.measureText('0').width;
-            const boxHeight = 13;
-            const minVerticalGap = 14;
+            const boxHeight = isAtasSide && candleSpacing < 42 ? 11.5 : 13;
+            const minVerticalGap = isAtasSide && candleSpacing < 42 ? 12 : 14;
 
             for (let v = 0; v < visibleCandles.length; v++) {
                 const { candle, x } = visibleCandles[v];
@@ -518,11 +531,83 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                     ? Math.max(20, maxAllowedW - atasCandleColW - atasCandleGap)
                     : maxAllowedW;
 
+                // Pre-compute uniform column width + center line in ATAS mode so every row aligns cleanly
+                let maxAtasChars = 6;
+                if (isAtasSide) {
+                    for (let r = 0; r < renderRows.length; r++) {
+                        const rr = renderRows[r];
+                        const rDelta = rr.askVolume - rr.bidVolume;
+                        const cLen =
+                            activeMode === 'delta'
+                                ? formatCompactOrderflowNumber(rDelta, true).length + 2
+                                : formatFootprintVolume(rr.bidVolume).length +
+                                  1 +
+                                  formatFootprintVolume(rr.askVolume).length +
+                                  2;
+                        if (cLen > maxAtasChars) maxAtasChars = cLen;
+                    }
+                }
+                const atasUniformBoxW = isAtasSide
+                    ? Math.min(clusterAvailW, Math.max(28, maxAtasChars * charWidth + 10))
+                    : 0;
+
+                // ATAS Open-Close body backdrop, center High-Low wick, and top/bottom price bounds
+                if (isAtasSide) {
+                    const cHighY = series.priceToCoordinate(candle.high);
+                    const cLowY = series.priceToCoordinate(candle.low);
+                    const cOpenVal = Number(candle.open ?? candle.close ?? candle.low);
+                    const cCloseVal = Number(candle.close ?? candle.open ?? candle.high);
+                    const cOpenY = series.priceToCoordinate(cOpenVal);
+                    const cCloseY = series.priceToCoordinate(cCloseVal);
+                    const isBullCandle = cCloseVal >= cOpenVal;
+                    const cMidX = Math.round(clusterLeftX + atasUniformBoxW / 2) + 0.5;
+
+                    if (cHighY !== null && cLowY !== null) {
+                        // Subtle High-Low center wick running along '|' column center
+                        ctx.strokeStyle = isBullCandle
+                            ? (dark ? 'rgba(34, 197, 94, 0.35)' : 'rgba(5, 150, 105, 0.32)')
+                            : (dark ? 'rgba(239, 68, 68, 0.35)' : 'rgba(225, 29, 72, 0.32)');
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(cMidX, cHighY);
+                        ctx.lineTo(cMidX, cLowY);
+                        ctx.stroke();
+
+                        // Crisp High (cyan) & Low (amber) candle cluster bounds
+                        ctx.strokeStyle = dark ? 'rgba(56, 189, 248, 0.78)' : 'rgba(2, 132, 199, 0.75)';
+                        ctx.lineWidth = 1.4;
+                        ctx.beginPath();
+                        ctx.moveTo(clusterLeftX, Math.round(cHighY) + 0.5);
+                        ctx.lineTo(clusterLeftX + atasUniformBoxW, Math.round(cHighY) + 0.5);
+                        ctx.stroke();
+
+                        ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.78)' : 'rgba(202, 138, 4, 0.75)';
+                        ctx.beginPath();
+                        ctx.moveTo(clusterLeftX, Math.round(cLowY) + 0.5);
+                        ctx.lineTo(clusterLeftX + atasUniformBoxW, Math.round(cLowY) + 0.5);
+                        ctx.stroke();
+                    }
+
+                    if (cOpenY !== null && cCloseY !== null) {
+                        const bodyTopY = Math.min(cOpenY, cCloseY);
+                        const bodyRectH = Math.max(2, Math.abs(cCloseY - cOpenY));
+                        ctx.fillStyle = isBullCandle
+                            ? (dark ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.07)')
+                            : (dark ? 'rgba(244, 63, 94, 0.08)' : 'rgba(244, 63, 94, 0.07)');
+                        ctx.fillRect(clusterLeftX, bodyTopY, atasUniformBoxW, bodyRectH);
+                        ctx.strokeStyle = isBullCandle
+                            ? (dark ? 'rgba(16, 185, 129, 0.30)' : 'rgba(5, 150, 105, 0.26)')
+                            : (dark ? 'rgba(244, 63, 94, 0.30)' : 'rgba(225, 29, 72, 0.26)');
+                        ctx.lineWidth = 1;
+                        ctx.strokeRect(clusterLeftX + 0.5, bodyTopY + 0.5, Math.max(1, atasUniformBoxW - 1), Math.max(1, bodyRectH - 1));
+                    }
+                }
+
                 for (let r = 0; r < renderRows.length; r++) {
                     const row = renderRows[r];
                     const bidStr = formatFootprintVolume(row.bidVolume);
                     const askStr = formatFootprintVolume(row.askVolume);
-                    const sepStr = '×';
+                    const sepStr = isAtasSide ? '|' : '×';
                     const rowVol = row.bidVolume + row.askVolume;
                     const rowDelta = row.askVolume - row.bidVolume;
 
@@ -537,38 +622,41 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         activeMode === 'delta'
                             ? formatCompactOrderflowNumber(rowDelta, true).length + 2
                             : bidStr.length + sepStr.length + askStr.length + 2;
-                    const boxWidth = Math.min(
-                        clusterAvailW,
-                        Math.max(isAtasSide ? 24 : 30, totalChars * charWidth + (isAtasSide ? 6 : 8))
-                    );
-                    const boxX = isAtasSide ? clusterLeftX : x - boxWidth / 2;
-                    const boxCenterX = boxX + boxWidth / 2;
-                    const boxY = row.y - boxHeight / 2;
+                    const rawBoxWidth = isAtasSide
+                        ? atasUniformBoxW
+                        : Math.min(clusterAvailW, Math.max(30, totalChars * charWidth + 8));
+                    const rawBoxX = isAtasSide ? clusterLeftX : x - rawBoxWidth / 2;
+                    const boxWidth = Math.round(rawBoxWidth);
+                    const boxH = Math.round(boxHeight);
+                    const rowY = Math.round(row.y);
+                    const boxX = Math.round(rawBoxX);
+                    const boxCenterX = Math.round(boxX + boxWidth / 2);
+                    const boxY = Math.round(rowY - boxH / 2);
 
                     // 1. Absorption Glow
                     if (row.isAbsorption) {
                         const radius = isZoomedIn ? boxWidth * 0.65 : 14;
-                        const glowX = isAtasSide ? boxCenterX : x;
-                        const grad = ctx.createRadialGradient(glowX, row.y, 1, glowX, row.y, radius);
+                        const glowX = isAtasSide ? boxCenterX : Math.round(x);
+                        const grad = ctx.createRadialGradient(glowX, rowY, 1, glowX, rowY, radius);
                         grad.addColorStop(0, dark ? 'rgba(168, 85, 247, 0.36)' : 'rgba(147, 51, 234, 0.25)');
                         grad.addColorStop(1, 'rgba(168, 85, 247, 0)');
                         ctx.fillStyle = grad;
-                        ctx.fillRect(glowX - radius, row.y - boxHeight, radius * 2, boxHeight * 2);
+                        ctx.fillRect(glowX - radius, rowY - boxH, radius * 2, boxH * 2);
                     }
 
                     // 2. Stacked Imbalance Horizontal S/R Zone Ray
                     if (row.isStackedImbalance && (row.isAskImbalance || row.isBidImbalance || row.imbalanceType)) {
                         const rayW = isZoomedIn ? Math.max(candleSpacing * 1.8, 48) : Math.max(candleSpacing * 1.1, 18);
-                        const startX = isZoomedIn ? boxX + boxWidth : x + 4;
+                        const startX = isZoomedIn ? boxX + boxWidth : Math.round(x + 4);
                         const isBuyZone = row.isAskImbalance || row.imbalanceType === 'ask';
                         ctx.fillStyle = isBuyZone ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
-                        ctx.fillRect(startX, boxY, rayW, boxHeight);
+                        ctx.fillRect(startX, boxY, rayW, boxH);
 
                         ctx.strokeStyle = isBuyZone ? 'rgba(16, 185, 129, 0.6)' : 'rgba(244, 63, 94, 0.6)';
                         ctx.lineWidth = 1;
                         ctx.beginPath();
-                        ctx.moveTo(startX, boxY);
-                        ctx.lineTo(startX + rayW, boxY);
+                        ctx.moveTo(startX, boxY + 0.5);
+                        ctx.lineTo(startX + rayW, boxY + 0.5);
                         ctx.stroke();
                     }
 
@@ -584,65 +672,59 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                     ctx.save();
                     if (dimAlpha < 1.0) ctx.globalAlpha = dimAlpha;
 
-                    // 3. Cell Background Shading
+                    // 3. Crisp Pixel-Snapped Cell Background Shading
                     const dominance = rowVol > 0 ? Math.abs(rowDelta) / rowVol : 0;
                     const volRatio = Math.min(1, rowVol / mergedMaxRowVol);
-                    const alpha = 0.16 + volRatio * 0.24 + dominance * 0.14;
+                    const alpha = (isAtasSide ? 0.22 : 0.18) + volRatio * 0.28 + dominance * 0.16;
 
                     ctx.fillStyle =
                         rowDelta >= 0
-                            ? `rgba(16, 185, 129, ${Math.min(0.54, alpha).toFixed(2)})`
-                            : `rgba(244, 63, 94, ${Math.min(0.54, alpha).toFixed(2)})`;
+                            ? `rgba(16, 185, 129, ${Math.min(0.56, alpha).toFixed(2)})`
+                            : `rgba(244, 63, 94, ${Math.min(0.56, alpha).toFixed(2)})`;
 
-                    ctx.beginPath();
-                    if (ctx.roundRect) {
-                        ctx.roundRect(boxX, boxY, boxWidth, boxHeight, 2.5);
-                    } else {
-                        ctx.rect(boxX, boxY, boxWidth, boxHeight);
-                    }
-                    ctx.fill();
+                    ctx.fillRect(boxX, boxY, boxWidth, boxH);
 
-                    // Theme-aware contrast scrim
-                    ctx.fillStyle = dark ? 'rgba(4, 7, 15, 0.52)' : 'rgba(255, 255, 255, 0.68)';
-                    ctx.fill();
+                    // Light theme-aware contrast scrim without dimming crispness
+                    ctx.fillStyle = dark ? 'rgba(4, 7, 15, 0.28)' : 'rgba(255, 255, 255, 0.58)';
+                    ctx.fillRect(boxX, boxY, boxWidth, boxH);
 
                     // Horizontal Bid (left red) & Ask (right green) Volume Profile Bars inside row
                     if (drawHistogramBars && activeMode !== 'delta' && activeViewMode === 'pro') {
-                        const maxSideW = Math.max(4, boxWidth / 2 - 2);
-                        const bidBarW = Math.min(maxSideW, (row.bidVolume / mergedMaxRowVol) * maxSideW * 1.45);
-                        const askBarW = Math.min(maxSideW, (row.askVolume / mergedMaxRowVol) * maxSideW * 1.45);
+                        const maxSideW = Math.max(4, Math.floor(boxWidth / 2) - 2);
+                        const bidBarW = Math.round(Math.min(maxSideW, (row.bidVolume / mergedMaxRowVol) * maxSideW * 1.45));
+                        const askBarW = Math.round(Math.min(maxSideW, (row.askVolume / mergedMaxRowVol) * maxSideW * 1.45));
                         if (bidBarW > 1) {
-                            ctx.fillStyle = dark ? 'rgba(244, 63, 94, 0.34)' : 'rgba(225, 29, 72, 0.24)';
-                            ctx.fillRect(boxCenterX - bidBarW, boxY + 1, bidBarW, boxHeight - 2);
+                            ctx.fillStyle = dark ? 'rgba(244, 63, 94, 0.36)' : 'rgba(225, 29, 72, 0.26)';
+                            ctx.fillRect(boxCenterX - bidBarW, boxY + 1, bidBarW, boxH - 2);
                         }
                         if (askBarW > 1) {
-                            ctx.fillStyle = dark ? 'rgba(16, 185, 129, 0.34)' : 'rgba(5, 150, 105, 0.24)';
-                            ctx.fillRect(boxCenterX, boxY + 1, askBarW, boxHeight - 2);
+                            ctx.fillStyle = dark ? 'rgba(16, 185, 129, 0.36)' : 'rgba(5, 150, 105, 0.26)';
+                            ctx.fillRect(boxCenterX, boxY + 1, askBarW, boxH - 2);
                         }
                     }
 
                     // Delta-Profile bar overlay when mode === 'delta'
                     if (activeMode === 'delta') {
                         const deltaFrac = Math.min(1, Math.abs(rowDelta) / mergedMaxAbsDelta);
-                        const barW = Math.max(3, deltaFrac * (boxWidth - 2));
+                        const barW = Math.round(Math.max(3, deltaFrac * (boxWidth - 2)));
                         ctx.fillStyle =
                             rowDelta >= 0
-                                ? (dark ? 'rgba(16, 185, 129, 0.42)' : 'rgba(16, 185, 129, 0.34)')
-                                : (dark ? 'rgba(244, 63, 94, 0.42)' : 'rgba(244, 63, 94, 0.34)');
-                        ctx.fillRect(boxX + 1, boxY + 1, barW, boxHeight - 2);
+                                ? (dark ? 'rgba(16, 185, 129, 0.44)' : 'rgba(16, 185, 129, 0.36)')
+                                : (dark ? 'rgba(244, 63, 94, 0.44)' : 'rgba(244, 63, 94, 0.36)');
+                        ctx.fillRect(boxX + 1, boxY + 1, barW, boxH - 2);
                     }
 
-                    // 4. Gold POC Box or Imbalance Border
+                    // 4. Crisp Half-Pixel Snapped POC Box or Imbalance Border
                     if (row.isPoc) {
                         ctx.strokeStyle = dark ? '#facc15' : '#ca8a04';
                         ctx.lineWidth = 1.4;
-                        ctx.stroke();
+                        ctx.strokeRect(boxX + 0.5, boxY + 0.5, Math.max(1, boxWidth - 1), Math.max(1, boxH - 1));
                     } else if (row.isImbalance) {
                         ctx.strokeStyle = row.isAskImbalance
-                            ? (dark ? 'rgba(52, 211, 153, 0.8)' : 'rgba(5, 150, 105, 0.8)')
-                            : (dark ? 'rgba(251, 113, 133, 0.8)' : 'rgba(225, 29, 72, 0.8)');
+                            ? (dark ? 'rgba(52, 211, 153, 0.85)' : 'rgba(5, 150, 105, 0.85)')
+                            : (dark ? 'rgba(251, 113, 133, 0.85)' : 'rgba(225, 29, 72, 0.85)');
                         ctx.lineWidth = 1;
-                        ctx.stroke();
+                        ctx.strokeRect(boxX + 0.5, boxY + 0.5, Math.max(1, boxWidth - 1), Math.max(1, boxH - 1));
                     }
 
                     // 5. Unfinished Auction Marker
@@ -652,17 +734,17 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                         ctx.fillStyle = dark ? '#fbbf24' : '#d97706';
                         if (isAtasSide) {
                             ctx.textAlign = 'left';
-                            ctx.fillText('★', boxX + boxWidth + 2, row.y);
+                            ctx.fillText('★', boxX + boxWidth + 2, rowY);
                         } else {
                             ctx.textAlign = 'right';
-                            ctx.fillText('★', boxX - 2, row.y);
+                            ctx.fillText('★', boxX - 2, rowY);
                         }
                     }
 
-                    // 6. Monospace Cluster Digits OR Clean Signal Mode Tags
+                    // 6. Monospace Cluster Digits OR Clean Signal Mode Tags (integer pixel coords for razor-sharp text)
                     ctx.save();
                     ctx.beginPath();
-                    ctx.rect(boxX + 1, boxY, Math.max(4, boxWidth - 2), boxHeight);
+                    ctx.rect(boxX + 1, boxY, Math.max(4, boxWidth - 2), boxH);
                     ctx.clip();
                     ctx.textBaseline = 'middle';
                     if (activeViewMode === 'signal') {
@@ -684,7 +766,7 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                               : row.isAskImbalance
                                 ? (dark ? '#6ee7b7' : '#065f46')
                                 : (dark ? '#fda4af' : '#9f1239');
-                        ctx.fillText(sigTag, boxCenterX, row.y, Math.max(12, boxWidth - 4));
+                        ctx.fillText(sigTag, boxCenterX, rowY, Math.max(12, boxWidth - 4));
                     } else if (activeMode === 'delta') {
                         const dLabel = formatCompactOrderflowNumber(rowDelta, true);
                         ctx.font = row.isImbalance ? FONT_CELL_BOLD : FONT_CELL;
@@ -693,30 +775,36 @@ export const FootprintRenderer: React.FC<FootprintRendererProps> = ({
                             rowDelta >= 0
                                 ? (dark ? '#6ee7b7' : '#047857')
                                 : (dark ? '#fda4af' : '#be123c');
-                        ctx.fillText(dLabel, boxCenterX, row.y, Math.max(10, boxWidth - 4));
+                        ctx.fillText(dLabel, boxCenterX, rowY, Math.max(10, boxWidth - 4));
                     } else {
-                        const halfW = Math.max(8, boxWidth / 2 - 5);
-                        // Divider '×' centered
+                        const halfW = Math.max(8, Math.floor(boxWidth / 2) - 4);
+                        // Divider '|' in ATAS mode or '×' in Overlay mode centered
                         ctx.font = FONT_CELL;
                         ctx.textAlign = 'center';
-                        ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.7)' : 'rgba(71, 85, 105, 0.7)';
-                        ctx.fillText(sepStr, boxCenterX, row.y);
+                        ctx.fillStyle = isAtasSide
+                            ? (dark ? 'rgba(203, 213, 225, 0.65)' : 'rgba(51, 65, 85, 0.65)')
+                            : (dark ? 'rgba(148, 163, 184, 0.7)' : 'rgba(71, 85, 105, 0.7)');
+                        ctx.fillText(sepStr, boxCenterX, rowY);
 
                         // Bid Volume (left of divider) — independent isBidImbalance highlight
                         ctx.font = row.isBidImbalance ? FONT_CELL_BOLD : FONT_CELL;
                         ctx.textAlign = 'right';
                         ctx.fillStyle = row.isBidImbalance
                             ? (dark ? '#fda4af' : '#9f1239')
-                            : (dark ? '#f87171' : '#e11d48');
-                        ctx.fillText(bidStr, boxCenterX - 4, row.y, halfW);
+                            : isAtasSide
+                              ? (dark ? '#f1f5f9' : '#0f172a')
+                              : (dark ? '#f87171' : '#e11d48');
+                        ctx.fillText(bidStr, boxCenterX - 4, rowY, halfW);
 
                         // Ask Volume (right of divider) — independent isAskImbalance highlight
                         ctx.font = row.isAskImbalance ? FONT_CELL_BOLD : FONT_CELL;
                         ctx.textAlign = 'left';
                         ctx.fillStyle = row.isAskImbalance
                             ? (dark ? '#6ee7b7' : '#065f46')
-                            : (dark ? '#4ade80' : '#059669');
-                        ctx.fillText(askStr, boxCenterX + 4, row.y, halfW);
+                            : isAtasSide
+                              ? (dark ? '#e2e8f0' : '#1e293b')
+                              : (dark ? '#4ade80' : '#059669');
+                        ctx.fillText(askStr, boxCenterX + 4, rowY, halfW);
                     }
                     ctx.restore();
 

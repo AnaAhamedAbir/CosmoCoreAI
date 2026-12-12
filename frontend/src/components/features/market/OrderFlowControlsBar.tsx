@@ -306,11 +306,13 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                         </button>
                         <button
                             type="button"
-                            onClick={() =>
-                                onUpdateConfig({
-                                    footprintLayout: config.footprintLayout === 'atas' ? 'overlay' : 'atas',
-                                })
-                            }
+                            onClick={() => {
+                                const nextLayout = config.footprintLayout === 'atas' ? 'overlay' : 'atas';
+                                onUpdateConfig({ footprintLayout: nextLayout });
+                                if (nextLayout === 'atas') {
+                                    requestAnimationFrame(() => onFitFootprintZoom());
+                                }
+                            }}
                             className={`px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer ${
                                 config.footprintLayout === 'atas'
                                     ? 'bg-cyan-500 text-slate-950'
@@ -391,7 +393,10 @@ export const OrderFlowControlsBar: React.FC<OrderFlowControlsBarProps> = ({
                             </button>
                             <button
                                 type="button"
-                                onClick={() => onUpdateConfig({ footprintLayout: 'atas' })}
+                                onClick={() => {
+                                    onUpdateConfig({ footprintLayout: 'atas' });
+                                    requestAnimationFrame(() => onFitFootprintZoom());
+                                }}
                                 className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
                                     config.footprintLayout === 'atas'
                                         ? 'bg-cyan-500 text-slate-950 border-cyan-400'

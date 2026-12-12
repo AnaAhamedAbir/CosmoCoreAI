@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { useTheme } from '@/context/ThemeContext';
-import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { safeDetachPrimitive } from '@/utils/chartLifecycle';
 import type { FootprintCandleData } from './FootprintRenderer';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
@@ -52,8 +51,7 @@ export const FootprintSummaryMatrix: React.FC<FootprintSummaryMatrixProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const maxDpr = isThermalGuardActive() ? 1.35 : 2;
-        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const cssW = canvas.clientWidth || canvas.parentElement?.clientWidth || 0;
         const cssH = canvas.clientHeight || FOOTPRINT_MATRIX_HEIGHT;
         if (cssW <= 0 || cssH <= 0) return;
@@ -65,7 +63,7 @@ export const FootprintSummaryMatrix: React.FC<FootprintSummaryMatrixProps> = ({
             canvas.height = targetH;
         }
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.setTransform(targetW / cssW, 0, 0, targetH / cssH, 0, 0);
         ctx.clearRect(0, 0, cssW, cssH);
 
         const dark = isDarkRef.current;

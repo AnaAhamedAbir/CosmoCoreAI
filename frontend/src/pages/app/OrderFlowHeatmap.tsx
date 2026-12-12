@@ -572,11 +572,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         const count = allCandlesRef.current.length;
         if (count > 0) {
             ts.setVisibleLogicalRange({
-                from: Math.max(0, count - (isAtas ? 14 : 18)),
+                from: Math.max(0, count - (isAtas ? 12 : 18)),
                 to: count + 2,
             });
         } else {
-            ts.applyOptions({ barSpacing: isAtas ? 54 : 44 });
+            ts.applyOptions({ barSpacing: isAtas ? 64 : 44 });
         }
     }, []);
 

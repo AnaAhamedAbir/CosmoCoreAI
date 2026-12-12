@@ -752,8 +752,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const glState = engineRef.current === 'webgl2' ? glStateRef.current : null;
                 const glCanvas = glCanvasRef.current;
                 if (glState && glCanvas) {
-                    const maxDpr = isThermalGuardActive() ? 1.35 : 2;
-                    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+                    const dpr = Math.min(window.devicePixelRatio || 1, 2);
                     const targetW = Math.round(cssW * dpr);
                     const targetH = Math.round(cssH * dpr);
                     if (glCanvas.width !== targetW || glCanvas.height !== targetH) {

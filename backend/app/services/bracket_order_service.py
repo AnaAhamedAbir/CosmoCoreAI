@@ -2455,6 +2455,16 @@ class BracketOrderService:
                             eb_data['amount'] = uncovered_rem
                             eb_data['tp_order_id'] = None
 
+                    # If this trade uses a Multi-TP Ladder and other ladder legs remain resting,
+                    # advance pointer to the remaining ladder leg instead of placing a duplicate TP.
+                    raw_ladder_ids = sl_meta.get('tp_ladder_order_ids')
+                    if isinstance(raw_ladder_ids, list) and raw_ladder_ids:
+                        remaining_ladder = [str(oid) for oid in raw_ladder_ids if str(oid) != str(curr_tp_id)]
+                        sl_meta['tp_ladder_order_ids'] = remaining_ladder
+                        if remaining_ladder:
+                            sl_meta['tp_order_id'] = remaining_ladder[-1]
+                            return False
+
                     # Re-arm replacement TP for the remaining uncovered position
                     rearmed_tp_id = None
                     rearmed_tp_px = float(sl_meta.get('tp_price') or exit_price or 0.0)
@@ -3186,11 +3196,17 @@ class BracketOrderService:
             sl_type = sl_config.get('type', 'fixed') if sl_config else None
             sl_auto_be = bool(sl_config.get('auto_breakeven_enabled') or False) if sl_config else False
             tp_order_type_cfg = tp_config.get('order_type', 'Limit').lower() if tp_config else 'limit'
+            has_multi_tp_targets = bool(
+                tp_config
+                and isinstance(tp_config.get('targets'), list)
+                and len(tp_config.get('targets')) > 1
+            )
             if (
                 exchange.id == 'binance'
                 and not is_futures
                 and not entry_order_id
                 and tp_config
+                and not has_multi_tp_targets
                 and sl_config
                 and sl_type == 'fixed'
                 and not sl_auto_be
@@ -3301,12 +3317,149 @@ class BracketOrderService:
             # Execute TP and SL concurrently in 1 single RTT (~255ms) so chart lines appear right away!
             pre_sl_ids = set(BracketOrderService.ACTIVE_SOFTWARE_SL.keys()) if sl_config else set()
             tp_clamped_amount: Optional[float] = None
+            multi_tp_sync_orders: list = []
 
             async def _exec_tp_leg():
-                nonlocal tp_order_id, resolved_tp_price, tp_clamped_amount
+                nonlocal tp_order_id, resolved_tp_price, tp_clamped_amount, multi_tp_sync_orders
                 if not tp_config:
                     return
                 tp_order_type = tp_config.get('order_type', 'Limit').lower()
+                strict_maker_tp = bool(tp_config.get('strict_maker', True))
+
+                # --- Multi-TP Ladder (TP1 / TP2 / TP3) with minNotional & dust-merge guard ---
+                raw_targets = tp_config.get('targets')
+                if isinstance(raw_targets, list) and len(raw_targets) >= 2:
+                    t_multi_start = time.perf_counter()
+                    valid_legs = []
+                    for idx, raw_t in enumerate(raw_targets):
+                        if not isinstance(raw_t, dict):
+                            continue
+                        share = float(raw_t.get('pct_share') or 0.0)
+                        t_px = BracketOrderService._compute_tp_price(raw_t, average_price, opposite_side)
+                        if share > 0 and t_px > 0:
+                            valid_legs.append({
+                                'label': f"TP{idx + 1}",
+                                'price': BracketOrderService._safe_price_to_precision(order_ex, symbol, t_px),
+                                'share': share,
+                                'order_type': str(raw_t.get('order_type') or tp_order_type).lower(),
+                            })
+
+                    if len(valid_legs) >= 2:
+                        total_share = sum(l['share'] for l in valid_legs) or 100.0
+                        # Read exchange min notional / min amount limits safely
+                        min_cost = 5.5
+                        min_amt = 0.0
+                        try:
+                            mkt = order_ex.market(symbol) if hasattr(order_ex, 'market') else {}
+                            limits = mkt.get('limits') or {}
+                            mc = (limits.get('cost') or {}).get('min')
+                            ma = (limits.get('amount') or {}).get('min')
+                            if mc and float(mc) > 0:
+                                min_cost = max(min_cost, float(mc) * 1.05)
+                            if ma and float(ma) > 0:
+                                min_amt = float(ma)
+                        except Exception:
+                            pass
+
+                        # Compute per-leg quantities and fold any under-minNotional dust slices into previous valid leg
+                        planned_legs = []
+                        remaining_amt = float(final_amount)
+                        for idx, leg in enumerate(valid_legs):
+                            is_last = (idx == len(valid_legs) - 1)
+                            raw_leg_amt = remaining_amt if is_last else float(final_amount) * (leg['share'] / total_share)
+                            leg_amt = BracketOrderService._safe_amount_to_precision(order_ex, symbol, min(raw_leg_amt, remaining_amt))
+                            leg_notional = leg_amt * float(leg['price'])
+                            too_small = (leg_amt <= 0) or (min_amt > 0 and leg_amt < min_amt) or (not is_inverse and leg_notional < min_cost)
+                            if too_small:
+                                if planned_legs:
+                                    planned_legs[-1]['amount'] = BracketOrderService._safe_amount_to_precision(
+                                        order_ex, symbol, planned_legs[-1]['amount'] + raw_leg_amt
+                                    )
+                                    remaining_amt = max(0.0, remaining_amt - raw_leg_amt)
+                                continue
+                            planned_legs.append({**leg, 'amount': leg_amt})
+                            remaining_amt = max(0.0, remaining_amt - leg_amt)
+
+                        if not planned_legs:
+                            # Entire position too small to split — fall back cleanly to first target at 100%
+                            planned_legs = [{**valid_legs[0], 'amount': float(final_amount)}]
+                        elif remaining_amt > 0:
+                            planned_legs[-1]['amount'] = BracketOrderService._safe_amount_to_precision(
+                                order_ex, symbol, planned_legs[-1]['amount'] + remaining_amt
+                            )
+
+                        placed_summary = []
+                        sync_orders = []
+                        for leg in planned_legs:
+                            if leg['amount'] <= 0:
+                                continue
+                            try:
+                                leg_res, leg_px, _ = await BracketOrderService._place_tp_order_core(
+                                    order_ex=order_ex,
+                                    symbol=symbol,
+                                    opposite_side=opposite_side,
+                                    amount=float(leg['amount']),
+                                    target_tp_price=float(leg['price']),
+                                    entry_price=float(average_price or 0.0),
+                                    is_futures=is_futures,
+                                    tp_order_type=leg['order_type'],
+                                    strict_maker=strict_maker_tp,
+                                    is_inverse=bool(is_inverse),
+                                )
+                                if leg_res and leg_res.get('id'):
+                                    leg_oid = str(leg_res.get('id'))
+                                    BracketOrderService.KNOWN_TP_ORDER_IDS.add(leg_oid)
+                                    # Point tp_order_id to the FINAL ladder leg (TP3) so partial TP1 fills never
+                                    # trigger premature SL cancellation or duplicate TP re-arming.
+                                    tp_order_id = leg_oid
+                                    resolved_tp_price = float(leg_px)
+                                    placed_summary.append((leg['label'], float(leg['amount']), float(leg_px)))
+                                    sync_orders.append({
+                                        'id': leg_oid,
+                                        'side': opposite_side,
+                                        'price': float(leg_px),
+                                        'amount': float(leg['amount']),
+                                        'filled': 0.0,
+                                        'remaining': float(leg['amount']),
+                                        'isSoftwareSL': False,
+                                        'mode': 'TP',
+                                        'entryPrice': float(average_price) if average_price and float(average_price) > 0 else None,
+                                        'isPostOnly': bool(leg['order_type'] == 'limit'),
+                                    })
+                            except Exception as leg_err:
+                                logger.warning(f"⚠️ Multi-TP {leg['label']} placement failed for {symbol}: {leg_err}")
+
+                        multi_tp_sync_orders = sync_orders
+
+                        multi_ms = max(1, int((time.perf_counter() - t_multi_start) * 1000))
+                        logger.info(
+                            f"✅ Bracket Monitor: Multi-TP Ladder placed {len(placed_summary)}/{len(planned_legs)} legs for {symbol} in {multi_ms}ms"
+                        )
+                        if user_id and placed_summary:
+                            async def _notify_multi_tp():
+                                try:
+                                    from app.db.session import SessionLocal
+                                    db = SessionLocal()
+                                    try:
+                                        lines = "\n".join(
+                                            f"• {lbl}: `{amt}` @ `${px}`"
+                                            for lbl, amt, px in placed_summary
+                                        )
+                                        msg = (
+                                            f"🎯 *MULTI-TP LADDER PLACED ({len(placed_summary)} TARGETS)*\n"
+                                            f"━━━━━━━━━━━━━━━━━━━━\n"
+                                            f"• Pair: `{symbol}` ({opposite_side.upper()})\n"
+                                            f"{lines}\n"
+                                            f"⏱ Placement Speed: `{multi_ms} ms` ⚡"
+                                        )
+                                        await NotificationService.send_message(db, user_id, msg, parse_mode="Markdown", alert_type="alert_manual_trade")
+                                    finally:
+                                        db.close()
+                                except Exception:
+                                    pass
+                            asyncio.create_task(_notify_multi_tp())
+                        return
+
                 mode          = tp_config.get('mode', 'percentage')
                 val           = float(tp_config.get('value', 0))
                 tp_price      = BracketOrderService._compute_tp_price(tp_config, average_price, opposite_side)
@@ -3314,7 +3467,6 @@ class BracketOrderService:
 
                 t_tp_start = time.perf_counter()
                 try:
-                    strict_maker_tp = bool(tp_config.get('strict_maker', True))
                     tp_res, final_tp_price, tp_exec_meta = await BracketOrderService._place_tp_order_core(
                         order_ex=order_ex,
                         symbol=symbol,
@@ -3754,7 +3906,16 @@ class BracketOrderService:
 
             # Sync TP link into newly spawned SL monitors + push instant chart lines via WS order_sync
             pushed_bracket_lines = []
-            if resolved_tp_id and resolved_tp_price:
+            if multi_tp_sync_orders:
+                for leg_line in multi_tp_sync_orders:
+                    pushed_bracket_lines.append(leg_line)
+                    if api_key_id is not None:
+                        try:
+                            from app.services.manual_trade_service import ManualTradeService
+                            ManualTradeService._ORDER_META_CACHE[(int(api_key_id), str(leg_line['id']))] = (leg_line, time.time())
+                        except Exception:
+                            pass
+            elif resolved_tp_id and resolved_tp_price:
                 tp_line = {
                     'id': str(resolved_tp_id),
                     'side': opposite_side,
@@ -3779,6 +3940,8 @@ class BracketOrderService:
                 for sid, sdata in list(BracketOrderService.ACTIVE_SOFTWARE_SL.items()):
                     if sid not in pre_sl_ids and isinstance(sdata, dict) and not sdata.get('cancelled'):
                         tp_linked = False
+                        if multi_tp_sync_orders:
+                            sdata['tp_ladder_order_ids'] = [str(o['id']) for o in multi_tp_sync_orders]
                         if tp_config and not sdata.get('tp_config'):
                             sdata['tp_config'] = dict(tp_config)
                         if tp_clamped_amount is not None and 0 < tp_clamped_amount < float(sdata.get('amount') or 0):

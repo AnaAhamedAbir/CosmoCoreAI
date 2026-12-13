@@ -39,6 +39,16 @@ import {
   QuickTpSlInlineStrip,
 } from './ManualTradeTerminalPanels';
 import { BracketTpSlTabPanel } from './BracketTpSlTabPanel';
+import {
+  DEFAULT_TP_LADDER,
+  TpLadderTier,
+  resolveLadderTierPrice,
+} from './MultiTpLadderPanel';
+import {
+  publishDraftBracketState,
+  subscribeDraftBracketChartPatch,
+  normalizeDraftSymbol,
+} from '../../../utils/draftBracketBus';
 
 const MotionButton = motion.button as any;
 const MotionDiv = motion.div as any;
@@ -377,6 +387,11 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     orderType: 'Limit' as 'Limit' | 'Market',
     timeoutMins: 0
   });
+  const [multiTpEnabled, setMultiTpEnabled] = useState<boolean>(false);
+  const [tpLadder, setTpLadder] = useState<TpLadderTier[]>(() =>
+    DEFAULT_TP_LADDER.map((t) => ({ ...t }))
+  );
+  const [isDeployingLadder, setIsDeployingLadder] = useState<boolean>(false);
   const [slConfig, setSlConfig] = useState({
     enabled: false,
     type: 'smart_chase' as 'fixed' | 'trailing' | 'smart_chase' | 'trailing_chase',
@@ -1347,16 +1362,37 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
             : (sizeMode === 'quote' && refOrderPrice > 0 ? Number(size) / refOrderPrice : Number(size))))
         : undefined;
 
+      const forceMultiTargets = multiTpEnabled
+        ? tpLadder
+            .map((t) => ({
+              mode: t.mode,
+              value: Number(t.value),
+              pct_share: Number(t.pctShare),
+              order_type: tpConfig.orderType,
+            }))
+            .filter((t) => Number.isFinite(t.value) && t.value > 0 && Number.isFinite(t.pct_share) && t.pct_share > 0)
+        : [];
+
       const attachedTpPayload =
-        tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0
+        forceMultiTargets.length >= 2
           ? {
             enabled: true,
-            mode: tpConfig.mode as 'percentage' | 'price' | 'absolute',
-            value: Number(tpConfig.value),
+            mode: forceMultiTargets[0].mode as 'percentage' | 'price' | 'absolute',
+            value: forceMultiTargets[0].value,
             order_type: tpConfig.orderType,
-            timeout_mins: tpConfig.timeoutMins
+            timeout_mins: tpConfig.timeoutMins,
+            strict_maker: tpConfig.orderType === 'Limit',
+            targets: forceMultiTargets,
           }
-          : undefined;
+          : tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0
+            ? {
+              enabled: true,
+              mode: tpConfig.mode as 'percentage' | 'price' | 'absolute',
+              value: Number(tpConfig.value),
+              order_type: tpConfig.orderType,
+              timeout_mins: tpConfig.timeoutMins
+            }
+            : undefined;
 
       const attachedSlPayload =
         slConfig.enabled && (slConfig.mode === 'atr' || (slConfig.value && Number(slConfig.value) > 0))
@@ -2318,6 +2354,221 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     slConfig,
   ]);
 
+  // Phase 2 & 3: Publish Live Pre-Trade Draft Preview Lines (Entry, TP / Multi-TP Ladder, SL) to Chart
+  // Works both in Full Terminal Modal AND Minimized Cyber-HUD whenever TP/SL/Multi-TP is armed!
+  React.useEffect(() => {
+    const refPx = effectiveOrderPrice || effectiveCurrentPrice || Number(limitPrice) || 0;
+    const hasBracketPreview = tpConfig.enabled || slConfig.enabled || multiTpEnabled;
+    const hasPreview =
+      isOpen &&
+      refPx > 0 &&
+      (hasBracketPreview || (!isMinimized && orderType === 'Limit' && !isAutoLimit));
+
+    if (!hasPreview) {
+      publishDraftBracketState(null);
+      return;
+    }
+
+    const ladderPreview = multiTpEnabled
+      ? tpLadder
+          .map((t) => ({
+            id: t.id,
+            label: t.label,
+            price: resolveLadderTierPrice(t, refPx, tradeSide),
+            pctShare: t.pctShare,
+          }))
+          .filter((t) => t.price > 0 && t.pctShare > 0)
+      : undefined;
+
+    publishDraftBracketState({
+      active: true,
+      symbol: activeSymbol,
+      side: tradeSide,
+      orderType,
+      entryPrice: refPx,
+      baseAmount: currentBaseAmount,
+      leverage: isFutures ? leverage : 1,
+      tpEnabled: tpConfig.enabled,
+      tpPrice: tradePnlPreview.tpPrice ?? null,
+      slEnabled: slConfig.enabled,
+      slPrice: tradePnlPreview.slPrice ?? null,
+      multiTpEnabled,
+      tpLadder: ladderPreview,
+      makerFeeRate: feeProfile?.maker_rate,
+      takerFeeRate: feeProfile?.taker_rate,
+    });
+  }, [
+    isOpen,
+    isMinimized,
+    activeSymbol,
+    tradeSide,
+    orderType,
+    isAutoLimit,
+    effectiveOrderPrice,
+    effectiveCurrentPrice,
+    limitPrice,
+    currentBaseAmount,
+    isFutures,
+    leverage,
+    tpConfig.enabled,
+    slConfig.enabled,
+    tradePnlPreview.tpPrice,
+    tradePnlPreview.slPrice,
+    multiTpEnabled,
+    tpLadder,
+    feeProfile?.maker_rate,
+    feeProfile?.taker_rate,
+  ]);
+
+  React.useEffect(() => {
+    return () => {
+      publishDraftBracketState(null);
+    };
+  }, []);
+
+  // Two-Way Sync: When user drags Draft Entry / TP / SL / TP-Ladder pills on the chart, update modal inputs live!
+  React.useEffect(() => {
+    return subscribeDraftBracketChartPatch((patch) => {
+      if (normalizeDraftSymbol(patch.symbol) !== normalizeDraftSymbol(activeSymbol)) return;
+      if (patch.entryPrice && patch.entryPrice > 0) {
+        setIsAutoLimit(false);
+        setLimitPrice(String(patch.entryPrice));
+      }
+      if (patch.tpPrice && patch.tpPrice > 0) {
+        setTpConfig((prev) => ({
+          ...prev,
+          enabled: true,
+          mode: 'absolute',
+          value: String(patch.tpPrice),
+        }));
+      }
+      if (patch.slPrice && patch.slPrice > 0) {
+        setSlConfig((prev) => ({
+          ...prev,
+          enabled: true,
+          mode: 'absolute',
+          value: String(patch.slPrice),
+        }));
+      }
+      if (patch.tpLadderId && patch.tpLadderPrice && patch.tpLadderPrice > 0) {
+        setTpLadder((prev) =>
+          prev.map((tier) =>
+            tier.id === patch.tpLadderId
+              ? { ...tier, mode: 'absolute', value: String(patch.tpLadderPrice) }
+              : tier
+          )
+        );
+      }
+    });
+  }, [activeSymbol]);
+
+  const buildMultiTpTargetsPayload = React.useCallback(() => {
+    if (!multiTpEnabled) return undefined;
+    const valid = tpLadder
+      .map((t) => ({
+        mode: t.mode,
+        value: Number(t.value),
+        pct_share: Number(t.pctShare),
+        order_type: tpConfig.orderType,
+      }))
+      .filter((t) => Number.isFinite(t.value) && t.value > 0 && Number.isFinite(t.pct_share) && t.pct_share > 0);
+    return valid.length >= 2 ? valid : undefined;
+  }, [multiTpEnabled, tpLadder, tpConfig.orderType]);
+
+  const handleDeployTpLadderToPosition = React.useCallback(async () => {
+    if (!selectedApi || isDeployingLadder) return;
+    const totalShare = tpLadder.reduce((a, t) => a + (Number(t.pctShare) || 0), 0);
+    if (Math.abs(totalShare - 100) > 0.5) {
+      toast.error(`Multi-TP split must total 100% (currently ${totalShare}%)`);
+      return;
+    }
+
+    const hasPos = Boolean(isFutures && positionData && positionData.amount > 0);
+    const totalQty = hasPos
+      ? (isInverseFutures && positionData?.contracts && positionData.contracts > 0
+          ? positionData.contracts
+          : Number(positionData?.amount || 0))
+      : Number(balanceData?.base_free || 0);
+
+    if (!Number.isFinite(totalQty) || totalQty <= 0) {
+      toast.error('No active position or Spot balance available to deploy TP Ladder');
+      return;
+    }
+
+    const posSide: 'Buy' | 'Sell' = hasPos
+      ? (String(positionData?.side || 'long').toLowerCase() === 'short' ? 'Sell' : 'Buy')
+      : 'Buy';
+    const refEntry = Number(positionData?.entry_price || effectiveCurrentPrice || 0);
+    if (refEntry <= 0) {
+      toast.error('Unable to resolve reference entry price');
+      return;
+    }
+
+    const legs = tpLadder
+      .map((t) => ({
+        label: t.label,
+        price: resolveLadderTierPrice(t, refEntry, posSide),
+        qty: totalQty * (t.pctShare / 100),
+      }))
+      .filter((l) => l.price > 0 && l.qty > 0);
+
+    if (legs.length === 0) {
+      toast.error('Please configure valid TP ladder targets');
+      return;
+    }
+
+    setIsDeployingLadder(true);
+    const toastId = toast.loading(`Deploying ${legs.length}-Step TP Ladder (${legs.map(l => l.label).join('/')})...`);
+    let placed = 0;
+    let lastErr = '';
+    try {
+      for (const leg of legs) {
+        try {
+          await manualTradeService.placeDragBracket({
+            apiKeyId: Number(selectedApi),
+            symbol: activeSymbol,
+            bracketType: 'tp',
+            price: leg.price,
+            amount: leg.qty,
+            isFutures,
+            side: posSide.toLowerCase(),
+            tpConfig,
+          });
+          placed += 1;
+        } catch (err: any) {
+          lastErr = err?.response?.data?.detail || err?.message || 'Placement failed';
+        }
+      }
+      if (placed === legs.length) {
+        toast.success(`🎯 Deployed ${placed}-Step TP Ladder on ${activeSymbol}!`, { id: toastId });
+      } else if (placed > 0) {
+        toast.success(`🎯 Placed ${placed}/${legs.length} TP legs (${lastErr})`, { id: toastId });
+      } else {
+        toast.error(`TP Ladder failed: ${lastErr}`, { id: toastId });
+      }
+      fetchBalance(true);
+      fetchActiveBrackets(true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
+      }
+    } finally {
+      setIsDeployingLadder(false);
+    }
+  }, [
+    selectedApi,
+    isDeployingLadder,
+    tpLadder,
+    isFutures,
+    isInverseFutures,
+    positionData,
+    balanceData,
+    effectiveCurrentPrice,
+    activeSymbol,
+    tpConfig,
+    fetchBalance,
+    fetchActiveBrackets,
+  ]);
+
   // Derived effective iceberg visible quantity in base asset
   const effectiveIcebergQty = React.useMemo(() => {
     if (!isIceberg || currentBaseAmount <= 0) return 0;
@@ -3007,8 +3258,19 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     }
 
     // 4. Calculate Attached TP / SL Brackets based on dropPrice
+    const dragMultiTargets = buildMultiTpTargetsPayload();
     let attachedTpPayload: any = undefined;
-    if (tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0) {
+    if (dragMultiTargets && dragMultiTargets.length >= 2) {
+      attachedTpPayload = {
+        enabled: true,
+        mode: dragMultiTargets[0].mode,
+        value: dragMultiTargets[0].value,
+        order_type: tpConfig.orderType,
+        timeout_mins: tpConfig.timeoutMins,
+        strict_maker: tpConfig.orderType === 'Limit',
+        targets: dragMultiTargets,
+      };
+    } else if (tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0) {
       let tpVal = Number(tpConfig.value);
       if (tpConfig.mode === 'absolute') {
         if (side === 'Buy' && tpVal <= dropPrice) {
@@ -3139,7 +3401,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         api_key_id: selectedApi ? Number(selectedApi) : undefined,
         params: Object.keys(paramsPayload).length > 0 ? paramsPayload : undefined,
         client_timestamp: Date.now(),
-        use_native_tp_sl: (!isSmartPeg && canConfigureNativeTpSl) ? Boolean(useNativeTpSl) : false,
+        use_native_tp_sl: (!isSmartPeg && canConfigureNativeTpSl && !dragMultiTargets) ? Boolean(useNativeTpSl) : false,
         iceberg_qty: dragIcebergQty,
         attached_tp: attachedTpPayload,
         attached_sl: attachedSlPayload,
@@ -3624,6 +3886,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
       // BUG-09 fix: Use the actual selected API key's exchange instead of hardcoded 'binance'
       const resolvedExchange = apiKeys.find(k => k.id.toString() === selectedApi)?.exchange || 'binance';
 
+      const multiTargets = buildMultiTpTargetsPayload();
       const payload: any = {
         symbol: activeSymbol,
         side,
@@ -3634,12 +3897,22 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         api_key_id: selectedApi ? Number(selectedApi) : undefined,
         params: Object.keys(paramsPayload).length > 0 ? paramsPayload : undefined,
         client_timestamp: Date.now(),
-        use_native_tp_sl: isNativeTpSlSupported ? Boolean(useNativeTpSl) : false,
+        use_native_tp_sl: (isNativeTpSlSupported && !multiTargets) ? Boolean(useNativeTpSl) : false,
         iceberg_qty: resolvedIcebergQty,
         ...(formLatGate.overriddenHighLatency ? { confirm_high_latency: true } : {}),
       };
 
-      if (tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0) {
+      if (multiTargets && multiTargets.length >= 2) {
+        payload.attached_tp = {
+          enabled: true,
+          mode: multiTargets[0].mode,
+          value: multiTargets[0].value,
+          order_type: tpConfig.orderType,
+          timeout_mins: tpConfig.timeoutMins,
+          strict_maker: tpConfig.orderType === 'Limit',
+          targets: multiTargets,
+        };
+      } else if (tpConfig.enabled && tpConfig.value && Number(tpConfig.value) > 0) {
         payload.attached_tp = {
           enabled: true,
           mode: tpConfig.mode,
@@ -6718,6 +6991,25 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
                             onChangeLeverage={setLeverage}
                             scalesNotionalWithLeverage={sizingMode === 'standard' && Boolean(selectedPercent)}
                             isThermalGuardActive={isThermalGuardActive}
+                            multiTpEnabled={multiTpEnabled}
+                            onToggleMultiTp={() => {
+                              setMultiTpEnabled((prev) => {
+                                const next = !prev;
+                                if (next) {
+                                  setTpConfig((t) => ({ ...t, enabled: true }));
+                                }
+                                return next;
+                              });
+                            }}
+                            tpLadder={tpLadder}
+                            onChangeTpLadder={setTpLadder}
+                            baseAmount={currentBaseAmount}
+                            canDeployLadderToPosition={Boolean(
+                              (isFutures && positionData && positionData.amount > 0) ||
+                              (!isFutures && balanceData && (balanceData.base_free || 0) > 0)
+                            )}
+                            isDeployingLadder={isDeployingLadder}
+                            onDeployLadderToPosition={handleDeployTpLadderToPosition}
                           />
                         </div>
                       )}

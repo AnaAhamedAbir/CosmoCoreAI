@@ -144,6 +144,14 @@ import { useOpenOrders, OpenLimitOrder } from '../../hooks/useOpenOrders';
 import { useActivePosition } from '../../hooks/useActivePosition';
 import { TradePositionOverlay, DragPnlPreview } from '../../components/features/market/TradePositionOverlay';
 import {
+    ChartTpSlPreferences,
+    loadChartTpSlPreferences,
+    saveChartTpSlPreferences,
+    resolveSmartBracketSnap,
+    isSlBeyondLiquidation,
+    computeMirroredTpFromSl,
+} from '../../utils/chartBracketSnap';
+import {
     computeTradePnl,
     formatCompactPnl,
     resolveEffectiveEntryContext,
@@ -4659,18 +4667,69 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         Map<string, { price: number; stalePrices: number[]; expiresAt: number }>
     >(new Map());
     const [orderLineSyncTick, setOrderLineSyncTick] = useState<number>(0);
-    const initialDontAsk = (() => {
-        try {
-            return localStorage.getItem('dontAskDragConfirm') === 'true';
-        } catch {
-            return false;
-        }
-    })();
-    const [dontAskDragConfirm, setDontAskDragConfirm] = useState<boolean>(initialDontAsk);
-    const dontAskDragConfirmRef = useRef<boolean>(initialDontAsk);
+    const [chartTpSlPrefs, setChartTpSlPrefs] = useState<ChartTpSlPreferences>(() => loadChartTpSlPreferences());
+    const chartTpSlPrefsRef = useRef<ChartTpSlPreferences>(chartTpSlPrefs);
+    useEffect(() => {
+        chartTpSlPrefsRef.current = chartTpSlPrefs;
+    }, [chartTpSlPrefs]);
+
+    const handleUpdateChartTpSlPrefs = useCallback((patch: Partial<ChartTpSlPreferences>) => {
+        setChartTpSlPrefs((prev) => {
+            const next = { ...prev, ...patch };
+            chartTpSlPrefsRef.current = next;
+            saveChartTpSlPreferences(next);
+            if (typeof patch.fastScalperMode === 'boolean') {
+                setDontAskDragConfirm(patch.fastScalperMode);
+                dontAskDragConfirmRef.current = patch.fastScalperMode;
+            }
+            if (patch.interactionMode && patch.interactionMode !== 'click_unlock') {
+                setUnlockedOrderId(null);
+            }
+            return next;
+        });
+    }, []);
+
+    useEffect(() => {
+        const syncPrefs = (e: Event) => {
+            const detail = (e as CustomEvent<ChartTpSlPreferences>).detail;
+            if (detail) {
+                setChartTpSlPrefs(detail);
+                chartTpSlPrefsRef.current = detail;
+                setDontAskDragConfirm(Boolean(detail.fastScalperMode));
+                dontAskDragConfirmRef.current = Boolean(detail.fastScalperMode);
+            }
+        };
+        window.addEventListener('cosmoChartTpSlPrefsChanged', syncPrefs);
+        return () => window.removeEventListener('cosmoChartTpSlPrefsChanged', syncPrefs);
+    }, []);
+
+    const [unlockedOrderId, setUnlockedOrderId] = useState<string | null>(null);
+    const unlockedOrderIdRef = useRef<string | null>(null);
+    useEffect(() => {
+        unlockedOrderIdRef.current = unlockedOrderId;
+    }, [unlockedOrderId]);
+
+    const [isMovingBreakeven, setIsMovingBreakeven] = useState<boolean>(false);
+    const [cancellingChartOrderId, setCancellingChartOrderId] = useState<string | null>(null);
+    const startPillDragRef = useRef<
+        ((order: OpenLimitOrder, clientX: number, clientY: number, isTouch: boolean) => void) | null
+    >(null);
+    const wallsLiveRef = useRef<OrderbookWall[]>(walls || []);
+    useEffect(() => {
+        wallsLiveRef.current = (walls && walls.length > 0 ? walls : smcDataRef.current?.walls) || [];
+    }, [walls]);
+
+    const [dontAskDragConfirm, setDontAskDragConfirm] = useState<boolean>(chartTpSlPrefs.fastScalperMode);
+    const dontAskDragConfirmRef = useRef<boolean>(chartTpSlPrefs.fastScalperMode);
 
     useEffect(() => {
         dontAskDragConfirmRef.current = dontAskDragConfirm;
+        if (chartTpSlPrefsRef.current.fastScalperMode !== dontAskDragConfirm) {
+            const next = { ...chartTpSlPrefsRef.current, fastScalperMode: dontAskDragConfirm };
+            chartTpSlPrefsRef.current = next;
+            setChartTpSlPrefs(next);
+            saveChartTpSlPreferences(next);
+        }
     }, [dontAskDragConfirm]);
     const draggingOrderIdRef = useRef<string | null>(null);
     const ghostLineRef = useRef<any>(null);
@@ -4695,10 +4754,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         openOrdersRef.current = openOrders;
     }, [openOrders]);
 
-    // Clear per-symbol optimistic modification locks on symbol switch
+    // Clear per-symbol optimistic modification locks & unlocked pill state on symbol switch
     useEffect(() => {
         recentlyModifiedOrdersRef.current.clear();
         setOptimisticModOverlay(null);
+        setUnlockedOrderId(null);
     }, [symbol]);
 
     // Once pendingModification is committed in React state, release the imperative drag preview cleanly
@@ -4773,31 +4833,38 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             }
 
             const isBuy = order.side === 'buy';
+            const modeUpper = String(order.mode || '').toUpperCase();
+            const typeUpper = String(order.type || '').toUpperCase();
+            const isTrailingOrChase =
+                modeUpper === 'TRAILING' ||
+                modeUpper === 'SMART_CHASE' ||
+                modeUpper === 'TRAILING_CHASE' ||
+                typeUpper === 'TRAILING' ||
+                typeUpper === 'SMART_CHASE' ||
+                typeUpper === 'TRAILING_CHASE';
+            const isUnlockedLine = unlockedOrderId === order.id;
+
             let color = isBuy ? 'rgba(34, 197, 94, 0.85)' : 'rgba(239, 68, 68, 0.85)';
-            let style: any = LineStyle.Solid; // Plain Solid line for all orders including normal pending orders
-            let width = 1; // Sleek 1px line
+            let style: any = LineStyle.Solid;
+            let width = isUnlockedLine ? 2 : 1;
 
             if (order.isSoftwareSL) {
-                color = '#ef4444'; // Red for SL
-                style = LineStyle.Solid;
-                width = 1;
+                color = order.breakevenActivated
+                    ? '#10b981'
+                    : isTrailingOrChase
+                        ? '#f97316'
+                        : '#ef4444';
+                style = isTrailingOrChase ? LineStyle.Dotted : LineStyle.Solid;
             } else if (order.mode === 'TP') {
-                color = '#22c55e'; // Green for TP
-                style = LineStyle.Solid;
-                width = 1;
+                color = '#22c55e';
+                style = LineStyle.Dashed;
             } else if (order.isIceberg) {
-                color = isBuy ? '#06b6d4' : '#f43f5e'; // Cyan for buy iceberg, Rose for sell iceberg
+                color = isBuy ? '#06b6d4' : '#f43f5e';
                 style = LineStyle.Solid;
-                width = 1;
             }
 
-            // Omit redundant canvas title when TradePositionOverlay renders the combined P/L pill for this SL/TP
-            const hasOverlayCard = Boolean(
-                (order.isSoftwareSL || order.mode === 'TP')
-                && effectiveEntryCtx
-                && resolveOrderEntryContext(order, effectiveEntryCtx)
-            );
-            const label = hasOverlayCard ? '' : formatOrderLabel(order, effectivePrice);
+            // TradePositionOverlay now owns interactive Binance-style pills for SL, TP, and Limit orders
+            const label = '';
 
             if (!wallLinesRef.current.has(key)) {
                 const line = candlestickSeriesRef.current?.createPriceLine({
@@ -4844,27 +4911,39 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 }
             }
         }
-    }, [openOrders, activePosition, symbol, orderLineSyncTick, candlesReadyTick, optimisticModOverlay]);
+    }, [openOrders, activePosition, symbol, orderLineSyncTick, candlesReadyTick, optimisticModOverlay, unlockedOrderId]);
 
-    const getOrderLineVisualStyle = (order: OpenLimitOrder, price: number) => {
+    const getOrderLineVisualStyle = (order: OpenLimitOrder, _price: number) => {
         const isBuy = order.side === 'buy';
+        const modeUpper = String(order.mode || '').toUpperCase();
+        const typeUpper = String(order.type || '').toUpperCase();
+        const isTrailingOrChase =
+            modeUpper === 'TRAILING' ||
+            modeUpper === 'SMART_CHASE' ||
+            modeUpper === 'TRAILING_CHASE' ||
+            typeUpper === 'TRAILING' ||
+            typeUpper === 'SMART_CHASE' ||
+            typeUpper === 'TRAILING_CHASE';
+
         let color = isBuy ? 'rgba(34, 197, 94, 0.85)' : 'rgba(239, 68, 68, 0.85)';
+        let lineStyle: any = LineStyle.Solid;
         if (order.isSoftwareSL) {
-            color = '#ef4444';
+            color = order.breakevenActivated
+                ? '#10b981'
+                : isTrailingOrChase
+                    ? '#f97316'
+                    : '#ef4444';
+            lineStyle = isTrailingOrChase ? LineStyle.Dotted : LineStyle.Solid;
         } else if (order.mode === 'TP') {
             color = '#22c55e';
+            lineStyle = LineStyle.Dashed;
         } else if (order.isIceberg) {
             color = isBuy ? '#06b6d4' : '#f43f5e';
         }
-        const effectiveEntryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
-        const hasOverlayCard = Boolean(
-            (order.isSoftwareSL || order.mode === 'TP')
-            && effectiveEntryCtx
-            && resolveOrderEntryContext(order, effectiveEntryCtx)
-        );
         return {
             color,
-            label: hasOverlayCard ? '' : formatOrderLabel(order, price),
+            lineStyle,
+            label: '',
         };
     };
 
@@ -5011,26 +5090,78 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 id: resolvedOrderId,
                 price: resolvedPrice,
             };
-            const { color, label } = getOrderLineVisualStyle(updatedOrderSnap, resolvedPrice);
+            const { color, lineStyle, label } = getOrderLineVisualStyle(updatedOrderSnap, resolvedPrice);
             line?.applyOptions({
                 price: resolvedPrice,
                 title: label,
                 color,
-                lineWidth: 1,
-                lineStyle: LineStyle.Solid
+                lineWidth: unlockedOrderIdRef.current === resolvedOrderId ? 2 : 1,
+                lineStyle
             });
+
+            // Auto-Mirror TP when R:R Lock is active and user adjusted SL
+            const rrLock = chartTpSlPrefsRef.current.rrLockRatio;
+            if (mod.isSL && rrLock && rrLock > 0) {
+                const effEntry = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, mod.symbol);
+                const activeTps = openOrdersRef.current.filter((o) => !o.isSoftwareSL && o.mode === 'TP' && o.price > 0);
+                if (effEntry && activeTps.length === 1) {
+                    const tpOrder = activeTps[0];
+                    const mirroredTp = computeMirroredTpFromSl({
+                        entryPrice: effEntry.entryPrice,
+                        slPrice: resolvedPrice,
+                        side: effEntry.side,
+                        rrRatio: rrLock,
+                    });
+                    const liveNow = currentPriceRef.current || currentPrice;
+                    const tpValidDir =
+                        mirroredTp &&
+                        mirroredTp > 0 &&
+                        (liveNow <= 0 ||
+                            (tpOrder.side === 'sell' ? mirroredTp > liveNow : mirroredTp < liveNow));
+                    if (tpValidDir && mirroredTp && Math.abs(mirroredTp - tpOrder.price) > tpOrder.price * 0.0001) {
+                        try {
+                            const tpAmt = tpOrder.remaining > 0 ? tpOrder.remaining : tpOrder.amount;
+                            const tpRes = await manualTradeService.editOrder(
+                                parseInt(selectedApiKeyId),
+                                tpOrder.id,
+                                {
+                                    symbol: mod.symbol,
+                                    side: tpOrder.side,
+                                    amount: tpAmt,
+                                    new_price: mirroredTp,
+                                }
+                            );
+                            const newTpId = tpRes?.order?.id ? String(tpRes.order.id) : tpOrder.id;
+                            const finalTpPx = Number(tpRes?.order?.price || mirroredTp);
+                            window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
+                                detail: {
+                                    oldOrderId: tpOrder.id,
+                                    newOrderId: newTpId,
+                                    oldPrice: tpOrder.price,
+                                    newPrice: finalTpPx,
+                                    apiKeyId: selectedApiKeyId,
+                                    symbol: mod.symbol,
+                                }
+                            }));
+                            toast.success(`⚖️ R:R 1:${rrLock} mirrored TP → ${finalTpPx < 1 ? finalTpPx.toFixed(6) : finalTpPx.toFixed(4)}`);
+                        } catch {
+                            // keep primary SL edit intact even if mirror TP fails
+                        }
+                    }
+                }
+            }
         } catch (err: any) {
             console.error('Edit order failed', err);
             recentlyModifiedOrdersRef.current.delete(oldId);
             setOptimisticModOverlay(null);
             toast.error('Failed to update: ' + (err.response?.data?.detail || err.message));
-            const { color, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
+            const { color, lineStyle, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
             line?.applyOptions({
                 price: mod.originalPrice,
                 title: label,
                 color,
-                lineWidth: 1,
-                lineStyle: LineStyle.Solid
+                lineWidth: unlockedOrderIdRef.current === mod.targetOrder.id ? 2 : 1,
+                lineStyle
             });
         } finally {
             dragPreviewRef.current = null;
@@ -5051,13 +5182,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         dragPreviewRef.current = null;
         dragOverlaySyncRef.current?.();
 
-        const { color, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
+        const { color, lineStyle, label } = getOrderLineVisualStyle(mod.targetOrder, mod.originalPrice);
         line?.applyOptions({
             price: mod.originalPrice,
             title: label,
             color,
-            lineWidth: 1,
-            lineStyle: LineStyle.Solid
+            lineWidth: unlockedOrderIdRef.current === mod.targetOrder.id ? 2 : 1,
+            lineStyle
         });
 
         pendingModificationRef.current = null;
@@ -5065,6 +5196,291 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         setOrderLineSyncTick(t => t + 1);
         toast('Modification cancelled', { icon: '↩️' });
     };
+
+    const handleInlinePriceEdit = useCallback((order: OpenLimitOrder, rawNewPrice: number) => {
+        if (!selectedApiKeyId || !Number.isFinite(rawNewPrice) || rawNewPrice <= 0) return;
+        let newPrice = rawNewPrice;
+        const livePrice = currentPriceRef.current || currentPrice;
+        const livePriceStr = livePrice < 1 ? livePrice.toFixed(6) : livePrice.toFixed(4);
+        const isTpOrder = order.mode?.toUpperCase() === 'TP';
+
+        if (livePrice > 0) {
+            if (order.isSoftwareSL) {
+                if (order.side === 'sell' && newPrice >= livePrice) {
+                    toast.error(`⚠️ Long Stop-Loss must be below market (${livePriceStr})`);
+                    return;
+                }
+                if (order.side === 'buy' && newPrice <= livePrice) {
+                    toast.error(`⚠️ Short Stop-Loss must be above market (${livePriceStr})`);
+                    return;
+                }
+                if (isSlBeyondLiquidation({
+                    slPrice: newPrice,
+                    liquidationPrice: activePositionRef.current?.liquidation_price,
+                    positionSide: activePositionRef.current?.side,
+                })) {
+                    toast('⚠️ Warning: SL is beyond your Futures Liquidation Price!', { icon: '🚨' });
+                }
+            } else if (isTpOrder) {
+                if (order.side === 'sell' && newPrice <= livePrice) {
+                    toast.error(`⚠️ Long Take-Profit must be above market (${livePriceStr})`);
+                    return;
+                }
+                if (order.side === 'buy' && newPrice >= livePrice) {
+                    toast.error(`⚠️ Short Take-Profit must be below market (${livePriceStr})`);
+                    return;
+                }
+            }
+        }
+
+        const modeName = order.mode ? order.mode.toUpperCase() : (order.isSoftwareSL ? 'SL' : 'LIMIT');
+        const resolvedAmount = !order.isSoftwareSL && order.remaining > 0 ? order.remaining : order.amount;
+        const modData: PendingOrderModification = {
+            orderId: order.id,
+            targetOrder: order,
+            newPrice,
+            originalPrice: order.price,
+            livePrice,
+            symbol,
+            isSL: Boolean(order.isSoftwareSL),
+            modeName,
+            side: order.side,
+            amount: resolvedAmount,
+        };
+
+        if (chartTpSlPrefsRef.current.fastScalperMode || dontAskDragConfirmRef.current) {
+            executeOrderModification(modData);
+        } else {
+            pendingModificationRef.current = modData;
+            setPendingModification(modData);
+        }
+    }, [selectedApiKeyId, symbol, currentPrice]);
+
+    const handleCancelChartOrder = useCallback(async (order: OpenLimitOrder) => {
+        if (!selectedApiKeyId || !order?.id) return;
+        setCancellingChartOrderId(order.id);
+        const label = order.isSoftwareSL ? 'SL' : order.mode === 'TP' ? 'TP' : `${order.side.toUpperCase()} Limit`;
+        const toastId = toast.loading(`Cancelling ${label}...`);
+        try {
+            window.dispatchEvent(new CustomEvent('optimisticRemoveOpenOrder', {
+                detail: { orderId: order.id, apiKeyId: selectedApiKeyId }
+            }));
+            await manualTradeService.cancelOrder(Number(selectedApiKeyId), order.id, symbol);
+            if (unlockedOrderIdRef.current === order.id) {
+                setUnlockedOrderId(null);
+            }
+            toast.success(`${label} cancelled`, { id: toastId });
+            window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
+        } catch (err: any) {
+            toast.error(err?.response?.data?.detail || err?.message || `Failed to cancel ${label}`, { id: toastId });
+            window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
+        } finally {
+            setCancellingChartOrderId(null);
+        }
+    }, [selectedApiKeyId, symbol]);
+
+    const handleMoveChartSlToBreakeven = useCallback(async () => {
+        if (!selectedApiKeyId || isMovingBreakeven) return;
+        setIsMovingBreakeven(true);
+        const toastId = toast.loading('Moving SL to Breakeven...');
+        try {
+            const entryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
+            const res = await manualTradeService.moveSlToBreakeven(
+                Number(selectedApiKeyId),
+                symbol,
+                0.05,
+                entryCtx?.entryPrice || 0
+            );
+            const bePx = Number(res?.new_sl_price || res?.price || 0);
+            toast.success(
+                bePx > 0
+                    ? `🛡️ SL moved to Breakeven (${bePx < 1 ? bePx.toFixed(6) : bePx.toFixed(4)})`
+                    : (res?.message || '🛡️ SL moved to Breakeven'),
+                { id: toastId }
+            );
+            window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
+        } catch (err: any) {
+            toast.error(err?.response?.data?.detail || err?.message || 'Breakeven failed', { id: toastId });
+        } finally {
+            setIsMovingBreakeven(false);
+        }
+    }, [selectedApiKeyId, symbol, isMovingBreakeven]);
+
+    const handleStartEntryBracketDrag = useCallback((type: 'tp' | 'sl', e: React.PointerEvent<HTMLElement>) => {
+        if (!selectedApiKeyId || !candlestickSeriesRef.current || !chartContainerRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const container = chartContainerRef.current;
+        const series = candlestickSeriesRef.current;
+        const entryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
+        if (!entryCtx) return;
+
+        let localGhost: any = null;
+        let lastPrice = entryCtx.entryPrice;
+        let aborted = false;
+
+        chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
+
+        const updateAt = (clientY: number, shiftKey: boolean, altKey: boolean) => {
+            const rect = container.getBoundingClientRect();
+            const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+            const raw = series.coordinateToPrice(y as any);
+            const num = typeof raw === 'number' ? raw : Number(raw);
+            if (!Number.isFinite(num) || num <= 0) return;
+
+            const snap = resolveSmartBracketSnap({
+                rawPrice: num,
+                dragType: type,
+                currentPrice: currentPriceRef.current || currentPrice || entryCtx.entryPrice,
+                walls: wallsLiveRef.current,
+                candles: allCandlesRef.current,
+                wallSnapEnabled: chartTpSlPrefsRef.current.wallSnapEnabled,
+                shiftKey,
+                altKey,
+            });
+            lastPrice = snap.price;
+            const pxStr = snap.price < 1 ? snap.price.toFixed(6) : snap.price.toFixed(4);
+            const pastLiq = type === 'sl' && isSlBeyondLiquidation({
+                slPrice: snap.price,
+                liquidationPrice: activePositionRef.current?.liquidation_price,
+                positionSide: entryCtx.side,
+            });
+            const pnl = computeTradePnl({
+                entryPrice: entryCtx.entryPrice,
+                targetPrice: snap.price,
+                amount: entryCtx.amount,
+                side: entryCtx.side,
+                isInverse: entryCtx.isInverse,
+                contracts: entryCtx.contracts,
+                contractSize: entryCtx.contractSize,
+            });
+            const pnlStr = pnl ? ` · ${formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)}` : '';
+            const snapStr = snap.snapLabel ? ` [${snap.snapLabel}]` : '';
+            const liqStr = pastLiq ? ' ⚠️ PAST LIQ' : '';
+            const title = `${type === 'tp' ? '🎯 DROP TP' : '🛡️ DROP SL'} (${pxStr})${pnlStr}${snapStr}${liqStr}`;
+            const color = pastLiq ? '#ef4444' : type === 'tp' ? '#22c55e' : '#ef4444';
+
+            if (!localGhost) {
+                localGhost = series.createPriceLine({
+                    price: snap.price,
+                    color,
+                    lineWidth: 2,
+                    lineStyle: type === 'tp' ? LineStyle.Dashed : LineStyle.Solid,
+                    axisLabelVisible: true,
+                    title,
+                });
+            } else {
+                localGhost.applyOptions({ price: snap.price, color, title });
+            }
+        };
+
+        const cleanup = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onCancel);
+            window.removeEventListener('keydown', onKey);
+            if (localGhost) {
+                try { series.removePriceLine(localGhost); } catch {}
+                localGhost = null;
+            }
+            chartRef.current?.applyOptions({
+                handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+                handleScale: { axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true }, mouseWheel: true, pinch: true },
+            });
+        };
+
+        const onMove = (ev: PointerEvent) => updateAt(ev.clientY, ev.shiftKey, ev.altKey);
+        const onCancel = () => {
+            aborted = true;
+            cleanup();
+        };
+        const onKey = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') {
+                aborted = true;
+                cleanup();
+                toast('Cancelled drag', { icon: '↩️' });
+            }
+        };
+        const onUp = async (ev: PointerEvent) => {
+            const rect = container.getBoundingClientRect();
+            const inChart =
+                ev.clientX >= rect.left &&
+                ev.clientX <= rect.right &&
+                ev.clientY >= rect.top &&
+                ev.clientY <= rect.bottom;
+            if (inChart) {
+                updateAt(ev.clientY, ev.shiftKey, ev.altKey);
+            }
+            cleanup();
+            if (aborted || !inChart || !lastPrice || lastPrice <= 0) {
+                if (!aborted && !inChart) {
+                    toast('Drag cancelled (released outside chart)', { icon: '↩️' });
+                }
+                return;
+            }
+
+            const livePx = currentPriceRef.current || currentPrice || 0;
+            const livePxStr = livePx < 1 ? livePx.toFixed(6) : livePx.toFixed(4);
+            if (livePx > 0) {
+                if (type === 'tp') {
+                    if (entryCtx.side === 'long' && lastPrice <= livePx) {
+                        toast.error(`⚠️ Long Take-Profit must be placed above market (${livePxStr})`);
+                        return;
+                    }
+                    if (entryCtx.side === 'short' && lastPrice >= livePx) {
+                        toast.error(`⚠️ Short Take-Profit must be placed below market (${livePxStr})`);
+                        return;
+                    }
+                } else if (type === 'sl') {
+                    if (entryCtx.side === 'long' && lastPrice >= livePx) {
+                        toast.error(`⚠️ Long Stop-Loss must be placed below market (${livePxStr})`);
+                        return;
+                    }
+                    if (entryCtx.side === 'short' && lastPrice <= livePx) {
+                        toast.error(`⚠️ Short Stop-Loss must be placed above market (${livePxStr})`);
+                        return;
+                    }
+                    if (isSlBeyondLiquidation({
+                        slPrice: lastPrice,
+                        liquidationPrice: activePositionRef.current?.liquidation_price,
+                        positionSide: entryCtx.side,
+                    })) {
+                        toast('⚠️ Warning: Stop-Loss is beyond your Futures Liquidation Price!', { icon: '🚨' });
+                    }
+                }
+            }
+
+            const isFuturesSym = Boolean(symbol && symbol.includes(':'));
+            const posSide = entryCtx.side === 'long' ? 'buy' : 'sell';
+            const amt = entryCtx.isInverse && entryCtx.contracts && entryCtx.contracts > 0
+                ? entryCtx.contracts
+                : entryCtx.amount;
+
+            const toastId = toast.loading(`Placing ${type.toUpperCase()} at ${lastPrice < 1 ? lastPrice.toFixed(6) : lastPrice.toFixed(4)}...`);
+            try {
+                const res = await manualTradeService.placeDragBracket({
+                    apiKeyId: Number(selectedApiKeyId),
+                    symbol,
+                    bracketType: type,
+                    price: lastPrice,
+                    amount: amt,
+                    isFutures: isFuturesSym,
+                    side: posSide,
+                });
+                toast.success(res?.message || `✅ ${type.toUpperCase()} placed at ${lastPrice < 1 ? lastPrice.toFixed(6) : lastPrice.toFixed(4)}`, { id: toastId });
+                window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
+            } catch (err: any) {
+                toast.error(err?.response?.data?.detail || err?.message || `Failed to place ${type.toUpperCase()}`, { id: toastId });
+            }
+        };
+
+        updateAt(e.clientY, e.shiftKey, e.altKey);
+        window.addEventListener('pointermove', onMove, { passive: true });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        window.addEventListener('keydown', onKey);
+    }, [selectedApiKeyId, symbol, currentPrice]);
 
     // Keyboard shortcuts for Confirmation Modal (Escape = Cancel, Enter = Confirm)
     useEffect(() => {
@@ -5139,8 +5555,51 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             return pnl ? ` | ${formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)}` : '';
         };
 
+        let lastSnappedDragPrice: number | null = null;
+        let isPillDragActive = false;
+
+        const beginDragForOrder = (clickedOrder: OpenLimitOrder, isTouch: boolean) => {
+            isDown = true;
+            draggingOrderIdRef.current = clickedOrder.id;
+            lastSnappedDragPrice = clickedOrder.price;
+
+            // Disable chart panning/pinch and page scrolling while dragging the order line
+            chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
+
+            if (!ghostLineRef.current && candlestickSeriesRef.current) {
+                const isBuy = clickedOrder.side === 'buy';
+                const isSL = Boolean(clickedOrder.isSoftwareSL);
+                const isTP = clickedOrder.mode === 'TP';
+                const color = isSL ? '#ef4444' : (isTP ? '#22c55e' : (isBuy ? 'rgba(34, 197, 94, 0.85)' : 'rgba(239, 68, 68, 0.85)'));
+
+                ghostLineRef.current = candlestickSeriesRef.current.createPriceLine({
+                    price: clickedOrder.price,
+                    color,
+                    lineWidth: 2,
+                    lineStyle: isTP ? LineStyle.Dashed : LineStyle.Solid,
+                    axisLabelVisible: true,
+                    title: '',
+                });
+
+                dragPreviewRef.current = {
+                    orderId: clickedOrder.id,
+                    price: clickedOrder.price,
+                    isSL,
+                    isTP,
+                    side: clickedOrder.side,
+                    amount: clickedOrder.remaining > 0 ? clickedOrder.remaining : clickedOrder.amount,
+                    entryPrice: clickedOrder.entryPrice,
+                };
+                dragOverlaySyncRef.current?.();
+            }
+            if (!isTouch) container.style.cursor = 'ns-resize';
+        };
+
         const startDragAt = (clientX: number, clientY: number, isTouch: boolean, rawEvent: Event): boolean => {
             if (isModifyingRef.current || pendingModificationRef.current || !selectedApiKeyId) return false;
+            const mode = chartTpSlPrefsRef.current.interactionMode;
+            if (mode === 'locked') return false;
+
             const chartRect = container.getBoundingClientRect();
             const x = clientX - chartRect.left;
             const y = clientY - chartRect.top;
@@ -5154,59 +5613,38 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             }
 
             const clickedOrder = findClosestOrderAtY(y, isTouch ? 24 : 10);
-            if (!clickedOrder) return false;
+            if (!clickedOrder) {
+                // In Binance click-to-unlock mode, clicking empty chart space cleanly locks the unlocked pill
+                if (mode === 'click_unlock' && unlockedOrderIdRef.current) {
+                    setUnlockedOrderId(null);
+                }
+                return false;
+            }
 
-            isDown = true;
-            draggingOrderIdRef.current = clickedOrder.id;
+            // In Binance click-to-unlock mode, canvas line only drags if that specific order is currently unlocked
+            if (mode === 'click_unlock' && unlockedOrderIdRef.current !== clickedOrder.id) {
+                return false;
+            }
 
-            // Disable chart panning/pinch and page scrolling while dragging the order line
-            chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
             rawEvent.stopPropagation();
             if (rawEvent.cancelable) {
                 rawEvent.preventDefault();
             }
-
-            if (!ghostLineRef.current && candlestickSeriesRef.current) {
-                const isBuy = clickedOrder.side === 'buy';
-                const isSL = Boolean(clickedOrder.isSoftwareSL);
-                const isTP = clickedOrder.mode === 'TP';
-                const color = isSL ? '#ef4444' : (isTP ? '#22c55e' : (isBuy ? 'rgba(34, 197, 94, 0.85)' : 'rgba(239, 68, 68, 0.85)'));
-                const modeName = clickedOrder.mode ? clickedOrder.mode.toUpperCase() : 'SL';
-                const labelPrefix = isSL ? `DRAG TO EDIT ${modeName} SL` : (isTP ? `DRAG TO EDIT TP` : `DRAG TO EDIT ${clickedOrder.side.toUpperCase()}`);
-                const effEntryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
-                const dragUsesOverlay = Boolean((isSL || isTP) && effEntryCtx && resolveOrderEntryContext(clickedOrder, effEntryCtx));
-                const pnlSuffix = computeDragPnlSuffix(clickedOrder, clickedOrder.price);
-
-                ghostLineRef.current = candlestickSeriesRef.current.createPriceLine({
-                    price: clickedOrder.price,
-                    color,
-                    lineWidth: 1,
-                    lineStyle: LineStyle.Solid,
-                    axisLabelVisible: true,
-                    title: dragUsesOverlay ? '' : `${labelPrefix} (${clickedOrder.price < 1 ? clickedOrder.price.toFixed(6) : clickedOrder.price.toFixed(4)})${pnlSuffix}`,
-                });
-
-                if (isSL || isTP) {
-                    dragPreviewRef.current = {
-                        orderId: clickedOrder.id,
-                        price: clickedOrder.price,
-                        isSL,
-                        isTP,
-                        side: clickedOrder.side,
-                        amount: clickedOrder.remaining > 0 ? clickedOrder.remaining : clickedOrder.amount,
-                        entryPrice: clickedOrder.entryPrice,
-                    };
-                    dragOverlaySyncRef.current?.();
-                }
-            }
+            beginDragForOrder(clickedOrder, isTouch);
             return true;
         };
 
-        const moveDragAt = (clientY: number, isTouch: boolean, rawEvent?: Event) => {
+        const moveDragAt = (
+            clientY: number,
+            isTouch: boolean,
+            rawEvent?: Event,
+            shiftKey: boolean = false,
+            altKey: boolean = false
+        ) => {
             const chartRect = container.getBoundingClientRect();
             const clampedY = Math.max(0, Math.min(chartRect.height, clientY - chartRect.top));
-            const pointerPrice = candlestickSeriesRef.current?.coordinateToPrice(clampedY);
-            if (pointerPrice === null || pointerPrice === undefined) return;
+            const rawPointerPrice = candlestickSeriesRef.current?.coordinateToPrice(clampedY);
+            if (rawPointerPrice === null || rawPointerPrice === undefined) return;
 
             if (isDown && draggingOrderIdRef.current && ghostLineRef.current) {
                 if (rawEvent) {
@@ -5216,36 +5654,62 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 const targetOrder = openOrdersRef.current.find(o => o.id === draggingOrderIdRef.current);
                 const isSL = Boolean(targetOrder?.isSoftwareSL);
                 const isTP = targetOrder?.mode === 'TP';
-                const modeName = targetOrder?.mode ? targetOrder.mode.toUpperCase() : 'SL';
-                const labelPrefix = isSL ? `DRAG TO EDIT ${modeName} SL` : (isTP ? `DRAG TO EDIT TP` : `DRAG TO EDIT ${targetOrder?.side?.toUpperCase()}`);
-                const effEntryCtx = resolveEffectiveEntryContext(activePositionRef.current, openOrdersRef.current, symbol);
-                const dragUsesOverlay = Boolean(targetOrder && (isSL || isTP) && effEntryCtx && resolveOrderEntryContext(targetOrder, effEntryCtx));
-                const pnlSuffix = computeDragPnlSuffix(targetOrder, Number(pointerPrice));
+                const dragType: 'tp' | 'sl' | 'buy' | 'sell' = isSL
+                    ? 'sl'
+                    : isTP
+                        ? 'tp'
+                        : (targetOrder?.side === 'buy' ? 'buy' : 'sell');
+
+                const liveWalls = (wallsLiveRef.current && wallsLiveRef.current.length > 0)
+                    ? wallsLiveRef.current
+                    : (smcDataRef.current?.walls || []);
+                const snap = resolveSmartBracketSnap({
+                    rawPrice: Number(rawPointerPrice),
+                    dragType,
+                    currentPrice: currentPriceRef.current || currentPrice || 0,
+                    walls: liveWalls,
+                    candles: allCandlesRef.current,
+                    wallSnapEnabled: chartTpSlPrefsRef.current.wallSnapEnabled,
+                    shiftKey,
+                    altKey,
+                });
+                const finalPrice = snap.price;
+                lastSnappedDragPrice = finalPrice;
 
                 ghostLineRef.current.applyOptions({
-                    price: pointerPrice,
-                    title: dragUsesOverlay ? '' : `${labelPrefix} (${pointerPrice < 1 ? pointerPrice.toFixed(6) : pointerPrice.toFixed(4)})${pnlSuffix}`
+                    price: finalPrice,
+                    lineWidth: snap.snapSource ? 2 : 1,
+                    lineStyle: snap.snapSource ? LineStyle.Dashed : (isTP ? LineStyle.Dashed : LineStyle.Solid),
+                    title: ''
                 });
-                if (targetOrder && (isSL || isTP)) {
+                if (targetOrder) {
                     dragPreviewRef.current = {
                         orderId: targetOrder.id,
-                        price: Number(pointerPrice),
+                        price: finalPrice,
                         isSL,
                         isTP,
                         side: targetOrder.side,
                         amount: targetOrder.remaining > 0 ? targetOrder.remaining : targetOrder.amount,
                         entryPrice: targetOrder.entryPrice,
+                        snapLabel: snap.snapLabel || undefined,
                     };
                     dragOverlaySyncRef.current?.();
                 }
                 if (!isTouch) container.style.cursor = 'ns-resize';
             } else if (!isDown && !isTouch) {
-                const hoverOrder = findClosestOrderAtY(clientY - chartRect.top, 8);
-                if (hoverOrder && !isModifyingRef.current && !pendingModificationRef.current && selectedApiKeyId) {
-                    container.style.cursor = 'ns-resize';
-                } else {
+                const mode = chartTpSlPrefsRef.current.interactionMode;
+                if (mode === 'locked') {
                     container.style.cursor = 'crosshair';
+                    return;
                 }
+                const hoverOrder = findClosestOrderAtY(clientY - chartRect.top, 8);
+                const canHoverDrag =
+                    hoverOrder &&
+                    !isModifyingRef.current &&
+                    !pendingModificationRef.current &&
+                    selectedApiKeyId &&
+                    (mode === 'direct_drag' || unlockedOrderIdRef.current === hoverOrder.id);
+                container.style.cursor = canHoverDrag ? 'ns-resize' : 'crosshair';
             }
         };
 
@@ -5288,9 +5752,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
 
             const chartRect = container.getBoundingClientRect();
             const clampedY = clientY !== null ? Math.max(0, Math.min(chartRect.height, clientY - chartRect.top)) : null;
-            let newPrice = clampedY !== null
+            const rawCoordPrice = clampedY !== null
                 ? (candlestickSeriesRef.current?.coordinateToPrice(clampedY as any) as number | null | undefined)
                 : undefined;
+            let newPrice = (lastSnappedDragPrice && lastSnappedDragPrice > 0) ? lastSnappedDragPrice : rawCoordPrice;
+            lastSnappedDragPrice = null;
 
             const orderId = draggingOrderIdRef.current;
             const targetOrder = openOrdersRef.current.find(o => o.id === orderId);
@@ -5328,6 +5794,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         setOrderLineSyncTick(t => t + 1);
                         return;
                     }
+                    if (isSlBeyondLiquidation({
+                        slPrice: newPrice,
+                        liquidationPrice: activePositionRef.current?.liquidation_price,
+                        positionSide: activePositionRef.current?.side,
+                    })) {
+                        toast('⚠️ Warning: Stop-Loss is beyond your Futures Liquidation Price!', { icon: '🚨' });
+                    }
                 } else if (isTpOrder) {
                     // For Long TP (SELL exit), target price MUST stay above current market price
                     if (targetOrder.side === 'sell' && newPrice <= livePrice) {
@@ -5362,22 +5835,18 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 return;
             }
 
-            // Pin dragPreviewRef to the exact validated drop price so the overlay P/L pill
-            // never snaps back to the old price while React commits pendingModification / API executes.
-            if (targetOrder.isSoftwareSL || isTpOrder) {
-                dragPreviewRef.current = {
-                    orderId: targetOrder.id,
-                    price: Number(newPrice),
-                    isSL: Boolean(targetOrder.isSoftwareSL),
-                    isTP: isTpOrder,
-                    side: targetOrder.side,
-                    amount: targetOrder.remaining > 0 ? targetOrder.remaining : targetOrder.amount,
-                    entryPrice: targetOrder.entryPrice,
-                };
-                dragOverlaySyncRef.current?.();
-            } else {
-                clearDragPreview();
-            }
+            // Pin dragPreviewRef to the exact validated drop price for ALL orders (SL, TP, and Limit)
+            // so the interactive overlay pill never snaps back to the old price while confirming / executing.
+            dragPreviewRef.current = {
+                orderId: targetOrder.id,
+                price: Number(newPrice),
+                isSL: Boolean(targetOrder.isSoftwareSL),
+                isTP: isTpOrder,
+                side: targetOrder.side,
+                amount: targetOrder.remaining > 0 ? targetOrder.remaining : targetOrder.amount,
+                entryPrice: targetOrder.entryPrice,
+            };
+            dragOverlaySyncRef.current?.();
 
             const modeName = targetOrder.mode ? targetOrder.mode.toUpperCase() : (targetOrder.isSoftwareSL ? 'SL' : 'LIMIT');
             const resolvedAmount = !targetOrder.isSoftwareSL && targetOrder.remaining > 0
@@ -5415,7 +5884,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 });
             }
 
-            const skipConfirm = dontAskDragConfirmRef.current || (typeof localStorage !== 'undefined' && localStorage.getItem('dontAskDragConfirm') === 'true');
+            const skipConfirm = chartTpSlPrefsRef.current.fastScalperMode || dontAskDragConfirmRef.current || (typeof localStorage !== 'undefined' && localStorage.getItem('dontAskDragConfirm') === 'true');
             if (skipConfirm) {
                 executeOrderModification(modData);
             } else {
@@ -5425,16 +5894,72 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         };
 
         const handleMouseDown = (e: MouseEvent) => {
-            if (e.button !== 0) return;
+            if (e.button !== 0 || isPillDragActive) return;
             startDragAt(e.clientX, e.clientY, false, e);
         };
 
         const handleMouseMove = (e: MouseEvent) => {
-            moveDragAt(e.clientY, false);
+            if (isPillDragActive) return;
+            moveDragAt(e.clientY, false, undefined, e.shiftKey, e.altKey);
         };
 
         const handleMouseUp = (e: MouseEvent) => {
+            if (isPillDragActive) return;
             finishDragAt(e.clientY);
+        };
+
+        const handleKeyDownDragAbort = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && isDown) {
+                isPillDragActive = false;
+                cancelActiveLineDrag();
+                toast('Drag cancelled (Esc)', { icon: '↩️' });
+            }
+        };
+
+        startPillDragRef.current = (order: OpenLimitOrder, _clientX: number, clientY: number, isTouch: boolean) => {
+            if (isModifyingRef.current || pendingModificationRef.current || !selectedApiKeyId) return;
+            if (chartTpSlPrefsRef.current.interactionMode === 'locked') return;
+            isPillDragActive = true;
+            beginDragForOrder(order, isTouch);
+
+            // Anchor drag offset to the actual order price line so grabbing a collision-nudged pill
+            // NEVER causes a vertical jump before the user moves!
+            const chartRect = container.getBoundingClientRect();
+            const orderCoord = candlestickSeriesRef.current?.priceToCoordinate(order.price as any);
+            const pillYOffset =
+                orderCoord !== null && orderCoord !== undefined && Number.isFinite(Number(orderCoord))
+                    ? (chartRect.top + Number(orderCoord)) - clientY
+                    : 0;
+            let didMove = false;
+
+            const onPtrMove = (ev: PointerEvent) => {
+                if (!isDown) return;
+                didMove = true;
+                moveDragAt(ev.clientY + pillYOffset, ev.pointerType === 'touch', ev, ev.shiftKey, ev.altKey);
+            };
+            const onPtrEnd = (ev: PointerEvent) => {
+                isPillDragActive = false;
+                window.removeEventListener('pointermove', onPtrMove);
+                window.removeEventListener('pointerup', onPtrEnd);
+                window.removeEventListener('pointercancel', onPtrCancel);
+                if (isDown) {
+                    if (!didMove) {
+                        cancelActiveLineDrag();
+                    } else {
+                        finishDragAt(ev.clientY + pillYOffset);
+                    }
+                }
+            };
+            const onPtrCancel = () => {
+                isPillDragActive = false;
+                window.removeEventListener('pointermove', onPtrMove);
+                window.removeEventListener('pointerup', onPtrEnd);
+                window.removeEventListener('pointercancel', onPtrCancel);
+                cancelActiveLineDrag();
+            };
+            window.addEventListener('pointermove', onPtrMove, { passive: false });
+            window.addEventListener('pointerup', onPtrEnd);
+            window.addEventListener('pointercancel', onPtrCancel);
         };
 
         let isPinchingChart = false;
@@ -5528,6 +6053,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         container.addEventListener('mousemove', handleMouseMove);
         window.addEventListener('mouseup', handleMouseUp);
         window.addEventListener('blur', cancelActiveLineDrag);
+        window.addEventListener('keydown', handleKeyDownDragAbort);
 
         container.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
         window.addEventListener('touchmove', handleTouchMove, { passive: false });
@@ -5535,11 +6061,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         window.addEventListener('touchcancel', handleTouchEnd);
 
         return () => {
+            startPillDragRef.current = null;
             cancelActiveLineDrag();
             container.removeEventListener('mousedown', handleMouseDown, { capture: true });
             container.removeEventListener('mousemove', handleMouseMove);
             window.removeEventListener('mouseup', handleMouseUp);
             window.removeEventListener('blur', cancelActiveLineDrag);
+            window.removeEventListener('keydown', handleKeyDownDragAbort);
 
             container.removeEventListener('touchstart', handleTouchStart, { capture: true });
             window.removeEventListener('touchmove', handleTouchMove);
@@ -6008,6 +6536,19 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         dragPreviewRef={dragPreviewRef}
                         registerDragSyncRef={dragOverlaySyncRef}
                         formatPrice={formatDisplayPrice}
+                        prefs={chartTpSlPrefs}
+                        onUpdatePrefs={handleUpdateChartTpSlPrefs}
+                        unlockedOrderId={unlockedOrderId}
+                        onUnlockedOrderChange={setUnlockedOrderId}
+                        onStartPillDrag={(order, cx, cy, isTouch) => startPillDragRef.current?.(order, cx, cy, isTouch)}
+                        onInlinePriceEdit={handleInlinePriceEdit}
+                        onCancelOrder={handleCancelChartOrder}
+                        onMoveSlToBreakeven={handleMoveChartSlToBreakeven}
+                        isMovingBreakeven={isMovingBreakeven}
+                        cancellingOrderId={cancellingChartOrderId}
+                        onStartEntryBracketDrag={handleStartEntryBracketDrag}
+                        wallsRef={wallsLiveRef}
+                        candlesRef={allCandlesRef}
                     />
                     </div>
                 <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden" style={{ right: axisOffsets.right, bottom: 26 }}>

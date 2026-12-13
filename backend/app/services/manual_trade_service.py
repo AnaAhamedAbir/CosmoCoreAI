@@ -2921,6 +2921,13 @@ class ManualTradeService:
                 use_native_otoco = False
 
             has_tp_req = bool(order_req.attached_tp and order_req.attached_tp.enabled)
+            tp_has_multi_targets = has_tp_req and bool(
+                getattr(order_req.attached_tp, 'targets', None)
+                and len(order_req.attached_tp.targets) > 1
+            )
+            if tp_has_multi_targets:
+                # Native OTO/OTOCO supports only 1 TP leg; route Multi-TP Ladder through BracketOrderService
+                use_native_otoco = False
             has_sl_req = bool(order_req.attached_sl and order_req.attached_sl.enabled)
             tp_is_limit = has_tp_req and getattr(order_req.attached_tp, 'order_type', 'Limit').lower() != 'market'
             sl_is_software = has_sl_req and (

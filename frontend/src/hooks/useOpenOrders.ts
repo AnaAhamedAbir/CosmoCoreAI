@@ -16,6 +16,12 @@ export interface OpenLimitOrder {
   entryPrice?: number;
   isIceberg?: boolean;
   icebergQty?: number;
+  status?: string;
+  autoBreakevenEnabled?: boolean;
+  breakevenActivated?: boolean;
+  antiWickMode?: string;
+  antiWickState?: string;
+  antiWickRemainingSec?: number;
 }
 
 /**
@@ -157,6 +163,12 @@ export const useOpenOrders = (
               mode: sl.mode,
               type: sl.type,
               entryPrice: sl.entry_price ? Number(sl.entry_price) : undefined,
+              status: sl.status ? String(sl.status) : undefined,
+              autoBreakevenEnabled: Boolean(sl.auto_breakeven_enabled),
+              breakevenActivated: Boolean(sl.breakeven_activated),
+              antiWickMode: sl.anti_wick_mode ? String(sl.anti_wick_mode) : undefined,
+              antiWickState: sl.anti_wick_state ? String(sl.anti_wick_state) : undefined,
+              antiWickRemainingSec: Number(sl.anti_wick_remaining_sec || 0),
             }))
             .filter((sl: any) => sl.price > 0);
           lastSoftwareSlsRef.current = softwareSLs;

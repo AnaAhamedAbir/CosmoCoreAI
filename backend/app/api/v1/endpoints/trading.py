@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Body, Depends, Query
-from typing import Optional
+from typing import List, Optional
 from datetime import datetime  # BUG-01 fix: was missing, caused NameError in /sor/execute
 import time
 import asyncio
@@ -42,13 +42,21 @@ async def _emit_trading_in_app(
         logger.debug(f"[SysNotif] trading endpoint emit skipped (non-fatal): {notify_err}")
 
 
+class AttachedTPLadderTarget(BaseModel):
+    mode: str = 'percentage'  # 'percentage' or 'absolute'
+    value: float
+    pct_share: float  # Percentage of position size (e.g. 50, 30, 20)
+    order_type: Optional[str] = 'Limit'
+
+
 class AttachedTPConfig(BaseModel):
     enabled: bool
-    mode: str  # 'percentage' or 'price'
+    mode: str  # 'percentage' or 'price' or 'absolute'
     value: float
     order_type: str  # 'Limit' or 'Market'
     timeout_mins: Optional[float] = 0  # Background threshold for limit order monitor (0 = infinite / until filled)
     strict_maker: Optional[bool] = True  # Protect Limit TP from silently falling back to a losing GTC Taker fill
+    targets: Optional[List[AttachedTPLadderTarget]] = None  # Optional Multi-TP Ladder (TP1/TP2/TP3)
 
 class AttachedSLConfig(BaseModel):
     enabled: bool

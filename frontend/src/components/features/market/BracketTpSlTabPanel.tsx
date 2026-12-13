@@ -28,6 +28,7 @@ import {
 import { TakeProfitWallSnapButton } from './LiquidityWallMagnetControls';
 import { AntiWickSlControls } from './RiskSizeAndPnlControls';
 import { TradeFeeEstimatorPanel } from './TradeFeeEstimatorPanel';
+import { MultiTpLadderPanel, TpLadderTier } from './MultiTpLadderPanel';
 
 export interface TpBracketConfig {
   enabled: boolean;
@@ -104,6 +105,14 @@ interface BracketTpSlTabPanelProps {
   onChangeLeverage?: (lev: number) => void;
   scalesNotionalWithLeverage?: boolean;
   isThermalGuardActive: boolean;
+  multiTpEnabled?: boolean;
+  onToggleMultiTp?: () => void;
+  tpLadder?: TpLadderTier[];
+  onChangeTpLadder?: React.Dispatch<React.SetStateAction<TpLadderTier[]>>;
+  baseAmount?: number;
+  canDeployLadderToPosition?: boolean;
+  isDeployingLadder?: boolean;
+  onDeployLadderToPosition?: () => void;
 }
 
 interface BracketPreset {
@@ -162,6 +171,14 @@ export const BracketTpSlTabPanel: React.FC<BracketTpSlTabPanelProps> = ({
   onChangeLeverage,
   scalesNotionalWithLeverage = true,
   isThermalGuardActive,
+  multiTpEnabled = false,
+  onToggleMultiTp,
+  tpLadder,
+  onChangeTpLadder,
+  baseAmount = 0,
+  canDeployLadderToPosition = false,
+  isDeployingLadder = false,
+  onDeployLadderToPosition,
 }) => {
   const [showChaseAdvanced, setShowChaseAdvanced] = useState(false);
 
@@ -362,23 +379,27 @@ export const BracketTpSlTabPanel: React.FC<BracketTpSlTabPanelProps> = ({
             <div className="flex items-center justify-between text-[9px] text-gray-400">
               <span className="flex items-center gap-1 font-bold text-emerald-300">
                 <ArrowUpRight className="w-2.5 h-2.5" />
-                TAKE PROFIT
+                {multiTpEnabled && tpLadder && tpLadder.length >= 2 ? `MULTI-TP (${tpLadder.length})` : 'TAKE PROFIT'}
               </span>
               <span className="text-emerald-300 font-bold">
-                {!tpConfig.enabled
-                  ? 'OFF'
-                  : tpDiffPct !== null
-                    ? `${tpDiffPct >= 0 ? '+' : '-'}${Math.abs(tpDiffPct).toFixed(2)}%`
-                    : '--'}
+                {multiTpEnabled && tpLadder && tpLadder.length >= 2
+                  ? `${tpLadder.map((t) => t.pctShare).join('/')}%`
+                  : !tpConfig.enabled
+                    ? 'OFF'
+                    : tpDiffPct !== null
+                      ? `${tpDiffPct >= 0 ? '+' : '-'}${Math.abs(tpDiffPct).toFixed(2)}%`
+                      : '--'}
               </span>
             </div>
             <div className="flex items-baseline justify-between mt-0.5 gap-1">
               <span className="text-[11.5px] font-black text-white truncate">
-                {!tpConfig.enabled
-                  ? 'Manual Exit'
-                  : computedTpPrice
-                    ? `$${formatDisplayPrice(computedTpPrice)}`
-                    : 'Set Target'}
+                {multiTpEnabled && tpLadder && tpLadder.length >= 2
+                  ? `TP1–TP${tpLadder.length} Ladder`
+                  : !tpConfig.enabled
+                    ? 'Manual Exit'
+                    : computedTpPrice
+                      ? `$${formatDisplayPrice(computedTpPrice)}`
+                      : 'Set Target'}
               </span>
               {tradePnlPreview.estProfitUsd !== null && (
                 <span className="text-[9.5px] text-emerald-300 font-bold shrink-0">
@@ -1849,6 +1870,23 @@ export const BracketTpSlTabPanel: React.FC<BracketTpSlTabPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Multi-TP Ladder (TP1 / TP2 / TP3 Split Targets with Draggable Chart Preview Lines) */}
+      {onToggleMultiTp && tpLadder && onChangeTpLadder && (
+        <MultiTpLadderPanel
+          enabled={multiTpEnabled}
+          onToggleEnabled={onToggleMultiTp}
+          tiers={tpLadder}
+          onChangeTiers={onChangeTpLadder}
+          entryPrice={refEntryPrice}
+          baseAmount={baseAmount}
+          side={tradeSide}
+          formatDisplayPrice={formatDisplayPrice}
+          canDeployToActivePosition={canDeployLadderToPosition}
+          isDeployingLadder={isDeployingLadder}
+          onDeployLadderToPosition={onDeployLadderToPosition}
+        />
+      )}
 
       {/* Always-available Auto Fee Estimator when Stop-Loss is OFF */}
       {!slConfig.enabled && feeBreakdown && feeProfile && (

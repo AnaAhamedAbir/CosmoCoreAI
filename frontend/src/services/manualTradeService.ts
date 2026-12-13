@@ -30,6 +30,12 @@ export interface OrderPayload {
     order_type: 'Limit' | 'Market';
     timeout_mins?: number | null;
     strict_maker?: boolean;
+    targets?: Array<{
+      mode: 'percentage' | 'absolute';
+      value: number;
+      pct_share: number;
+      order_type?: 'Limit' | 'Market';
+    }>;
   };
   attached_sl?: {
     enabled: boolean;

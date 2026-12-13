@@ -89,6 +89,10 @@ interface TradePositionOverlayProps {
     type: 'tp' | 'sl',
     e: React.PointerEvent<HTMLElement>
   ) => void;
+  entryBracketDragPreviewRef?: React.MutableRefObject<{
+    type: 'tp' | 'sl';
+    price: number;
+  } | null>;
   wallsRef?: React.MutableRefObject<OrderbookWall[]>;
   candlesRef?: React.MutableRefObject<CandleLike[]>;
   makerFeeRate?: number;
@@ -139,6 +143,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   isMovingBreakeven = false,
   cancellingOrderId = null,
   onStartEntryBracketDrag,
+  entryBracketDragPreviewRef,
   wallsRef,
   candlesRef,
   makerFeeRate = 0.0002,
@@ -152,6 +157,10 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   const containerElRef = useRef<HTMLDivElement | null>(null);
   const tpZoneElRef = useRef<HTMLDivElement | null>(null);
   const slZoneElRef = useRef<HTMLDivElement | null>(null);
+  const tpMeasureElRef = useRef<HTMLDivElement | null>(null);
+  const tpMeasureLabelRef = useRef<HTMLSpanElement | null>(null);
+  const slMeasureElRef = useRef<HTMLDivElement | null>(null);
+  const slMeasureLabelRef = useRef<HTMLSpanElement | null>(null);
   const livePriceRef = useRef<number>(currentPrice);
   const badgeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const badgeTextElementsRef = useRef<Map<string, HTMLSpanElement>>(new Map());
@@ -994,25 +1003,67 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       const rightLaneOffsetPx = Math.round(priceScaleWidth) + 54;
 
       const paneHeight = containerElRef.current?.clientHeight || 600;
+      const paneWidth = containerElRef.current?.clientWidth || 900;
       const minY = 14;
       const maxY = Math.max(minY + 28, paneHeight - 36);
       const minGapPx = 27;
 
       const rows: { key: string; el: HTMLDivElement; y: number }[] = [];
       const activeDrag = dragPreviewRef.current;
+      const entryBracketDrag = entryBracketDragPreviewRef?.current ?? null;
       const livePxNow = livePriceRef.current > 0 ? livePriceRef.current : currentPrice;
 
-      // 0. Shaded Risk / Reward Zone Overlay (Entry <-> TP emerald, Entry <-> SL rose)
+      // 0. Shaded Risk / Reward Zone Overlay + 1px Vertical Double-Arrow Dollar Gap Indicator
       const tpZoneEl = tpZoneElRef.current;
       const slZoneEl = slZoneElRef.current;
-      const updateZoneBox = (el: HTMLDivElement | null, priceA: number, priceB: number) => {
-        if (!el) return;
-        if (!prefs.showRrZones || priceA <= 0 || priceB <= 0) {
-          el.style.opacity = '0';
+      const measureRightPx = Math.min(
+        Math.max(rightLaneOffsetPx + 235, Math.round(paneWidth * 0.34)),
+        Math.max(rightLaneOffsetPx + 120, paneWidth - 88)
+      );
+
+      const formatDollarGap = (deltaPrice: number, pnlUsd: number | null, isTpSide: boolean): string => {
+        const absDelta = Math.abs(deltaPrice);
+        const pxGapStr =
+          absDelta >= 1000
+            ? `$${absDelta.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : absDelta >= 1
+              ? `$${absDelta.toFixed(2)}`
+              : absDelta >= 0.01
+                ? `$${absDelta.toFixed(4)}`
+                : `$${absDelta.toFixed(6)}`;
+        if (pnlUsd !== null && Number.isFinite(pnlUsd)) {
+          const sign = pnlUsd >= 0 ? '+' : '-';
+          const absPnl = Math.abs(pnlUsd);
+          const pnlStr =
+            absPnl >= 1000
+              ? absPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+              : absPnl >= 1
+                ? absPnl.toFixed(2)
+                : absPnl.toFixed(3);
+          return `${sign}$${pnlStr} · Δ ${pxGapStr}`;
+        }
+        return `${isTpSide ? '+' : '-'}Δ ${pxGapStr}`;
+      };
+
+      const updateZoneAndArrow = (
+        zoneEl: HTMLDivElement | null,
+        measureEl: HTMLDivElement | null,
+        measureLabelEl: HTMLSpanElement | null,
+        priceEntry: number,
+        priceTarget: number,
+        pnlUsd: number | null,
+        isTpSide: boolean
+      ) => {
+        const hideAll = () => {
+          if (zoneEl) zoneEl.style.opacity = '0';
+          if (measureEl) measureEl.style.opacity = '0';
+        };
+        if (priceEntry <= 0 || priceTarget <= 0) {
+          hideAll();
           return;
         }
-        const yA = series.priceToCoordinate(priceA as any);
-        const yB = series.priceToCoordinate(priceB as any);
+        const yA = series.priceToCoordinate(priceEntry as any);
+        const yB = series.priceToCoordinate(priceTarget as any);
         if (
           yA === null ||
           yA === undefined ||
@@ -1021,35 +1072,70 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           !Number.isFinite(Number(yA)) ||
           !Number.isFinite(Number(yB))
         ) {
-          el.style.opacity = '0';
+          hideAll();
           return;
         }
         const top = Math.max(0, Math.min(Number(yA), Number(yB)));
         const bottom = Math.min(paneHeight, Math.max(Number(yA), Number(yB)));
         const h = Math.max(0, bottom - top);
         if (h < 1) {
-          el.style.opacity = '0';
+          hideAll();
           return;
         }
-        el.style.right = `${Math.round(priceScaleWidth)}px`;
-        el.style.transform = `translate3d(0, ${Math.round(top)}px, 0)`;
-        el.style.height = `${Math.round(h)}px`;
-        el.style.opacity = '1';
+
+        if (zoneEl) {
+          if (prefs.showRrZones) {
+            zoneEl.style.right = `${Math.round(priceScaleWidth)}px`;
+            zoneEl.style.transform = `translate3d(0, ${Math.round(top)}px, 0)`;
+            zoneEl.style.height = `${Math.round(h)}px`;
+            zoneEl.style.opacity = '1';
+          } else {
+            zoneEl.style.opacity = '0';
+          }
+        }
+
+        if (measureEl) {
+          if (h < 12) {
+            measureEl.style.opacity = '0';
+          } else {
+            measureEl.style.right = `${measureRightPx}px`;
+            measureEl.style.transform = `translate3d(0, ${Math.round(top)}px, 0)`;
+            measureEl.style.height = `${Math.round(h)}px`;
+            measureEl.style.opacity = '1';
+            if (measureLabelEl) {
+              if (h < 28) {
+                measureLabelEl.style.display = 'none';
+              } else {
+                const txt = formatDollarGap(priceTarget - priceEntry, pnlUsd, isTpSide);
+                if (measureLabelEl.textContent !== txt) {
+                  measureLabelEl.textContent = txt;
+                }
+                measureLabelEl.style.display = 'inline-flex';
+              }
+            }
+          }
+        }
       };
 
       const primarySlSpec = orderSpecs.find((s) => s.kind === 'sl');
       const primaryTpSpec = orderSpecs.find((s) => s.kind === 'tp');
       const liveZoneEntry = entryContext?.entryPrice || 0;
-      const liveZoneTp = primaryTpSpec
-        ? activeDrag && activeDrag.orderId === primaryTpSpec.order.id
-          ? activeDrag.price
-          : primaryTpSpec.price
-        : 0;
-      const liveZoneSl = primarySlSpec
-        ? activeDrag && activeDrag.orderId === primarySlSpec.order.id
-          ? activeDrag.price
-          : primarySlSpec.price
-        : 0;
+      const liveZoneTp =
+        entryBracketDrag?.type === 'tp' && entryBracketDrag.price > 0
+          ? entryBracketDrag.price
+          : primaryTpSpec
+            ? activeDrag && activeDrag.orderId === primaryTpSpec.order.id
+              ? activeDrag.price
+              : primaryTpSpec.price
+            : 0;
+      const liveZoneSl =
+        entryBracketDrag?.type === 'sl' && entryBracketDrag.price > 0
+          ? entryBracketDrag.price
+          : primarySlSpec
+            ? activeDrag && activeDrag.orderId === primarySlSpec.order.id
+              ? activeDrag.price
+              : primarySlSpec.price
+            : 0;
 
       const draftDragCur = activeDraftDragRef.current;
       const draftZoneEntry =
@@ -1080,14 +1166,104 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           : 0;
 
       if (liveZoneEntry > 0 && (liveZoneTp > 0 || liveZoneSl > 0)) {
-        updateZoneBox(tpZoneEl, liveZoneEntry, liveZoneTp);
-        updateZoneBox(slZoneEl, liveZoneEntry, liveZoneSl);
-      } else if (draftZoneEntry > 0) {
-        updateZoneBox(tpZoneEl, draftZoneEntry, draftZoneTp);
-        updateZoneBox(slZoneEl, draftZoneEntry, draftZoneSl);
+        const tpCtx = primaryTpSpec?.orderCtx || entryContext;
+        const slCtx = primarySlSpec?.orderCtx || entryContext;
+        const liveTpPnl =
+          liveZoneTp > 0 && tpCtx
+            ? computeNetAdjustedPnl({
+                entryPrice: liveZoneEntry,
+                targetPrice: liveZoneTp,
+                amount: tpCtx.amount,
+                side: tpCtx.side,
+                isInverse: tpCtx.isInverse,
+                contracts: tpCtx.contracts,
+                contractSize: tpCtx.contractSize,
+                entryFeeRate: effectiveMakerFee,
+                exitFeeRate: effectiveMakerFee,
+                useNet: prefs.netPnlMode,
+              })
+            : null;
+        const liveSlPnl =
+          liveZoneSl > 0 && slCtx
+            ? computeNetAdjustedPnl({
+                entryPrice: liveZoneEntry,
+                targetPrice: liveZoneSl,
+                amount: slCtx.amount,
+                side: slCtx.side,
+                isInverse: slCtx.isInverse,
+                contracts: slCtx.contracts,
+                contractSize: slCtx.contractSize,
+                entryFeeRate: effectiveMakerFee,
+                exitFeeRate: effectiveTakerFee,
+                useNet: prefs.netPnlMode,
+              })
+            : null;
+        updateZoneAndArrow(
+          tpZoneEl,
+          tpMeasureElRef.current,
+          tpMeasureLabelRef.current,
+          liveZoneEntry,
+          liveZoneTp,
+          liveTpPnl ? liveTpPnl.pnlUsd : null,
+          true
+        );
+        updateZoneAndArrow(
+          slZoneEl,
+          slMeasureElRef.current,
+          slMeasureLabelRef.current,
+          liveZoneEntry,
+          liveZoneSl,
+          liveSlPnl ? liveSlPnl.pnlUsd : null,
+          false
+        );
+      } else if (draftZoneEntry > 0 && draftState) {
+        const dSide: 'long' | 'short' = draftState.side === 'Buy' ? 'long' : 'short';
+        const dQty = Math.max(0, Number(draftState.baseAmount || 0));
+        const draftTpPnl =
+          draftZoneTp > 0 && dQty > 0
+            ? computeNetAdjustedPnl({
+                entryPrice: draftZoneEntry,
+                targetPrice: draftZoneTp,
+                amount: dQty,
+                side: dSide,
+                entryFeeRate: effectiveMakerFee,
+                exitFeeRate: effectiveMakerFee,
+                useNet: prefs.netPnlMode,
+              })
+            : null;
+        const draftSlPnl =
+          draftZoneSl > 0 && dQty > 0
+            ? computeNetAdjustedPnl({
+                entryPrice: draftZoneEntry,
+                targetPrice: draftZoneSl,
+                amount: dQty,
+                side: dSide,
+                entryFeeRate: effectiveMakerFee,
+                exitFeeRate: effectiveTakerFee,
+                useNet: prefs.netPnlMode,
+              })
+            : null;
+        updateZoneAndArrow(
+          tpZoneEl,
+          tpMeasureElRef.current,
+          tpMeasureLabelRef.current,
+          draftZoneEntry,
+          draftZoneTp,
+          draftTpPnl ? draftTpPnl.pnlUsd : null,
+          true
+        );
+        updateZoneAndArrow(
+          slZoneEl,
+          slMeasureElRef.current,
+          slMeasureLabelRef.current,
+          draftZoneEntry,
+          draftZoneSl,
+          draftSlPnl ? draftSlPnl.pnlUsd : null,
+          false
+        );
       } else {
-        updateZoneBox(tpZoneEl, 0, 0);
-        updateZoneBox(slZoneEl, 0, 0);
+        updateZoneAndArrow(tpZoneEl, tpMeasureElRef.current, tpMeasureLabelRef.current, 0, 0, null, true);
+        updateZoneAndArrow(slZoneEl, slMeasureElRef.current, slMeasureLabelRef.current, 0, 0, null, false);
       }
 
       // 1. Entry Live P/L Pill
@@ -1506,6 +1682,64 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         }}
         className="absolute pointer-events-none"
       />
+
+      {/* 1px Vertical Double-Arrow Dollar Gap Indicator: Entry <-> TP */}
+      <div
+        ref={tpMeasureElRef}
+        style={{ top: 0, opacity: 0, willChange: 'transform, height' }}
+        className="absolute pointer-events-none flex flex-col items-center justify-between w-[1px]"
+      >
+        <svg width="7" height="5" viewBox="0 0 7 5" className="shrink-0 -mt-[1px] overflow-visible">
+          <path d="M3.5 0 L7 5 L0 5 Z" fill={isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(16, 185, 129, 0.85)'} />
+        </svg>
+        <div
+          className="flex-1 w-[1px]"
+          style={{
+            backgroundColor: isDark ? 'rgba(52, 211, 153, 0.48)' : 'rgba(16, 185, 129, 0.58)',
+          }}
+        />
+        <span
+          ref={tpMeasureLabelRef}
+          style={{
+            backgroundColor: isDark ? 'rgba(4, 34, 24, 0.88)' : 'rgba(236, 253, 245, 0.94)',
+            borderColor: isDark ? 'rgba(52, 211, 153, 0.48)' : 'rgba(16, 185, 129, 0.6)',
+            color: isDark ? '#a7f3d0' : '#065f46',
+          }}
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 items-center px-1.5 py-[1px] rounded border font-mono text-[9.5px] font-bold whitespace-nowrap shadow-sm"
+        />
+        <svg width="7" height="5" viewBox="0 0 7 5" className="shrink-0 -mb-[1px] overflow-visible">
+          <path d="M3.5 5 L7 0 L0 0 Z" fill={isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(16, 185, 129, 0.85)'} />
+        </svg>
+      </div>
+
+      {/* 1px Vertical Double-Arrow Dollar Gap Indicator: Entry <-> SL */}
+      <div
+        ref={slMeasureElRef}
+        style={{ top: 0, opacity: 0, willChange: 'transform, height' }}
+        className="absolute pointer-events-none flex flex-col items-center justify-between w-[1px]"
+      >
+        <svg width="7" height="5" viewBox="0 0 7 5" className="shrink-0 -mt-[1px] overflow-visible">
+          <path d="M3.5 0 L7 5 L0 5 Z" fill={isDark ? 'rgba(251, 113, 133, 0.78)' : 'rgba(225, 29, 72, 0.85)'} />
+        </svg>
+        <div
+          className="flex-1 w-[1px]"
+          style={{
+            backgroundColor: isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.58)',
+          }}
+        />
+        <span
+          ref={slMeasureLabelRef}
+          style={{
+            backgroundColor: isDark ? 'rgba(52, 10, 22, 0.88)' : 'rgba(255, 241, 242, 0.94)',
+            borderColor: isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.6)',
+            color: isDark ? '#fecdd3' : '#9f1239',
+          }}
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 items-center px-1.5 py-[1px] rounded border font-mono text-[9.5px] font-bold whitespace-nowrap shadow-sm"
+        />
+        <svg width="7" height="5" viewBox="0 0 7 5" className="shrink-0 -mb-[1px] overflow-visible">
+          <path d="M3.5 5 L7 0 L0 0 Z" fill={isDark ? 'rgba(251, 113, 133, 0.78)' : 'rgba(225, 29, 72, 0.85)'} />
+        </svg>
+      </div>
 
       {/* Entry Line Right-Edge Live P/L Pill + Direct +TP / +SL / BE Handles */}
       {entryContext && (

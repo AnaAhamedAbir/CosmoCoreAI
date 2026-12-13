@@ -855,6 +855,10 @@ async def place_drag_bracket_endpoint(
         from app.services.manual_trade_service import manual_trade_service
         from app.services.bracket_order_service import BracketOrderService
         import asyncio
+        t_drag_start = time.perf_counter()
+        created_order_id = None
+        created_sl_id = None
+        replaced_ids = []
 
         # 1. Fetch API Key record
         api_key_record = db.query(models.ApiKey).filter(
@@ -1247,6 +1251,7 @@ async def place_drag_bracket_endpoint(
                     sl_cfg['smart_chase_delay_ms'] = 1500
 
                 resolved_avg_entry = float(pos_info.get('entry_price') or 0.0) or current_px
+                pre_spawn_sl_ids = set(BracketOrderService.ACTIVE_SOFTWARE_SL.keys())
                 await BracketOrderService._spawn_bracket_for_amount(
                     exchange=exchange,
                     symbol=req.symbol,
@@ -1263,6 +1268,9 @@ async def place_drag_bracket_endpoint(
                     linked_tp_order_id=linked_tp_id,
                     linked_tp_price=linked_tp_price,
                 )
+                new_sl_ids = [sid for sid in BracketOrderService.ACTIVE_SOFTWARE_SL.keys() if sid not in pre_spawn_sl_ids]
+                if new_sl_ids:
+                    created_sl_id = str(new_sl_ids[-1])
                 sl_mode_label = str(sl_cfg.get('type', 'smart_chase')).replace('_', ' ').title()
                 buyback_tag = " (Buy-Back)" if opposite_side == 'buy' else ""
                 msg = f"🛡️ {sl_mode_label} Stop-Loss{buyback_tag} placed at {final_price} for {final_amount} {req.symbol}"
@@ -1397,8 +1405,8 @@ async def place_drag_bracket_endpoint(
                                 cancelled_any_prior = True
                             sdata['tp_order_id'] = None
 
-                    if cancelled_any_prior:
-                        await asyncio.sleep(0.15)
+                    if cancelled_any_prior and not is_futures:
+                        await asyncio.sleep(0.04)
                 except Exception as tp_c_err:
                     logger.debug(f"Non-fatal prior TP cleanup notice: {tp_c_err}")
 
@@ -1428,7 +1436,10 @@ async def place_drag_bracket_endpoint(
                 )
                 new_tp_id = tp_spawn_res.get('tp_order_id') if isinstance(tp_spawn_res, dict) else None
                 new_tp_price = tp_spawn_res.get('tp_price') if isinstance(tp_spawn_res, dict) else None
+                if cancelled_tp_ids:
+                    replaced_ids = [str(c) for c in cancelled_tp_ids]
                 if new_tp_id:
+                    created_order_id = str(new_tp_id)
                     if record_order_replacement:
                         for old_c_id in cancelled_tp_ids:
                             record_order_replacement(
@@ -1466,18 +1477,25 @@ async def place_drag_bracket_endpoint(
             msg = f"🎯 Take Profit{tp_buyback_tag} placed at {final_price} for {final_amount} {req.symbol}"
 
         manual_trade_service.invalidate_open_orders_cache(api_key_record.id, req.symbol)
-        await _emit_trading_in_app(
-            user_id=current_user.id,
-            title=f"Drag {bracket_type.upper()} Placed: {req.symbol}",
-            message=msg,
-            event_type="bracket_placed",
-            severity="info",
-            meta={"symbol": req.symbol, "price": float(final_price)},
+        execution_speed_ms = max(1, int((time.perf_counter() - t_drag_start) * 1000))
+        asyncio.create_task(
+            _emit_trading_in_app(
+                user_id=current_user.id,
+                title=f"Drag {bracket_type.upper()} Placed: {req.symbol}",
+                message=msg,
+                event_type="bracket_placed",
+                severity="info",
+                meta={"symbol": req.symbol, "price": float(final_price)},
+            )
         )
 
         return {
             "status": "success",
             "bracket_type": bracket_type,
+            "order_id": created_order_id,
+            "sl_id": created_sl_id,
+            "replaced_order_ids": replaced_ids,
+            "execution_speed_ms": execution_speed_ms,
             "price": final_price,
             "amount": final_amount,
             "entry_side": entry_side,

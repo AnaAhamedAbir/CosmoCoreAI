@@ -4736,6 +4736,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const openOrdersRef = useRef<OpenLimitOrder[]>([]);
     const activePositionRef = useRef<FastPositionResponse | null>(activePosition ?? null);
     const dragPreviewRef = useRef<DragPnlPreview | null>(null);
+    const entryBracketDragPreviewRef = useRef<{ type: 'tp' | 'sl'; price: number } | null>(null);
     const dragOverlaySyncRef = useRef<(() => void) | null>(null);
     const isModifyingRef = useRef<boolean>(false);
     const currentPriceRef = useRef<number>(currentPrice);
@@ -5340,6 +5341,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                 altKey,
             });
             lastPrice = snap.price;
+            entryBracketDragPreviewRef.current = { type, price: snap.price };
+            dragOverlaySyncRef.current?.();
             const pxStr = snap.price < 1 ? snap.price.toFixed(6) : snap.price.toFixed(4);
             const pastLiq = type === 'sl' && isSlBeyondLiquidation({
                 slPrice: snap.price,
@@ -5380,6 +5383,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             window.removeEventListener('pointerup', onUp);
             window.removeEventListener('pointercancel', onCancel);
             window.removeEventListener('keydown', onKey);
+            entryBracketDragPreviewRef.current = null;
+            dragOverlaySyncRef.current?.();
             if (localGhost) {
                 try { series.removePriceLine(localGhost); } catch {}
                 localGhost = null;
@@ -5453,9 +5458,88 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
 
             const isFuturesSym = Boolean(symbol && symbol.includes(':'));
             const posSide = entryCtx.side === 'long' ? 'buy' : 'sell';
+            const exitSide: 'buy' | 'sell' = entryCtx.side === 'long' ? 'sell' : 'buy';
             const amt = entryCtx.isInverse && entryCtx.contracts && entryCtx.contracts > 0
                 ? entryCtx.contracts
                 : entryCtx.amount;
+
+            // FAST PATH 1 (0ms Visual + ~25-90ms Backend):
+            // If an existing SL or a single existing TP already sits on the chart for this position side,
+            // immediately move it optimistically and call the fast direct edit/update endpoint instead of
+            // waiting 2-3s for placeDragBracket + full open-orders polling!
+            const matchingExisting =
+                type === 'sl'
+                    ? openOrdersRef.current.find((o) => Boolean(o.isSoftwareSL) && o.side === exitSide)
+                    : (() => {
+                          const tps = openOrdersRef.current.filter(
+                              (o) => !o.isSoftwareSL && o.mode === 'TP' && o.side === exitSide
+                          );
+                          return tps.length === 1 ? tps[0] : undefined;
+                      })();
+
+            if (matchingExisting) {
+                const modKey = `order-${matchingExisting.id}`;
+                const existingLine = wallLinesRef.current.get(modKey);
+                if (existingLine) {
+                    const { color, lineStyle } = getOrderLineVisualStyle(matchingExisting, lastPrice);
+                    existingLine.applyOptions({
+                        price: lastPrice,
+                        color,
+                        lineWidth: 1,
+                        lineStyle,
+                        title: '',
+                    });
+                }
+                dragPreviewRef.current = {
+                    orderId: matchingExisting.id,
+                    price: lastPrice,
+                    isSL: Boolean(matchingExisting.isSoftwareSL),
+                    isTP: matchingExisting.mode === 'TP',
+                    side: matchingExisting.side,
+                    amount: matchingExisting.remaining > 0 ? matchingExisting.remaining : matchingExisting.amount,
+                    entryPrice: matchingExisting.entryPrice || entryCtx.entryPrice,
+                };
+                dragOverlaySyncRef.current?.();
+
+                const modData: PendingOrderModification = {
+                    orderId: matchingExisting.id,
+                    targetOrder: matchingExisting,
+                    newPrice: lastPrice,
+                    originalPrice: matchingExisting.price,
+                    livePrice: livePx,
+                    symbol,
+                    isSL: Boolean(matchingExisting.isSoftwareSL),
+                    modeName: matchingExisting.mode ? matchingExisting.mode.toUpperCase() : (matchingExisting.isSoftwareSL ? 'SL' : 'TP'),
+                    side: matchingExisting.side,
+                    amount: !matchingExisting.isSoftwareSL && matchingExisting.remaining > 0
+                        ? matchingExisting.remaining
+                        : matchingExisting.amount,
+                };
+                await executeOrderModification(modData);
+                return;
+            }
+
+            // FAST PATH 2 (0ms Visual Optimistic Spawn for Brand-New TP/SL):
+            // Immediately render the real chart line + pill + arrow gap at 0ms, then swap temp ID -> server ID!
+            const optTempId = `opt_entry_${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            window.dispatchEvent(new CustomEvent('optimisticAddOpenOrder', {
+                detail: {
+                    apiKeyId: Number(selectedApiKeyId),
+                    symbol,
+                    order: {
+                        id: optTempId,
+                        side: exitSide,
+                        price: lastPrice,
+                        amount: Number(amt || 0),
+                        filled: 0,
+                        remaining: Number(amt || 0),
+                        isSoftwareSL: type === 'sl',
+                        mode: type === 'tp' ? 'TP' : 'SMART_CHASE',
+                        type: type === 'sl' ? 'smart_chase' : 'limit',
+                        entryPrice: entryCtx.entryPrice,
+                    },
+                },
+            }));
 
             const toastId = toast.loading(`Placing ${type.toUpperCase()} at ${lastPrice < 1 ? lastPrice.toFixed(6) : lastPrice.toFixed(4)}...`);
             try {
@@ -5468,9 +5552,44 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     isFutures: isFuturesSym,
                     side: posSide,
                 });
-                toast.success(res?.message || `✅ ${type.toUpperCase()} placed at ${lastPrice < 1 ? lastPrice.toFixed(6) : lastPrice.toFixed(4)}`, { id: toastId });
+                const serverId = String(res?.sl_id || res?.order_id || res?.id || '');
+                const resolvedPx = Number(res?.price || lastPrice);
+                if (serverId) {
+                    window.dispatchEvent(new CustomEvent('optimisticAddOpenOrder', {
+                        detail: {
+                            apiKeyId: Number(selectedApiKeyId),
+                            symbol,
+                            replaceId: optTempId,
+                            order: {
+                                id: serverId,
+                                side: exitSide,
+                                price: resolvedPx,
+                                amount: Number(res?.amount || amt || 0),
+                                filled: 0,
+                                remaining: Number(res?.amount || amt || 0),
+                                isSoftwareSL: type === 'sl',
+                                mode: type === 'tp' ? 'TP' : 'SMART_CHASE',
+                                type: type === 'sl' ? 'smart_chase' : 'limit',
+                                entryPrice: entryCtx.entryPrice,
+                            },
+                        },
+                    }));
+                }
+                if (Array.isArray(res?.replaced_order_ids) && res.replaced_order_ids.length > 0) {
+                    window.dispatchEvent(new CustomEvent('optimisticRemoveOpenOrder', {
+                        detail: { orderIds: res.replaced_order_ids, apiKeyId: selectedApiKeyId },
+                    }));
+                }
+                const speedTxt = res?.execution_speed_ms ? ` (${res.execution_speed_ms}ms ⚡)` : '';
+                toast.success(
+                    (res?.message || `✅ ${type.toUpperCase()} placed at ${resolvedPx < 1 ? resolvedPx.toFixed(6) : resolvedPx.toFixed(4)}`) + speedTxt,
+                    { id: toastId }
+                );
                 window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
             } catch (err: any) {
+                window.dispatchEvent(new CustomEvent('optimisticRemoveOpenOrder', {
+                    detail: { orderId: optTempId, apiKeyId: selectedApiKeyId },
+                }));
                 toast.error(err?.response?.data?.detail || err?.message || `Failed to place ${type.toUpperCase()}`, { id: toastId });
             }
         };
@@ -6547,6 +6666,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         isMovingBreakeven={isMovingBreakeven}
                         cancellingOrderId={cancellingChartOrderId}
                         onStartEntryBracketDrag={handleStartEntryBracketDrag}
+                        entryBracketDragPreviewRef={entryBracketDragPreviewRef}
                         wallsRef={wallsLiveRef}
                         candlesRef={allCandlesRef}
                     />

@@ -3012,6 +3012,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
       const dropPrice = result.price;
       const buyBackSuffix = (type === 'sl' && dropPrice > (effectiveCurrentPrice || 0)) ? ' (BUY-BACK)' : (type === 'tp' && dropPrice < (effectiveCurrentPrice || 0) ? ' (DIP BUY-BACK)' : '');
       const toastId = toast.loading(`Placing ${type.toUpperCase()}${buyBackSuffix} at ${dropPrice < 1 ? dropPrice.toFixed(6) : dropPrice.toFixed(4)}...`);
+      let optHudBracketId = '';
 
       try {
         let targetAmount: number | undefined = undefined;
@@ -3113,6 +3114,30 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
 
         const attachedSlPayload = buildAttachedSlPayload(dropPrice);
 
+        // 0ms Optimistic Chart Line before API round-trip
+        const exitSideOptimistic: 'buy' | 'sell' = targetSide === 'sell' ? 'buy' : 'sell';
+        optHudBracketId = `opt_hud_${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        if (typeof window !== 'undefined' && dropPrice > 0) {
+          window.dispatchEvent(new CustomEvent('optimisticAddOpenOrder', {
+            detail: {
+              apiKeyId: Number(selectedApi),
+              symbol: activeSymbol,
+              order: {
+                id: optHudBracketId,
+                side: exitSideOptimistic,
+                price: dropPrice,
+                amount: Number(targetAmount || 0),
+                filled: 0,
+                remaining: Number(targetAmount || 0),
+                isSoftwareSL: type === 'sl',
+                mode: type === 'tp' ? 'TP' : (slConfig.type?.toUpperCase() || 'SMART_CHASE'),
+                type: type === 'sl' ? (slConfig.type || 'smart_chase') : 'limit',
+                entryPrice: Number(positionData?.entry_price || effectiveCurrentPrice || 0) || undefined,
+              },
+            },
+          }));
+        }
+
         const res = await manualTradeService.placeDragBracket({
           apiKeyId: Number(selectedApi),
           symbol: activeSymbol,
@@ -3126,19 +3151,50 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
           targetOrderId: targetOrderId,
         });
 
-        toast.success(res.message || `✅ ${type.toUpperCase()}${buyBackSuffix} placed at ${dropPrice < 1 ? dropPrice.toFixed(6) : dropPrice.toFixed(4)}`, { id: toastId });
+        const speedTxt = res?.execution_speed_ms ? ` (${res.execution_speed_ms}ms ⚡)` : '';
+        toast.success((res.message || `✅ ${type.toUpperCase()}${buyBackSuffix} placed at ${dropPrice < 1 ? dropPrice.toFixed(6) : dropPrice.toFixed(4)}`) + speedTxt, { id: toastId });
 
-        if (typeof window !== 'undefined' && res?.sl_id && Number(res?.price) > 0) {
-          window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
-            detail: {
-              oldOrderId: String(res.sl_id),
-              newOrderId: String(res.sl_id),
-              oldPrice: Number(res.old_price) > 0 ? Number(res.old_price) : undefined,
-              newPrice: Number(res.price),
-              apiKeyId: selectedApi,
-              symbol: activeSymbol,
-            },
-          }));
+        if (typeof window !== 'undefined') {
+          const resolvedPx = Number(res?.price || dropPrice);
+          const serverId = String(res?.sl_id || res?.order_id || res?.id || '');
+          if (serverId) {
+            window.dispatchEvent(new CustomEvent('optimisticAddOpenOrder', {
+              detail: {
+                apiKeyId: Number(selectedApi),
+                symbol: activeSymbol,
+                replaceId: optHudBracketId,
+                order: {
+                  id: serverId,
+                  side: exitSideOptimistic,
+                  price: resolvedPx,
+                  amount: Number(res?.amount || targetAmount || 0),
+                  filled: 0,
+                  remaining: Number(res?.amount || targetAmount || 0),
+                  isSoftwareSL: type === 'sl',
+                  mode: type === 'tp' ? 'TP' : (slConfig.type?.toUpperCase() || 'SMART_CHASE'),
+                  type: type === 'sl' ? (slConfig.type || 'smart_chase') : 'limit',
+                  entryPrice: Number(positionData?.entry_price || effectiveCurrentPrice || 0) || undefined,
+                },
+              },
+            }));
+          }
+          if (res?.sl_id && Number(res?.price) > 0) {
+            window.dispatchEvent(new CustomEvent('optimisticSwapOpenOrder', {
+              detail: {
+                oldOrderId: String(res.sl_id),
+                newOrderId: String(res.sl_id),
+                oldPrice: Number(res.old_price) > 0 ? Number(res.old_price) : undefined,
+                newPrice: Number(res.price),
+                apiKeyId: selectedApi,
+                symbol: activeSymbol,
+              },
+            }));
+          }
+          if (Array.isArray(res?.replaced_order_ids) && res.replaced_order_ids.length > 0) {
+            window.dispatchEvent(new CustomEvent('optimisticRemoveOpenOrder', {
+              detail: { orderIds: res.replaced_order_ids, apiKeyId: selectedApi },
+            }));
+          }
         }
         fetchBalance(true);
         fetchActiveBrackets(true);
@@ -3146,6 +3202,11 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
           window.dispatchEvent(new CustomEvent('refreshOpenOrders'));
         }
       } catch (err: any) {
+        if (typeof window !== 'undefined' && optHudBracketId) {
+          window.dispatchEvent(new CustomEvent('optimisticRemoveOpenOrder', {
+            detail: { orderId: optHudBracketId, apiKeyId: selectedApi },
+          }));
+        }
         toast.error(err?.response?.data?.detail || err?.message || `Failed to place ${type.toUpperCase()}`, { id: toastId });
       }
     };

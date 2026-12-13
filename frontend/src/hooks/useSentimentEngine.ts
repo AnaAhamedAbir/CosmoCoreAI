@@ -137,7 +137,7 @@ export const useSentimentEngine = () => {
                 inflSettled,
                 domSettled,
             ] = await Promise.allSettled([
-                api.get('/sentiment/news', { params: { model: aiModel }, signal }),
+                api.get('/sentiment/news', { params: { model: aiModel, symbol: activePair }, signal }),
                 api.get('/sentiment/fear-greed', { signal }),
                 api.get('/sentiment/correlation', { params: { symbol: activePair, period: activeTimeframe }, signal }),
                 api.get('/sentiment/heatmap', { signal }),

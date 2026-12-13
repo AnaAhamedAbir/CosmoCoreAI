@@ -308,12 +308,22 @@ class MarketService:
                     sell_vol += trade_cost
             
             netflow = buy_vol - sell_vol
-            
+
+            # Derive real retail sentiment (0-100) from live NLP social/news service (Redis cached)
+            retail_sentiment = 50.0
+            try:
+                from app.services.nlp_sentiment_service import nlp_sentiment_service
+                nlp_res = await nlp_sentiment_service.get_live_score(symbol)
+                social_comp = float(nlp_res.get("social_nlp_score", 0.0))
+                retail_sentiment = round(max(0.0, min(100.0, (social_comp + 1.0) * 50.0)), 2)
+            except Exception:
+                retail_sentiment = 50.0
+
             return {
                 "smart_money_score": round(smart_money_score, 2),
                 "exchange_netflow": round(netflow, 2),
                 "price": current_price,
-                "retail_sentiment": 50.0 # Placeholder or could be derived from social volume if we had it here
+                "retail_sentiment": retail_sentiment
             }
 
 

@@ -48,6 +48,9 @@ import SmartExecutionWidget from '@/components/features/trading/SmartExecutionWi
 import { ArbitrageScannerWidget } from '@/components/features/sentiment/ArbitrageScannerWidget';
 import { SentimentCommandCenter } from '@/components/features/sentiment/SentimentCommandCenter';
 import { MacroEconomicWidget } from '@/components/features/sentiment/MacroEconomicWidget';
+import SentimentGeoMap from '@/components/features/sentiment/SentimentGeoMap';
+import { CatalystsAndTrendingWidget } from '@/components/features/sentiment/CatalystsAndTrendingWidget';
+import { DevVsHypeWidget } from '@/components/features/sentiment/DevVsHypeWidget';
 
 // Skeletons
 import { MetricsSkeleton } from '@/components/features/sentiment/skeletons/MetricsSkeleton';
@@ -845,7 +848,7 @@ const SentimentEngine: React.FC = () => {
                                 id: 'all',
                                 label: 'All Intelligence (Full Desk)',
                                 icon: <Layers className="w-3.5 h-3.5" />,
-                                badge: '18 Modules',
+                                badge: '21 Modules',
                             },
                             {
                                 id: 'overview',
@@ -995,6 +998,8 @@ const SentimentEngine: React.FC = () => {
 
                         <MacroEconomicWidget />
 
+                        <SentimentGeoMap symbol={activePair} />
+
                         <CommunityVoting
                             votes={pollStats}
                             onVote={handleVote}
@@ -1048,6 +1053,15 @@ const SentimentEngine: React.FC = () => {
                             </div>
                         </div>
                     )}
+
+                    {/* Trending Narrative Radar & Upcoming Coin Catalysts (CoinGecko + CoinPaprika) */}
+                    <CatalystsAndTrendingWidget
+                        symbol={activePair}
+                        onSelectPair={setActivePair}
+                    />
+
+                    {/* Hype vs Reality Matrix (GitHub Core Dev Activity vs Reddit/HN/CoinGecko Social Buzz) */}
+                    <DevVsHypeWidget symbol={activePair} />
 
                     {/* Narrative Mindshare Cloud + Top Emerging Narratives */}
                     <SentimentNarratives

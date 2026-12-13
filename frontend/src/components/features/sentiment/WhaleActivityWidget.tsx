@@ -5,10 +5,12 @@ import { ExternalLink, RefreshCw, Wallet, Radio, Anchor, Zap } from 'lucide-reac
 import apiClient from '@/services/client';
 
 interface WhaleAlert {
-    hash: string;
+    hash?: string;
     symbol: string;
     volume: number;
     price: number;
+    usd_value?: number;
+    side?: 'buy' | 'sell' | string;
     timestamp: string;
     exchange: string;
 }
@@ -138,24 +140,39 @@ export const WhaleActivityWidget: React.FC = React.memo(() => {
                                         <div>
                                             <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                                                 {alert.volume.toFixed(2)} <span className="text-slate-500 font-normal">{alert.symbol}</span>
+                                                {alert.side && (
+                                                    <span
+                                                        className={`px-1.5 py-0.2 rounded text-[9px] font-mono uppercase font-black ${
+                                                            alert.side.toLowerCase() === 'sell'
+                                                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                        }`}
+                                                    >
+                                                        {alert.side.toUpperCase()}
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="text-[9px] text-slate-500 mt-0.5 uppercase tracking-wide font-mono">
-                                                {new Date(alert.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                                {alert.exchange} • {new Date(alert.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                             </div>
                                         </div>
                                     </div>
 
                                     <div className="text-right flex flex-col items-end">
                                         <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-300">
-                                            {formatCurrency(alert.price * alert.volume)}
+                                            {formatCurrency(alert.usd_value || alert.price * alert.volume)}
                                         </span>
                                         <a
-                                            href={`https://etherscan.io/`}
+                                            href={
+                                                alert.hash
+                                                    ? `https://etherscan.io/tx/${alert.hash}`
+                                                    : `https://www.binance.com/en/trade/${alert.symbol.replace('/', '_')}`
+                                            }
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             className="text-[9px] text-slate-500 dark:text-slate-600 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 mt-0.5 transition-colors group-hover/item:text-blue-600/80 dark:group-hover/item:text-blue-400/80"
                                         >
-                                            View Tx <ExternalLink className="h-2 w-2" />
+                                            {alert.hash ? 'View Tx' : 'Inspect Pair'} <ExternalLink className="h-2 w-2" />
                                         </a>
                                     </div>
                                 </div>

@@ -92,11 +92,13 @@ const ModernHeatmapContent = (props: any) => {
                             x={cx}
                             y={cy + 20}
                             textAnchor="middle"
-                            fill={isDark ? 'rgba(255,255,255,0.55)' : '#475569'}
-                            fontSize={8}
+                            fill={isDark ? 'rgba(255,255,255,0.6)' : '#475569'}
+                            fontSize={8.5}
                             fontWeight={600}
                         >
-                            {(marketCap / 1_000_000_000).toFixed(0)}B
+                            {marketCap >= 1_000_000_000_000
+                                ? `$${(marketCap / 1_000_000_000_000).toFixed(2)}T`
+                                : `$${(marketCap / 1_000_000_000).toFixed(1)}B`}
                         </text>
                     )}
                 </>
@@ -165,10 +167,35 @@ export const SentimentHeatmap: React.FC<SentimentHeatmapProps> = React.memo(({ h
                                 content={({ active, payload }) => {
                                     if (active && payload && payload.length) {
                                         const data = payload[0].payload;
+                                        const mcap = Number(data.marketCap || 0);
+                                        const mcapStr =
+                                            mcap >= 1_000_000_000_000
+                                                ? `$${(mcap / 1_000_000_000_000).toFixed(2)}T`
+                                                : `$${(mcap / 1_000_000_000).toFixed(2)}B`;
+                                        const chg = Number(data.priceChange24h ?? data.priceChange ?? 0);
                                         return (
-                                            <div className="bg-white dark:bg-[#0A0A0A] p-3 rounded-xl shadow-2xl border border-slate-200 dark:border-white/10 min-w-[160px]">
-                                                <h4 className="text-sm font-black text-slate-800 dark:text-white">{data.name}</h4>
-                                                <p className="text-xs font-mono text-cyan-500">Score: {data.sentimentScore}</p>
+                                            <div className="bg-white dark:bg-[#0A0A0A] p-3 rounded-xl shadow-2xl border border-slate-200 dark:border-white/10 min-w-[185px] font-mono space-y-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <h4 className="text-sm font-black text-slate-800 dark:text-white">{data.name}</h4>
+                                                    <span className="text-[10px] font-bold text-slate-400">{data.symbol}</span>
+                                                </div>
+                                                <p className="text-xs text-cyan-500 font-bold">
+                                                    Sentiment: {data.sentimentScore > 0 ? '+' : ''}{data.sentimentScore}
+                                                </p>
+                                                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                                                    Market Cap: <strong className="text-slate-900 dark:text-white">{mcapStr}</strong>
+                                                </p>
+                                                <p className={`text-[11px] font-bold ${chg >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                                    24h Change: {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
+                                                </p>
+                                                {typeof data.newsMentions === 'number' && data.newsMentions > 0 && (
+                                                    <p className="text-[10px] text-indigo-500">
+                                                        Live Headlines: {data.newsMentions}
+                                                    </p>
+                                                )}
+                                                <p className="text-[9.5px] text-slate-400 pt-1 border-t border-slate-100 dark:border-white/5">
+                                                    Source: {data.source || 'CoinGecko'} + Live NLP
+                                                </p>
                                             </div>
                                         );
                                     }

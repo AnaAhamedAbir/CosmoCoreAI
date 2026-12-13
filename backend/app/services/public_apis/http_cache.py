@@ -1,0 +1,208 @@
+"""
+Shared HTTP + Two-Tier Cache (Redis + In-Memory TTL + Stale-While-Revalidate)
+utility for all modular public-api providers in CosmoCoreAI.
+
+Design principles for SaaS production reliability:
+1. Never hammer external free/public APIs per user request — cache aggressively in Redis
+   with an automatic in-memory fallback when Redis is unavailable (e.g., local dev / tests).
+2. Track per-provider 429 rate-limit cooldown windows so a single upstream limit never
+   cascades into slow timeouts.
+3. Keep a longer-lived stale cache copy (e.g., 6x TTL) so transient upstream errors serve
+   the last verified REAL snapshot rather than synthetic/mock numbers.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, Callable, Coroutine, Dict, Optional
+
+import httpx
+
+from app.core.redis import redis_manager
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_USER_AGENT = "CosmoCoreAI-SentimentEngine/2.0 (+https://cosmocore.ai)"
+
+
+class CachedPublicHTTPClient:
+    """Thread/async-safe two-tier cache + rate-limit-aware HTTP helper."""
+
+    def __init__(self) -> None:
+        # key -> (expires_at_mono, stale_until_mono, value)
+        self._mem_cache: Dict[str, tuple[float, float, Any]] = {}
+        # provider_name -> cooldown_until_mono
+        self._cooldowns: Dict[str, float] = {}
+
+    def is_in_cooldown(self, provider: str) -> bool:
+        until = self._cooldowns.get(provider, 0.0)
+        return time.monotonic() < until
+
+    def set_cooldown(self, provider: str, seconds: int = 300) -> None:
+        self._cooldowns[provider] = time.monotonic() + max(30, seconds)
+        logger.warning(f"[PublicAPI:{provider}] Rate-limit cooldown enabled for {seconds}s.")
+
+    async def get_cached(self, cache_key: str, allow_stale: bool = False) -> Optional[Any]:
+        now = time.monotonic()
+        entry = self._mem_cache.get(cache_key)
+        if entry is not None:
+            exp, stale_exp, val = entry
+            if now < exp:
+                return val
+            if allow_stale and now < stale_exp:
+                return val
+
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                raw = await redis.get(cache_key)
+                if raw:
+                    val = json.loads(raw)
+                    # Warm memory cache briefly (30s) to avoid repeated Redis round-trips
+                    self._mem_cache[cache_key] = (now + 30.0, now + 3600.0, val)
+                    return val
+                if allow_stale:
+                    stale_raw = await redis.get(f"{cache_key}:stale")
+                    if stale_raw:
+                        return json.loads(stale_raw)
+            except Exception as exc:
+                logger.debug(f"[PublicAPICache] Redis read skipped for {cache_key}: {exc}")
+
+        return None
+
+    async def set_cached(self, cache_key: str, value: Any, ttl_seconds: int = 300) -> None:
+        now = time.monotonic()
+        stale_ttl = max(ttl_seconds * 6, 3600)
+        self._mem_cache[cache_key] = (now + ttl_seconds, now + stale_ttl, value)
+
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                payload = json.dumps(value, default=str)
+                await redis.setex(cache_key, ttl_seconds, payload)
+                await redis.setex(f"{cache_key}:stale", stale_ttl, payload)
+            except Exception as exc:
+                logger.debug(f"[PublicAPICache] Redis write skipped for {cache_key}: {exc}")
+
+    async def fetch_json(
+        self,
+        url: str,
+        *,
+        provider: str,
+        cache_key: str,
+        ttl_seconds: int = 300,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 10.0,
+        cooldown_on_429: int = 300,
+    ) -> Optional[Any]:
+        cached = await self.get_cached(cache_key, allow_stale=False)
+        if cached is not None:
+            return cached
+
+        if self.is_in_cooldown(provider):
+            return await self.get_cached(cache_key, allow_stale=True)
+
+        req_headers = {
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Accept": "application/json, text/plain, */*",
+        }
+        if headers:
+            req_headers.update(headers)
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)),
+                follow_redirects=True,
+                headers=req_headers,
+            ) as client:
+                resp = await client.get(url, params=params)
+
+                if resp.status_code == 429:
+                    retry_after = resp.headers.get("Retry-After")
+                    cooldown = (
+                        max(int(retry_after), cooldown_on_429)
+                        if retry_after and retry_after.isdigit()
+                        else cooldown_on_429
+                    )
+                    self.set_cooldown(provider, cooldown)
+                    return await self.get_cached(cache_key, allow_stale=True)
+
+                if resp.status_code in (401, 403):
+                    logger.warning(f"[PublicAPI:{provider}] HTTP {resp.status_code} for {url}")
+                    self.set_cooldown(provider, min(cooldown_on_429, 180))
+                    return await self.get_cached(cache_key, allow_stale=True)
+
+                resp.raise_for_status()
+                data = resp.json()
+                await self.set_cached(cache_key, data, ttl_seconds=ttl_seconds)
+                return data
+        except Exception as exc:
+            logger.warning(f"[PublicAPI:{provider}] Fetch error for {url}: {exc}")
+            return await self.get_cached(cache_key, allow_stale=True)
+
+    async def fetch_text(
+        self,
+        url: str,
+        *,
+        provider: str,
+        cache_key: str,
+        ttl_seconds: int = 900,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+    ) -> Optional[str]:
+        cached = await self.get_cached(cache_key, allow_stale=False)
+        if isinstance(cached, str):
+            return cached
+
+        if self.is_in_cooldown(provider):
+            stale = await self.get_cached(cache_key, allow_stale=True)
+            return stale if isinstance(stale, str) else None
+
+        req_headers = {"User-Agent": DEFAULT_USER_AGENT}
+        if headers:
+            req_headers.update(headers)
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)),
+                follow_redirects=True,
+                headers=req_headers,
+            ) as client:
+                resp = await client.get(url, params=params)
+                if resp.status_code == 429:
+                    self.set_cooldown(provider, 300)
+                    stale = await self.get_cached(cache_key, allow_stale=True)
+                    return stale if isinstance(stale, str) else None
+                resp.raise_for_status()
+                text = resp.text
+                await self.set_cached(cache_key, text, ttl_seconds=ttl_seconds)
+                return text
+        except Exception as exc:
+            logger.warning(f"[PublicAPI:{provider}] Text fetch error for {url}: {exc}")
+            stale = await self.get_cached(cache_key, allow_stale=True)
+            return stale if isinstance(stale, str) else None
+
+    async def get_or_compute(
+        self,
+        cache_key: str,
+        ttl_seconds: int,
+        compute_fn: Callable[[], Coroutine[Any, Any, Any]],
+    ) -> Any:
+        cached = await self.get_cached(cache_key, allow_stale=False)
+        if cached is not None:
+            return cached
+        try:
+            result = await compute_fn()
+            if result is not None:
+                await self.set_cached(cache_key, result, ttl_seconds=ttl_seconds)
+            return result
+        except Exception as exc:
+            logger.warning(f"[PublicAPICache] Compute failed for {cache_key}: {exc}")
+            return await self.get_cached(cache_key, allow_stale=True)
+
+
+public_http = CachedPublicHTTPClient()

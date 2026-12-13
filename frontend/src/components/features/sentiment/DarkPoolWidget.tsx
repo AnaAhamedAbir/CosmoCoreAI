@@ -32,16 +32,22 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
     const [data, setData] = useState<InstitutionalData | null>(null);
     const [loading, setLoading] = useState(true);
 
-    // Mock data for chart
-    const mockChartData = [
-        { name: '10:00', flow: 2.5 },
-        { name: '10:15', flow: -1.2 },
-        { name: '10:30', flow: 4.0 },
-        { name: '10:45', flow: -0.5 },
-        { name: '11:00', flow: 1.8 },
-        { name: '11:15', flow: 3.2 },
-        { name: '11:30', flow: -2.1 },
-    ];
+    // Derive real flow delta chart bars directly from live block_trades (zero mock data)
+    const flowChartData = React.useMemo(() => {
+        const trades = data?.block_trades || [];
+        if (trades.length === 0) return [];
+        return [...trades]
+            .reverse()
+            .slice(-10)
+            .map((t) => {
+                const usdK = Number(((t.value_usd || 0) / 1000).toFixed(1));
+                const signedFlow = t.side === 'BUY' ? usdK : -usdK;
+                const timeLabel = t.timestamp
+                    ? new Date(t.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : '';
+                return { name: timeLabel, flow: signedFlow };
+            });
+    }, [data?.block_trades]);
 
     useEffect(() => {
         const fetchData = async () => {
@@ -128,29 +134,36 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
                             <span>Flow Delta</span>
                             <Activity className="h-3 w-3 opacity-50" />
                         </div>
-                        <ResponsiveContainer width="100%" height="80%" debounce={220}>
-                            <BarChart data={mockChartData}>
-                                <Tooltip
-                                    cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)' }}
-                                    contentStyle={{
-                                        backgroundColor: isDark ? '#0A0A0A' : '#FFFFFF',
-                                        borderColor: isDark ? '#334155' : '#E2E8F0',
-                                        color: isDark ? '#F8FAFC' : '#0F172A',
-                                        fontSize: '12px',
-                                        borderRadius: '8px'
-                                    }}
-                                />
-                                <Bar dataKey="flow" radius={[2, 2, 0, 0]}>
-                                    {mockChartData.map((entry, index) => (
-                                        <Cell
-                                            key={`cell-${index}`}
-                                            fill={entry.flow > 0 ? '#10b981' : '#f43f5e'}
-                                            fillOpacity={0.8}
-                                        />
-                                    ))}
-                                </Bar>
-                            </BarChart>
-                        </ResponsiveContainer>
+                        {flowChartData.length === 0 ? (
+                            <div className="h-[80%] flex items-center justify-center text-[10px] font-mono text-slate-400">
+                                Awaiting live block flow...
+                            </div>
+                        ) : (
+                            <ResponsiveContainer width="100%" height="80%" debounce={220}>
+                                <BarChart data={flowChartData}>
+                                    <Tooltip
+                                        cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)' }}
+                                        formatter={(val: any) => [`$${Number(val).toFixed(1)}k`, 'Block Flow']}
+                                        contentStyle={{
+                                            backgroundColor: isDark ? '#0A0A0A' : '#FFFFFF',
+                                            borderColor: isDark ? '#334155' : '#E2E8F0',
+                                            color: isDark ? '#F8FAFC' : '#0F172A',
+                                            fontSize: '11px',
+                                            borderRadius: '8px'
+                                        }}
+                                    />
+                                    <Bar dataKey="flow" radius={[2, 2, 0, 0]}>
+                                        {flowChartData.map((entry, index) => (
+                                            <Cell
+                                                key={`cell-${index}`}
+                                                fill={entry.flow > 0 ? '#10b981' : '#f43f5e'}
+                                                fillOpacity={0.85}
+                                            />
+                                        ))}
+                                    </Bar>
+                                </BarChart>
+                            </ResponsiveContainer>
+                        )}
                     </div>
                 </div>
 

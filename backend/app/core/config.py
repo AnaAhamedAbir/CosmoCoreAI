@@ -94,9 +94,16 @@ class Settings(BaseSettings):
     
     # News API Key
     NEWS_API_KEY: Optional[str] = None
+    GNEWS_API_KEY: Optional[str] = None
+    NEWSDATA_API_KEY: Optional[str] = None
 
-    # CoinGecko API Key
+    # Public Crypto / Macro / Finance Intelligence APIs (All optional - keyless real fallbacks built in)
     COINGECKO_API_KEY: Optional[str] = None
+    CRYPTOCOMPARE_API_KEY: Optional[str] = None
+    FRED_API_KEY: Optional[str] = None
+    MARKETSTACK_API_KEY: Optional[str] = None
+    FINNHUB_API_KEY: Optional[str] = None
+    ALPHA_VANTAGE_API_KEY: Optional[str] = None
 
     # Financial Modeling Prep API Key
     FMP_API_KEY: Optional[str] = None

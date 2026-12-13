@@ -9,32 +9,48 @@ class ExchangeFlowService:
     @staticmethod
     async def fetch_latest_block_txs():
         """
-        Fetch full transaction list from the latest block via Etherscan.
+        Fetch full transaction list from the latest Ethereum block.
+        Uses Etherscan v2 API when ETHERSCAN_API_KEY is configured, and seamlessly falls back
+        to PublicNode Ethereum Mainnet JSON-RPC (keyless, 100% live) otherwise.
         """
-        if not settings.ETHERSCAN_API_KEY:
-            logger.warning("ETHERSCAN_API_KEY missing. Returning empty list.")
-            return []
+        key = (settings.ETHERSCAN_API_KEY or "").strip()
+        has_etherscan_key = bool(key) and not key.lower().startswith(("your_", "placeholder"))
 
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            if has_etherscan_key:
+                try:
+                    url = f"https://api.etherscan.io/v2/api?chainid=1&module=proxy&action=eth_getBlockByNumber&tag=latest&boolean=true&apikey={key}"
+                    async with session.get(url) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            result = data.get("result")
+                            if isinstance(result, dict) and result.get("transactions"):
+                                return result["transactions"]
+                except Exception as e:
+                    logger.warning(f"Etherscan block fetch failed, falling back to Public ETH RPC: {e}")
+
+            # Keyless real Ethereum Mainnet RPC fallback (eth_getBlockByNumber)
             try:
-                # 1. Get Latest Block (Full Transactions) via v2 API
-                url = f"https://api.etherscan.io/v2/api?chainid=1&module=proxy&action=eth_getBlockByNumber&tag=latest&boolean=true&apikey={settings.ETHERSCAN_API_KEY}"
-                
-                async with session.get(url) as response:
-                    if response.status != 200:
-                        logger.error(f"Etherscan API Error: {response.status}")
-                        return []
-                    
-                    data = await response.json()
-                    result = data.get("result")
-                    
-                    if not result or "transactions" not in result:
-                        return []
-                        
-                    return result["transactions"]
+                rpc_payload = {
+                    "jsonrpc": "2.0",
+                    "method": "eth_getBlockByNumber",
+                    "params": ["latest", True],
+                    "id": 1,
+                }
+                async with session.post(
+                    "https://ethereum-rpc.publicnode.com",
+                    json=rpc_payload,
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    if response.status == 200:
+                        data = await response.json()
+                        result = data.get("result")
+                        if isinstance(result, dict) and result.get("transactions"):
+                            return result["transactions"]
             except Exception as e:
-                logger.error(f"Error fetching block txs: {e}")
-                return []
+                logger.error(f"Public ETH RPC block fetch error: {e}")
+
+            return []
 
     @staticmethod
     async def calculate_netflow():

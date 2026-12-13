@@ -17,6 +17,17 @@ async def get_exchange_flow_metrics():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/telemetry/{symbol:path}")
+async def get_on_chain_telemetry(symbol: str):
+    """
+    Get real multi-chain on-chain telemetry:
+    Bitcoin Mempool/Blockchain.com, Ethereum Gas Oracle, and DeFiLlama Chain TVL & Stablecoin flows.
+    """
+    try:
+        return await on_chain_service.get_telemetry_only(symbol)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/{symbol}")
 async def get_on_chain_metrics(symbol: str):
     """

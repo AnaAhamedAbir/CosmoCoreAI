@@ -511,18 +511,94 @@ class NewsService:
             
         return result
 
-    async def fetch_news(self, model: str = "vader"):
-        """Fetch latest news with Fallback"""
-        try:
-            # Main query
-            data = await self.fetch_google_news_data(query="Cryptocurrency Bitcoin market", period='1d', model=model)
-            if not data:
-                print("⚠️ Warning: Empty news data, using fallback.")
-                return self.get_mock_news()
-            return data
-        except Exception as e:
-            print(f"❌ News Fetch Error: {e}. Using fallback data.")
-            return self.get_mock_news()
+    async def fetch_news(self, model: str = "vader", symbol: str | None = None):
+        """
+        Fetch real multi-source crypto news & social intelligence (ZERO mock data).
+        Combines CryptoCompare News + Asset-Targeted Google News RSS + Reddit + Hacker News
+        + optional Finnhub/AlphaVantage/GNews/NewsData, scored with VADER or FinBERT.
+        """
+        from app.services.public_apis.crypto_market_provider import normalize_base_symbol
+        from app.services.public_apis.news_social_provider import news_social_provider
+
+        base = normalize_base_symbol(symbol) if symbol else None
+        google_query = f"{base} cryptocurrency market" if base else "Cryptocurrency Bitcoin market"
+
+        cc_task = news_social_provider.get_cryptocompare_news(symbol=base, limit=25)
+        google_task = self.fetch_google_news_data(query=google_query, period='1d', model=model)
+        reddit_task = news_social_provider.get_reddit_posts(symbol=base, limit=12)
+        hn_task = news_social_provider.get_hackernews_crypto(symbol=base, limit=8)
+        premium_task = news_social_provider.get_optional_premium_news(symbol=base)
+
+        cc_res, google_res, reddit_res, hn_res, premium_res = await asyncio.gather(
+            cc_task, google_task, reddit_task, hn_task, premium_task, return_exceptions=True
+        )
+
+        combined = []
+        seen_keys = set()
+
+        def _append_items(items, needs_finbert: bool = False):
+            if not isinstance(items, list):
+                return
+            for item in items:
+                title = str(item.get("content") or "").strip()
+                url = str(item.get("url") or "").strip()
+                dedup = (url or title).lower()
+                if not title or dedup in seen_keys:
+                    continue
+                seen_keys.add(dedup)
+                entry = dict(item)
+                # Ensure impact_level / impact_score exist on every item
+                if "impact_level" not in entry or "impact_score" not in entry:
+                    imp = impact_analysis_service.calculate_impact(title, float(entry.get("score", 50.0)))
+                    entry["impact_level"] = imp["level"]
+                    entry["impact_score"] = imp["score"]
+                combined.append((entry, needs_finbert))
+
+        _append_items(cc_res, needs_finbert=(model.lower() == "finbert"))
+        _append_items(premium_res, needs_finbert=(model.lower() == "finbert"))
+        _append_items(google_res, needs_finbert=False)  # Already analyzed with requested model
+        _append_items(reddit_res, needs_finbert=(model.lower() == "finbert"))
+        _append_items(hn_res, needs_finbert=(model.lower() == "finbert"))
+
+        # Optional FinBERT re-scoring for non-Google items when user selects FinBERT
+        final_items = []
+        finbert_batch_indices = []
+        finbert_texts = []
+        for idx, (entry, needs_fb) in enumerate(combined):
+            final_items.append(entry)
+            if needs_fb:
+                finbert_batch_indices.append(idx)
+                finbert_texts.append(entry["content"])
+
+        if finbert_texts and model.lower() == "finbert":
+            try:
+                fb_results = await asyncio.to_thread(self.analyze_batch, finbert_texts[:30])
+                for idx, fb in zip(finbert_batch_indices[:30], fb_results):
+                    lbl = str(fb.get("label", "neutral")).lower()
+                    conf = float(fb.get("score", 0.0))
+                    score_val = 50.0 + (conf * 50.0) if lbl == "positive" else (50.0 - conf * 50.0) if lbl == "negative" else 50.0
+                    final_items[idx]["sentiment"] = lbl.capitalize()
+                    final_items[idx]["score"] = round(score_val, 2)
+                    imp = impact_analysis_service.calculate_impact(final_items[idx]["content"], score_val)
+                    final_items[idx]["impact_level"] = imp["level"]
+                    final_items[idx]["impact_score"] = imp["score"]
+            except Exception as exc:
+                logger.warning(f"FinBERT batch rescore skipped: {exc}")
+
+        # Sort newest first (best effort on ISO / RFC timestamps)
+        def _sort_key(it):
+            ts = str(it.get("timestamp") or "")
+            try:
+                from dateutil import parser as dt_parser
+                dt = dt_parser.parse(ts)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.timestamp()
+            except Exception:
+                return 0.0
+
+        final_items.sort(key=_sort_key, reverse=True)
+        return final_items[:60]
 
 
     async def fetch_historical_sentiment(self, days=7):
@@ -682,74 +758,35 @@ class NewsService:
 
     async def fetch_social_sentiment(self, asset: str):
         """
-        Fetch social sentiment from Reddit and Twitter (Mock for now).
-        TODO: Integrate real APIs (Reddit PRAW, Twitter API v2).
+        Fetch real social sentiment from Reddit (public JSON) and Hacker News (Algolia).
+        100% live data — zero mocked placeholders.
         """
+        from app.services.public_apis.news_social_provider import news_social_provider
         try:
-            # Simulate network delay associated with API calls
-            await asyncio.sleep(0.5)
-            
-            mock_data = [
-                {
-                    'source': 'Reddit',
-                    'text': f'{asset} is looking strong on the daily chart! Bullish momentum building.',
-                    'sentiment_score': 0.8
-                },
-                {
-                    'source': 'Reddit', 
-                    'text': f'Not sure about {asset} right now, classic bear trap setup.',
-                    'sentiment_score': -0.4
-                },
-                {
-                    'source': 'Twitter',
-                    'text': f'Just bought more #{asset}! 🚀 #ToTheMoon',
-                    'sentiment_score': 0.9
-                },
-                 {
-                    'source': 'Twitter',
-                    'text': f'Market looking shaky, sold my {asset} bag.',
-                    'sentiment_score': -0.3
-                }
-            ]
-            return mock_data
-            
+            reddit_posts, hn_posts = await asyncio.gather(
+                news_social_provider.get_reddit_posts(symbol=asset, limit=15),
+                news_social_provider.get_hackernews_crypto(symbol=asset, limit=10),
+                return_exceptions=True,
+            )
+            results = []
+            for batch in (reddit_posts, hn_posts):
+                if not isinstance(batch, list):
+                    continue
+                for post in batch:
+                    results.append({
+                        'source': post.get('source', 'Social'),
+                        'text': post.get('content', ''),
+                        'url': post.get('url', ''),
+                        'sentiment': post.get('sentiment', 'Neutral'),
+                        'sentiment_score': float(post.get('compound', 0.0)),
+                        'engagement': int(post.get('engagement', 0)),
+                        'timestamp': post.get('timestamp', ''),
+                    })
+            results.sort(key=lambda x: x.get('engagement', 0), reverse=True)
+            return results
         except Exception as e:
-            print(f"❌ Social Sentiment Fetch Error: {e}")
+            logger.warning(f"Social Sentiment Fetch Error: {e}")
             return []
-
-    # --- MOCK DATA GENERATORS (For when API fails) ---
-    
-    def get_mock_news(self):
-        """Returns dummy news when connection fails"""
-        return [
-            {
-                "id": "mock_1",
-                "source": "CryptoDaily (Mock)",
-                "content": "Bitcoin shows resilience above $95k despite global uncertainty.",
-                "url": "#",
-                "sentiment": "Positive",
-                "timestamp": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
-                "type": "news"
-            },
-            {
-                "id": "mock_2",
-                "source": "MarketWatch (Mock)",
-                "content": "Ethereum network activity surges to new highs.",
-                "url": "#",
-                "sentiment": "Positive",
-                "timestamp": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
-                "type": "news"
-            },
-            {
-                "id": "mock_3",
-                "source": "CoinDesk (Mock)",
-                "content": "Analysts warn of potential short-term volatility in altcoins.",
-                "url": "#",
-                "sentiment": "Negative",
-                "timestamp": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
-                "type": "news"
-            }
-        ]
             
     # Fetch real historical sentiment using Fear & Greed Index
     def _get_real_historical_data(self, days):

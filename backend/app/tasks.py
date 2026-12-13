@@ -83,14 +83,14 @@ def task_fetch_latest_news():
         return f"News fetch failed: {str(e)}"
 
 @celery_app.task(name="app.tasks.sync_fetch_news_heavy")
-def sync_fetch_news_heavy(model: str):
+def sync_fetch_news_heavy(model: str, symbol: str | None = None):
     from app.services.news_service import news_service
     try:
         loop = asyncio.get_event_loop()
     except RuntimeError:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-    return loop.run_until_complete(news_service.fetch_news(model=model))
+    return loop.run_until_complete(news_service.fetch_news(model=model, symbol=symbol))
 
 @celery_app.task(name="app.tasks.sync_sentiment_analysis_heavy")
 def sync_sentiment_analysis_heavy(symbol: str, enable_ner: bool, model: str):

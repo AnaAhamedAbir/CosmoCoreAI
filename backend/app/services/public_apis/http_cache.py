@@ -24,6 +24,10 @@ from app.core.redis import redis_manager
 
 logger = logging.getLogger(__name__)
 
+# Prevent httpx/httpcore from logging full request URLs containing API keys (FRED/Marketstack/Etherscan)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 DEFAULT_USER_AGENT = "CosmoCoreAI-SentimentEngine/2.0 (+https://cosmocore.ai)"
 
 
@@ -130,9 +134,10 @@ class CachedPublicHTTPClient:
                     self.set_cooldown(provider, cooldown)
                     return await self.get_cached(cache_key, allow_stale=True)
 
-                if resp.status_code in (401, 403):
-                    logger.warning(f"[PublicAPI:{provider}] HTTP {resp.status_code} for {url}")
-                    self.set_cooldown(provider, min(cooldown_on_429, 180))
+                if resp.status_code in (401, 403, 404):
+                    cooldown = 1800 if provider in ("reddit", "reddit_rss") else min(cooldown_on_429, 600)
+                    logger.debug(f"[PublicAPI:{provider}] HTTP {resp.status_code} -> cooldown {cooldown}s")
+                    self.set_cooldown(provider, cooldown)
                     return await self.get_cached(cache_key, allow_stale=True)
 
                 resp.raise_for_status()
@@ -140,7 +145,10 @@ class CachedPublicHTTPClient:
                 await self.set_cached(cache_key, data, ttl_seconds=ttl_seconds)
                 return data
         except Exception as exc:
-            logger.warning(f"[PublicAPI:{provider}] Fetch error for {url}: {exc}")
+            # Back off transiently unreachable providers (e.g., mempool.space behind ISP block)
+            if provider in ("mempool_space", "reddit", "reddit_rss"):
+                self.set_cooldown(provider, 600)
+            logger.debug(f"[PublicAPI:{provider}] Fetch error for {url}: {exc}")
             return await self.get_cached(cache_key, allow_stale=True)
 
     async def fetch_text(
@@ -173,8 +181,9 @@ class CachedPublicHTTPClient:
                 headers=req_headers,
             ) as client:
                 resp = await client.get(url, params=params)
-                if resp.status_code == 429:
-                    self.set_cooldown(provider, 300)
+                if resp.status_code in (401, 403, 404, 429):
+                    cooldown = 1800 if provider in ("reddit", "reddit_rss") else 300
+                    self.set_cooldown(provider, cooldown)
                     stale = await self.get_cached(cache_key, allow_stale=True)
                     return stale if isinstance(stale, str) else None
                 resp.raise_for_status()
@@ -182,7 +191,9 @@ class CachedPublicHTTPClient:
                 await self.set_cached(cache_key, text, ttl_seconds=ttl_seconds)
                 return text
         except Exception as exc:
-            logger.warning(f"[PublicAPI:{provider}] Text fetch error for {url}: {exc}")
+            if provider in ("reddit", "reddit_rss", "fred_csv"):
+                self.set_cooldown(provider, 600)
+            logger.debug(f"[PublicAPI:{provider}] Text fetch error for {url}: {exc}")
             stale = await self.get_cached(cache_key, allow_stale=True)
             return stale if isinstance(stale, str) else None
 

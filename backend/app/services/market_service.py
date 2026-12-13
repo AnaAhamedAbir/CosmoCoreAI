@@ -216,7 +216,8 @@ class MarketService:
         spot_symbol = self._normalize_binance_spot_symbol(symbol)
         exchange = ccxt.binance({
             'timeout': 10000, # 10 seconds
-            'enableRateLimit': True, 'options': {'adjustForTimeDifference': True},
+            'enableRateLimit': True,
+            'options': {'adjustForTimeDifference': True, 'defaultType': 'spot'},
             'userAgent': 'CosmoQuant/1.0'
         })
         try:
@@ -661,36 +662,83 @@ class MarketService:
         Moved from sentiment.py.
         """
         spot_symbol = self._normalize_binance_spot_symbol(symbol)
-        exchange = ccxt.binance({
-            'enableRateLimit': True,
-            'options': {'adjustForTimeDifference': True},
-            'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-        })
-        try:
-            # Dynamic Timeframe Logic
-            if period == "1h":
-                timeframe = '1m'
-                limit = 60      # 60 * 1m = 1 hour
-                days_history = 1 
-            elif period == "24h":
-                timeframe = '15m'
-                limit = 96      # 96 * 15m = 24 hours
-                days_history = 1
-            elif period == "30d":
-                timeframe = '4h'
-                limit = 180     # 180 * 4h = 30 days
-                days_history = 30
-            else: # Default 7d
-                timeframe = '1h'
-                limit = 168     # 168 * 1h = 7 days
-                days_history = 7
+        # Dynamic Timeframe Logic
+        if period == "1h":
+            timeframe = '1m'
+            limit = 60      # 60 * 1m = 1 hour
+            days_history = 1
+        elif period == "24h" or period == "1d":
+            timeframe = '15m'
+            limit = 96      # 96 * 15m = 24 hours
+            days_history = 1
+        elif period == "30d":
+            timeframe = '4h'
+            limit = 180     # 180 * 4h = 30 days
+            days_history = 30
+        else:  # Default 7d
+            timeframe = '1h'
+            limit = 168     # 168 * 1h = 7 days
+            days_history = 7
 
-            ohlcv = await exchange.fetch_ohlcv(spot_symbol, timeframe, limit=limit)
+        # Fast direct Binance Spot REST klines (avoids heavy CCXT fapi/exchangeInfo calls that can timeout/500)
+        ohlcv = []
+        base_code = spot_symbol.split("/")[0].upper() if "/" in spot_symbol else spot_symbol.upper()
+        quote_code = spot_symbol.split("/")[1].upper() if "/" in spot_symbol else "USDT"
+        candidate_symbols = [f"{base_code}{quote_code}"]
+        if quote_code != "USDT":
+            candidate_symbols.append(f"{base_code}USDT")
+
+        try:
+            import httpx
+            kline_bases = [
+                "https://data-api.binance.vision/api/v3/klines",
+                "https://api.binance.com/api/v3/klines",
+            ]
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                for base_url in kline_bases:
+                    for binance_sym in candidate_symbols:
+                        try:
+                            resp = await client.get(
+                                base_url,
+                                params={"symbol": binance_sym, "interval": timeframe, "limit": limit},
+                            )
+                            if resp.status_code == 200:
+                                raw_klines = resp.json()
+                                if isinstance(raw_klines, list) and raw_klines:
+                                    ohlcv = [
+                                        [
+                                            int(k[0]),
+                                            float(k[1]),
+                                            float(k[2]),
+                                            float(k[3]),
+                                            float(k[4]),
+                                            float(k[5]),
+                                        ]
+                                        for k in raw_klines
+                                    ]
+                                    break
+                        except Exception:
+                            continue
+                    if ohlcv:
+                        break
         except Exception as e:
-            print(f"Error fetching OHLCV for correlation: {e}")
-            raise HTTPException(status_code=500, detail="Failed to fetch market data")
-        finally:
-            await exchange.close()
+            print(f"Direct klines fetch warning for {spot_symbol}: {e}")
+
+        # Fallback to CCXT spot-only if direct REST failed
+        if not ohlcv:
+            exchange = ccxt.binance({
+                'enableRateLimit': True,
+                'timeout': 10000,
+                'options': {'adjustForTimeDifference': True, 'defaultType': 'spot'},
+                'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            })
+            try:
+                ohlcv = await exchange.fetch_ohlcv(spot_symbol, timeframe, limit=limit)
+            except Exception as e:
+                print(f"Error fetching OHLCV for correlation: {e}")
+                return []
+            finally:
+                await exchange.close()
 
         import pandas as pd
         import pandas_ta as ta  # noqa: F401 - registers df.ta accessor

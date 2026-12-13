@@ -5,6 +5,8 @@ import {
   ArrowUpRight,
   ChevronDown,
   Clock,
+  Eye,
+  EyeOff,
   Lock,
   Scale,
   ShieldAlert,
@@ -29,6 +31,11 @@ import { TakeProfitWallSnapButton } from './LiquidityWallMagnetControls';
 import { AntiWickSlControls } from './RiskSizeAndPnlControls';
 import { TradeFeeEstimatorPanel } from './TradeFeeEstimatorPanel';
 import { MultiTpLadderPanel, TpLadderTier } from './MultiTpLadderPanel';
+import {
+  ChartTpSlPreferences,
+  loadChartTpSlPreferences,
+  saveChartTpSlPreferences,
+} from '../../../utils/chartBracketSnap';
 
 export interface TpBracketConfig {
   enabled: boolean;
@@ -181,6 +188,27 @@ export const BracketTpSlTabPanel: React.FC<BracketTpSlTabPanelProps> = ({
   onDeployLadderToPosition,
 }) => {
   const [showChaseAdvanced, setShowChaseAdvanced] = useState(false);
+  const [showDraftPreview, setShowDraftPreview] = useState<boolean>(
+    () => loadChartTpSlPreferences().showDraftPreview
+  );
+
+  React.useEffect(() => {
+    const onPrefsChanged = (e: Event) => {
+      const detail = (e as CustomEvent<ChartTpSlPreferences>).detail;
+      if (detail && typeof detail.showDraftPreview === 'boolean') {
+        setShowDraftPreview(detail.showDraftPreview);
+      }
+    };
+    window.addEventListener('cosmoChartTpSlPrefsChanged', onPrefsChanged);
+    return () => window.removeEventListener('cosmoChartTpSlPrefsChanged', onPrefsChanged);
+  }, []);
+
+  const handleToggleDraftPreview = () => {
+    const cur = loadChartTpSlPreferences();
+    const nextVal = !showDraftPreview;
+    setShowDraftPreview(nextVal);
+    saveChartTpSlPreferences({ ...cur, showDraftPreview: nextVal });
+  };
 
   const isChaseEngine = slConfig.type === 'smart_chase' || slConfig.type === 'trailing_chase';
   const refEntryPrice = effectiveOrderPrice || effectiveCurrentPrice || Number(limitPrice) || 0;
@@ -294,23 +322,43 @@ export const BracketTpSlTabPanel: React.FC<BracketTpSlTabPanelProps> = ({
             </span>
           </div>
 
-          {liveRR !== null ? (
-            <span
-              className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-black border ${
-                liveRR < 1
-                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                  : liveRR >= 1.8
-                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
-                    : 'bg-cyan-500/15 text-cyan-200 border-cyan-400/40'
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleDraftPreview}
+              title={
+                showDraftPreview
+                  ? 'Chart Draft TP/SL Preview ON — click to turn OFF'
+                  : 'Chart Draft TP/SL Preview OFF — click to turn ON'
+              }
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md font-mono text-[9.5px] font-black uppercase border transition-colors cursor-pointer ${
+                showDraftPreview
+                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60 hover:bg-cyan-500/30'
+                  : 'bg-white/5 text-gray-400 border-white/10 hover:text-white'
               }`}
             >
-              R:R 1 : {liveRR.toFixed(2)}
-            </span>
-          ) : (
-            <span className="px-2 py-0.5 rounded-md font-mono text-[9.5px] font-bold bg-white/5 text-gray-400 border border-white/10">
-              {slConfig.enabled && slConfig.mode === 'atr' ? 'ATR Dynamic R:R' : 'Arm TP + SL for R:R'}
-            </span>
-          )}
+              {showDraftPreview ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
+              <span>Draft {showDraftPreview ? 'ON' : 'OFF'}</span>
+            </button>
+
+            {liveRR !== null ? (
+              <span
+                className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-black border ${
+                  liveRR < 1
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                    : liveRR >= 1.8
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                      : 'bg-cyan-500/15 text-cyan-200 border-cyan-400/40'
+                }`}
+              >
+                R:R 1 : {liveRR.toFixed(2)}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-md font-mono text-[9.5px] font-bold bg-white/5 text-gray-400 border border-white/10">
+                {slConfig.enabled && slConfig.mode === 'atr' ? 'ATR Dynamic R:R' : 'Arm TP + SL for R:R'}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* 2-Column Live Target Readout */}

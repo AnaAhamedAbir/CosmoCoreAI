@@ -14,6 +14,7 @@ export interface ChartTpSlPreferences {
   wallSnapEnabled: boolean;
   netPnlMode: boolean;
   showRrZones: boolean;
+  showDraftPreview: boolean;
   rrLockRatio: number | null; // e.g. 1.5, 2, 3, or null (off)
 }
 
@@ -23,6 +24,7 @@ export const DEFAULT_CHART_TPSL_PREFS: ChartTpSlPreferences = {
   wallSnapEnabled: true,
   netPnlMode: true,
   showRrZones: true,
+  showDraftPreview: true,
   rrLockRatio: null,
 };
 
@@ -69,6 +71,10 @@ export function loadChartTpSlPreferences(): ChartTpSlPreferences {
         typeof parsed?.showRrZones === 'boolean'
           ? parsed.showRrZones
           : DEFAULT_CHART_TPSL_PREFS.showRrZones,
+      showDraftPreview:
+        typeof parsed?.showDraftPreview === 'boolean'
+          ? parsed.showDraftPreview
+          : DEFAULT_CHART_TPSL_PREFS.showDraftPreview,
       rrLockRatio,
     };
   } catch {

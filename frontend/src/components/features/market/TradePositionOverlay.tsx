@@ -343,7 +343,13 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       draftLinesSeriesRef.current = null;
     };
 
-    if (!series || !draftState || !draftState.active || (!draftState.tpEnabled && !draftState.slEnabled)) {
+    if (
+      !series ||
+      !prefs.showDraftPreview ||
+      !draftState ||
+      !draftState.active ||
+      (!draftState.tpEnabled && !draftState.slEnabled)
+    ) {
       clearAllDraftLines();
       return;
     }
@@ -456,7 +462,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         });
       }
     }
-  }, [series, draftState, activeDraftDrag, candlesReadyTick]);
+  }, [series, draftState, activeDraftDrag, candlesReadyTick, prefs.showDraftPreview]);
 
   useEffect(() => {
     return () => {
@@ -679,7 +685,14 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
 
   // Build Draft Preview Pill Specs (Phase 2 & 3 Pre-Trade Draggable Lines)
   const draftPillSpecs = useMemo(() => {
-    if (!draftState || !draftState.active || (!draftState.tpEnabled && !draftState.slEnabled)) return [];
+    if (
+      !prefs.showDraftPreview ||
+      !draftState ||
+      !draftState.active ||
+      (!draftState.tpEnabled && !draftState.slEnabled)
+    ) {
+      return [];
+    }
     const items: Array<{
       key: string;
       kind: DraftDragKind;
@@ -821,6 +834,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     draftState,
     activeDraftDrag,
     prefs.netPnlMode,
+    prefs.showDraftPreview,
     effectiveMakerFee,
     effectiveTakerFee,
     formatPrice,
@@ -1197,7 +1211,10 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
             : 0;
 
       const draftActiveValid = Boolean(
-        draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled)
+        prefs.showDraftPreview &&
+          draftState &&
+          draftState.active &&
+          (draftState.tpEnabled || draftState.slEnabled)
       );
       const draftDragCur = activeDraftDragRef.current;
       const draftZoneEntry =
@@ -1592,6 +1609,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     dragPreviewRef,
     prefs.netPnlMode,
     prefs.showRrZones,
+    prefs.showDraftPreview,
     unlockedOrderId,
     currentPrice,
     effectiveMakerFee,

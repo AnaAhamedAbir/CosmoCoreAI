@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Unlock, Hand, Zap, Magnet, Layers, Scale, SlidersHorizontal, X } from 'lucide-react';
+import { Lock, Unlock, Hand, Zap, Magnet, Layers, Scale, SlidersHorizontal, X, Eye, EyeOff } from 'lucide-react';
 import {
   ChartLineInteractionMode,
   ChartTpSlPreferences,
@@ -103,7 +103,7 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
           <SlidersHorizontal className="w-2.5 h-2.5" />
           <span>{unlockedCount > 0 ? 'Unlocked' : 'Lines'}</span>
           {prefs.fastScalperMode && <Zap className="w-2.5 h-2.5 text-amber-400" />}
-          {hasDraftPreview && (
+          {hasDraftPreview && prefs.showDraftPreview && (
             <span className="px-1 rounded bg-cyan-500/25 text-cyan-300 text-[8px] font-black">
               DRAFT
             </span>
@@ -229,18 +229,26 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
         <span>{prefs.rrLockRatio !== null ? `1:${prefs.rrLockRatio}` : 'R:R'}</span>
       </button>
 
-      {hasDraftPreview && (
-        <span
-          className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-extrabold uppercase tracking-wider ${
-            isDark
-              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-              : 'bg-cyan-100 text-cyan-800 border border-cyan-400'
-          }`}
-          title="Live Pre-Trade Draft Lines active — drag Draft Entry/TP/SL directly on chart"
-        >
-          DRAFT
-        </span>
-      )}
+      {/* Draft TP/SL Preview ON/OFF Toggle */}
+      <button
+        type="button"
+        onClick={() => onUpdatePrefs({ showDraftPreview: !prefs.showDraftPreview })}
+        title={
+          prefs.showDraftPreview
+            ? 'Draft TP/SL Preview ON — click to hide pre-trade draft lines on chart'
+            : 'Draft TP/SL Preview OFF — click to show draggable pre-trade TP/SL preview lines on chart'
+        }
+        className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold uppercase tracking-tight transition-colors cursor-pointer ${
+          prefs.showDraftPreview
+            ? isDark
+              ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-200'
+              : 'bg-cyan-100 border-cyan-500 text-cyan-900'
+            : basePill
+        }`}
+      >
+        {prefs.showDraftPreview ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5 opacity-70" />}
+        <span>Draft</span>
+      </button>
 
       {isCompactMobile && (
         <button

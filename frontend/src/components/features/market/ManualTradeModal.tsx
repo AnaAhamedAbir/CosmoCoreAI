@@ -392,6 +392,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     DEFAULT_TP_LADDER.map((t) => ({ ...t }))
   );
   const [isDeployingLadder, setIsDeployingLadder] = useState<boolean>(false);
+  const [draftPreviewArmed, setDraftPreviewArmed] = useState<boolean>(true);
   const [slConfig, setSlConfig] = useState({
     enabled: false,
     type: 'smart_chase' as 'fixed' | 'trailing' | 'smart_chase' | 'trailing_chase',
@@ -1426,6 +1427,8 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         return;
       }
       setAiRejectNotice(null);
+      setDraftPreviewArmed(false);
+      publishDraftBracketState(null);
 
       toast.success(
         res.message ||
@@ -2354,22 +2357,80 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
     slConfig,
   ]);
 
+  // Automatically disarm Multi-TP Ladder whenever Take-Profit is toggled OFF
+  React.useEffect(() => {
+    if (!tpConfig.enabled && multiTpEnabled) {
+      setMultiTpEnabled(false);
+    }
+  }, [tpConfig.enabled, multiTpEnabled]);
+
+  // Re-arm Draft Preview ONLY when the user intentionally turns TP/SL ON or edits values/side/symbol for a new setup
+  // (Never re-arm just because they turned a leg OFF after firing a trade!)
+  const prevDraftIntentRef = React.useRef<{
+    tpEnabled: boolean;
+    slEnabled: boolean;
+    multiTpEnabled: boolean;
+    sig: string;
+  } | null>(null);
+  React.useEffect(() => {
+    const sig = JSON.stringify([
+      activeSymbol,
+      tradeSide,
+      tpConfig.mode,
+      tpConfig.value,
+      slConfig.mode,
+      slConfig.value,
+      tpLadder,
+    ]);
+    const prev = prevDraftIntentRef.current;
+    if (prev) {
+      const turnedOnLeg =
+        (!prev.tpEnabled && tpConfig.enabled) ||
+        (!prev.slEnabled && slConfig.enabled) ||
+        (!prev.multiTpEnabled && multiTpEnabled);
+      const editedParams = prev.sig !== sig;
+      if (turnedOnLeg || editedParams) {
+        setDraftPreviewArmed(true);
+      }
+    }
+    prevDraftIntentRef.current = {
+      tpEnabled: tpConfig.enabled,
+      slEnabled: slConfig.enabled,
+      multiTpEnabled,
+      sig,
+    };
+  }, [
+    activeSymbol,
+    tradeSide,
+    tpConfig.enabled,
+    tpConfig.mode,
+    tpConfig.value,
+    slConfig.enabled,
+    slConfig.mode,
+    slConfig.value,
+    multiTpEnabled,
+    tpLadder,
+  ]);
+
   // Phase 2 & 3: Publish Live Pre-Trade Draft Preview Lines (Entry, TP / Multi-TP Ladder, SL) to Chart
-  // Works both in Full Terminal Modal AND Minimized Cyber-HUD whenever TP/SL/Multi-TP is armed!
+  // Automatically hides as soon as TP & SL are turned OFF or after a real trade is fired!
   React.useEffect(() => {
     const refPx = effectiveOrderPrice || effectiveCurrentPrice || Number(limitPrice) || 0;
-    const hasBracketPreview = tpConfig.enabled || slConfig.enabled || multiTpEnabled;
-    const hasPreview =
+    const hasBracketPreview = tpConfig.enabled || slConfig.enabled;
+    const hasPreview = Boolean(
       isOpen &&
+      draftPreviewArmed &&
       refPx > 0 &&
-      (hasBracketPreview || (!isMinimized && orderType === 'Limit' && !isAutoLimit));
+      hasBracketPreview
+    );
 
     if (!hasPreview) {
       publishDraftBracketState(null);
       return;
     }
 
-    const ladderPreview = multiTpEnabled
+    const activeMultiTp = Boolean(tpConfig.enabled && multiTpEnabled);
+    const ladderPreview = activeMultiTp
       ? tpLadder
           .map((t) => ({
             id: t.id,
@@ -2389,21 +2450,20 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
       baseAmount: currentBaseAmount,
       leverage: isFutures ? leverage : 1,
       tpEnabled: tpConfig.enabled,
-      tpPrice: tradePnlPreview.tpPrice ?? null,
+      tpPrice: tpConfig.enabled ? (tradePnlPreview.tpPrice ?? null) : null,
       slEnabled: slConfig.enabled,
-      slPrice: tradePnlPreview.slPrice ?? null,
-      multiTpEnabled,
+      slPrice: slConfig.enabled ? (tradePnlPreview.slPrice ?? null) : null,
+      multiTpEnabled: activeMultiTp,
       tpLadder: ladderPreview,
       makerFeeRate: feeProfile?.maker_rate,
       takerFeeRate: feeProfile?.taker_rate,
     });
   }, [
     isOpen,
-    isMinimized,
+    draftPreviewArmed,
     activeSymbol,
     tradeSide,
     orderType,
-    isAutoLimit,
     effectiveOrderPrice,
     effectiveCurrentPrice,
     limitPrice,
@@ -2540,8 +2600,12 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         }
       }
       if (placed === legs.length) {
+        setDraftPreviewArmed(false);
+        publishDraftBracketState(null);
         toast.success(`🎯 Deployed ${placed}-Step TP Ladder on ${activeSymbol}!`, { id: toastId });
       } else if (placed > 0) {
+        setDraftPreviewArmed(false);
+        publishDraftBracketState(null);
         toast.success(`🎯 Placed ${placed}/${legs.length} TP legs (${lastErr})`, { id: toastId });
       } else {
         toast.error(`TP Ladder failed: ${lastErr}`, { id: toastId });
@@ -3488,6 +3552,8 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         return;
       }
       setAiRejectNotice(null);
+      setDraftPreviewArmed(false);
+      publishDraftBracketState(null);
       toast.dismiss(toastId);
 
       const createdOrderId = orderRes?.id;
@@ -4036,6 +4102,8 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
         return;
       }
       setAiRejectNotice(null);
+      setDraftPreviewArmed(false);
+      publishDraftBracketState(null);
 
       const createdOrderId = orderRes?.id;
       const resStatus = String(orderRes?.status || '').toLowerCase();

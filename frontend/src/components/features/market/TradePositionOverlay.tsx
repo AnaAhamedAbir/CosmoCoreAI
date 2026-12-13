@@ -337,7 +337,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       draftLinesSeriesRef.current = null;
     };
 
-    if (!series || !draftState || !draftState.active) {
+    if (!series || !draftState || !draftState.active || (!draftState.tpEnabled && !draftState.slEnabled)) {
       clearAllDraftLines();
       return;
     }
@@ -369,7 +369,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       });
     }
 
-    if (draftState.multiTpEnabled && draftState.tpLadder && draftState.tpLadder.length > 0) {
+    if (draftState.tpEnabled && draftState.multiTpEnabled && draftState.tpLadder && draftState.tpLadder.length > 0) {
       draftState.tpLadder.forEach((item) => {
         const dragKey: DraftDragKind = `tp_ladder:${item.id}`;
         const px = activeDraftDrag?.kind === dragKey ? activeDraftDrag.price : item.price;
@@ -642,7 +642,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
 
   // Build Draft Preview Pill Specs (Phase 2 & 3 Pre-Trade Draggable Lines)
   const draftPillSpecs = useMemo(() => {
-    if (!draftState || !draftState.active) return [];
+    if (!draftState || !draftState.active || (!draftState.tpEnabled && !draftState.slEnabled)) return [];
     const items: Array<{
       key: string;
       kind: DraftDragKind;
@@ -684,7 +684,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       return slPnl && slPnl.pnlUsd < 0 ? Math.abs(slPnl.pnlUsd) : 0;
     })();
 
-    if (draftState.multiTpEnabled && draftState.tpLadder && draftState.tpLadder.length > 0) {
+    if (draftState.tpEnabled && draftState.multiTpEnabled && draftState.tpLadder && draftState.tpLadder.length > 0) {
       draftState.tpLadder.forEach((tier) => {
         const dragKey: DraftDragKind = `tp_ladder:${tier.id}`;
         const px = activeDraftDrag?.kind === dragKey ? activeDraftDrag.price : tier.price;
@@ -1137,29 +1137,30 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
               : primarySlSpec.price
             : 0;
 
+      const draftActiveValid = Boolean(
+        draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled)
+      );
       const draftDragCur = activeDraftDragRef.current;
       const draftZoneEntry =
-        draftState?.active
+        draftActiveValid && draftState
           ? draftDragCur?.kind === 'entry'
             ? draftDragCur.price
             : draftState.entryPrice
           : 0;
       const draftZoneTp =
-        draftState?.active
+        draftActiveValid && draftState && draftState.tpEnabled
           ? draftState.multiTpEnabled && draftState.tpLadder && draftState.tpLadder.length > 0
             ? (() => {
                 const lastTier = draftState.tpLadder[draftState.tpLadder.length - 1];
                 const lastKey: DraftDragKind = `tp_ladder:${lastTier.id}`;
                 return draftDragCur?.kind === lastKey ? draftDragCur.price : lastTier.price;
               })()
-            : draftState.tpEnabled
-              ? draftDragCur?.kind === 'tp'
-                ? draftDragCur.price
-                : Number(draftState.tpPrice || 0)
-              : 0
+            : draftDragCur?.kind === 'tp'
+              ? draftDragCur.price
+              : Number(draftState.tpPrice || 0)
           : 0;
       const draftZoneSl =
-        draftState?.active && draftState.slEnabled
+        draftActiveValid && draftState && draftState.slEnabled
           ? draftDragCur?.kind === 'sl'
             ? draftDragCur.price
             : Number(draftState.slPrice || 0)
@@ -1554,7 +1555,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   }, [registerDragSyncRef]);
 
   const hasAnyContent = Boolean(
-    entryContext || orderSpecs.length > 0 || (draftState && draftState.active)
+    entryContext ||
+      orderSpecs.length > 0 ||
+      (draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled))
   );
 
   useEffect(() => {
@@ -1626,6 +1629,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     currentPrice,
     entryContext,
     orderSpecs,
+    draftState,
     draftPillSpecs,
     isDark,
     prefs,
@@ -2089,7 +2093,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         onUpdatePrefs={onUpdatePrefs}
         isDark={isDark}
         unlockedCount={unlockedOrderId ? 1 : 0}
-        hasDraftPreview={Boolean(draftState && draftState.active)}
+        hasDraftPreview={Boolean(draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled))}
       />
     </div>
   );

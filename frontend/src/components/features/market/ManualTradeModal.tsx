@@ -297,7 +297,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
   const [isShiftPressed, setIsShiftPressed] = useState<boolean>(false);
   const [size, setSize] = useState<string>('');
   const [selectedPercent, setSelectedPercent] = useState<string | null>('100%');
-  const [leverage, setLeverage] = useState<number>(10);
+  const [leverage, setLeverage] = useState<number>(25);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedApi, setSelectedApi] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -381,9 +381,9 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
   const [positionData, setPositionData] = useState<FastPositionResponse | null>(null);
   const [isLoadingPosition, setIsLoadingPosition] = useState(false);
   const [tpConfig, setTpConfig] = useState({
-    enabled: false,
+    enabled: true,
     mode: 'price' as 'percentage' | 'price' | 'absolute' | 'atr',
-    value: '0.00005',
+    value: '15',
     orderType: 'Limit' as 'Limit' | 'Market',
     timeoutMins: 0
   });

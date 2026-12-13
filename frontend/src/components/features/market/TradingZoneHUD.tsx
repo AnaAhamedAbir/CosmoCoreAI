@@ -35,6 +35,7 @@ interface TradingZoneHUDProps {
 
 const formatCompactUsd = (val: number): string => {
     if (!Number.isFinite(val) || val <= 0) return '$0';
+    if (val >= 1_000_000_000) return `$${(val / 1_000_000_000).toFixed(1)}B`;
     if (val >= 1_000_000) return `$${(val / 1_000_000).toFixed(1)}M`;
     if (val >= 1_000) return `$${(val / 1_000).toFixed(0)}K`;
     return `$${val.toFixed(0)}`;
@@ -69,9 +70,9 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
         isOpen: isActive,
         storageKey: `cosmo_trading_zone_hud_pos_${chartId}_v1`,
         defaultWidth: hudWidth,
-        defaultHeight: collapsed ? 36 : 310,
-        maxCapHeight: 460,
-        compactMaxCapHeight: 390,
+        defaultHeight: collapsed ? 58 : 350,
+        maxCapHeight: 480,
+        compactMaxCapHeight: 410,
         initialPlacement: 'top-right',
         initialOffset: {
             top: Math.max(68, topOffset + 122),
@@ -109,11 +110,31 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
 
     const handleBotSync = () => {
         if (!onSyncToBot) return;
-        const favorBull = isBreakout || data.state === 'TESTING_UPPER' || data.biasDirection === 'bullish';
+        const explicitBull =
+            isBreakout || data.state === 'TESTING_UPPER' || data.state === 'FAKEOUT_BEAR_TRAP';
+        const explicitBear =
+            isBreakdown || data.state === 'TESTING_LOWER' || data.state === 'FAKEOUT_BULL_TRAP';
+
+        let bias: 'long' | 'short' | 'auto';
+        if (explicitBull) {
+            bias = 'long';
+        } else if (explicitBear) {
+            bias = 'short';
+        } else if (data.biasDirection === 'bullish') {
+            bias = 'long';
+        } else if (data.biasDirection === 'bearish') {
+            bias = 'short';
+        } else {
+            bias = 'auto';
+        }
+
+        const useBreakoutTrigger =
+            bias === 'long' || (bias === 'auto' && data.pricePositionPct >= 50);
+
         onSyncToBot({
-            targetPrice: favorBull ? data.breakoutZone.triggerPrice : data.breakdownZone.triggerPrice,
-            bias: favorBull ? 'long' : 'short',
-            levelType: favorBull ? 'resistance' : 'support',
+            targetPrice: useBreakoutTrigger ? data.breakoutZone.triggerPrice : data.breakdownZone.triggerPrice,
+            bias,
+            levelType: useBreakoutTrigger ? 'resistance' : 'support',
             confluenceScore: data.confirmationScore,
             stateLabel: data.stateLabel,
         });
@@ -121,6 +142,44 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
 
     const bullPct = data.biasPct;
     const bearPct = 100 - bullPct;
+
+    // Live Price Position Mini-Gauge geometry (maps -15%..115% -> 4%..96% so breakouts overshoot cleanly)
+    const zoneSpan = Math.max(data.activeZone.top - data.activeZone.bottom, 1e-12);
+    const valPct = Math.max(0, Math.min(100, ((data.activeZone.val - data.activeZone.bottom) / zoneSpan) * 100));
+    const vahPct = Math.max(valPct, Math.min(100, ((data.activeZone.vah - data.activeZone.bottom) / zoneSpan) * 100));
+    const pocPct = Math.max(0, Math.min(100, ((data.activeZone.poc - data.activeZone.bottom) / zoneSpan) * 100));
+    const clampMap = (pct: number) => 10 + (Math.max(-15, Math.min(115, pct)) / 100) * 80;
+    const valTrackLeft = clampMap(valPct);
+    const vahTrackRight = clampMap(vahPct);
+    const pocTrackX = clampMap(pocPct);
+    const priceDotX = Math.max(3, Math.min(97, clampMap(data.pricePositionPct)));
+
+    const isPulsingState = isBreakout || isBreakdown || isCoiling || isTrap;
+    const stateDotColor = isBreakout || data.state === 'TESTING_UPPER'
+        ? 'bg-emerald-400'
+        : isBreakdown || data.state === 'TESTING_LOWER'
+            ? 'bg-rose-400'
+            : isCoiling
+                ? 'bg-amber-400'
+                : isTrap
+                    ? 'bg-purple-400'
+                    : 'bg-indigo-400';
+
+    const scoreBarColor =
+        data.confirmationScore >= 75
+            ? 'bg-emerald-500'
+            : data.confirmationScore >= 58
+                ? 'bg-indigo-500'
+                : 'bg-amber-500';
+
+    const favorBullLevels =
+        isBreakout ||
+        data.state === 'TESTING_UPPER' ||
+        data.state === 'FAKEOUT_BEAR_TRAP' ||
+        (!isBreakdown && data.state !== 'TESTING_LOWER' && data.state !== 'FAKEOUT_BULL_TRAP' && data.biasDirection !== 'bearish');
+    const activeInvalidationPrice = favorBullLevels
+        ? data.breakoutTargets.invalidation
+        : data.breakdownTargets.invalidation;
 
     return createPortal(
         <div
@@ -196,16 +255,87 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                 </div>
             </div>
 
+            {collapsed && (
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[8.5px] bg-slate-50/60 dark:bg-white/[0.02]">
+                    <div className="flex items-center gap-1 min-w-0">
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotColor} ${isPulsingState ? 'animate-pulse' : ''}`} />
+                        <span className="font-extrabold truncate text-slate-700 dark:text-gray-200">{data.stateLabel}</span>
+                        <span className="text-[8px] font-bold text-slate-400 shrink-0">{data.confirmationScore}%</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">▲{formatPrice(data.breakoutZone.triggerPrice)}</span>
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">▼{formatPrice(data.breakdownZone.triggerPrice)}</span>
+                    </div>
+                </div>
+            )}
+
             {!collapsed && (
                 <div className="p-2 flex flex-col gap-1.5 text-[10px]">
-                    {/* Live State + Confidence Row */}
-                    <div className="flex items-center justify-between gap-1">
-                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border truncate ${stateBadgeClass}`}>
-                            {data.stateLabel}
+                    {/* Live State + Segmented Confidence Meter Row */}
+                    <div className="flex items-center justify-between gap-1.5">
+                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold border truncate ${stateBadgeClass}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotColor} ${isPulsingState ? 'animate-pulse' : ''}`} />
+                            <span className="truncate">{data.stateLabel}</span>
                         </span>
-                        <span className="font-mono font-bold text-[9.5px] text-slate-700 dark:text-gray-200 shrink-0">
-                            Score {data.confirmationScore}%
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                                <div
+                                    className={`h-full rounded-full transition-all duration-300 ${scoreBarColor}`}
+                                    style={{ width: `${Math.max(8, Math.min(100, data.confirmationScore))}%` }}
+                                />
+                            </div>
+                            <span className="font-mono font-extrabold text-[9.5px] text-slate-700 dark:text-gray-200">
+                                {data.confirmationScore}%
+                            </span>
+                        </div>
+                    </div>
+
+                    {/* Live Price Position Mini-Gauge ([BKD] ── [VAL ══ ◆POC ══ VAH] ── [BRK]) */}
+                    <div className="bg-slate-100/75 dark:bg-white/[0.035] border border-slate-200/60 dark:border-white/5 rounded-md px-2 py-1.5 flex flex-col gap-1">
+                        <div className="flex items-center justify-between text-[7.5px] font-mono font-bold uppercase tracking-wider">
+                            <span className="text-rose-500/90 dark:text-rose-400/90">BKD</span>
+                            <span className="text-slate-500 dark:text-gray-400">
+                                POS <span className="text-slate-700 dark:text-gray-200">{Math.round(data.pricePositionPct)}%</span> · VA
+                            </span>
+                            <span className="text-emerald-600/90 dark:text-emerald-400/90">BRK</span>
+                        </div>
+                        <div className="relative h-2.5 flex items-center">
+                            {/* Base track */}
+                            <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-white/10" />
+                            {/* Zone [0%..100%] core range */}
+                            <div
+                                className="absolute h-1 rounded-full bg-indigo-500/25 dark:bg-indigo-400/25"
+                                style={{ left: '10%', width: '80%' }}
+                            />
+                            {/* Value Area [VAL..VAH] segment */}
+                            <div
+                                className="absolute h-1.5 rounded-full bg-indigo-500/55 dark:bg-indigo-400/55"
+                                style={{
+                                    left: `${valTrackLeft}%`,
+                                    width: `${Math.max(3, vahTrackRight - valTrackLeft)}%`,
+                                }}
+                            />
+                            {/* Golden POC tick */}
+                            <div
+                                className="absolute w-0.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_4px_rgba(251,191,36,0.8)]"
+                                style={{ left: `${pocTrackX}%`, transform: 'translateX(-50%)' }}
+                                title={`POC: ${formatPrice(data.activeZone.poc)}`}
+                            />
+                            {/* Live Price Marker Dot */}
+                            <div
+                                className={`absolute w-2.5 h-2.5 rounded-full border border-white dark:border-[#090b10] shadow-md transition-all duration-300 ${
+                                    data.pricePositionPct > 100
+                                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                                        : data.pricePositionPct < 0
+                                            ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]'
+                                            : isCoiling
+                                                ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
+                                                : 'bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]'
+                                }`}
+                                style={{ left: `${priceDotX}%`, transform: 'translateX(-50%)' }}
+                                title={`Live Price: ${formatPrice(data.currentPrice)}`}
+                            />
+                        </div>
                     </div>
 
                     {/* 3-Column Quant Telemetry */}
@@ -224,10 +354,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                             </div>
                         </div>
                         <div>
-                            <div className="text-slate-400 text-[7.5px] uppercase">Vol / Pos</div>
+                            <div className="text-slate-400 text-[7.5px] uppercase">Vol / ER</div>
                             <div className="font-bold text-slate-700 dark:text-gray-200">
                                 {data.volumeRatio.toFixed(1)}x
-                                <span className="text-[8px] font-normal text-slate-400 ml-0.5">{Math.round(data.pricePositionPct)}%</span>
+                                <span className="text-[8px] font-normal text-slate-400 ml-0.5">{Math.round(data.efficiencyRatio * 100)}%</span>
                             </div>
                         </div>
                     </div>
@@ -251,7 +381,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                         </div>
                     </div>
 
-                    {/* Key Zone & Trigger Levels (click any row to snap price into Manual Trade) */}
+                    {/* Key Zone & Trigger Levels with R:R & SL (click any row to snap price into Manual Trade) */}
                     <div className="flex flex-col gap-0.5 font-mono text-[9px] bg-slate-50 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/10 rounded-lg p-1.5">
                         <button
                             type="button"
@@ -259,13 +389,15 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                                 e.stopPropagation();
                                 onSnapPrice?.(data.breakoutZone.triggerPrice, 'Breakout Trigger');
                             }}
-                            title="Click to snap Breakout Trigger price to Manual Trade"
-                            className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-emerald-500/10 transition-colors cursor-pointer text-left"
+                            title={`Click to snap Breakout Trigger · TP1 ${formatPrice(data.breakoutTargets.tp1)} (${data.breakoutTargets.rrTp1.toFixed(1)}R) · TP2 ${formatPrice(data.breakoutTargets.tp2)} (${data.breakoutTargets.rrTp2.toFixed(1)}R)`}
+                            className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-emerald-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-emerald-600 dark:text-emerald-400 font-bold">▲ Breakout</span>
-                            <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">▲ Breakout</span>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300 truncate">
                                 {formatPrice(data.breakoutZone.triggerPrice)}
-                                <span className="text-[8px] text-slate-400 ml-1">TP1 {formatPrice(data.breakoutTargets.tp1)}</span>
+                                <span className="text-[7.5px] text-emerald-600/80 dark:text-emerald-400/80 ml-1">
+                                    {data.breakoutTargets.rrTp1.toFixed(1)}R
+                                </span>
                             </span>
                         </button>
                         <button
@@ -275,10 +407,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                                 onSnapPrice?.(data.activeZone.poc, 'Trading Zone POC');
                             }}
                             title="Click to snap Zone POC price to Manual Trade"
-                            className="flex items-center justify-between w-full px-1 py-0.5 border-y border-slate-200/60 dark:border-white/5 hover:bg-amber-500/10 transition-colors cursor-pointer text-left"
+                            className="flex items-center justify-between w-full px-1 py-0.5 border-y border-slate-200/60 dark:border-white/5 hover:bg-amber-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-amber-600 dark:text-amber-400 font-bold">◆ Zone POC</span>
-                            <span className="text-slate-700 dark:text-gray-200">
+                            <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">◆ Zone POC</span>
+                            <span className="text-slate-700 dark:text-gray-200 truncate">
                                 {formatPrice(data.activeZone.poc)}
                                 <span className="text-[8px] text-slate-400 ml-1">
                                     ({data.activeZone.upperTouches}↑/{data.activeZone.lowerTouches}↓)
@@ -291,15 +423,44 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = ({
                                 e.stopPropagation();
                                 onSnapPrice?.(data.breakdownZone.triggerPrice, 'Breakdown Trigger');
                             }}
-                            title="Click to snap Breakdown Trigger price to Manual Trade"
-                            className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
+                            title={`Click to snap Breakdown Trigger · TP1 ${formatPrice(data.breakdownTargets.tp1)} (${data.breakdownTargets.rrTp1.toFixed(1)}R) · TP2 ${formatPrice(data.breakdownTargets.tp2)} (${data.breakdownTargets.rrTp2.toFixed(1)}R)`}
+                            className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-rose-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-rose-600 dark:text-rose-400 font-bold">▼ Breakdown</span>
-                            <span className="font-bold text-rose-700 dark:text-rose-300">
+                            <span className="text-rose-600 dark:text-rose-400 font-bold shrink-0">▼ Breakdown</span>
+                            <span className="font-bold text-rose-700 dark:text-rose-300 truncate">
                                 {formatPrice(data.breakdownZone.triggerPrice)}
-                                <span className="text-[8px] text-slate-400 ml-1">TP1 {formatPrice(data.breakdownTargets.tp1)}</span>
+                                <span className="text-[7.5px] text-rose-600/80 dark:text-rose-400/80 ml-1">
+                                    {data.breakdownTargets.rrTp1.toFixed(1)}R
+                                </span>
                             </span>
                         </button>
+                        <div className="flex items-center justify-between px-1 pt-1 mt-0.5 border-t border-slate-200/60 dark:border-white/5 text-[8px] text-slate-500 dark:text-gray-400">
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSnapPrice?.(activeInvalidationPrice, 'Zone Invalidation (SL)');
+                                }}
+                                title="Click to snap Zone Invalidation (SL) price"
+                                className="hover:text-amber-500 transition-colors cursor-pointer"
+                            >
+                                SL <span className="font-bold text-slate-700 dark:text-gray-200">{formatPrice(activeInvalidationPrice)}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    const tp1 = favorBullLevels ? data.breakoutTargets.tp1 : data.breakdownTargets.tp1;
+                                    onSnapPrice?.(tp1, favorBullLevels ? 'Breakout TP1' : 'Breakdown TP1');
+                                }}
+                                title="Click to snap Projected TP1 price"
+                                className="hover:text-indigo-400 transition-colors cursor-pointer"
+                            >
+                                TP1 <span className={`font-bold ${favorBullLevels ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                    {formatPrice(favorBullLevels ? data.breakoutTargets.tp1 : data.breakdownTargets.tp1)}
+                                </span>
+                            </button>
+                        </div>
                     </div>
 
                     {/* MTF, L2 Wall, & Opportunistic Order-Flow / Liquidation Chips */}

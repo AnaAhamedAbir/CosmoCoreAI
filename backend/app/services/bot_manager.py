@@ -457,6 +457,18 @@ class BotManager:
                     dynamic_logs.append(
                         f"\U0001f525 Smart S/R: {modes_display} | TF:{tf} | LB:{lb} | Touch:{touches} | ATRx:{atrx} | OIB:{oib_str}"
                     )
+
+                # Auto Trading Zone & Breakout/Breakdown
+                if config.get('enable_trading_zone', False):
+                    tz_tf = config.get('trading_zone_timeframe', '15m')
+                    tz_lb = config.get('trading_zone_lookback', 80)
+                    tz_sens = config.get('trading_zone_sensitivity', 'balanced')
+                    tz_atr = config.get('trading_zone_atr_multiplier', 0.45)
+                    tz_conf = config.get('trading_zone_min_confidence', 62)
+                    tz_fake = "ON" if config.get('trading_zone_enable_fakeout', True) else "OFF"
+                    dynamic_logs.append(
+                        f"🎯 Auto Trading Zone: TF:{tz_tf} | LB:{tz_lb} | Sens:{tz_sens} | ATRx:{tz_atr} | MinConf:{tz_conf}% | Fakeout:{tz_fake}"
+                    )
                 
                 # Risk Pct | TSL
                 risk_tsl = f"{config.get('risk_pct', 0)}% | TSL: {config.get('trailing_stop', 0)}%"
@@ -527,6 +539,7 @@ class BotManager:
                     if not config.get('enable_supertrend_bot'): disabled_prefixes.append('supertrend_')
                     if not config.get('enable_ut_bot'): disabled_prefixes.append('ut_bot_')
                     if not config.get('enable_wick_sr'): disabled_prefixes.append('wick_sr_')
+                    if not config.get('enable_trading_zone'): disabled_prefixes.append('trading_zone_')
                     if not config.get('enable_iceberg_trigger'): disabled_prefixes.append('iceberg_')
                     if not config.get('enable_absorption'): disabled_prefixes.append('absorption_')
                     if not config.get('enable_btc_correlation'): disabled_prefixes.append('btc_')

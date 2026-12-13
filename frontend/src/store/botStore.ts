@@ -460,6 +460,9 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         tradingZoneLiqFusion: settings.tradingZoneLiqFusion !== false,
         tradingZoneShowHud: settings.tradingZoneShowHud !== false,
         tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts !== false,
+        tradingZoneVisualStyle: (['minimal', 'clean', 'pro'].includes(String(settings.tradingZoneVisualStyle))
+            ? settings.tradingZoneVisualStyle
+            : 'pro') as 'minimal' | 'clean' | 'pro',
     };
 };
 
@@ -780,6 +783,7 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         tradingZoneLiqFusion: true,
         tradingZoneShowHud: true,
         tradingZoneEnableAlerts: true,
+        tradingZoneVisualStyle: 'pro',
     };
 
 /**

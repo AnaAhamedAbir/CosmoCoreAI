@@ -129,3 +129,141 @@ def test_trading_zone_tracker_live_signals_and_guards():
 
     # Same candle re-eval -> suppressed
     assert tracker.evaluate_signal(brk, now_ts=1110.0) is None
+
+
+def test_strategy_config_preserves_trading_zone_fields():
+    import importlib.util
+    from pathlib import Path
+
+    bot_schema_path = Path(__file__).resolve().parents[1] / "app" / "schemas" / "bot.py"
+    spec = importlib.util.spec_from_file_location("bot_schema_isolated", str(bot_schema_path))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    sc = mod.StrategyConfig(
+        amount_per_trade=100.0,
+        enable_trading_zone=True,
+        trading_zone_timeframe="5m",
+        trading_zone_lookback=120,
+        trading_zone_sensitivity="tight",
+        trading_zone_atr_multiplier=0.65,
+        trading_zone_min_confidence=70,
+        trading_zone_enable_fakeout=False,
+    )
+    dumped = sc.model_dump() if hasattr(sc, "model_dump") else sc.dict()
+    assert dumped["enable_trading_zone"] is True
+    assert dumped["trading_zone_timeframe"] == "5m"
+    assert dumped["trading_zone_lookback"] == 120
+    assert dumped["trading_zone_sensitivity"] == "tight"
+    assert dumped["trading_zone_atr_multiplier"] == 0.65
+    assert dumped["trading_zone_min_confidence"] == 70
+    assert dumped["trading_zone_enable_fakeout"] is False
+
+
+def test_tracker_rejected_side_does_not_burn_cooldown():
+    base = _make_range_klines(55, 100.0, 105.0)
+    last_t = base[-1]["time"]
+    tracker = TradingZoneTracker(timeframe="15m", lookback=80, min_confidence=50, cooldown_seconds=120)
+    assert tracker.evaluate_signal(base, now_ts=1000.0) is None
+
+    # Breakdown fires SELL, but bot is long-only -> must return None AND not start cooldown
+    bkd = base + [{"time": last_t + 900, "open": 100.8, "high": 101.0, "low": 97.2, "close": 97.5, "volume": 3500.0}]
+    assert tracker.evaluate_signal(bkd, now_ts=1050.0, allowed_sides=("BUY",), auto_commit=False) is None
+
+    # 10 seconds later a valid BUY breakout happens -> must NOT be blocked by cooldown
+    brk = base + [{"time": last_t + 1800, "open": 104.2, "high": 107.6, "low": 104.0, "close": 107.3, "volume": 3400.0}]
+    sig = tracker.evaluate_signal(brk, now_ts=1060.0, allowed_sides=("BUY",), auto_commit=False)
+    assert sig is not None
+    assert sig["action"] == "BUY"
+    assert sig["signal_key"]
+    tracker.commit_signal(sig["signal_key"], now_ts=1060.0)
+    assert tracker.evaluate_signal(brk, now_ts=1070.0, allowed_sides=("BUY",), auto_commit=False) is None
+
+
+def test_tracker_no_duplicate_on_sustained_two_bar_breakout_without_event():
+    base = _make_range_klines(55, 100.0, 105.0)
+    tracker = TradingZoneTracker(timeframe="15m", lookback=80, min_confidence=30, cooldown_seconds=0)
+    # Inject a synthetic sustained breakout state where latest_event is None
+    az_base = {
+        "start_time": 1700000000,
+        "end_time": 1700050000,
+        "top": 105.0,
+        "bottom": 100.0,
+        "poc": 102.5,
+        "equilibrium": 102.5,
+    }
+    res1 = {
+        "state": "BREAKOUT_CONFIRMED",
+        "confirmation_score": 75,
+        "current_price": 105.6,
+        "atr": 1.0,
+        "bias_pct": 70,
+        "squeeze_score": 40,
+        "volume_ratio": 1.4,
+        "active_zone": dict(az_base),
+        "breakout_zone": {"bottom": 105.0, "top": 106.5, "trigger_price": 105.8},
+        "breakdown_zone": {"top": 100.0, "bottom": 98.5, "trigger_price": 99.2},
+        "breakout_targets": {"tp1": 108.09, "tp2": 110.0, "invalidation": 102.5},
+        "breakdown_targets": {"tp1": 96.91, "tp2": 95.0, "invalidation": 102.5},
+        "latest_event": None,
+    }
+    tracker.latest_result = res1
+    tracker._is_first_eval = False
+    sig1 = tracker.evaluate_signal(now_ts=2000.0)
+    assert sig1 is not None
+
+    # Next bar advances end_time while staying in the same zone -> must NOT fire duplicate
+    res2 = dict(res1, active_zone=dict(az_base, end_time=1700050900))
+    tracker.latest_result = res2
+    assert tracker.evaluate_signal(now_ts=2900.0) is None
+
+
+def test_tracker_tp1_never_inverted_vs_entry():
+    tracker = TradingZoneTracker(timeframe="15m", lookback=80, min_confidence=30, cooldown_seconds=0)
+    tracker._is_first_eval = False
+    # Bull trap where rejection bar already closed below POC (101.0 < poc 103.0)
+    tracker.latest_result = {
+        "state": "FAKEOUT_BULL_TRAP",
+        "confirmation_score": 80,
+        "current_price": 101.0,
+        "atr": 1.0,
+        "bias_pct": 30,
+        "squeeze_score": 40,
+        "volume_ratio": 1.8,
+        "active_zone": {"start_time": 1700000000, "end_time": 1700050000, "top": 105.0, "bottom": 100.0, "poc": 103.0},
+        "breakout_zone": {"bottom": 105.0, "top": 106.5, "trigger_price": 105.5},
+        "breakdown_zone": {"top": 100.0, "bottom": 98.5, "trigger_price": 99.5},
+        "breakout_targets": {"tp1": 108.09, "tp2": 110.0, "invalidation": 102.5},
+        "breakdown_targets": {"tp1": 96.91, "tp2": 95.0, "invalidation": 102.5},
+        "latest_event": {"kind": "FAKEOUT_BULL_TRAP", "time": 1700050000},
+    }
+    sig = tracker.evaluate_signal(now_ts=3000.0)
+    assert sig is not None
+    assert sig["action"] == "SELL"
+    assert sig["stop_loss"] > sig["entry_price"] > sig["tp1"] > sig["tp2"]
+
+
+def test_volume_profile_ignores_candles_outside_zone_bounds():
+    from app.services.trading_zone_service import _compute_volume_profile
+
+    inside_bars = [
+        {"open": 102.0, "high": 103.0, "low": 102.0, "close": 102.5, "volume": 100.0}
+        for _ in range(10)
+    ]
+    # Huge outlier candle completely above high_bound (105.0) must not pull POC to 105.0
+    outlier = [{"open": 120.0, "high": 125.0, "low": 118.0, "close": 122.0, "volume": 1_000_000.0}]
+    poc, vah, val = _compute_volume_profile(inside_bars + outlier, 100.0, 105.0, bins=24)
+    assert 101.8 <= poc <= 103.2
+
+
+def test_mtf_mutual_exclusion():
+    base = _make_range_klines(55, 100.0, 105.0)
+    ltf = compute_trading_zone(base, lookback=80)
+    assert ltf is not None
+    # Force conflicting state + bias_direction (e.g. TESTING_UPPER with bearish bias)
+    ltf["state"] = "TESTING_UPPER"
+    ltf["bias_direction"] = "bearish"
+    mtf = evaluate_mtf_trading_zone(ltf, base, "4h", lookback=80)
+    assert mtf is not None
+    assert mtf["alignment"] in ("HTF_BLOCKED", "ALIGNED_BULL", "NEUTRAL")

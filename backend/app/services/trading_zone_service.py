@@ -144,6 +144,9 @@ def _compute_volume_profile(
     total_vol = 0.0
 
     for c in bars:
+        # Skip candles completely outside the zone bounds so outlier bars don't skew edge bins
+        if c["high"] < low_bound or c["low"] > high_bound:
+            continue
         vol = c["volume"] if c["volume"] > 0 else 1.0
         lo = _clamp(c["low"], low_bound, high_bound)
         hi = _clamp(c["high"], low_bound, high_bound)
@@ -602,7 +605,10 @@ def compute_trading_zone(
         body_size = abs(bar["close"] - bar["open"])
         upper_wick = bar["high"] - max(bar["open"], bar["close"])
         lower_wick = min(bar["open"], bar["close"]) - bar["low"]
-        bar_vr = (bar["volume"] / avg_vol) if (avg_vol > 0 and bar["volume"] > 0) else 1.0
+        # Use local preceding 20-bar volume average so historical events aren't distorted by later volume spikes
+        loc_vols = [c["volume"] for c in candles[max(0, i - 20) : i] if c["volume"] > 0]
+        loc_avg_vol = (sum(loc_vols) / len(loc_vols)) if loc_vols else avg_vol
+        bar_vr = (bar["volume"] / loc_avg_vol) if (loc_avg_vol > 0 and bar["volume"] > 0) else 1.0
 
         is_bull_fakeout = (
             bar["high"] >= breakout_zone["trigger_price"]
@@ -640,14 +646,20 @@ def compute_trading_zone(
         )
 
         if is_bull_fakeout or is_two_bar_bull_trap:
-            conf = int(round(_clamp(58 + (upper_wick / bar_range) * 28 + min(bar_vr, 2.5) * 6, 45, 96)))
+            if is_two_bar_bull_trap and not is_bull_fakeout and prev:
+                trap_price = max(bar["high"], prev["high"])
+                rej_strength = max(upper_wick / bar_range, body_size / bar_range)
+            else:
+                trap_price = bar["high"]
+                rej_strength = upper_wick / bar_range
+            conf = int(round(_clamp(58 + rej_strength * 28 + min(bar_vr, 2.5) * 6, 45, 96)))
             events.append(
                 {
                     "time": bar["time"],
                     "bar_index": i,
                     "kind": "FAKEOUT_BULL_TRAP",
                     "side": "bear",
-                    "price": round(bar["high"], 8),
+                    "price": round(trap_price, 8),
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BULL TRAP",
@@ -655,14 +667,20 @@ def compute_trading_zone(
                 }
             )
         elif is_bear_fakeout or is_two_bar_bear_trap:
-            conf = int(round(_clamp(58 + (lower_wick / bar_range) * 28 + min(bar_vr, 2.5) * 6, 45, 96)))
+            if is_two_bar_bear_trap and not is_bear_fakeout and prev:
+                trap_price = min(bar["low"], prev["low"])
+                rej_strength = max(lower_wick / bar_range, body_size / bar_range)
+            else:
+                trap_price = bar["low"]
+                rej_strength = lower_wick / bar_range
+            conf = int(round(_clamp(58 + rej_strength * 28 + min(bar_vr, 2.5) * 6, 45, 96)))
             events.append(
                 {
                     "time": bar["time"],
                     "bar_index": i,
                     "kind": "FAKEOUT_BEAR_TRAP",
                     "side": "bull",
-                    "price": round(bar["low"], 8),
+                    "price": round(trap_price, 8),
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BEAR TRAP",
@@ -883,8 +901,13 @@ def evaluate_mtf_trading_zone(
         return None
 
     ltf_state = ltf_result["state"]
-    ltf_bull = ltf_state in ("BREAKOUT_CONFIRMED", "TESTING_UPPER", "FAKEOUT_BEAR_TRAP") or ltf_result["bias_direction"] == "bullish"
-    ltf_bear = ltf_state in ("BREAKDOWN_CONFIRMED", "TESTING_LOWER", "FAKEOUT_BULL_TRAP") or ltf_result["bias_direction"] == "bearish"
+    if ltf_state in ("BREAKOUT_CONFIRMED", "TESTING_UPPER", "FAKEOUT_BEAR_TRAP"):
+        ltf_bull, ltf_bear = True, False
+    elif ltf_state in ("BREAKDOWN_CONFIRMED", "TESTING_LOWER", "FAKEOUT_BULL_TRAP"):
+        ltf_bull, ltf_bear = False, True
+    else:
+        ltf_bull = ltf_result["bias_direction"] == "bullish"
+        ltf_bear = ltf_result["bias_direction"] == "bearish"
 
     cur = float(ltf_result["current_price"])
     htf_az = htf["active_zone"]

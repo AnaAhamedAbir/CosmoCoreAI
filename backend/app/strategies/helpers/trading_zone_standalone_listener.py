@@ -40,8 +40,9 @@ class TradingZoneStandaloneListener:
         if not self.tracker:
             self.running = False
             return
+        active_sym = getattr(self.bot, "symbol", self.symbol) or self.symbol
         logger.info(
-            f"[TradingZone] Standalone Listener started for {self.symbol} on {self.tracker.timeframe}."
+            f"[TradingZone] Standalone Listener started for {active_sym} on {self.tracker.timeframe}."
         )
 
         while self.running and getattr(self.bot, "running", True):
@@ -78,10 +79,12 @@ class TradingZoneStandaloneListener:
                 self.running = False
                 break
             except Exception as e:
-                logger.warning(f"[TradingZone] Listener error for {self.symbol}: {e}. Retrying in 5s...")
+                active_sym = getattr(self.bot, "symbol", self.symbol) or self.symbol
+                logger.warning(f"[TradingZone] Listener error for {active_sym}: {e}. Retrying in 5s...")
                 await asyncio.sleep(5)
 
     async def stop(self):
         self.running = False
         self.trigger_refresh()
-        logger.info(f"[TradingZone] Standalone Listener stopped for {self.symbol}.")
+        active_sym = getattr(self.bot, "symbol", self.symbol) or self.symbol
+        logger.info(f"[TradingZone] Standalone Listener stopped for {active_sym}.")

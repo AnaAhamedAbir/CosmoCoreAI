@@ -87,6 +87,7 @@ export interface TradingZoneBox {
     poc: number;
     vah: number;
     val: number;
+    volumeProfileBins?: number[];
     widthPct: number;
     upperTouches: number;
     lowerTouches: number;
@@ -228,11 +229,11 @@ function computeVolumeProfile(
     lowBound: number,
     highBound: number,
     bins: number = 24
-): { poc: number; vah: number; val: number } {
+): { poc: number; vah: number; val: number; binsNormalized: number[] } {
     const span = highBound - lowBound;
     if (!Number.isFinite(span) || span <= 0 || slice.length === 0) {
         const mid = (highBound + lowBound) / 2;
-        return { poc: mid, vah: highBound, val: lowBound };
+        return { poc: mid, vah: highBound, val: lowBound, binsNormalized: [] };
     }
 
     const step = span / bins;
@@ -241,6 +242,8 @@ function computeVolumeProfile(
 
     for (let i = 0; i < slice.length; i++) {
         const c = slice[i];
+        // Skip candles completely outside the zone bounds so outlier bars don't skew edge bins
+        if (c.high < lowBound || c.low > highBound) continue;
         const vol = c.volume && c.volume > 0 ? c.volume : 1;
         const lo = clamp(c.low, lowBound, highBound);
         const hi = clamp(c.high, lowBound, highBound);
@@ -256,7 +259,7 @@ function computeVolumeProfile(
 
     if (totalVol <= 0) {
         const mid = (highBound + lowBound) / 2;
-        return { poc: mid, vah: highBound, val: lowBound };
+        return { poc: mid, vah: highBound, val: lowBound, binsNormalized: [] };
     }
 
     let pocBin = 0;
@@ -281,10 +284,14 @@ function computeVolumeProfile(
         }
     }
 
+    const maxBinVol = profile[pocBin] > 0 ? profile[pocBin] : 1;
+    const binsNormalized = profile.map((v) => Number(clamp(v / maxBinVol, 0, 1).toFixed(3)));
+
     return {
         poc: lowBound + (pocBin + 0.5) * step,
         vah: lowBound + (hiBin + 1) * step,
         val: lowBound + loBin * step,
+        binsNormalized,
     };
 }
 
@@ -491,6 +498,7 @@ function evaluateCandidateBox(
         poc: vp.poc,
         vah: vp.vah,
         val: vp.val,
+        volumeProfileBins: vp.binsNormalized,
         widthPct,
         upperTouches,
         lowerTouches,
@@ -710,6 +718,7 @@ export function calculateTradingZonePro(
             poc: vp.poc,
             vah: vp.vah,
             val: vp.val,
+            volumeProfileBins: vp.binsNormalized,
             widthPct: bottom > 0 ? (h / bottom) * 100 : 0,
             upperTouches: 1,
             lowerTouches: 1,
@@ -810,7 +819,18 @@ export function calculateTradingZonePro(
         const bodySize = Math.abs(bar.close - bar.open);
         const upperWick = bar.high - Math.max(bar.open, bar.close);
         const lowerWick = Math.min(bar.open, bar.close) - bar.low;
-        const barVolRatio = avgVol > 0 && (bar.volume || 0) > 0 ? (bar.volume || 0) / avgVol : 1.0;
+        // Use local preceding 20-bar volume average so historical events aren't distorted by later volume spikes
+        let locVolSum = 0;
+        let locVolCount = 0;
+        for (let j = Math.max(0, i - 20); j < i; j++) {
+            const v = candles[j].volume || 0;
+            if (v > 0) {
+                locVolSum += v;
+                locVolCount++;
+            }
+        }
+        const locAvgVol = locVolCount > 0 ? locVolSum / locVolCount : avgVol;
+        const barVolRatio = locAvgVol > 0 && (bar.volume || 0) > 0 ? (bar.volume || 0) / locAvgVol : 1.0;
 
         const isBullFakeout =
             bar.high >= breakoutZone.triggerPrice &&
@@ -847,26 +867,38 @@ export function calculateTradingZonePro(
             bar.close < bar.open;
 
         if (isBullFakeout || isTwoBarBullTrap) {
-            const conf = Math.round(clamp(58 + (upperWick / barRange) * 28 + Math.min(barVolRatio, 2.5) * 6, 45, 96));
+            const trapPrice =
+                isTwoBarBullTrap && !isBullFakeout && prev ? Math.max(bar.high, prev.high) : bar.high;
+            const rejStrength =
+                isTwoBarBullTrap && !isBullFakeout && prev
+                    ? Math.max(upperWick / barRange, bodySize / barRange)
+                    : upperWick / barRange;
+            const conf = Math.round(clamp(58 + rejStrength * 28 + Math.min(barVolRatio, 2.5) * 6, 45, 96));
             events.push({
                 time: bar.time,
                 barIndex: i,
                 kind: 'FAKEOUT_BULL_TRAP',
                 side: 'bear',
-                price: bar.high,
+                price: trapPrice,
                 confidence: conf,
                 volumeRatio: Number(barVolRatio.toFixed(2)),
                 label: 'BULL TRAP',
                 reason: 'Liquidity sweep above breakout zone rejected back inside range',
             });
         } else if (isBearFakeout || isTwoBarBearTrap) {
-            const conf = Math.round(clamp(58 + (lowerWick / barRange) * 28 + Math.min(barVolRatio, 2.5) * 6, 45, 96));
+            const trapPrice =
+                isTwoBarBearTrap && !isBearFakeout && prev ? Math.min(bar.low, prev.low) : bar.low;
+            const rejStrength =
+                isTwoBarBearTrap && !isBearFakeout && prev
+                    ? Math.max(lowerWick / barRange, bodySize / barRange)
+                    : lowerWick / barRange;
+            const conf = Math.round(clamp(58 + rejStrength * 28 + Math.min(barVolRatio, 2.5) * 6, 45, 96));
             events.push({
                 time: bar.time,
                 barIndex: i,
                 kind: 'FAKEOUT_BEAR_TRAP',
                 side: 'bull',
-                price: bar.low,
+                price: trapPrice,
                 confidence: conf,
                 volumeRatio: Number(barVolRatio.toFixed(2)),
                 label: 'BEAR TRAP',
@@ -1083,16 +1115,24 @@ export function evaluateMtfTradingZone(
     });
     if (!htf) return null;
 
-    const ltfBull =
+    let ltfBull = false;
+    let ltfBear = false;
+    if (
         ltfResult.state === 'BREAKOUT_CONFIRMED' ||
         ltfResult.state === 'TESTING_UPPER' ||
-        ltfResult.state === 'FAKEOUT_BEAR_TRAP' ||
-        ltfResult.biasDirection === 'bullish';
-    const ltfBear =
+        ltfResult.state === 'FAKEOUT_BEAR_TRAP'
+    ) {
+        ltfBull = true;
+    } else if (
         ltfResult.state === 'BREAKDOWN_CONFIRMED' ||
         ltfResult.state === 'TESTING_LOWER' ||
-        ltfResult.state === 'FAKEOUT_BULL_TRAP' ||
-        ltfResult.biasDirection === 'bearish';
+        ltfResult.state === 'FAKEOUT_BULL_TRAP'
+    ) {
+        ltfBear = true;
+    } else {
+        ltfBull = ltfResult.biasDirection === 'bullish';
+        ltfBear = ltfResult.biasDirection === 'bearish';
+    }
 
     const cur = ltfResult.currentPrice;
     const nearHtfCeiling = cur >= htf.activeZone.upperBandBottom && cur <= htf.breakoutZone.triggerPrice;

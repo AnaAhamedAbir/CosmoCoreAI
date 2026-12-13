@@ -866,6 +866,15 @@ class WallHunterBot(BaseWallHunterBot):
             trigger_logs_console.append(f"- Smart Wick S/R: ACTIVE")
             trigger_logs_console.append(f"  Modes: {modes_display} | TF: {getattr(self, 'wick_sr_timeframe', '1m')} | LB: {getattr(self, 'wick_sr_lookback', 300)} | Touches: {getattr(self, 'wick_sr_min_touches', 10)} | ATRx: {getattr(self, 'wick_sr_atr_multiplier', 0.5)} | OIB: {oib_str}")
 
+        if getattr(self, 'enable_trading_zone', False):
+            tz_fake_str = "ON" if getattr(self, 'trading_zone_enable_fakeout', True) else "OFF"
+            trigger_logs_console.append(f"- Auto Trading Zone: ACTIVE")
+            trigger_logs_console.append(
+                f"  TF: {getattr(self, 'trading_zone_timeframe', '15m')} | LB: {getattr(self, 'trading_zone_lookback', 80)} | "
+                f"Sens: {getattr(self, 'trading_zone_sensitivity', 'balanced')} | ATRx: {getattr(self, 'trading_zone_atr_multiplier', 0.45)} | "
+                f"MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | Fakeout: {tz_fake_str}"
+            )
+
         trigger_console_str = "\n".join(trigger_logs_console)
 
         valid_sessions = [s for s in getattr(self, 'trading_sessions', []) if s and s != "None"]
@@ -935,6 +944,12 @@ class WallHunterBot(BaseWallHunterBot):
                 best_ask = orderbook['asks'][0][0]
                 mid_price = (best_bid + best_ask) / 2
                 current_time = time.time()
+
+                # Expose native L2 orderbook snapshot for TradingZoneStandaloneListener confluence
+                if not (self.enable_proxy_wall and self.proxy_symbol):
+                    self.latest_orderbook = orderbook
+                else:
+                    self.latest_orderbook = None
 
                 # Continuously feed the AI Predictor with Live L2 Snapshots for Advanced Features Memory
                 if getattr(self, 'enable_ml_filter', False) and getattr(self, 'ml_predictor', None):
@@ -1069,37 +1084,44 @@ class WallHunterBot(BaseWallHunterBot):
 
                     # === AUTO TRADING ZONE & BREAKOUT/BREAKDOWN TRIGGER ===
                     if not self.active_pos and getattr(self, 'enable_trading_zone', False) and getattr(self, 'trading_zone_tracker', None):
-                        tz_sig = self.trading_zone_tracker.evaluate_signal()
+                        strat_mode = getattr(self, 'strategy_mode', 'long')
+                        tz_allowed = ("BUY", "SELL") if strat_mode == "auto" else (("SELL",) if strat_mode == "short" else ("BUY",))
+                        tz_sig = self.trading_zone_tracker.evaluate_signal(allowed_sides=tz_allowed, auto_commit=False)
                         if tz_sig:
                             target_side = 'buy' if tz_sig['action'] == 'BUY' else 'sell'
-                            strat_mode = getattr(self, 'strategy_mode', 'long')
                             allowed = True
-                            if strat_mode != 'auto':
-                                expected_side = 'sell' if strat_mode == 'short' else 'buy'
-                                if target_side != expected_side:
-                                    self.logger.info(
-                                        f"🚫 Trading Zone ({tz_sig['signal_type']}) rejected! "
-                                        f"Strategy Mode ({strat_mode.upper()}) only allows {expected_side.upper()} entries."
-                                    )
-                                    allowed = False
-                            if allowed and strat_mode == 'auto':
+                            if strat_mode == 'auto':
                                 has_bal = await self.spot_bidirectional_executor.validate_balance_for_side(target_side)
                                 if not has_bal:
                                     allowed = False
                             if allowed:
+                                tz_reason = f"Trading Zone {tz_sig['signal_type']}"
                                 self.logger.info(
                                     f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
                                     f"@ {tz_sig['entry_price']} | Score: {tz_sig['confidence']}% | TP1: {tz_sig['tp1']} | SL: {tz_sig['stop_loss']}"
                                 )
+                                tz_executed = False
                                 if self.enable_proxy_wall:
                                     try:
                                         native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
                                         native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
-                                        await self.execute_snipe(tz_sig['entry_price'], target_side, native_mid, native_book['bids'][0][0], native_book['asks'][0][0])
+                                        await self.execute_snipe(
+                                            tz_sig['entry_price'], target_side, native_mid,
+                                            native_book['bids'][0][0], native_book['asks'][0][0],
+                                            reason=tz_reason,
+                                        )
+                                        tz_executed = True
                                     except Exception as e:
                                         self.logger.warning(f"Aborting Trading Zone proxy snipe: {e}")
                                 else:
-                                    await self.execute_snipe(tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask)
+                                    await self.execute_snipe(
+                                        tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask,
+                                        reason=tz_reason,
+                                    )
+                                    tz_executed = True
+                                if tz_executed:
+                                    self.trading_zone_tracker.commit_signal(tz_sig.get('signal_key', ''))
+                                    self.tracked_walls.clear()
                         if self.active_pos:
                             continue
 

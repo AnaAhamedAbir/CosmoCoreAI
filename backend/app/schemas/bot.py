@@ -206,6 +206,15 @@ class StrategyConfig(BaseModel):
     enable_wick_sr_oib: Optional[bool] = False
     enable_dynamic_wick_tp: Optional[bool] = False
     dynamic_tp_frontrun_pct: Optional[float] = 0.0
+
+    # --- Auto Trading Zone & Breakout/Breakdown Strategy ---
+    enable_trading_zone: Optional[bool] = False
+    trading_zone_timeframe: Optional[str] = "15m"
+    trading_zone_lookback: Optional[int] = 80
+    trading_zone_sensitivity: Optional[str] = "balanced"
+    trading_zone_atr_multiplier: Optional[float] = 0.45
+    trading_zone_min_confidence: Optional[int] = 62
+    trading_zone_enable_fakeout: Optional[bool] = True
     
     # --- Auto-Fibo Extensions TP ---
     enable_auto_fibo_tp: Optional[bool] = True

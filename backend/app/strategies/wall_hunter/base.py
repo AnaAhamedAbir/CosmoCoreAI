@@ -417,6 +417,7 @@ class BaseWallHunterBot(WallHunterNotifierMixin, WallHunterListenersMixin):
             'dual_engine_standalone',
             'ml_standalone_listener',
             'wick_sr_listener',
+            'trading_zone_listener',
             'vwap_sd_listener',
             'ml_predictor',
             # Legacy aliases
@@ -477,6 +478,7 @@ class BaseWallHunterBot(WallHunterNotifierMixin, WallHunterListenersMixin):
             '_dual_engine_task',
             '_dual_engine_standalone_task',
             '_wick_sr_task',
+            '_trading_zone_task',
             '_vwap_sd_task',
             '_init_task',
             '_fee_task',

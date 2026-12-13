@@ -336,6 +336,7 @@ export interface IndicatorSettings {
     tradingZoneLiqFusion?: boolean;
     tradingZoneShowHud?: boolean;
     tradingZoneEnableAlerts?: boolean;
+    tradingZoneVisualStyle?: 'minimal' | 'clean' | 'pro';
 }
 
 interface IndicatorSelectorProps {
@@ -2165,6 +2166,34 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                         ))}
                                     </div>
 
+                                    {/* Visual Style Density Switch */}
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] text-gray-600 dark:text-gray-400 font-bold uppercase shrink-0">Visual:</span>
+                                        <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg bg-gray-100 dark:bg-white/5 border border-gray-200 dark:border-white/10 flex-1">
+                                            {(['minimal', 'clean', 'pro'] as const).map((style) => (
+                                                <button
+                                                    key={style}
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ ...settings, tradingZoneVisualStyle: style })}
+                                                    title={
+                                                        style === 'minimal'
+                                                            ? 'Clutter-free zone box & triggers only'
+                                                            : style === 'clean'
+                                                                ? 'Zone + corridors + R:R targets without histogram'
+                                                                : 'Full institutional view: Mini Volume Profile + glow brackets + R:R ribbons + HTF guides'
+                                                    }
+                                                    className={`py-0.5 px-1.5 rounded text-[9.5px] font-bold capitalize transition-all cursor-pointer ${
+                                                        (settings.tradingZoneVisualStyle || 'pro') === style
+                                                            ? 'bg-emerald-600 text-white shadow-sm'
+                                                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                                    }`}
+                                                >
+                                                    {style}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
                                     {/* Lookback & ATR Multiplier */}
                                     <div className="flex items-center gap-2">
                                         <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-1 rounded border border-gray-200 dark:border-transparent flex-1 justify-between">
@@ -2232,7 +2261,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Breakout Alerts</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group">
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: L2 Orderbook wall pressure confluence">
                                             <input
                                                 type="checkbox"
                                                 checked={settings.tradingZoneL2Confluence !== false}
@@ -2240,8 +2269,9 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">L2 Wall Boost</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group" title="Confirms breakouts with live True CVD delta & warns on CVD divergence">
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Confirms breakouts with live True CVD delta & warns on CVD divergence">
                                             <input
                                                 type="checkbox"
                                                 checked={settings.tradingZoneCvdFusion !== false}
@@ -2249,8 +2279,9 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">True CVD Fusion</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group" title="Detects Liquidation Pool Magnets & Sweep Trap Risk when Liq Heatmap is active">
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Detects Liquidation Pool Magnets & Sweep Trap Risk when Liq Heatmap is active">
                                             <input
                                                 type="checkbox"
                                                 checked={settings.tradingZoneLiqFusion !== false}
@@ -2258,6 +2289,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Liq Pool Magnet</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
                                         </label>
                                         <label className="flex items-center cursor-pointer group">
                                             <input
@@ -2268,7 +2300,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Historical Zones</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group col-span-2">
+                                        <label className="flex items-center cursor-pointer group col-span-2" title="Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection">
                                             <input
                                                 type="checkbox"
                                                 checked={settings.tradingZoneShowMtf !== false}
@@ -2276,6 +2308,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">MTF Zone Confluence</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
                                         </label>
                                     </div>
 

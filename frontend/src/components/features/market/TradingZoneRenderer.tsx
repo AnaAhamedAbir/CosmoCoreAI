@@ -10,17 +10,21 @@ import type {
 import { CanvasRenderingTarget2D } from 'fancy-canvas';
 import { useTheme } from '@/context/ThemeContext';
 import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
-import type { TradingZoneResult } from '@/utils/tradingZonePro';
+import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+
+export type TradingZoneVisualStyle = 'minimal' | 'clean' | 'pro';
 
 interface TradingZoneRendererProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     data: TradingZoneResult | null;
+    mtfConfluence?: TradingZoneMtfConfluence | null;
     visible: boolean;
     showTargets?: boolean;
     showFakeouts?: boolean;
     showHistorical?: boolean;
     showHud?: boolean;
+    visualStyle?: TradingZoneVisualStyle;
     isThermalGuard?: boolean;
     topOffset?: number;
     formatPrice?: (price: number) => string;
@@ -123,6 +127,46 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         return w;
     }
 
+    private _drawCornerBrackets(
+        ctx: CanvasRenderingContext2D,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        color: string,
+        glowColor: string | null
+    ) {
+        const len = Math.min(13, Math.floor(w * 0.22), Math.floor(h * 0.35));
+        if (len < 4) return;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'square';
+        if (glowColor) {
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 7;
+        }
+        ctx.beginPath();
+        // Top-left
+        ctx.moveTo(x, y + len);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x + len, y);
+        // Top-right
+        ctx.moveTo(x + w - len, y);
+        ctx.lineTo(x + w, y);
+        ctx.lineTo(x + w, y + len);
+        // Bottom-left
+        ctx.moveTo(x, y + h - len);
+        ctx.lineTo(x, y + h);
+        ctx.lineTo(x + len, y + h);
+        // Bottom-right
+        ctx.moveTo(x + w - len, y + h);
+        ctx.lineTo(x + w, y + h);
+        ctx.lineTo(x + w, y + h - len);
+        ctx.stroke();
+        ctx.restore();
+    }
+
     private _drawAlignedRailPill(
         ctx: CanvasRenderingContext2D,
         x: number,
@@ -133,9 +177,11 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         bgColor: string,
         borderColor: string,
         textColor: string,
-        font: string
+        font: string,
+        alpha: number = 1
     ) {
         ctx.save();
+        if (alpha < 1) ctx.globalAlpha = alpha;
         ctx.font = font;
         const padX = 7;
         const h = 16;
@@ -159,11 +205,13 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             chart,
             series,
             data,
+            mtfConfluence,
             visible,
             showTargets,
             showFakeouts,
             showHistorical,
             showHud,
+            visualStyle,
             isThermalGuard,
             topOffset,
             isDark,
@@ -171,6 +219,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         } = this._primitive;
 
         if (!chart || !series || !visible || !data) return;
+        const isMinimal = visualStyle === 'minimal';
+        const isProVisual = visualStyle === 'pro';
 
         const timeScale = chart.timeScale();
         if (!timeScale) return;
@@ -296,20 +346,105 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = zoneFill;
         ctx.fillRect(xStart, yZoneTop, boxW, boxH);
 
-        // 2B. Upper Supply Band & Lower Demand Band inside the box
+        // 2B. Upper Supply Band & Lower Demand Band inside the box (smooth vertical gradient)
         if (yUpperBandBot !== null && yUpperBandBot > yZoneTop) {
-            ctx.fillStyle = isDark ? 'rgba(244, 63, 94, 0.14)' : 'rgba(225, 29, 72, 0.10)';
-            ctx.fillRect(xStart, yZoneTop, boxW, Math.max(2, yUpperBandBot - yZoneTop));
+            const bandH = Math.max(2, yUpperBandBot - yZoneTop);
+            if (isThermalGuard || isMinimal) {
+                ctx.fillStyle = isDark ? 'rgba(244, 63, 94, 0.13)' : 'rgba(225, 29, 72, 0.09)';
+            } else {
+                const supGrad = ctx.createLinearGradient(0, yZoneTop, 0, yZoneTop + bandH);
+                supGrad.addColorStop(0, isDark ? 'rgba(244, 63, 94, 0.24)' : 'rgba(225, 29, 72, 0.16)');
+                supGrad.addColorStop(1, isDark ? 'rgba(244, 63, 94, 0.03)' : 'rgba(225, 29, 72, 0.02)');
+                ctx.fillStyle = supGrad;
+            }
+            ctx.fillRect(xStart, yZoneTop, boxW, bandH);
         }
         if (yLowerBandTop !== null && yZoneBot > yLowerBandTop) {
-            ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(5, 150, 105, 0.10)';
-            ctx.fillRect(xStart, yLowerBandTop, boxW, Math.max(2, yZoneBot - yLowerBandTop));
+            const bandH = Math.max(2, yZoneBot - yLowerBandTop);
+            if (isThermalGuard || isMinimal) {
+                ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.13)' : 'rgba(5, 150, 105, 0.09)';
+            } else {
+                const demGrad = ctx.createLinearGradient(0, yZoneBot, 0, yZoneBot - bandH);
+                demGrad.addColorStop(0, isDark ? 'rgba(16, 185, 129, 0.24)' : 'rgba(5, 150, 105, 0.16)');
+                demGrad.addColorStop(1, isDark ? 'rgba(16, 185, 129, 0.03)' : 'rgba(5, 150, 105, 0.02)');
+                ctx.fillStyle = demGrad;
+            }
+            ctx.fillRect(xStart, yLowerBandTop, boxW, bandH);
         }
 
-        // Box Outline
+        // 2B-Pro. Embedded Mini Volume Profile Histogram (left spine inside box) + VAH/VAL markers
+        if (
+            isProVisual &&
+            !isThermalGuard &&
+            boxW >= 95 &&
+            boxH >= 32 &&
+            Array.isArray(az.volumeProfileBins) &&
+            az.volumeProfileBins.length > 0
+        ) {
+            const bins = az.volumeProfileBins;
+            const binCount = bins.length;
+            const maxBarW = Math.min(48, Math.max(18, Math.floor(boxW * 0.22)));
+            const priceSpan = az.top - az.bottom;
+            const binPriceStep = priceSpan / binCount;
+            const barH = Math.max(1.5, boxH / binCount - 1);
+
+            ctx.save();
+            for (let b = 0; b < binCount; b++) {
+                const norm = bins[b];
+                if (!Number.isFinite(norm) || norm <= 0.02) continue;
+                const binMidPrice = az.bottom + (b + 0.5) * binPriceStep;
+                const by = series.priceToCoordinate(binMidPrice);
+                if (by === null || by < yZoneTop + 1 || by > yZoneBot - 1) continue;
+                const bw = Math.max(3, norm * maxBarW);
+                const isPocBin = norm >= 0.995;
+                const inValueArea = binMidPrice >= az.val && binMidPrice <= az.vah;
+                ctx.fillStyle = isPocBin
+                    ? (isDark ? 'rgba(250, 204, 21, 0.52)' : 'rgba(202, 138, 4, 0.45)')
+                    : inValueArea
+                        ? (isDark ? 'rgba(129, 140, 248, 0.26)' : 'rgba(79, 70, 229, 0.18)')
+                        : (isDark ? 'rgba(148, 163, 184, 0.11)' : 'rgba(100, 116, 139, 0.10)');
+                ctx.fillRect(xStart + 1.5, by - barH / 2, bw, barH);
+            }
+
+            // Crisp VAH / VAL Value Area spine ticks on left edge
+            const yVah = series.priceToCoordinate(az.vah);
+            const yVal = series.priceToCoordinate(az.val);
+            if (yVah !== null && yVal !== null && yVal > yVah + 4) {
+                ctx.strokeStyle = isDark ? 'rgba(165, 180, 252, 0.55)' : 'rgba(79, 70, 229, 0.50)';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(xStart + 1, yVah);
+                ctx.lineTo(xStart + 1, yVal);
+                ctx.moveTo(xStart + 1, yVah);
+                ctx.lineTo(xStart + 8, yVah);
+                ctx.moveTo(xStart + 1, yVal);
+                ctx.lineTo(xStart + 8, yVal);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // Box Outline + Institutional Corner Brackets
         ctx.strokeStyle = zoneBorder;
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = isMinimal ? 1 : 1.15;
         ctx.strokeRect(xStart, yZoneTop, boxW, boxH);
+
+        if (!isMinimal) {
+            const bracketColor = isCoiling
+                ? (isDark ? '#fbbf24' : '#d97706')
+                : isBreakout
+                    ? (isDark ? '#34d399' : '#059669')
+                    : isBreakdown
+                        ? (isDark ? '#fb7185' : '#e11d48')
+                        : isFakeout
+                            ? (isDark ? '#c084fc' : '#9333ea')
+                            : (isDark ? '#818cf8' : '#4f46e5');
+            const bracketGlow =
+                isProVisual && !isThermalGuard && (isCoiling || isBreakout || isBreakdown || isFakeout)
+                    ? bracketColor
+                    : null;
+            this._drawCornerBrackets(ctx, xStart, yZoneTop, boxW, boxH, bracketColor, bracketGlow);
+        }
 
         // 2C. Volume Profile POC / Equilibrium dashed line
         if (yPoc !== null && yPoc >= yZoneTop && yPoc <= yZoneBot) {
@@ -355,9 +490,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         const yBrkTrigger = series.priceToCoordinate(data.breakoutZone.triggerPrice);
         if (yBrkTop !== null && yZoneTop > yBrkTop) {
             const brkH = Math.max(4, yZoneTop - yBrkTop);
-            if (isThermalGuard) {
-                // Flat translucent fill on mobile/tablet avoids per-frame gradient + ctx.clip() GPU heat
-                ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.11)';
+            if (isThermalGuard || isMinimal) {
+                // Flat translucent fill on mobile/tablet or Minimal mode
+                ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.09)';
                 ctx.fillRect(xStart, yBrkTop, boxW, brkH);
             } else {
                 const grad = ctx.createLinearGradient(0, yZoneTop, 0, yBrkTop);
@@ -366,15 +501,17 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.fillStyle = grad;
                 ctx.fillRect(xStart, yBrkTop, boxW, brkH);
 
-                this._drawHatchedBand(
-                    ctx,
-                    xStart,
-                    yBrkTop,
-                    boxW,
-                    brkH,
-                    isDark ? 'rgba(52, 211, 153, 0.16)' : 'rgba(5, 150, 105, 0.14)',
-                    14
-                );
+                if (isProVisual) {
+                    this._drawHatchedBand(
+                        ctx,
+                        xStart,
+                        yBrkTop,
+                        boxW,
+                        brkH,
+                        isDark ? 'rgba(52, 211, 153, 0.15)' : 'rgba(5, 150, 105, 0.13)',
+                        14
+                    );
+                }
             }
 
             // Breakout Trigger Line
@@ -407,8 +544,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         const yBkdTrigger = series.priceToCoordinate(data.breakdownZone.triggerPrice);
         if (yBkdBot !== null && yBkdBot > yZoneBot) {
             const bkdH = Math.max(4, yBkdBot - yZoneBot);
-            if (isThermalGuard) {
-                ctx.fillStyle = isDark ? 'rgba(244, 63, 94, 0.14)' : 'rgba(225, 29, 72, 0.11)';
+            if (isThermalGuard || isMinimal) {
+                ctx.fillStyle = isDark ? 'rgba(244, 63, 94, 0.12)' : 'rgba(225, 29, 72, 0.09)';
                 ctx.fillRect(xStart, yZoneBot, boxW, bkdH);
             } else {
                 const grad = ctx.createLinearGradient(0, yZoneBot, 0, yBkdBot);
@@ -417,15 +554,17 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.fillStyle = grad;
                 ctx.fillRect(xStart, yZoneBot, boxW, bkdH);
 
-                this._drawHatchedBand(
-                    ctx,
-                    xStart,
-                    yZoneBot,
-                    boxW,
-                    bkdH,
-                    isDark ? 'rgba(251, 113, 133, 0.16)' : 'rgba(225, 29, 72, 0.14)',
-                    14
-                );
+                if (isProVisual) {
+                    this._drawHatchedBand(
+                        ctx,
+                        xStart,
+                        yZoneBot,
+                        boxW,
+                        bkdH,
+                        isDark ? 'rgba(251, 113, 133, 0.15)' : 'rgba(225, 29, 72, 0.13)',
+                        14
+                    );
+                }
             }
 
             // Breakdown Trigger Line
@@ -453,8 +592,37 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // 5. Projected Measured Move Targets (TP1 / TP2 queued onto unified right rail)
-        if (showTargets) {
+        // 4B. Subtle HTF Ceiling/Floor Warning Guide in Pro visual mode when HTF_BLOCKED
+        if (isProVisual && mtfConfluence && mtfConfluence.alignment === 'HTF_BLOCKED') {
+            const isCeilingBlock = mtfConfluence.summary.toLowerCase().includes('ceiling');
+            const htfLevel = isCeilingBlock ? mtfConfluence.zoneTop : mtfConfluence.zoneBottom;
+            const yHtf = series.priceToCoordinate(htfLevel);
+            if (yHtf !== null && yHtf > 10 && yHtf < height - 10) {
+                ctx.save();
+                ctx.setLineDash([6, 4]);
+                ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.75)';
+                ctx.lineWidth = 1.25;
+                ctx.beginPath();
+                ctx.moveTo(xStart, yHtf);
+                ctx.lineTo(xRight, yHtf);
+                ctx.stroke();
+                ctx.restore();
+
+                this._drawPill(
+                    ctx,
+                    xStart + 6,
+                    clampY(isCeilingBlock ? yHtf - 11 : yHtf + 11, 12, height - 12),
+                    `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${isCeilingBlock ? 'CEILING' : 'FLOOR'}`,
+                    isDark ? 'rgba(120, 53, 15, 0.88)' : 'rgba(254, 243, 199, 0.95)',
+                    isDark ? 'rgba(251, 191, 36, 0.70)' : 'rgba(217, 119, 6, 0.65)',
+                    isDark ? '#fde68a' : '#92400e',
+                    '700 8px Inter, system-ui, sans-serif'
+                );
+            }
+        }
+
+        // 5. Projected Measured Move Targets (TP1 / TP2 with R:R badges + Pro target projection ladder)
+        if (showTargets && !isMinimal) {
             const addTargetToRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean) => {
                 const y = series.priceToCoordinate(price);
                 if (y === null || y < 8 || y > height - 8) return;
@@ -464,12 +632,13 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         ? (isDark ? `rgba(52, 211, 153, ${alpha})` : `rgba(5, 150, 105, ${alpha})`)
                         : (isDark ? `rgba(251, 113, 133, ${alpha})` : `rgba(225, 29, 72, ${alpha})`);
 
+                const targetLineStartX = xRight + 135 > width - 6 ? xStart : Math.max(xStart, xLive - 6);
                 ctx.save();
                 ctx.setLineDash([2, 3]);
                 ctx.strokeStyle = stroke;
                 ctx.lineWidth = emphasized ? 1.15 : 0.9;
                 ctx.beginPath();
-                ctx.moveTo(Math.max(xStart, xLive - 6), y);
+                ctx.moveTo(targetLineStartX, y);
                 ctx.lineTo(xRight, y);
                 ctx.stroke();
                 ctx.restore();
@@ -495,10 +664,32 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const emphasizeBear =
                 isBreakdown || data.state === 'TESTING_LOWER' || data.biasDirection !== 'bullish';
 
-            addTargetToRail(data.breakoutTargets.tp1, 'BRK TP1', 'bull', emphasizeBull);
-            addTargetToRail(data.breakoutTargets.tp2, 'BRK TP2', 'bull', emphasizeBull);
-            addTargetToRail(data.breakdownTargets.tp1, 'BKD TP1', 'bear', emphasizeBear);
-            addTargetToRail(data.breakdownTargets.tp2, 'BKD TP2', 'bear', emphasizeBear);
+            // Subtle measured-move projection ladder bar along right edge in Pro visual mode
+            if (isProVisual && !isThermalGuard) {
+                const yBrkTp1 = series.priceToCoordinate(data.breakoutTargets.tp1);
+                if (emphasizeBull && yBrkTrigger !== null && yBrkTp1 !== null && yBrkTrigger > yBrkTp1 + 4) {
+                    const ribH = yBrkTrigger - yBrkTp1;
+                    const g = ctx.createLinearGradient(0, yBrkTrigger, 0, yBrkTp1);
+                    g.addColorStop(0, isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(5, 150, 105, 0.12)');
+                    g.addColorStop(1, isDark ? 'rgba(16, 185, 129, 0.02)' : 'rgba(5, 150, 105, 0.02)');
+                    ctx.fillStyle = g;
+                    ctx.fillRect(Math.max(xStart, xRight - 14), yBrkTp1, 14, ribH);
+                }
+                const yBkdTp1 = series.priceToCoordinate(data.breakdownTargets.tp1);
+                if (emphasizeBear && yBkdTrigger !== null && yBkdTp1 !== null && yBkdTp1 > yBkdTrigger + 4) {
+                    const ribH = yBkdTp1 - yBkdTrigger;
+                    const g = ctx.createLinearGradient(0, yBkdTrigger, 0, yBkdTp1);
+                    g.addColorStop(0, isDark ? 'rgba(244, 63, 94, 0.16)' : 'rgba(225, 29, 72, 0.12)');
+                    g.addColorStop(1, isDark ? 'rgba(244, 63, 94, 0.02)' : 'rgba(225, 29, 72, 0.02)');
+                    ctx.fillStyle = g;
+                    ctx.fillRect(Math.max(xStart, xRight - 14), yBkdTrigger, 14, ribH);
+                }
+            }
+
+            addTargetToRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull);
+            addTargetToRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull);
+            addTargetToRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear);
+            addTargetToRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear);
         }
 
         // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
@@ -571,17 +762,34 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             });
         }
 
-        // 7. Render Unified Vertically Aligned Label Stack OUTSIDE the Range Box
+        // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles when avoidable)
         if (railItems.length > 0) {
             const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
             ctx.font = railFont;
-            let maxColW = 112;
+            let maxColW = 114;
             for (const item of railItems) {
                 const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
                 if (w > maxColW) maxColW = w;
             }
             const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
-            const labelColX = Math.max(6, Math.min(width - colWidth - 6, xRight + 12));
+            const rightDockX = xRight + 10;
+            const canDockRight = rightDockX + colWidth <= width - 6;
+            const leftDockX = xStart - colWidth - 10;
+            const canDockLeft = !canDockRight && leftDockX >= 6;
+
+            // Choose cleanest rail side: right margin -> left outside box -> translucent right-edge fallback
+            const railPlacement: 'right' | 'left' | 'overlay' = canDockRight
+                ? 'right'
+                : canDockLeft
+                    ? 'left'
+                    : 'overlay';
+            const labelColX =
+                railPlacement === 'right'
+                    ? rightDockX
+                    : railPlacement === 'left'
+                        ? leftDockX
+                        : Math.max(6, width - colWidth - 6);
+            const pillAlpha = railPlacement === 'overlay' ? 0.76 : 1;
 
             // Sort top-to-bottom and resolve vertical overlaps (minGap = 19px)
             railItems.sort((a, b) => a.rawY - b.rawY);
@@ -595,7 +803,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     railItems[i].drawY = railItems[i - 1].drawY + minGap;
                 }
             }
-            // Push up from bottom if overflowed
+            // Push up from bottom if overflowed, then keep top item inside viewport
             if (railItems[railItems.length - 1].drawY > botBound) {
                 railItems[railItems.length - 1].drawY = botBound;
                 for (let i = railItems.length - 2; i >= 0; i--) {
@@ -604,11 +812,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     }
                 }
             }
+            if (railItems[0].drawY < topBound) {
+                const shift = topBound - railItems[0].drawY;
+                for (let i = 0; i < railItems.length; i++) {
+                    railItems[i].drawY = Math.min(botBound, railItems[i].drawY + shift);
+                }
+            }
 
-            // Draw leader lines from range box edge (xRight) to labelColX + aligned uniform-width pills
-            const hasRightSpace = labelColX >= xRight + 4;
+            // Draw leader lines only when cleanly docked outside the box (right or left)
             for (const item of railItems) {
-                if (hasRightSpace) {
+                if (railPlacement === 'right') {
                     const elbowX = xRight + Math.max(4, Math.floor((labelColX - xRight) * 0.45));
                     ctx.save();
                     ctx.setLineDash([2, 2]);
@@ -625,6 +838,24 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     }
                     ctx.stroke();
                     ctx.restore();
+                } else if (railPlacement === 'left') {
+                    const pillRightEdge = labelColX + colWidth;
+                    const elbowX = xStart - Math.max(4, Math.floor((xStart - pillRightEdge) * 0.45));
+                    ctx.save();
+                    ctx.setLineDash([2, 2]);
+                    ctx.strokeStyle = item.lineColor;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(xStart, item.rawY);
+                    if (Math.abs(item.drawY - item.rawY) <= 1) {
+                        ctx.lineTo(pillRightEdge, item.drawY);
+                    } else {
+                        ctx.lineTo(elbowX, item.rawY);
+                        ctx.lineTo(elbowX, item.drawY);
+                        ctx.lineTo(pillRightEdge, item.drawY);
+                    }
+                    ctx.stroke();
+                    ctx.restore();
                 }
 
                 this._drawAlignedRailPill(
@@ -637,7 +868,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.bg,
                     item.border,
                     item.fg,
-                    railFont
+                    railFont,
+                    pillAlpha
                 );
             }
         }
@@ -685,11 +917,13 @@ class TradingZonePrimitive implements ISeriesPrimitive {
     chart: IChartApi | null = null;
     series: ISeriesApi<'Candlestick'> | null = null;
     data: TradingZoneResult | null = null;
+    mtfConfluence: TradingZoneMtfConfluence | null = null;
     visible: boolean = false;
     showTargets: boolean = true;
     showFakeouts: boolean = true;
     showHistorical: boolean = false;
     showHud: boolean = true;
+    visualStyle: TradingZoneVisualStyle = 'pro';
     isThermalGuard: boolean = false;
     topOffset: number = 8;
     isDark: boolean = true;
@@ -727,11 +961,13 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
     chart,
     series,
     data,
+    mtfConfluence = null,
     visible,
     showTargets = true,
     showFakeouts = true,
     showHistorical = false,
     showHud = true,
+    visualStyle = 'pro',
     isThermalGuard = false,
     topOffset = 8,
     formatPrice = defaultFormatPrice,
@@ -765,23 +1001,29 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         if (!primitive) return;
 
         primitive.data = data;
+        primitive.mtfConfluence = mtfConfluence;
         primitive.visible = visible;
         primitive.showTargets = showTargets;
         primitive.showFakeouts = showFakeouts;
         primitive.showHistorical = showHistorical;
         primitive.showHud = showHud;
+        primitive.visualStyle = visualStyle;
         primitive.isThermalGuard = isThermalGuard;
         primitive.topOffset = topOffset;
         primitive.isDark = isDark;
         primitive.formatPrice = formatPrice;
         primitive.updateAllViews();
     }, [
+        chart,
+        series,
         data,
+        mtfConfluence,
         visible,
         showTargets,
         showFakeouts,
         showHistorical,
         showHud,
+        visualStyle,
         isThermalGuard,
         topOffset,
         isDark,

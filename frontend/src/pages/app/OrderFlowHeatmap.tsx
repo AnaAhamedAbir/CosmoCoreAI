@@ -531,6 +531,8 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
     const tradingZoneInitedRef = useRef<boolean>(false);
     const tradingZoneContextKeyRef = useRef<string>('');
     const lastAlertedTradingZoneRef = useRef<string>('');
+    const tradingZoneHtfInFlightRef = useRef<Set<string>>(new Set());
+    const latestTradingZoneResultRef = useRef<TradingZoneResult | null>(null);
     const liveOrderbookRef = useRef<{ bids: any[]; asks: any[]; walls: any[] }>({ bids: [], asks: [], walls: [] });
     liveOrderbookRef.current = { bids, asks, walls };
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
@@ -4216,8 +4218,12 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
         if (tradingZoneContextKeyRef.current !== ctxKey) {
             tradingZoneContextKeyRef.current = ctxKey;
             tradingZoneInitedRef.current = false;
+            latestTradingZoneResultRef.current = null;
             setTradingZoneData(null);
             setTradingZoneMtfData(null);
+        } else {
+            // Re-arm alert baseline when sensitivity/lookback/ATR parameters change so tweaks don't trigger spurious alerts
+            tradingZoneInitedRef.current = false;
         }
 
         let isCancelled = false;
@@ -4247,18 +4253,27 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
             const cacheKey = `${exchange}:${symbol.toUpperCase()}:${htf}`;
             const cached = htfCandlesCacheRef.current[cacheKey];
             const now = Date.now();
-            if (cached && now - cached.lastFetch < 60000 && cached.candles.length >= 20) {
-                const conf = evaluateMtfTradingZone(
-                    ltfResult,
-                    cached.candles,
-                    htf,
-                    tzLookback,
-                    tzSensitivity,
-                    tzAtrMult
-                );
-                if (!isCancelled) setTradingZoneMtfData(conf);
+            if (cached && now - cached.lastFetch < 60000) {
+                if (cached.candles.length >= 20) {
+                    const conf = evaluateMtfTradingZone(
+                        ltfResult,
+                        cached.candles,
+                        htf,
+                        tzLookback,
+                        tzSensitivity,
+                        tzAtrMult
+                    );
+                    if (!isCancelled) setTradingZoneMtfData(conf);
+                } else {
+                    if (!isCancelled) setTradingZoneMtfData(null);
+                }
                 return;
             }
+
+            if (tradingZoneHtfInFlightRef.current.has(cacheKey)) {
+                return;
+            }
+            tradingZoneHtfInFlightRef.current.add(cacheKey);
 
             const reqSym = symbol.toUpperCase();
             const reqEx = exchange;
@@ -4273,17 +4288,29 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     ) return;
                     const formatted = sanitizeAndSortCandles(Array.isArray(fetched) ? fetched : []);
                     htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
-                    const conf = evaluateMtfTradingZone(
-                        ltfResult,
-                        formatted,
-                        htf,
-                        tzLookback,
-                        tzSensitivity,
-                        tzAtrMult
-                    );
+                    const latestLtf = latestTradingZoneResultRef.current || ltfResult;
+                    const conf = formatted.length >= 20
+                        ? evaluateMtfTradingZone(
+                            latestLtf,
+                            formatted,
+                            htf,
+                            tzLookback,
+                            tzSensitivity,
+                            tzAtrMult
+                        )
+                        : null;
                     if (!isCancelled) setTradingZoneMtfData(conf);
                 })
-                .catch(() => {});
+                .catch(() => {
+                    // Short backoff (15s) on error so we don't spam the API every second
+                    htfCandlesCacheRef.current[cacheKey] = {
+                        candles: cached?.candles || [],
+                        lastFetch: Date.now() - 45000,
+                    };
+                })
+                .finally(() => {
+                    tradingZoneHtfInFlightRef.current.delete(cacheKey);
+                });
         };
 
         const runTradingZoneCalc = (force: boolean = false) => {
@@ -4332,6 +4359,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     godModeData: tzUseLiq ? autoFiboLiveRef.current.godModeData : null,
                 })
                 : baseResult;
+            latestTradingZoneResultRef.current = result;
             setTradingZoneData(result);
 
             if (result) {
@@ -4347,8 +4375,20 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                         'COILING',
                     ];
                     if (alertableStates.includes(result.state)) {
-                        const bucketTime = result.latestEvent?.time ?? result.activeZone.endTime;
-                        const alertKey = `${symbol.toUpperCase()}:${interval}:${result.state}:${bucketTime}`;
+                        const stateToEventKind: Record<string, string> = {
+                            BREAKOUT_CONFIRMED: 'BREAKOUT',
+                            BREAKDOWN_CONFIRMED: 'BREAKDOWN',
+                            FAKEOUT_BULL_TRAP: 'FAKEOUT_BULL_TRAP',
+                            FAKEOUT_BEAR_TRAP: 'FAKEOUT_BEAR_TRAP',
+                        };
+                        const expectedKind = stateToEventKind[result.state];
+                        const hasMatchingEvent =
+                            Boolean(expectedKind) && result.latestEvent?.kind === expectedKind;
+                        // Anchor COILING & no-event states to activeZone.startTime so they alert once per zone, not every bar
+                        const bucketKey = hasMatchingEvent
+                            ? String(result.latestEvent!.time)
+                            : `zone:${result.activeZone.startTime}`;
+                        const alertKey = `${symbol.toUpperCase()}:${interval}:${result.state}:${bucketKey}`;
                         if (!tradingZoneInitedRef.current) {
                             lastAlertedTradingZoneRef.current = alertKey;
                         } else if (lastAlertedTradingZoneRef.current !== alertKey) {
@@ -4356,7 +4396,11 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             const isBullish =
                                 result.state === 'BREAKOUT_CONFIRMED' || result.state === 'FAKEOUT_BEAR_TRAP';
                             const grade = result.confirmationScore >= 78 ? 'A+' : result.confirmationScore >= 60 ? 'B' : 'C';
-                            playTrendSignalSound(isBullish ? 'buy' : 'sell', grade);
+                            const soundSide =
+                                result.state === 'COILING'
+                                    ? (result.biasDirection === 'bearish' ? 'sell' : 'buy')
+                                    : (isBullish ? 'buy' : 'sell');
+                            playTrendSignalSound(soundSide, result.state === 'COILING' ? 'C' : grade);
                             const msg = `${symbol.toUpperCase()} (${interval}) · Trading Zone ${result.stateLabel} (${result.confirmationScore}%) @ ${formatDisplayPrice(result.currentPrice)}`;
                             if (result.state === 'COILING') {
                                 toast(msg, { icon: '⚡', duration: 4000 });
@@ -6919,11 +6963,13 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                             chart={chartRef.current}
                             series={candlestickSeriesRef.current}
                             data={tradingZoneData}
+                            mtfConfluence={isProUser && indicatorSettings.tradingZoneShowMtf !== false ? tradingZoneMtfData : null}
                             visible={Boolean(indicatorSettings.showTradingZone)}
                             showTargets={indicatorSettings.tradingZoneShowTargets !== false}
                             showFakeouts={indicatorSettings.tradingZoneShowFakeouts !== false}
                             showHistorical={Boolean(indicatorSettings.tradingZoneShowHistorical)}
-                            showHud={indicatorSettings.tradingZoneShowHud !== false}
+                            showHud={isActiveChart && indicatorSettings.tradingZoneShowHud !== false}
+                            visualStyle={indicatorSettings.tradingZoneVisualStyle || 'pro'}
                             isThermalGuard={isThermalGuard}
                             topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + (showHeatmapOverlay || showFootprint ? 38 : 0)}
                             formatPrice={formatDisplayPrice}

@@ -326,10 +326,10 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
         // --- NEW: Auto Trading Zone & Breakout/Breakdown Strategy ---
         enableTradingZone: false,
         tradingZoneTimeframe: '15m',
-        tradingZoneLookback: 80,
+        tradingZoneLookback: 80 as number | '',
         tradingZoneSensitivity: 'balanced' as 'tight' | 'balanced' | 'wide',
-        tradingZoneAtrMultiplier: 0.45,
-        tradingZoneMinConfidence: 62,
+        tradingZoneAtrMultiplier: 0.45 as number | '',
+        tradingZoneMinConfidence: 62 as number | '',
         tradingZoneEnableFakeout: true,
 
         // --- NEW: Auto Fibo TP ---
@@ -1492,7 +1492,7 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                 !form.enableUtBot &&
                 !form.enableSupertrendBot
             ) {
-                setErrorMsg("Please enable at least one Entry Trigger (Orderbook Wall, Liquidation, Iceberg, VWAP SD, ML Filter, Dual Engine, UT Bot, Supertrend, Wick S/R, or God Mode ML).");
+                setErrorMsg("Please enable at least one Entry Trigger (Orderbook Wall, Liquidation, Iceberg, VWAP SD, ML Filter, Dual Engine, UT Bot, Supertrend, Wick S/R, Auto Trading Zone, or God Mode ML).");
                 return;
             }
             if (form.enableUtBot && !form.enableUtEntryTrigger && !hasPrimaryTrigger && !(form.enableSupertrendBot && form.enableSupertrendEntryTrigger)) {
@@ -1712,10 +1712,10 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                     // Auto Trading Zone & Breakout/Breakdown Strategy
                     enable_trading_zone: form.enableTradingZone,
                     trading_zone_timeframe: form.tradingZoneTimeframe,
-                    trading_zone_lookback: form.tradingZoneLookback,
+                    trading_zone_lookback: Math.max(20, Math.min(500, toSafeInt(form.tradingZoneLookback, 80))),
                     trading_zone_sensitivity: form.tradingZoneSensitivity,
-                    trading_zone_atr_multiplier: form.tradingZoneAtrMultiplier,
-                    trading_zone_min_confidence: form.tradingZoneMinConfidence,
+                    trading_zone_atr_multiplier: Math.max(0.15, Math.min(2.0, toSafeNumber(form.tradingZoneAtrMultiplier, 0.45))),
+                    trading_zone_min_confidence: Math.max(20, Math.min(99, toSafeInt(form.tradingZoneMinConfidence, 62))),
                     trading_zone_enable_fakeout: form.tradingZoneEnableFakeout,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
@@ -3909,7 +3909,8 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                 max={500}
                                                 className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
                                                 value={form.tradingZoneLookback}
-                                                onChange={(e) => handleFormChange('tradingZoneLookback', Math.max(20, Math.min(500, parseInt(e.target.value, 10) || 80)))}
+                                                onChange={(e) => handleFormChange('tradingZoneLookback', parseIntInput(e.target.value))}
+                                                onBlur={() => handleFormChange('tradingZoneLookback', Math.max(20, Math.min(500, toSafeInt(form.tradingZoneLookback, 80))))}
                                             />
                                         </div>
                                         <div>
@@ -3920,7 +3921,8 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                 max={99}
                                                 className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
                                                 value={form.tradingZoneMinConfidence}
-                                                onChange={(e) => handleFormChange('tradingZoneMinConfidence', Math.max(20, Math.min(99, parseInt(e.target.value, 10) || 62)))}
+                                                onChange={(e) => handleFormChange('tradingZoneMinConfidence', parseIntInput(e.target.value))}
+                                                onBlur={() => handleFormChange('tradingZoneMinConfidence', Math.max(20, Math.min(99, toSafeInt(form.tradingZoneMinConfidence, 62))))}
                                             />
                                         </div>
                                         <div>
@@ -3932,7 +3934,8 @@ export const WallHunterModal: FC<{ isOpen: boolean; onClose: () => void; symbol:
                                                 step={0.05}
                                                 className="w-full bg-[#000000] border border-white/15 rounded-lg p-1.5 text-white text-[11px] font-mono font-bold outline-none focus:border-indigo-400"
                                                 value={form.tradingZoneAtrMultiplier}
-                                                onChange={(e) => handleFormChange('tradingZoneAtrMultiplier', Math.max(0.15, Math.min(2.0, parseFloat(e.target.value) || 0.45)))}
+                                                onChange={(e) => handleFormChange('tradingZoneAtrMultiplier', parseFloatInput(e.target.value))}
+                                                onBlur={() => handleFormChange('tradingZoneAtrMultiplier', Math.max(0.15, Math.min(2.0, toSafeNumber(form.tradingZoneAtrMultiplier, 0.45))))}
                                             />
                                         </div>
                                         <div

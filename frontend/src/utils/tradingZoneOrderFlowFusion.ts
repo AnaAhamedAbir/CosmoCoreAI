@@ -98,12 +98,14 @@ export function applyTradingZoneOrderFlowFusion(
         if (cvdMeta?.divergence === 'BEARISH' || (isBullBreak && normSlope <= -0.6)) {
             cvdStatus = 'BEAR_DIVERGENCE';
             cvdLabel = 'CVD BEAR DIV ⚠';
-            cvdScoreAdj = -10;
+            // Bearish CVD divergence weakens bullish breakouts, but confirms bearish breakdowns / bull traps
+            cvdScoreAdj = isBearBreak ? 5 : -10;
             cvdBiasAdj = -7;
         } else if (cvdMeta?.divergence === 'BULLISH' || (isBearBreak && normSlope >= 0.6)) {
             cvdStatus = 'BULL_DIVERGENCE';
             cvdLabel = 'CVD BULL DIV ⚠';
-            cvdScoreAdj = -10;
+            // Bullish CVD divergence weakens bearish breakdowns, but confirms bullish breakouts / bear traps
+            cvdScoreAdj = isBullBreak ? 5 : -10;
             cvdBiasAdj = 7;
         } else if (normSlope >= 0.45) {
             cvdStatus = 'ORGANIC_BULL';
@@ -123,15 +125,23 @@ export function applyTradingZoneOrderFlowFusion(
         cvdActive = true;
         isTrueDelta = true;
         const cof = gm.candle_orderflow;
+        const isBullBreak =
+            base.state === 'BREAKOUT_CONFIRMED' ||
+            base.state === 'TESTING_UPPER' ||
+            base.state === 'FAKEOUT_BEAR_TRAP';
+        const isBearBreak =
+            base.state === 'BREAKDOWN_CONFIRMED' ||
+            base.state === 'TESTING_LOWER' ||
+            base.state === 'FAKEOUT_BULL_TRAP';
         if (cof.divergence === 'BEAR_DIV') {
             cvdStatus = 'BEAR_DIVERGENCE';
             cvdLabel = 'OF BEAR DIV ⚠';
-            cvdScoreAdj = -8;
+            cvdScoreAdj = isBearBreak ? 4 : -8;
             cvdBiasAdj = -5;
         } else if (cof.divergence === 'BULL_DIV') {
             cvdStatus = 'BULL_DIVERGENCE';
             cvdLabel = 'OF BULL DIV ⚠';
-            cvdScoreAdj = -8;
+            cvdScoreAdj = isBullBreak ? 4 : -8;
             cvdBiasAdj = 5;
         } else if (cof.close_bias === 'BULLISH') {
             cvdStatus = 'ORGANIC_BULL';

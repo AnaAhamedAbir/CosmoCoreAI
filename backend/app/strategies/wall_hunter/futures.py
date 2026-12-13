@@ -487,7 +487,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             from app.services.exchange_pool import apply_prewarmed_markets_off_loop, _get_shared_http_session
 
             self.symbol = ccxt_service.format_futures_symbol(self.symbol, self.exchange_id)
-            for _trk_attr in ('ut_bot_tracker', 'supertrend_tracker', 'dual_engine_tracker', 'wick_sr_listener'):
+            for _trk_attr in ('ut_bot_tracker', 'supertrend_tracker', 'dual_engine_tracker', 'wick_sr_listener', 'trading_zone_listener'):
                 _trk = getattr(self, _trk_attr, None)
                 if _trk is not None and hasattr(_trk, 'symbol'):
                     _trk.symbol = self.symbol
@@ -1033,6 +1033,12 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 mid_price = (best_bid + best_ask) / 2
                 current_time = time.time()
 
+                # Expose native L2 orderbook snapshot for TradingZoneStandaloneListener confluence
+                if not (self.enable_proxy_wall and self.proxy_symbol):
+                    self.latest_orderbook = orderbook
+                else:
+                    self.latest_orderbook = None
+
                 # Continuously feed the AI Predictor with Live L2 Snapshots for Advanced Features Memory
                 if getattr(self, 'enable_ml_filter', False) and getattr(self, 'ml_predictor', None):
                     if hasattr(self.ml_predictor, 'update_l2_memory'):
@@ -1268,28 +1274,36 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
 
                     # === AUTO TRADING ZONE & BREAKOUT/BREAKDOWN TRIGGER ===
                     if not self.active_pos and getattr(self, 'enable_trading_zone', False) and getattr(self, 'trading_zone_tracker', None):
-                        tz_sig = self.trading_zone_tracker.evaluate_signal()
+                        tz_allowed = ("BUY",) if self.direction == "long" else (("SELL",) if self.direction == "short" else ("BUY", "SELL"))
+                        tz_sig = self.trading_zone_tracker.evaluate_signal(allowed_sides=tz_allowed, auto_commit=False)
                         if tz_sig:
                             target_side = 'buy' if tz_sig['action'] == 'BUY' else 'sell'
-                            allowed = True
-                            if target_side == 'sell' and self.direction == 'long':
-                                allowed = False
-                            elif target_side == 'buy' and self.direction == 'short':
-                                allowed = False
-                            if allowed:
-                                self.logger.info(
-                                    f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
-                                    f"@ {tz_sig['entry_price']} | Score: {tz_sig['confidence']}% | TP1: {tz_sig['tp1']} | SL: {tz_sig['stop_loss']}"
+                            tz_reason = f"Trading Zone {tz_sig['signal_type']}"
+                            self.logger.info(
+                                f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
+                                f"@ {tz_sig['entry_price']} | Score: {tz_sig['confidence']}% | TP1: {tz_sig['tp1']} | SL: {tz_sig['stop_loss']}"
+                            )
+                            tz_executed = False
+                            if self.enable_proxy_wall:
+                                try:
+                                    native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
+                                    native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
+                                    await self.execute_snipe(
+                                        tz_sig['entry_price'], target_side, native_mid,
+                                        native_book['bids'][0][0], native_book['asks'][0][0],
+                                        reason=tz_reason,
+                                    )
+                                    tz_executed = True
+                                except Exception as e:
+                                    self.logger.warning(f"Aborting Trading Zone proxy snipe: {e}")
+                            else:
+                                await self.execute_snipe(
+                                    tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask,
+                                    reason=tz_reason,
                                 )
-                                if self.enable_proxy_wall:
-                                    try:
-                                        native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
-                                        native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
-                                        await self.execute_snipe(tz_sig['entry_price'], target_side, native_mid, native_book['bids'][0][0], native_book['asks'][0][0])
-                                    except Exception as e:
-                                        self.logger.warning(f"Aborting Trading Zone proxy snipe: {e}")
-                                else:
-                                    await self.execute_snipe(tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask)
+                                tz_executed = True
+                            if tz_executed:
+                                self.trading_zone_tracker.commit_signal(tz_sig.get('signal_key', ''))
                                 self.tracked_walls.clear()
                         if self.active_pos:
                             continue

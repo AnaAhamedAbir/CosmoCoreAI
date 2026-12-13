@@ -141,6 +141,7 @@ class PlaceDragBracketRequest(BaseModel):
     tp_config: Optional[dict] = None
     sl_config: Optional[dict] = None
     target_order_id: Optional[str] = None
+    entry_price: Optional[float] = None
 
 # --- Endpoints ---
 
@@ -1164,6 +1165,11 @@ async def place_drag_bracket_endpoint(
                     sl_meta['anti_wick_timeframe'] = str(BracketOrderService._get_sl_param(req.sl_config, 'anti_wick_timeframe', 'antiWickTimeframe', sl_meta.get('anti_wick_timeframe', '1m'))).lower()
                     sl_meta['anti_wick_disaster_pct'] = float(BracketOrderService._get_sl_param(req.sl_config, 'anti_wick_disaster_pct', 'antiWickDisasterPct', sl_meta.get('anti_wick_disaster_pct', 2.0)))
 
+                if is_futures and float(pos_info.get('entry_price') or 0.0) > 0:
+                    sl_meta['entry_price'] = float(pos_info['entry_price'])
+                elif req.entry_price and float(req.entry_price) > 0 and not float(sl_meta.get('entry_price') or 0.0):
+                    sl_meta['entry_price'] = float(req.entry_price)
+
                 await BracketOrderService.update_software_bracket(
                     sl_id=target_sl_id,
                     new_price=final_price,
@@ -1250,7 +1256,24 @@ async def place_drag_bracket_endpoint(
                 if 'smart_chase_delay_ms' not in sl_cfg and 'smartChaseDelayMs' not in sl_cfg:
                     sl_cfg['smart_chase_delay_ms'] = 1500
 
-                resolved_avg_entry = float(pos_info.get('entry_price') or 0.0) or current_px
+                linked_sl_entry = 0.0
+                if resolved_entry_id:
+                    eb_sl_ref = BracketOrderService.ACTIVE_ENTRY_BRACKETS.get(str(resolved_entry_id))
+                    if isinstance(eb_sl_ref, dict) and float(eb_sl_ref.get('entry_price') or 0.0) > 0:
+                        linked_sl_entry = float(eb_sl_ref['entry_price'])
+                if linked_sl_entry <= 0 and linked_tp_id:
+                    for eb_cand in list(BracketOrderService.ACTIVE_ENTRY_BRACKETS.values()):
+                        if isinstance(eb_cand, dict) and str(eb_cand.get('tp_order_id') or '') == str(linked_tp_id):
+                            if float(eb_cand.get('entry_price') or 0.0) > 0:
+                                linked_sl_entry = float(eb_cand['entry_price'])
+                                break
+
+                resolved_avg_entry = (
+                    float(pos_info.get('entry_price') or 0.0)
+                    or float(req.entry_price or 0.0)
+                    or linked_sl_entry
+                    or current_px
+                )
                 pre_spawn_sl_ids = set(BracketOrderService.ACTIVE_SOFTWARE_SL.keys())
                 await BracketOrderService._spawn_bracket_for_amount(
                     exchange=exchange,
@@ -1419,13 +1442,32 @@ async def place_drag_bracket_endpoint(
                 if 'order_type' not in tp_cfg:
                     tp_cfg['order_type'] = 'Limit'
 
+                # Resolve authoritative main entry price (Futures live position -> explicit req.entry_price
+                # -> linked SL/entry bracket -> current_px fallback) so TP P/L & chart pills anchor to true entry!
+                linked_bracket_entry = 0.0
+                for sid in linked_sl_ids:
+                    sdata_ref = BracketOrderService.ACTIVE_SOFTWARE_SL.get(sid)
+                    if isinstance(sdata_ref, dict) and float(sdata_ref.get('entry_price') or 0.0) > 0:
+                        linked_bracket_entry = float(sdata_ref['entry_price'])
+                        break
+                if linked_bracket_entry <= 0 and resolved_entry_id:
+                    eb_ref = BracketOrderService.ACTIVE_ENTRY_BRACKETS.get(str(resolved_entry_id))
+                    if isinstance(eb_ref, dict) and float(eb_ref.get('entry_price') or 0.0) > 0:
+                        linked_bracket_entry = float(eb_ref['entry_price'])
+                resolved_tp_entry = (
+                    float(pos_info.get('entry_price') or 0.0)
+                    or float(req.entry_price or 0.0)
+                    or linked_bracket_entry
+                    or current_px
+                )
+
                 # Spawn TP synchronously and re-link any active software SL monitors
                 tp_spawn_res = await BracketOrderService._spawn_bracket_for_amount(
                     exchange=exchange,
                     symbol=req.symbol,
                     side=entry_side,
                     filled_amount=final_amount,
-                    average_price=current_px,
+                    average_price=resolved_tp_entry,
                     is_futures=is_futures,
                     tp_config=tp_cfg,
                     sl_config=None,

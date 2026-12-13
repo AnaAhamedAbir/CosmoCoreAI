@@ -2593,6 +2593,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
             isFutures,
             side: posSide.toLowerCase(),
             tpConfig,
+            entryPrice: refEntry,
           });
           placed += 1;
         } catch (err: any) {
@@ -3213,6 +3214,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = ({
           tpConfig: tpConfig,
           slConfig: attachedSlPayload,
           targetOrderId: targetOrderId,
+          entryPrice: Number(positionData?.entry_price || 0) || undefined,
         });
 
         const speedTxt = res?.execution_speed_ms ? ` (${res.execution_speed_ms}ms ⚡)` : '';

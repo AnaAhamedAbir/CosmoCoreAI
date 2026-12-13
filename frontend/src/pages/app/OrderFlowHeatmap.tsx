@@ -5595,6 +5595,7 @@ const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: 
                     amount: amt,
                     isFutures: isFuturesSym,
                     side: posSide,
+                    entryPrice: entryCtx.entryPrice,
                 });
                 const serverId = String(res?.sl_id || res?.order_id || res?.id || '');
                 const resolvedPx = Number(res?.price || lastPrice);

@@ -154,7 +154,11 @@ export function resolveEffectiveEntryContext(
 }
 
 /**
- * Resolve the entry context for a specific SL or TP order (prefers order's own `entryPrice` for multi-trade accuracy).
+ * Resolve the entry context for a specific SL or TP order:
+ * - On Futures with a live exchange position (`source === 'futures_position'`), ALWAYS anchor to
+ *   the authoritative live position `entryPrice` (scaling qty/contracts for partial Multi-TP legs)
+ *   so TP/SL pills never drift to drag-time market price when added after entry.
+ * - On Spot (or multi-trade Spot brackets), prefer the order's own `entryPrice` when present.
  */
 export function resolveOrderEntryContext(
   order: Pick<OpenLimitOrder, 'side' | 'amount' | 'remaining' | 'entryPrice' | 'isSoftwareSL' | 'mode'>,
@@ -164,6 +168,21 @@ export function resolveOrderEntryContext(
   const orderAmt = Number(order.remaining > 0 ? order.remaining : order.amount);
   const exitSide = String(order.side || '').toLowerCase();
   const inferredSide: 'long' | 'short' = exitSide === 'buy' ? 'short' : 'long';
+
+  if (
+    fallbackEntry &&
+    fallbackEntry.source === 'futures_position' &&
+    fallbackEntry.entryPrice > 0 &&
+    fallbackEntry.side === inferredSide
+  ) {
+    const effAmt = orderAmt > 0 ? orderAmt : fallbackEntry.amount;
+    const ratio = fallbackEntry.amount > 0 ? effAmt / fallbackEntry.amount : 1;
+    return {
+      ...fallbackEntry,
+      amount: effAmt,
+      contracts: fallbackEntry.contracts ? fallbackEntry.contracts * ratio : undefined,
+    };
+  }
 
   if (orderEntryPx > 0 && orderAmt > 0) {
     const usePosInverse =

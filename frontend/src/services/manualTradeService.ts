@@ -314,6 +314,7 @@ export const manualTradeService = {
     tpConfig?: any;
     slConfig?: any;
     targetOrderId?: string;
+    entryPrice?: number;
   }) => {
     const response = await api.post('/trading/place-drag-bracket', {
       api_key_id: payload.apiKeyId,
@@ -326,6 +327,7 @@ export const manualTradeService = {
       tp_config: payload.tpConfig,
       sl_config: payload.slConfig,
       target_order_id: payload.targetOrderId,
+      entry_price: payload.entryPrice && payload.entryPrice > 0 ? payload.entryPrice : undefined,
     });
     invalidateTradingPollCache(payload.apiKeyId);
     return response.data;

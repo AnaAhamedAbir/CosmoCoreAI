@@ -1,5 +1,5 @@
-import React from 'react';
-import { Lock, Unlock, Hand, Zap, Magnet, Layers, Scale } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, Unlock, Hand, Zap, Magnet, Layers, Scale, SlidersHorizontal, X } from 'lucide-react';
 import {
   ChartLineInteractionMode,
   ChartTpSlPreferences,
@@ -11,6 +11,7 @@ interface ChartBracketControlBarProps {
   isDark: boolean;
   unlockedCount: number;
   hasDraftPreview: boolean;
+  isCompactMobile?: boolean;
 }
 
 const RR_CYCLE: Array<number | null> = [null, 1.5, 2, 3];
@@ -21,7 +22,10 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
   isDark,
   unlockedCount,
   hasDraftPreview,
+  isCompactMobile = false,
 }) => {
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+
   const cycleInteractionMode = () => {
     const nextMap: Record<ChartLineInteractionMode, ChartLineInteractionMode> = {
       click_unlock: 'direct_drag',
@@ -72,9 +76,48 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
     ? 'bg-slate-950/90 border-white/15 text-slate-300 hover:text-white hover:border-white/30'
     : 'bg-white/95 border-slate-300 text-slate-700 hover:text-slate-950 hover:border-slate-400';
 
+  // Mobile-only collapsible compact trigger (top-left empty space so TV watermark & candles stay 100% clear)
+  // Desktop & Tablet (>= 560px) stays completely unchanged at bottom-left!
+  if (isCompactMobile && !mobileExpanded) {
+    return (
+      <div
+        className="pointer-events-auto absolute left-2 top-2 z-30 flex items-center gap-1 select-none"
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setMobileExpanded(true)}
+          title="Open TP/SL Line Controls (Lock, Instant, Snap, Net/Gross, Zone, R:R)"
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[9px] font-mono font-bold shadow-md backdrop-blur-md cursor-pointer ${
+            unlockedCount > 0
+              ? isDark
+                ? 'bg-cyan-950/90 border-cyan-400/70 text-cyan-200'
+                : 'bg-cyan-50/95 border-cyan-500 text-cyan-800'
+              : isDark
+                ? 'bg-slate-950/85 border-white/15 text-slate-300'
+                : 'bg-white/90 border-slate-300 text-slate-700'
+          }`}
+        >
+          <SlidersHorizontal className="w-2.5 h-2.5" />
+          <span>{unlockedCount > 0 ? 'Unlocked' : 'Lines'}</span>
+          {prefs.fastScalperMode && <Zap className="w-2.5 h-2.5 text-amber-400" />}
+          {hasDraftPreview && (
+            <span className="px-1 rounded bg-cyan-500/25 text-cyan-300 text-[8px] font-black">
+              DRAFT
+            </span>
+          )}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`pointer-events-auto absolute left-2 bottom-2 z-30 flex flex-wrap items-center gap-1 max-w-[calc(100%-16px)] px-1.5 py-1 rounded-lg border shadow-lg select-none backdrop-blur-md ${
+      className={`pointer-events-auto absolute z-30 flex flex-wrap items-center gap-1 max-w-[calc(100%-16px)] px-1.5 py-1 rounded-lg border shadow-lg select-none backdrop-blur-md ${
+        isCompactMobile ? 'left-2 top-2' : 'left-2 bottom-2'
+      } ${
         isDark
           ? 'bg-slate-950/88 border-white/15 shadow-black/60'
           : 'bg-white/92 border-slate-300/90 shadow-slate-900/10'
@@ -197,6 +240,17 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
         >
           DRAFT
         </span>
+      )}
+
+      {isCompactMobile && (
+        <button
+          type="button"
+          onClick={() => setMobileExpanded(false)}
+          title="Collapse line controls"
+          className={`p-0.5 rounded border cursor-pointer ${basePill}`}
+        >
+          <X className="w-3 h-3" />
+        </button>
       )}
     </div>
   );

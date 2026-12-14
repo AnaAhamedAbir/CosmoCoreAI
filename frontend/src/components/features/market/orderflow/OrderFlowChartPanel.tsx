@@ -786,6 +786,7 @@ export const OrderFlowChartPanel = React.memo<{
                             toast.success(`📐 Synced Auto-Fibo (${fibTf}, LB ${indicatorSettings.autoFiboLookback}, ${targetLevel}x TP) to WallHunter`);
                         }}
                         onToggleEmaAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, emaEnableAlerts: !indicatorSettings.emaEnableAlerts })}
+                        onToggleIchimokuAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, ichimokuEnableAlerts: !indicatorSettings.ichimokuEnableAlerts })}
                         onSyncEmaToBot={() => {
                             const mode = indicatorSettings.emaMode || 'mtf';
                             const ribbonPeriods = indicatorSettings.emaRibbonPeriods || [9, 21, 50, 200];

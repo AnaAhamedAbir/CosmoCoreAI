@@ -181,6 +181,12 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
         df.ta.psar(append=True)
         
         # Safe ichimoku/supertrend (can crash if not enough data)
+        try:
+            ichi_df, _ = df.ta.ichimoku(append=False)
+            if ichi_df is not None and not ichi_df.empty:
+                df = pd.concat([df, ichi_df], axis=1)
+        except Exception:
+            pass
         try: df.ta.supertrend(append=True)
         except: pass
         try: df.ta.aroon(append=True)
@@ -259,7 +265,16 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
             {"id": "hma", "value": f"{last_row.get('HMA_9', close):.2f}", "signal": ma_sig(last_row.get('HMA_9', close), close)},
             {"id": "adx", "value": f"{last_row.get('ADX_14', 20):.2f}", "signal": "STRONG_BUY" if last_row.get('ADX_14', 0) > 25 and last_row.get('DMP_14', 0) > last_row.get('DMN_14', 0) else "STRONG_SELL" if last_row.get('ADX_14', 0) > 25 else "NEUTRAL"},
             {"id": "psar", "value": f"{get_col_val('PSARl_', close):.2f}", "signal": "BUY" if get_col_val('PSARdir_') == 1 else "SELL"},
-            {"id": "ichimoku", "value": f"Cloud", "signal": "BUY" if close > get_col_val('ISA_') else "SELL"},
+            (lambda isa, isb: {
+                "id": "ichimoku",
+                "value": f"{isa:.2f} / {isb:.2f}" if (isa > 0 and isb > 0) else "N/A",
+                "signal": (
+                    "NEUTRAL" if (isa <= 0 or isb <= 0 or pd.isna(isa) or pd.isna(isb))
+                    else "BUY" if close > max(isa, isb)
+                    else "SELL" if close < min(isa, isb)
+                    else "NEUTRAL"
+                ),
+            })(get_col_val('ISA_', 0), get_col_val('ISB_', 0)),
             {"id": "supertrend", "value": f"{get_col_val('SUPERT_', close):.2f}", "signal": "BUY" if get_col_val('SUPERTd_') == 1 else "SELL"},
             {"id": "aroon", "value": f"{get_col_val('AROONOSC_', 0):.2f}", "signal": sig(get_col_val('AROONOSC_', 0), -50, 50, invert=True)},
             {"id": "dmi", "value": f"+{last_row.get('DMP_14', 0):.0f} / -{last_row.get('DMN_14', 0):.0f}", "signal": "BUY" if last_row.get('DMP_14', 0) > last_row.get('DMN_14', 0) else "SELL"},

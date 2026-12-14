@@ -7,7 +7,8 @@ import { calculateAutoFibo, detectFiboLevelCross, playAutoFiboAlertSound } from 
 import { detectEmaPriceCrossAlert, playEmaProAlertSound, type EmaCloudData } from '@/utils/emaPro';
 import { detectSmcProAlert, playSmcProAlertSound, type SmcProOverlayData } from '@/utils/smcPro';
 import type { SMCResult } from '@/utils/smartMoneyConcepts';
-import { calculateIchimoku, calculateAdaptiveTrendFinder, type IchimokuDataPoint, type TrendFinderResult } from '@/utils/indicators';
+import { calculateAdaptiveTrendFinder, type TrendFinderResult } from '@/utils/indicators';
+import { calculateIchimokuPro, playIchimokuAlertSound, type IchimokuProResult } from '@/utils/ichimokuPro';
 import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, type TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
 import { calculateTradingZonePro, evaluateMtfTradingZone, type TradingZoneMtfConfluence, type TradingZoneResult } from '@/utils/tradingZonePro';
 import { applyTradingZoneOrderFlowFusion } from '@/utils/tradingZoneOrderFlowFusion';
@@ -57,7 +58,7 @@ export interface UseChartProOverlayIndicatorsParams {
     cvdDataRef: React.MutableRefObject<any[]>;
     cvdMetaRef: React.MutableRefObject<any>;
     setFiboData: React.Dispatch<React.SetStateAction<FibonacciData | null>>;
-    setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuDataPoint[]>>;
+    setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuProResult | null>>;
     setTrendFinderData: React.Dispatch<React.SetStateAction<TrendFinderResult | null>>;
     setTrendFinderMtfData: React.Dispatch<React.SetStateAction<TrendMtfConfluence | null>>;
     setTradingZoneData: React.Dispatch<React.SetStateAction<TradingZoneResult | null>>;
@@ -114,6 +115,8 @@ export function useChartProOverlayIndicators({
     setTradingZoneMtfData,
 }: UseChartProOverlayIndicatorsParams) {
     const htfFiboInFlightRef = useRef<Set<string>>(new Set());
+    const ichimokuInitedRef = useRef<boolean>(false);
+    const lastAlertedIchimokuSigRef = useRef<string>('');
 
     useEffect(() => {
         if (!indicatorSettings.showAutoFibo) {
@@ -408,29 +411,98 @@ export function useChartProOverlayIndicators({
         interval,
     ]);
 
-    // Ichimoku Cloud Calculation
+    // Ichimoku Cloud Pro Calculation (Live WebSocket ticks + L2 Wall Confluence + Alerts)
     useEffect(() => {
-        if (!indicatorSettings.showIchimoku || allCandlesRef.current.length === 0) {
-            setIchimokuData([]);
+        if (!indicatorSettings.showIchimoku) {
+            ichimokuInitedRef.current = false;
+            setIchimokuData(null);
             return;
         }
 
-        const data = allCandlesRef.current;
-        const result = calculateIchimoku(
-            data,
-            indicatorSettings.tenkanPeriod,
-            indicatorSettings.kijunPeriod,
-            indicatorSettings.senkouBPeriod,
-            indicatorSettings.displacement
+        let isCancelled = false;
+        let lastVersion = -1;
+        let lastConfBucket = -1;
+
+        const runIchimokuCalc = (force: boolean = false) => {
+            if (isCancelled || (!force && document.hidden)) return;
+            const data = allCandlesRef.current;
+            if (!data || data.length === 0) {
+                setIchimokuData(null);
+                return;
+            }
+            const confBucket = Math.floor(Date.now() / 3000);
+            const useConf = Boolean(isProUser && indicatorSettings.ichimokuShowConfluence !== false);
+            if (!force && lastVersion === candlesVersionRef.current && (!useConf || lastConfBucket === confBucket)) {
+                return;
+            }
+            lastVersion = candlesVersionRef.current;
+            lastConfBucket = confBucket;
+
+            const liveState = autoFiboLiveRef.current;
+            const result = calculateIchimokuPro(data, {
+                tenkanPeriod: indicatorSettings.tenkanPeriod,
+                kijunPeriod: indicatorSettings.kijunPeriod,
+                senkouBPeriod: indicatorSettings.senkouBPeriod,
+                displacement: indicatorSettings.displacement,
+                isDark,
+                showConfluence: useConf,
+                walls: liveState?.walls || [],
+                magnetZones: liveState?.godModeData?.magnet_zones || [],
+            });
+            setIchimokuData(result);
+
+            if (indicatorSettings.ichimokuEnableAlerts && result.signals.length > 0) {
+                const liveSignals = result.signals.filter((s) => s.plotOffsetBars === 0);
+                if (liveSignals.length > 0) {
+                    const latestSig = liveSignals[liveSignals.length - 1];
+                    const isFresh = result.points.length - 1 - latestSig.barIndex <= 1;
+                    if (isFresh) {
+                        const alertKey = `${latestSig.time}:${latestSig.kind}`;
+                        if (!ichimokuInitedRef.current) {
+                            lastAlertedIchimokuSigRef.current = alertKey;
+                        } else if (lastAlertedIchimokuSigRef.current !== alertKey) {
+                            lastAlertedIchimokuSigRef.current = alertKey;
+                            playIchimokuAlertSound(latestSig.side, latestSig.grade === 'STRONG');
+                            const msg = `${symbol.toUpperCase()} (${interval}) · Ichimoku ${latestSig.label} [${latestSig.grade}] @ ${formatDisplayPrice(latestSig.price)}`;
+                            if (latestSig.side === 'buy') {
+                                toast.success(msg, { duration: 4000 });
+                            } else {
+                                toast.error(msg, { duration: 4000 });
+                            }
+                        }
+                    }
+                }
+            }
+            ichimokuInitedRef.current = true;
+        };
+
+        runIchimokuCalc(true);
+
+        const cleanup = startStaggeredInterval(
+            () => runIchimokuCalc(false),
+            Math.round((isThermalGuard ? 1800 : 900) * thermalIntervalScale),
+            staggerDelayMs
         );
-        setIchimokuData(result);
+        return () => {
+            isCancelled = true;
+            cleanup();
+        };
     }, [
         indicatorSettings.showIchimoku,
         indicatorSettings.tenkanPeriod,
         indicatorSettings.kijunPeriod,
         indicatorSettings.senkouBPeriod,
         indicatorSettings.displacement,
-        candlesReadyTick
+        indicatorSettings.ichimokuShowConfluence,
+        indicatorSettings.ichimokuEnableAlerts,
+        candlesReadyTick,
+        isDark,
+        isProUser,
+        symbol,
+        interval,
+        isThermalGuard,
+        thermalIntervalScale,
+        staggerDelayMs,
     ]);
 
     // Adaptive Trend Finder Pro Calculation (Multi-Period Adaptive + Signals + MTF Confluence + Alerts)

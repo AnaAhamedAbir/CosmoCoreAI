@@ -199,7 +199,7 @@ export const calculateQuantumAi = (
         const sA = i >= 26 ? senkouA[i - 26] : senkouA[i];
         const sB = i >= 26 ? senkouB[i - 26] : senkouB[i];
         const ichimokuStatus = close > Math.max(sA, sB) ? "🟢 Bullish" : close < Math.min(sA, sB) ? "🔴 Bearish" : "⚪ In Cloud";
-        const tkCross = tenkan[i] > kijun[i] ? "🟢 TK Bull" : "🔴 TK Bear";
+        const tkCross = tenkan[i] > kijun[i] ? "🟢 TK Bull" : tenkan[i] < kijun[i] ? "🔴 TK Bear" : "⚪ Neutral";
 
         // 4. Enhanced Confidence Engine (Scoring)
         const calcConf = (isBull: boolean) => {

@@ -80,6 +80,18 @@ export interface IndicatorSettings {
     kijunPeriod: number;
     senkouBPeriod: number;
     displacement: number;
+    ichimokuPreset?: 'classic' | 'crypto' | 'double_crypto' | 'scalp' | 'custom';
+    ichimokuShowTenkan?: boolean;
+    ichimokuShowKijun?: boolean;
+    ichimokuShowChikou?: boolean;
+    ichimokuShowCloud?: boolean;
+    ichimokuCloudOpacity?: number;
+    ichimokuShowSignals?: boolean;
+    ichimokuShowTwists?: boolean;
+    ichimokuShowPriceTags?: boolean;
+    ichimokuShowConfluence?: boolean;
+    ichimokuShowHud?: boolean;
+    ichimokuEnableAlerts?: boolean;
     trendFinderMode?: 'auto' | 'fixed';
     trendFinderLookback: number;
     trendFinderDev: number;
@@ -675,7 +687,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
 
     const updateSetting = (key: keyof IndicatorSettings, value: number) => {
         if (!isNaN(value)) {
-            const isPeriod = /period|lookback|length|len|fast|slow|signal|minconf|touches|depth/i.test(String(key));
+            const isPeriod = /period|lookback|length|len|fast|slow|signal|minconf|touches|depth|displacement/i.test(String(key));
             const isPositiveFloat = /stddev|dev|mult|multiplier|factor|sensitiv/i.test(String(key));
             let safeValue = value;
             if (isPeriod) {
@@ -1437,49 +1449,193 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                                 />
                                 <span className="ml-3 text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">Ichimoku Cloud</span>
                             </label>
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                                {settings.tenkanPeriod}/{settings.kijunPeriod}/{settings.senkouBPeriod}
+                            </span>
                            </div>
-                           <div className="grid grid-cols-2 gap-2 text-[10px]">
-                                <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent">
-                                    <span className="text-gray-500 dark:text-gray-400 font-medium">T:</span>
-                                    <input
-                                        type="number"
-                                        value={settings.tenkanPeriod}
-                                        onChange={(e) => updateSetting('tenkanPeriod', Number(e.target.value))}
-                                        className="w-full bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-brand-primary text-center"
-                                        min={1} max={100}
-                                    />
+                           {settings.showIchimoku && (
+                            <div className="flex flex-col gap-2 pl-7 animate-in slide-in-from-top-1 duration-200">
+                                {/* Market Profile Presets */}
+                                <div className="grid grid-cols-4 gap-1 text-[9px] font-bold">
+                                    {[
+                                        { id: 'classic' as const, label: 'Classic', t: 9, k: 26, b: 52, d: 26 },
+                                        { id: 'crypto' as const, label: 'Crypto', t: 10, k: 30, b: 60, d: 30 },
+                                        { id: 'double_crypto' as const, label: 'Swing 2x', t: 20, k: 60, b: 120, d: 30 },
+                                        { id: 'scalp' as const, label: 'Scalp', t: 6, k: 13, b: 26, d: 13 },
+                                    ].map((preset) => {
+                                        const isActivePreset =
+                                            settings.tenkanPeriod === preset.t &&
+                                            settings.kijunPeriod === preset.k &&
+                                            settings.senkouBPeriod === preset.b &&
+                                            settings.displacement === preset.d;
+                                        return (
+                                            <button
+                                                key={preset.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    onSettingsChange({
+                                                        ...settings,
+                                                        ichimokuPreset: preset.id,
+                                                        tenkanPeriod: preset.t,
+                                                        kijunPeriod: preset.k,
+                                                        senkouBPeriod: preset.b,
+                                                        displacement: preset.d,
+                                                    });
+                                                }}
+                                                className={`py-1 rounded border transition-colors cursor-pointer ${
+                                                    isActivePreset
+                                                        ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300 border-sky-500/40'
+                                                        : 'bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-400 border-transparent hover:border-gray-300 dark:hover:border-white/15'
+                                                }`}
+                                            >
+                                                {preset.label}
+                                            </button>
+                                        );
+                                    })}
                                 </div>
-                                <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent">
-                                    <span className="text-gray-500 dark:text-gray-400 font-medium">K:</span>
-                                    <input
-                                        type="number"
-                                        value={settings.kijunPeriod}
-                                        onChange={(e) => updateSetting('kijunPeriod', Number(e.target.value))}
-                                        className="w-full bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-brand-primary text-center"
-                                        min={1} max={200}
-                                    />
+
+                                {/* T / K / B / D Inputs via BufferedNumberInput */}
+                                <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+                                    {[
+                                        { label: 'T', key: 'tenkanPeriod' as const, min: 1, max: 100, title: 'Tenkan-sen (Conversion) Period' },
+                                        { label: 'K', key: 'kijunPeriod' as const, min: 1, max: 200, title: 'Kijun-sen (Base) Period' },
+                                        { label: 'B', key: 'senkouBPeriod' as const, min: 1, max: 400, title: 'Senkou Span B Period' },
+                                        { label: 'D', key: 'displacement' as const, min: 1, max: 100, title: 'Cloud / Chikou Displacement' },
+                                    ].map((fld) => (
+                                        <div key={fld.key} className="flex items-center gap-0.5 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent" title={fld.title}>
+                                            <span className="text-gray-500 dark:text-gray-400 font-medium">{fld.label}:</span>
+                                            <BufferedNumberInput
+                                                value={settings[fld.key]}
+                                                min={fld.min}
+                                                max={fld.max}
+                                                integer
+                                                onChange={(val) =>
+                                                    onSettingsChange({
+                                                        ...settings,
+                                                        ichimokuPreset: 'custom',
+                                                        [fld.key]: val,
+                                                    })
+                                                }
+                                                className="w-full bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-sky-500 text-center"
+                                            />
+                                        </div>
+                                    ))}
                                 </div>
-                                <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent">
-                                    <span className="text-gray-500 dark:text-gray-400 font-medium">B:</span>
+
+                                {/* Cloud Opacity Slider */}
+                                <div className="flex items-center gap-2 text-[10px]">
+                                    <span className="text-gray-600 dark:text-gray-400 font-medium whitespace-nowrap">Cloud</span>
                                     <input
-                                        type="number"
-                                        value={settings.senkouBPeriod}
-                                        onChange={(e) => updateSetting('senkouBPeriod', Number(e.target.value))}
-                                        className="w-full bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-brand-primary text-center"
-                                        min={1} max={400}
+                                        type="range"
+                                        min={5}
+                                        max={45}
+                                        step={1}
+                                        disabled={settings.ichimokuShowCloud === false}
+                                        value={Math.round((settings.ichimokuCloudOpacity ?? 0.18) * 100)}
+                                        onChange={(e) => onSettingsChange({ ...settings, ichimokuCloudOpacity: Number(e.target.value) / 100 })}
+                                        className="flex-1 h-1 accent-sky-500 cursor-pointer disabled:opacity-40"
                                     />
+                                    <span className="font-mono font-bold text-gray-600 dark:text-gray-300 w-7 text-right">
+                                        {Math.round((settings.ichimokuCloudOpacity ?? 0.18) * 100)}%
+                                    </span>
                                 </div>
-                                <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded border border-gray-200 dark:border-transparent">
-                                    <span className="text-gray-500 dark:text-gray-400 font-medium">D:</span>
-                                    <input
-                                        type="number"
-                                        value={settings.displacement}
-                                        onChange={(e) => updateSetting('displacement', Number(e.target.value))}
-                                        className="w-full bg-transparent text-gray-800 dark:text-gray-200 font-bold focus:outline-none focus:text-brand-primary text-center"
-                                        min={1} max={100}
-                                    />
+
+                                {/* Feature Toggles Grid */}
+                                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowCloud !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowCloud: !(settings.ichimokuShowCloud !== false) })}
+                                            className="w-3 h-3 rounded text-emerald-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">Kumo Cloud</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowTenkan !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowTenkan: !(settings.ichimokuShowTenkan !== false) })}
+                                            className="w-3 h-3 rounded text-sky-500"
+                                        />
+                                        <span className="text-sky-600 dark:text-sky-400 font-semibold">Tenkan</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowKijun !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowKijun: !(settings.ichimokuShowKijun !== false) })}
+                                            className="w-3 h-3 rounded text-orange-500"
+                                        />
+                                        <span className="text-orange-600 dark:text-orange-400 font-semibold">Kijun</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowChikou !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowChikou: !(settings.ichimokuShowChikou !== false) })}
+                                            className="w-3 h-3 rounded text-violet-500"
+                                        />
+                                        <span className="text-violet-600 dark:text-violet-400 font-semibold">Chikou</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowSignals !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowSignals: !(settings.ichimokuShowSignals !== false) })}
+                                            className="w-3 h-3 rounded text-emerald-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">TK & Breakout</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowTwists !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowTwists: !(settings.ichimokuShowTwists !== false) })}
+                                            className="w-3 h-3 rounded text-sky-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">Kumo Twists</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowPriceTags !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowPriceTags: !(settings.ichimokuShowPriceTags !== false) })}
+                                            className="w-3 h-3 rounded text-sky-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">Price Tags</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer" title="Pro plan: L2 Orderbook wall & liquidation magnet confluence">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowConfluence !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowConfluence: !(settings.ichimokuShowConfluence !== false) })}
+                                            className="w-3 h-3 rounded text-emerald-500"
+                                        />
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">L2 Confluence</span>
+                                        <span className="text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.ichimokuShowHud !== false}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuShowHud: !(settings.ichimokuShowHud !== false) })}
+                                            className="w-3 h-3 rounded text-indigo-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">Floating HUD</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(settings.ichimokuEnableAlerts)}
+                                            onChange={() => onSettingsChange({ ...settings, ichimokuEnableAlerts: !settings.ichimokuEnableAlerts })}
+                                            className="w-3 h-3 rounded text-rose-500"
+                                        />
+                                        <span className="text-gray-700 dark:text-gray-300">Sound Alerts</span>
+                                    </label>
                                 </div>
-                           </div>
+                            </div>
+                           )}
                         </div>
 
                         {/* Supertrend Indicator */}

@@ -598,16 +598,25 @@ export const calculateIchimoku = (
     const result: IchimokuDataPoint[] = [];
     if (!Array.isArray(data) || data.length < Math.min(tp, kp, sbp)) return result;
 
-    const getExtremesRange = (arr: { high: number; low: number }[], start: number, end: number) => {
+    const getExtremesRange = (arr: { high: number; low: number }[], start: number, end: number): number | null => {
         let h = -Infinity;
         let l = Infinity;
+        let hasValid = false;
         for (let k = start; k <= end; k++) {
             const p = arr[k];
-            if (p) {
-                if (p.high > h) h = p.high;
-                if (p.low < l) l = p.low;
+            if (!p) continue;
+            const hi = Number(p.high);
+            const lo = Number(p.low);
+            if (Number.isFinite(hi) && hi > h) {
+                h = hi;
+                hasValid = true;
+            }
+            if (Number.isFinite(lo) && lo < l) {
+                l = lo;
+                hasValid = true;
             }
         }
+        if (!hasValid || !Number.isFinite(h) || !Number.isFinite(l)) return null;
         return (h + l) / 2;
     };
 
@@ -616,22 +625,25 @@ export const calculateIchimoku = (
         const tenkan = i >= tp - 1 ? getExtremesRange(data, i - tp + 1, i) : null;
         const kijun = i >= kp - 1 ? getExtremesRange(data, i - kp + 1, i) : null;
         const senkouB = i >= sbp - 1 ? getExtremesRange(data, i - sbp + 1, i) : null;
-        
-        let senkouA = null;
+
+        let senkouA: number | null = null;
         if (tenkan !== null && kijun !== null) {
             senkouA = (tenkan + kijun) / 2;
         }
 
-        let chikou = null;
+        let chikou: number | null = null;
         if (i + disp < data.length && data[i + disp]) {
-            chikou = data[i + disp].close;
+            const futureClose = Number(data[i + disp].close);
+            if (Number.isFinite(futureClose)) {
+                chikou = futureClose;
+            }
         }
 
         result.push({
             time: data[i].time,
             tenkan,
             kijun,
-            senkouA, 
+            senkouA,
             senkouB,
             chikou
         });

@@ -34,12 +34,14 @@ import { EmaCloudRenderer } from '@/components/features/market/EmaCloudRenderer'
 import { EmaProHUD } from '@/components/features/market/EmaProHUD';
 import { applySlopeColors, buildAtrBands, buildRibbonCloud, calculateFlexibleMA, calculateMTFFlexibleMA, calculateWilderATR, computeSlopeState, detectRibbonCrossovers, EmaCloudData, EmaCrossSignal, EmaHudTelemetry, EmaTelemetryLine, findEmaWallConfluence, RIBBON_DEFAULT_COLORS } from '@/utils/emaPro';
 import { IchimokuRenderer } from '@/components/features/market/IchimokuRenderer';
+import { IchimokuHUD } from '@/components/features/market/IchimokuHUD';
+import type { IchimokuProResult } from '@/utils/ichimokuPro';
 import { QuantumAiResult } from '@/utils/quantumAi';
 import { calculateGodModeSignal } from '@/utils/godModeSignal';
 import { safeRemoveChart } from '@/utils/chartLifecycle';
 import { IndicatorSettings } from '@/components/features/market/IndicatorSelector';
 import { MACDRenderer } from '@/components/features/market/MACDRenderer';
-import { calculateBollingerBands, BollingerBandsDataPoint, calculateRSI, IchimokuDataPoint, TrendFinderResult, UTBotDataPoint, calculateSessions, SessionData, SupertrendDataPoint, MsbObResult, VWAPSDDataPoint, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '@/utils/indicators';
+import { calculateBollingerBands, BollingerBandsDataPoint, calculateRSI, TrendFinderResult, UTBotDataPoint, calculateSessions, SessionData, SupertrendDataPoint, MsbObResult, VWAPSDDataPoint, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '@/utils/indicators';
 import { TrendFinderRenderer } from '@/components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '@/components/features/market/TrendFinderHUD';
 import { TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
@@ -106,7 +108,7 @@ const WatchlistScanner = lazy(() =>
     import('@/components/features/market/WatchlistScanner').then(m => ({ default: m.WatchlistScanner }))
 );
 
-export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void; onToggleTradingZoneAlerts?: () => void; onSyncTradingZoneToBot?: (payload: TradingZoneBotSyncPayload) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleSmcAlerts, onSyncSmcToBot, onToggleTradingZoneAlerts, onSyncTradingZoneToBot }) => {
+export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleIchimokuAlerts?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void; onToggleTradingZoneAlerts?: () => void; onSyncTradingZoneToBot?: (payload: TradingZoneBotSyncPayload) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleIchimokuAlerts, onToggleSmcAlerts, onSyncSmcToBot, onToggleTradingZoneAlerts, onSyncTradingZoneToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -206,7 +208,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const staggerDelayMs = (isThermalGuard && totalChartsCount > 1) ? chartSlotIndex * 350 : 0;
     const indicatorIntervalMs = Math.round(deviceProfile.timings.indicatorIntervalMs * thermalIntervalScale);
     const [fiboData, setFiboData] = useState<FibonacciData | null>(null);
-    const [ichimokuData, setIchimokuData] = useState<IchimokuDataPoint[]>([]);
+    const [ichimokuData, setIchimokuData] = useState<IchimokuProResult | null>(null);
+    const ichimokuDataRef = useRef<IchimokuProResult | null>(null);
+    ichimokuDataRef.current = ichimokuData;
     const [trendFinderData, setTrendFinderData] = useState<TrendFinderResult | null>(null);
     const [trendFinderMtfData, setTrendFinderMtfData] = useState<TrendMtfConfluence | null>(null);
     const lastAlertedTrendSigRef = useRef<string>('');
@@ -761,6 +765,27 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         }
                         if (fpMatch && fpMatch.pocPrice && fpMatch.pocPrice > 0) {
                             enrichedTooltip.pocPrice = fpMatch.pocPrice;
+                        }
+                        const ichiRes = ichimokuDataRef.current;
+                        if (indicatorSettingsRef.current.showIchimoku && ichiRes && ichiRes.points.length > 0) {
+                            const ichiIdx = ichiRes.points.findIndex((p) => Number(p.time) === tNum);
+                            if (ichiIdx >= 0) {
+                                const ipt = ichiRes.points[ichiIdx];
+                                const cloudSrcIdx = ichiIdx - ichiRes.displacement;
+                                const cloudPt = cloudSrcIdx >= 0 ? ichiRes.points[cloudSrcIdx] : null;
+                                const cTop = cloudPt && cloudPt.senkouA !== null && cloudPt.senkouB !== null
+                                    ? Math.max(cloudPt.senkouA, cloudPt.senkouB)
+                                    : null;
+                                const cBot = cloudPt && cloudPt.senkouA !== null && cloudPt.senkouB !== null
+                                    ? Math.min(cloudPt.senkouA, cloudPt.senkouB)
+                                    : null;
+                                enrichedTooltip.ichimoku = {
+                                    tenkan: ipt.tenkan,
+                                    kijun: ipt.kijun,
+                                    cloudTop: cTop,
+                                    cloudBottom: cBot,
+                                };
+                            }
                         }
                         lastTooltipUpdateAtRef.current = nowMs;
                         lastTooltipTimeRef.current = candleData.time as any;
@@ -1554,6 +1579,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             htfCandlesCacheRef.current = {};
             emaMarkersRef.current = [];
             setEmaCloudData(null);
+            setIchimokuData(null);
             bbUpperSeriesRef.current = null;
             bbMiddleSeriesRef.current = null;
             bbLowerSeriesRef.current = null;
@@ -1662,6 +1688,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             }
             lastEmaHudSigRef.current = '';
             setEmaCloudData(null);
+            setIchimokuData(null);
             setMtfEmaValues({});
             return;
         }
@@ -2837,6 +2864,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         fiboAlertCooldownRef.current.clear();
         prevFiboAlertPriceRef.current = 0;
         setFiboData(null);
+        setIchimokuData(null);
         setSmcData(null);
         setSmcProData(null);
         smcAlertCooldownRef.current.clear();
@@ -3561,7 +3589,23 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             signal={indicatorSettings.macdSignal}
                         />
                     )}
-                    {indicatorSettings.showIchimoku && <IchimokuRenderer chart={chartRef.current} series={candlestickSeriesRef.current} data={ichimokuData} displacement={indicatorSettings.displacement} />}
+                    {indicatorSettings.showIchimoku && (
+                        <IchimokuRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            data={ichimokuData}
+                            showTenkan={indicatorSettings.ichimokuShowTenkan !== false}
+                            showKijun={indicatorSettings.ichimokuShowKijun !== false}
+                            showChikou={indicatorSettings.ichimokuShowChikou !== false}
+                            showCloud={indicatorSettings.ichimokuShowCloud !== false}
+                            cloudOpacity={indicatorSettings.ichimokuCloudOpacity ?? 0.18}
+                            showSignals={indicatorSettings.ichimokuShowSignals !== false}
+                            showTwists={indicatorSettings.ichimokuShowTwists !== false}
+                            showPriceTags={indicatorSettings.ichimokuShowPriceTags !== false}
+                            isThermalGuard={isThermalGuard}
+                            formatPrice={formatDisplayPrice}
+                        />
+                    )}
                     {indicatorSettings.showTrendFinder && (
                         <TrendFinderRenderer
                             chart={chartRef.current}
@@ -3957,6 +4001,23 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                                 toast.success(`📈 Snapped ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
                             }}
                             onSyncToBot={() => onSyncEmaToBot?.()}
+                        />
+                    )}
+                    {indicatorSettings.showIchimoku && isActiveChart && indicatorSettings.ichimokuShowHud !== false && ichimokuData?.telemetry && (
+                        <IchimokuHUD
+                            chartId={chartId}
+                            visible={true}
+                            telemetry={ichimokuData.telemetry}
+                            alertsEnabled={Boolean(indicatorSettings.ichimokuEnableAlerts)}
+                            isProUser={isProUser}
+                            isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
+                            formatPrice={formatDisplayPrice}
+                            onToggleAlerts={() => onToggleIchimokuAlerts?.()}
+                            onSnapPrice={(px, label) => {
+                                onChartBackgroundClick?.(px);
+                                toast.success(`☁️ Snapped ${label} @ $${formatDisplayPrice(px)} to Manual Trade`);
+                            }}
                         />
                     )}
                     {indicatorSettings.showAutoFibo && indicatorSettings.autoFiboShowHud !== false && fiboData && (

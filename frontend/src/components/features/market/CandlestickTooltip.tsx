@@ -14,6 +14,12 @@ export interface TooltipCandleData {
     delta?: number;
     buyPct?: number;
     pocPrice?: number;
+    ichimoku?: {
+        tenkan: number | null;
+        kijun: number | null;
+        cloudTop: number | null;
+        cloudBottom: number | null;
+    };
 }
 
 interface CandlestickTooltipProps {
@@ -230,6 +236,35 @@ export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
                                         <span className="text-slate-500">Bar POC</span>
                                         <span className={isDark ? 'text-amber-300 font-semibold' : 'text-amber-600 font-semibold'}>
                                             {formatPrice(candle.pocPrice)}
+                                        </span>
+                                    </div>
+                                )}
+                            </>
+                        )}
+                        {candle.ichimoku && (candle.ichimoku.tenkan !== null || candle.ichimoku.kijun !== null || candle.ichimoku.cloudTop !== null) && (
+                            <>
+                                <div className={`w-full h-px my-1 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                {candle.ichimoku.tenkan !== null && (
+                                    <div className="flex justify-between gap-6">
+                                        <span className="text-sky-500">Tenkan</span>
+                                        <span className={isDark ? 'text-sky-300 font-medium' : 'text-sky-700 font-medium'}>
+                                            {formatPrice(candle.ichimoku.tenkan)}
+                                        </span>
+                                    </div>
+                                )}
+                                {candle.ichimoku.kijun !== null && (
+                                    <div className="flex justify-between gap-6">
+                                        <span className="text-orange-500">Kijun</span>
+                                        <span className={isDark ? 'text-orange-300 font-medium' : 'text-orange-700 font-medium'}>
+                                            {formatPrice(candle.ichimoku.kijun)}
+                                        </span>
+                                    </div>
+                                )}
+                                {candle.ichimoku.cloudTop !== null && candle.ichimoku.cloudBottom !== null && (
+                                    <div className="flex justify-between gap-6">
+                                        <span className="text-emerald-500">Kumo</span>
+                                        <span className={isDark ? 'text-slate-300 font-medium' : 'text-slate-700 font-medium'}>
+                                            {formatPrice(candle.ichimoku.cloudBottom)} – {formatPrice(candle.ichimoku.cloudTop)}
                                         </span>
                                     </div>
                                 )}

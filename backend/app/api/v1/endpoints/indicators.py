@@ -133,24 +133,34 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
     finally:
         db.close()
 
+    from starlette.websockets import WebSocketState
+
     await websocket.accept()
     # Decode symbol e.g., BTC-USDT -> BTC/USDT or BTC-USDC:USDC -> BTC/USDC:USDC
     symbol = symbol_param.replace("-", "/").upper()
     exchange_id = (websocket.query_params.get("exchange") or "binance").strip().lower()
     timeframes = ['1m', '5m', '15m', '1h', '4h', '1d']
     user_configs: Dict[str, Any] = {}
+    disconnected = asyncio.Event()
+
+    def _is_connected() -> bool:
+        return (
+            not disconnected.is_set()
+            and websocket.client_state == WebSocketState.CONNECTED
+            and websocket.application_state == WebSocketState.CONNECTED
+        )
 
     async def listen_for_configs():
         try:
-            while True:
+            while not disconnected.is_set():
                 data = await websocket.receive_json()
                 if data.get('type') == 'update_config':
                     ind_id = data.get('id')
                     config = data.get('config')
                     if isinstance(ind_id, str) and ind_id and isinstance(config, dict):
                         user_configs[ind_id] = config
-        except Exception:
-            pass
+        except (WebSocketDisconnect, RuntimeError, Exception):
+            disconnected.set()
 
     listen_task = asyncio.create_task(listen_for_configs())
 
@@ -210,9 +220,11 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
                 ws_logger.warning(f"[Indicators WS] fetch_ohlcv failed for {exchange_id} {symbol} {tf}: {e}")
                 return []
 
-        while True:
+        while _is_connected():
             # Fetch all timeframes concurrently via shared pooled & cached market_depth_service
             results_ohlcv = await asyncio.gather(*(fetch_tf(tf) for tf in timeframes))
+            if not _is_connected():
+                break
 
             # Prepare DataFrames and compute indicators concurrently across timeframes
             valid_tfs = []
@@ -229,6 +241,8 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
             tf_results: Dict[str, Dict[str, Any]] = {}
             if compute_coros:
                 computed = await asyncio.gather(*compute_coros, return_exceptions=True)
+                if not _is_connected():
+                    break
                 for tf, res in zip(valid_tfs, computed):
                     if isinstance(res, Exception):
                         ws_logger.warning(f"[Indicators WS] TA calculation failed for {symbol} {tf}: {res}")
@@ -243,20 +257,39 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
             )
 
             # Optionally enrich ai_briefing asynchronously via Gemini (NEVER blocks WS!)
-            if loop_count % 10 == 0 and client and mtf_payload.get("data"):
+            if loop_count % 10 == 0 and client and mtf_payload.get("data") and _is_connected():
                 prev_task = ai_state["task"]
                 if prev_task is None or prev_task.done():
                     ai_state["task"] = asyncio.create_task(_refresh_gemini_briefing(mtf_payload))
 
+            if not _is_connected():
+                break
+
             loop_count += 1
-            await websocket.send_json(mtf_payload)
-            await asyncio.sleep(5)
+            try:
+                await websocket.send_json(mtf_payload)
+            except (WebSocketDisconnect, RuntimeError):
+                disconnected.set()
+                break
+
+            try:
+                await asyncio.wait_for(disconnected.wait(), timeout=5.0)
+                break
+            except asyncio.TimeoutError:
+                pass
 
     except WebSocketDisconnect:
         pass
+    except RuntimeError as e:
+        err_msg = str(e).lower()
+        if "websocket.close" in err_msg or "response already completed" in err_msg or "disconnect" in err_msg:
+            ws_logger.debug(f"MTF indicator stream closed cleanly ({exchange_id} {symbol})")
+        else:
+            ws_logger.error(f"Error in MTF indicator stream ({exchange_id} {symbol}): {e}")
     except Exception as e:
         ws_logger.error(f"Error in MTF indicator stream ({exchange_id} {symbol}): {e}")
     finally:
+        disconnected.set()
         listen_task.cancel()
         if ai_state["task"] and not ai_state["task"].done():
             ai_state["task"].cancel()

@@ -172,25 +172,63 @@ def submit_manual_payment(
         cfg.get("pro_yearly_bdt", 52000.0) if cycle == "yearly" else cfg.get("pro_monthly_bdt", 5500.0)
     )
 
+    raw_payload = {
+        "trx_id": clean_trx,
+        "sender_account": clean_sender,
+        "amount_bdt": amount_bdt,
+        "amount_usd": amount_usd,
+        "user_email": user.email,
+        "user_name": user.full_name,
+        "note": (note or "").strip(),
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    currency = "BDT" if prov in ("bkash", "nagad", "rocket") else "USDT"
+
+    bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        # Use ON CONFLICT DO NOTHING so concurrent duplicate TrxIDs do not emit
+        # PostgreSQL unique-violation ERROR log lines.
+        stmt = (
+            pg_insert(PaymentTransaction)
+            .values(
+                user_id=user.id,
+                provider=prov,
+                provider_payment_id=provider_payment_id,
+                amount_usd=amount_usd,
+                currency=currency,
+                plan_tier=tier,
+                billing_cycle=cycle,
+                status="pending_approval",
+                raw_payload=raw_payload,
+            )
+            .on_conflict_do_nothing(index_elements=["provider_payment_id"])
+            .returning(PaymentTransaction.id)
+        )
+        try:
+            inserted_id = db.execute(stmt).scalar_one_or_none()
+            if inserted_id is None:
+                db.rollback()
+                raise HTTPException(status_code=400, detail=duplicate_detail)
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise
+        return db.query(PaymentTransaction).filter(PaymentTransaction.id == inserted_id).first()
+
     tx = PaymentTransaction(
         user_id=user.id,
         provider=prov,
         provider_payment_id=provider_payment_id,
         amount_usd=amount_usd,
-        currency="BDT" if prov in ("bkash", "nagad", "rocket") else "USDT",
+        currency=currency,
         plan_tier=tier,
         billing_cycle=cycle,
         status="pending_approval",
-        raw_payload={
-            "trx_id": clean_trx,
-            "sender_account": clean_sender,
-            "amount_bdt": amount_bdt,
-            "amount_usd": amount_usd,
-            "user_email": user.email,
-            "user_name": user.full_name,
-            "note": (note or "").strip(),
-            "submitted_at": datetime.now(timezone.utc).isoformat(),
-        },
+        raw_payload=raw_payload,
     )
     db.add(tx)
     try:

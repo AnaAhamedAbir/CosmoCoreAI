@@ -34,17 +34,24 @@ def _install_stubs():
         sa = types.ModuleType("sqlalchemy")
         sa_orm = types.ModuleType("sqlalchemy.orm")
         sa_exc = types.ModuleType("sqlalchemy.exc")
+        sa_dialects = types.ModuleType("sqlalchemy.dialects")
+        sa_pg = types.ModuleType("sqlalchemy.dialects.postgresql")
 
         class IntegrityError(Exception):
             pass
 
         sa_orm.Session = object
         sa_exc.IntegrityError = IntegrityError
+        sa_pg.insert = MagicMock()
+        sa_dialects.postgresql = sa_pg
         sa.orm = sa_orm
         sa.exc = sa_exc
+        sa.dialects = sa_dialects
         sys.modules["sqlalchemy"] = sa
         sys.modules["sqlalchemy.orm"] = sa_orm
         sys.modules["sqlalchemy.exc"] = sa_exc
+        sys.modules["sqlalchemy.dialects"] = sa_dialects
+        sys.modules["sqlalchemy.dialects.postgresql"] = sa_pg
 
         if "app.core.config" not in sys.modules:
             cfg = types.ModuleType("app.core.config")
@@ -90,6 +97,7 @@ def _install_stubs():
                     return (self.name, other)
 
             class PaymentTransaction:
+                id = _Col("id")
                 provider_payment_id = _Col("provider_payment_id")
 
                 def __init__(self, **kwargs):
@@ -120,6 +128,7 @@ _install_stubs()
 
 from fastapi import HTTPException  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
+from unittest.mock import patch  # noqa: E402
 from app.services.autopilot_service import (  # noqa: E402
     PLATFORM_CONFIG_FILE_PATH,
     submit_manual_payment,
@@ -197,6 +206,65 @@ class TestManualPaymentRaceFix(unittest.TestCase):
         db.rollback.assert_called_once()
         db.refresh.assert_not_called()
 
+    def test_submit_manual_payment_postgres_on_conflict_success(self):
+        db = MagicMock()
+        db.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        created_tx = SimpleNamespace(
+            id=77,
+            provider="bkash",
+            provider_payment_id="bkash:QA7805PG01",
+            status="pending_approval",
+        )
+        db.query.return_value.filter.return_value.first.side_effect = [None, created_tx]
+        db.execute.return_value.scalar_one_or_none.return_value = 77
+
+        stmt_mock = MagicMock()
+        stmt_mock.values.return_value = stmt_mock
+        stmt_mock.on_conflict_do_nothing.return_value = stmt_mock
+        stmt_mock.returning.return_value = stmt_mock
+
+        with patch("sqlalchemy.dialects.postgresql.insert", return_value=stmt_mock) as pg_insert_mock:
+            tx = submit_manual_payment(
+                db=db,
+                user=self._user,
+                provider="bkash",
+                trx_id="qa7805pg01",
+                sender_account="01700000008",
+            )
+
+        self.assertIs(tx, created_tx)
+        pg_insert_mock.assert_called_once()
+        stmt_mock.on_conflict_do_nothing.assert_called_once_with(index_elements=["provider_payment_id"])
+        db.execute.assert_called_once_with(stmt_mock)
+        db.commit.assert_called_once()
+        db.rollback.assert_not_called()
+
+    def test_submit_manual_payment_postgres_on_conflict_duplicate_returns_400(self):
+        db = MagicMock()
+        db.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        db.query.return_value.filter.return_value.first.return_value = None
+        db.execute.return_value.scalar_one_or_none.return_value = None
+
+        stmt_mock = MagicMock()
+        stmt_mock.values.return_value = stmt_mock
+        stmt_mock.on_conflict_do_nothing.return_value = stmt_mock
+        stmt_mock.returning.return_value = stmt_mock
+
+        with patch("sqlalchemy.dialects.postgresql.insert", return_value=stmt_mock):
+            with self.assertRaises(HTTPException) as ctx:
+                submit_manual_payment(
+                    db=db,
+                    user=self._user,
+                    provider="bkash",
+                    trx_id="QA7805RACE01",
+                    sender_account="01700000008",
+                )
+
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("already been submitted", ctx.exception.detail)
+        db.rollback.assert_called_once()
+        db.commit.assert_not_called()
+
     def test_submit_manual_payment_unrelated_integrity_error_reraises(self):
         db = MagicMock()
         db.query.return_value.filter.return_value.first.side_effect = [None, None]
@@ -213,6 +281,65 @@ class TestManualPaymentRaceFix(unittest.TestCase):
 
         db.rollback.assert_called_once()
         db.refresh.assert_not_called()
+
+    def test_submit_manual_payment_postgres_on_conflict_success(self):
+        db = MagicMock()
+        db.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        created_tx = SimpleNamespace(
+            id=77,
+            provider="bkash",
+            provider_payment_id="bkash:QA7805PG01",
+            status="pending_approval",
+        )
+        db.query.return_value.filter.return_value.first.side_effect = [None, created_tx]
+        db.execute.return_value.scalar_one_or_none.return_value = 77
+
+        stmt_mock = MagicMock()
+        stmt_mock.values.return_value = stmt_mock
+        stmt_mock.on_conflict_do_nothing.return_value = stmt_mock
+        stmt_mock.returning.return_value = stmt_mock
+
+        with patch("sqlalchemy.dialects.postgresql.insert", return_value=stmt_mock) as pg_insert_mock:
+            tx = submit_manual_payment(
+                db=db,
+                user=self._user,
+                provider="bkash",
+                trx_id="qa7805pg01",
+                sender_account="01700000008",
+            )
+
+        self.assertIs(tx, created_tx)
+        pg_insert_mock.assert_called_once()
+        stmt_mock.on_conflict_do_nothing.assert_called_once_with(index_elements=["provider_payment_id"])
+        db.execute.assert_called_once_with(stmt_mock)
+        db.commit.assert_called_once()
+        db.rollback.assert_not_called()
+
+    def test_submit_manual_payment_postgres_on_conflict_duplicate_returns_400(self):
+        db = MagicMock()
+        db.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        db.query.return_value.filter.return_value.first.return_value = None
+        db.execute.return_value.scalar_one_or_none.return_value = None
+
+        stmt_mock = MagicMock()
+        stmt_mock.values.return_value = stmt_mock
+        stmt_mock.on_conflict_do_nothing.return_value = stmt_mock
+        stmt_mock.returning.return_value = stmt_mock
+
+        with patch("sqlalchemy.dialects.postgresql.insert", return_value=stmt_mock):
+            with self.assertRaises(HTTPException) as ctx:
+                submit_manual_payment(
+                    db=db,
+                    user=self._user,
+                    provider="bkash",
+                    trx_id="QA7805RACE01",
+                    sender_account="01700000008",
+                )
+
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("already been submitted", ctx.exception.detail)
+        db.rollback.assert_called_once()
+        db.commit.assert_not_called()
 
 
 if __name__ == "__main__":

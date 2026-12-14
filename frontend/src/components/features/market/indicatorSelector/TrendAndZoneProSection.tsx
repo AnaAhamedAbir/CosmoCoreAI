@@ -1,0 +1,465 @@
+import React from 'react';
+import type { IndicatorSectionBaseProps } from './TrendAndMaSection';
+import { BufferedNumberInput } from './BufferedNumberInput';
+
+export interface TrendAndZoneProSectionProps extends IndicatorSectionBaseProps {
+    lookbackLocal: string;
+    setLookbackLocal: React.Dispatch<React.SetStateAction<string>>;
+    devLocal: string;
+    setDevLocal: React.Dispatch<React.SetStateAction<string>>;
+    multiplierLocal: string;
+    setMultiplierLocal: React.Dispatch<React.SetStateAction<string>>;
+}
+
+export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
+    settings,
+    onSettingsChange,
+    toggleIndicator,
+    updateSetting,
+    lookbackLocal,
+    setLookbackLocal,
+    devLocal,
+    setDevLocal,
+    multiplierLocal,
+    setMultiplierLocal,
+}) => (
+    <>
+                        <div className="flex flex-col gap-2 p-2 hover:bg-gray-100/60 dark:hover:bg-white/5 rounded-lg transition-colors group border-t border-gray-200/80 dark:border-white/5 mt-1 pt-3">
+                           <div className="flex items-center justify-between">
+                            <label className="flex items-center cursor-pointer flex-1">
+                                <input
+                                    type="checkbox"
+                                    checked={settings.showTrendFinder}
+                                    onChange={() => toggleIndicator('showTrendFinder')}
+                                    className="w-4 h-4 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                />
+                                <div className="ml-3 flex items-center gap-1.5">
+                                    <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">Adaptive Trend Finder</span>
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25">PRO</span>
+                                </div>
+                            </label>
+                           </div>
+                           {settings.showTrendFinder && (
+                               <div className="flex flex-col gap-2 pl-7 animate-in slide-in-from-top-1 duration-200">
+                                   {/* Mode Switch: Auto Multi-Period Adaptive vs Fixed Lookback */}
+                                   <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-gray-100 dark:bg-white/5 border border-gray-200 dark:border-white/10 mt-1">
+                                       <button
+                                           type="button"
+                                           onClick={() => onSettingsChange({ ...settings, trendFinderMode: 'auto' })}
+                                           className={`py-1 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer ${(settings.trendFinderMode || 'auto') === 'auto' ? 'bg-indigo-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
+                                       >
+                                           ⚡ Auto Adaptive
+                                       </button>
+                                       <button
+                                           type="button"
+                                           onClick={() => onSettingsChange({ ...settings, trendFinderMode: 'fixed' })}
+                                           className={`py-1 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer ${settings.trendFinderMode === 'fixed' ? 'bg-indigo-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
+                                       >
+                                           📏 Fixed Period
+                                       </button>
+                                   </div>
+
+                                   <div className="flex items-center gap-2">
+                                       <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-1 rounded border border-gray-200 dark:border-transparent flex-1 justify-between">
+                                           <span className="text-gray-600 dark:text-gray-400 text-[10px] font-medium">
+                                               {(settings.trendFinderMode || 'auto') === 'auto' ? 'Max Lookback:' : 'Lookback:'}
+                                           </span>
+                                           <input
+                                               type="text"
+                                               inputMode="numeric"
+                                               value={lookbackLocal}
+                                               onChange={(e) => {
+                                                   const val = e.target.value;
+                                                   if (val === '' || /^\d+$/.test(val)) {
+                                                       setLookbackLocal(val);
+                                                       const num = parseInt(val, 10);
+                                                       if (Number.isFinite(num) && num >= 20 && num <= 2000) {
+                                                           onSettingsChange({ ...settings, trendFinderLookback: num });
+                                                       }
+                                                   }
+                                               }}
+                                               onBlur={() => {
+                                                   const parsed = parseInt(lookbackLocal, 10);
+                                                   const clamped = Number.isFinite(parsed)
+                                                       ? Math.min(2000, Math.max(20, parsed))
+                                                       : (settings.trendFinderLookback || 200);
+                                                   setLookbackLocal(String(clamped));
+                                                   if (clamped !== settings.trendFinderLookback) {
+                                                       onSettingsChange({ ...settings, trendFinderLookback: clamped });
+                                                   }
+                                               }}
+                                               className="w-12 bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none focus:text-brand-primary text-[10px] font-bold text-right font-mono"
+                                               placeholder="200"
+                                           />
+                                       </div>
+                                       <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-1 rounded border border-gray-200 dark:border-transparent">
+                                           <span className="text-gray-600 dark:text-gray-400 text-[10px] font-medium">Dev σ:</span>
+                                           <input
+                                               type="text"
+                                               inputMode="decimal"
+                                               value={devLocal}
+                                               onChange={(e) => {
+                                                   const val = e.target.value;
+                                                   if (val === '' || /^\d*\.?\d*$/.test(val)) {
+                                                       setDevLocal(val);
+                                                       const num = parseFloat(val);
+                                                       if (Number.isFinite(num) && num >= 0.1 && num <= 5.0) {
+                                                           onSettingsChange({ ...settings, trendFinderDev: num });
+                                                       }
+                                                   }
+                                               }}
+                                               onBlur={() => {
+                                                   const parsed = parseFloat(devLocal);
+                                                   const clamped = Number.isFinite(parsed)
+                                                       ? Math.min(5.0, Math.max(0.1, Math.round(parsed * 10) / 10))
+                                                       : (settings.trendFinderDev || 2.0);
+                                                   setDevLocal(String(clamped));
+                                                   if (clamped !== settings.trendFinderDev) {
+                                                       onSettingsChange({ ...settings, trendFinderDev: clamped });
+                                                   }
+                                               }}
+                                               className="w-9 bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none focus:text-brand-primary text-[10px] font-bold text-right font-mono"
+                                               placeholder="2.0"
+                                           />
+                                       </div>
+                                  </div>
+                                  <div className="flex flex-col gap-1 mt-0.5">
+                                       <label className="text-gray-600 dark:text-gray-400 text-[10px] font-bold uppercase">Min. Confidence:</label>
+                                       <select 
+                                           className="w-full bg-gray-100 dark:bg-white/10 border border-gray-200 dark:border-white/5 rounded p-1 text-gray-800 dark:text-gray-200 text-[10px] focus:outline-none focus:border-brand-primary font-medium"
+                                           value={settings.trendFinderThreshold || 'Strong'}
+                                           onChange={(e) => onSettingsChange({ ...settings, trendFinderThreshold: e.target.value })}
+                                       >
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Moderate">Moderate (0.7+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Moderately Strong">Moderately Strong (0.8+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Mostly Strong">Mostly Strong (0.9+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Strong">Strong (0.92+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Very Strong">Very Strong (0.94+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Exceptionally Strong">Exceptionally Strong (0.96+)</option>
+                                           <option className="bg-white dark:bg-[#0c0e14] text-gray-900 dark:text-gray-100" value="Ultra Strong">Ultra Strong (0.98+)</option>
+                                       </select>
+                                  </div>
+
+                                  {/* Pro Features Grid */}
+                                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={settings.trendFinderShowSignals !== false}
+                                               onChange={() => onSettingsChange({ ...settings, trendFinderShowSignals: settings.trendFinderShowSignals === false })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                           />
+                                           <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Signals & SL/TP</span>
+                                       </label>
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={settings.trendFinderShowHud !== false}
+                                               onChange={() => onSettingsChange({ ...settings, trendFinderShowHud: settings.trendFinderShowHud === false })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                           />
+                                           <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Quant HUD</span>
+                                       </label>
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={settings.trendFinderShowMtf !== false}
+                                               onChange={() => onSettingsChange({ ...settings, trendFinderShowMtf: settings.trendFinderShowMtf === false })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                           />
+                                           <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">MTF Confluence</span>
+                                       </label>
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={Boolean(settings.trendFinderEnableAlerts)}
+                                               onChange={() => onSettingsChange({ ...settings, trendFinderEnableAlerts: !settings.trendFinderEnableAlerts })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                           />
+                                           <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Sound Alerts</span>
+                                       </label>
+                                  </div>
+
+                                  {settings.trendFinderShowMtf !== false && (
+                                       <div className="flex items-center justify-between bg-gray-100 dark:bg-white/5 px-2 py-1 rounded border border-gray-200 dark:border-white/5">
+                                           <span className="text-[10px] text-gray-600 dark:text-gray-400 font-bold uppercase">HTF Bias TF:</span>
+                                           <select
+                                               className="bg-transparent text-gray-800 dark:text-gray-200 text-[10px] font-bold focus:outline-none cursor-pointer"
+                                               value={settings.trendFinderMtfTimeframe || 'auto'}
+                                               onChange={(e) => onSettingsChange({ ...settings, trendFinderMtfTimeframe: e.target.value })}
+                                           >
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="auto">Auto (Smart HTF)</option>
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="5m">5m</option>
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="15m">15m</option>
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="1h">1h</option>
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="4h">4h</option>
+                                               <option className="bg-white dark:bg-[#0c0e14]" value="1d">1d</option>
+                                           </select>
+                                       </div>
+                                  )}
+
+                                  <div className="flex flex-col gap-1 mt-0.5">
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={settings.hideLowConfidenceTrend}
+                                               onChange={() => onSettingsChange({ ...settings, hideLowConfidenceTrend: !settings.hideLowConfidenceTrend })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                           />
+                                           <span className="ml-2 text-[10px] font-bold text-gray-600 dark:text-gray-400 uppercase group-hover:text-brand-primary transition-colors italic">Hide Below Min. Conf.</span>
+                                       </label>
+                                  </div>
+                                  <div className="flex flex-col gap-2 mt-1 pt-2 border-t border-gray-200/80 dark:border-white/5">
+                                       <label className="flex items-center cursor-pointer group">
+                                           <input
+                                               type="checkbox"
+                                               checked={settings.enableTrendFinderVolumeFilter}
+                                               onChange={() => onSettingsChange({ ...settings, enableTrendFinderVolumeFilter: !settings.enableTrendFinderVolumeFilter })}
+                                               className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                           />
+                                           <span className="ml-2 text-[10px] font-bold text-gray-600 dark:text-gray-400 uppercase group-hover:text-brand-primary transition-colors italic">Volume Filter (Confirmation)</span>
+                                       </label>
+                                       {settings.enableTrendFinderVolumeFilter && (
+                                           <div className="flex items-center justify-between bg-gray-100 dark:bg-white/5 p-1.5 rounded border border-gray-200 dark:border-transparent animate-fadeIn">
+                                               <span className="text-[10px] text-gray-600 dark:text-gray-400 font-medium">Multiplier:</span>
+                                               <input
+                                                   type="text"
+                                                   inputMode="decimal"
+                                                   value={multiplierLocal}
+                                                   onChange={(e) => {
+                                                       const val = e.target.value;
+                                                       if (val === '' || /^\d*\.?\d*$/.test(val)) {
+                                                           setMultiplierLocal(val);
+                                                           const num = parseFloat(val);
+                                                           if (Number.isFinite(num) && num >= 0.1 && num <= 10.0) {
+                                                               onSettingsChange({ ...settings, trendFinderVolumeMultiplier: num });
+                                                           }
+                                                       }
+                                                   }}
+                                                   onBlur={() => {
+                                                       const parsed = parseFloat(multiplierLocal);
+                                                       const clamped = Number.isFinite(parsed)
+                                                           ? Math.min(10.0, Math.max(0.1, Math.round(parsed * 10) / 10))
+                                                           : (settings.trendFinderVolumeMultiplier || 1.5);
+                                                       setMultiplierLocal(String(clamped));
+                                                       if (clamped !== settings.trendFinderVolumeMultiplier) {
+                                                           onSettingsChange({ ...settings, trendFinderVolumeMultiplier: clamped });
+                                                       }
+                                                   }}
+                                                   className="w-12 bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none text-[10px] text-right font-mono font-bold"
+                                                   placeholder="1.5"
+                                               />
+                                           </div>
+                                       )}
+                                  </div>
+                               </div>
+                           )}
+                         </div>
+
+                         {/* Auto Trading Zone & Breakout/Breakdown Pro */}
+                         <div className="flex flex-col gap-2 p-2 hover:bg-gray-100/60 dark:hover:bg-white/5 rounded-lg transition-colors group border-t border-gray-200/80 dark:border-white/5 mt-1 pt-3">
+                            <div className="flex items-center justify-between">
+                                <label className="flex items-center cursor-pointer flex-1">
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(settings.showTradingZone)}
+                                        onChange={() => onSettingsChange({ ...settings, showTradingZone: !settings.showTradingZone })}
+                                        className="w-4 h-4 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary dark:focus:ring-brand-primary dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600 cursor-pointer"
+                                    />
+                                    <div className="ml-3 flex items-center gap-1.5">
+                                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 transition-colors">Auto Trading Zone & Breakout</span>
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">PRO</span>
+                                    </div>
+                                </label>
+                            </div>
+                            {settings.showTradingZone && (
+                                <div className="flex flex-col gap-2 pl-7 animate-in slide-in-from-top-1 duration-200">
+                                    <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
+                                        Auto-detects active consolidation zone (POC/VA), Volatility Squeeze, Breakout &amp; Breakdown corridors, and Fakeout Trap sweeps.
+                                    </p>
+
+                                    {/* Sensitivity Preset Switch */}
+                                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-gray-100 dark:bg-white/5 border border-gray-200 dark:border-white/10">
+                                        {(['tight', 'balanced', 'wide'] as const).map((sens) => (
+                                            <button
+                                                key={sens}
+                                                type="button"
+                                                onClick={() => onSettingsChange({ ...settings, tradingZoneSensitivity: sens })}
+                                                className={`py-1 px-1.5 rounded-md text-[10px] font-bold capitalize transition-all cursor-pointer ${
+                                                    (settings.tradingZoneSensitivity || 'balanced') === sens
+                                                        ? 'bg-indigo-600 text-white shadow-sm'
+                                                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                                }`}
+                                            >
+                                                {sens}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {/* Visual Style Density Switch */}
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] text-gray-600 dark:text-gray-400 font-bold uppercase shrink-0">Visual:</span>
+                                        <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg bg-gray-100 dark:bg-white/5 border border-gray-200 dark:border-white/10 flex-1">
+                                            {(['minimal', 'clean', 'pro'] as const).map((style) => (
+                                                <button
+                                                    key={style}
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ ...settings, tradingZoneVisualStyle: style })}
+                                                    title={
+                                                        style === 'minimal'
+                                                            ? 'Clutter-free zone box & triggers only'
+                                                            : style === 'clean'
+                                                                ? 'Zone + corridors + R:R targets without histogram'
+                                                                : 'Full institutional view: Mini Volume Profile + glow brackets + R:R ribbons + HTF guides'
+                                                    }
+                                                    className={`py-0.5 px-1.5 rounded text-[9.5px] font-bold capitalize transition-all cursor-pointer ${
+                                                        (settings.tradingZoneVisualStyle || 'pro') === style
+                                                            ? 'bg-emerald-600 text-white shadow-sm'
+                                                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                                    }`}
+                                                >
+                                                    {style}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {/* Lookback & ATR Multiplier */}
+                                    <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-1 rounded border border-gray-200 dark:border-transparent flex-1 justify-between">
+                                            <span className="text-gray-600 dark:text-gray-400 text-[10px] font-medium">Lookback:</span>
+                                            <BufferedNumberInput
+                                                value={settings.tradingZoneLookback ?? 80}
+                                                min={20}
+                                                max={500}
+                                                integer
+                                                step={10}
+                                                onChange={(val) => onSettingsChange({ ...settings, tradingZoneLookback: val })}
+                                                className="w-12 bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none focus:text-brand-primary text-[10px] font-bold text-right font-mono"
+                                                placeholder="80"
+                                            />
+                                        </div>
+                                        <div className="flex items-center gap-1 bg-gray-100 dark:bg-white/10 px-1.5 py-1 rounded border border-gray-200 dark:border-transparent">
+                                            <span className="text-gray-600 dark:text-gray-400 text-[10px] font-medium">ATR×:</span>
+                                            <BufferedNumberInput
+                                                value={settings.tradingZoneAtrMult ?? 0.45}
+                                                min={0.15}
+                                                max={2.0}
+                                                step={0.05}
+                                                onChange={(val) => onSettingsChange({ ...settings, tradingZoneAtrMult: Math.round(val * 100) / 100 })}
+                                                className="w-10 bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none focus:text-brand-primary text-[10px] font-bold text-right font-mono"
+                                                placeholder="0.45"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    {/* Pro Feature Toggles */}
+                                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                                        <label className="flex items-center cursor-pointer group">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneShowTargets !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowTargets: settings.tradingZoneShowTargets === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">TP1 / TP2 Targets</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneShowFakeouts !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowFakeouts: settings.tradingZoneShowFakeouts === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Fakeout Traps</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneShowHud !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowHud: settings.tradingZoneShowHud === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Quant HUD</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneEnableAlerts !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Breakout Alerts</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: L2 Orderbook wall pressure confluence">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneL2Confluence !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneL2Confluence: settings.tradingZoneL2Confluence === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">L2 Wall Boost</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Confirms breakouts with live True CVD delta & warns on CVD divergence">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneCvdFusion !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneCvdFusion: settings.tradingZoneCvdFusion === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">True CVD Fusion</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Detects Liquidation Pool Magnets & Sweep Trap Risk when Liq Heatmap is active">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneLiqFusion !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneLiqFusion: settings.tradingZoneLiqFusion === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Liq Pool Magnet</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(settings.tradingZoneShowHistorical)}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowHistorical: !settings.tradingZoneShowHistorical })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Historical Zones</span>
+                                        </label>
+                                        <label className="flex items-center cursor-pointer group col-span-2" title="Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection">
+                                            <input
+                                                type="checkbox"
+                                                checked={settings.tradingZoneShowMtf !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowMtf: settings.tradingZoneShowMtf === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">MTF Zone Confluence</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                        </label>
+                                    </div>
+
+                                    {settings.tradingZoneShowMtf !== false && (
+                                        <div className="flex items-center justify-between bg-gray-100 dark:bg-white/5 px-2 py-1 rounded border border-gray-200 dark:border-white/5">
+                                            <span className="text-[10px] text-gray-600 dark:text-gray-400 font-bold uppercase">HTF Zone TF:</span>
+                                            <select
+                                                className="bg-transparent text-gray-800 dark:text-gray-200 text-[10px] font-bold focus:outline-none cursor-pointer"
+                                                value={settings.tradingZoneMtfTimeframe || 'auto'}
+                                                onChange={(e) => onSettingsChange({ ...settings, tradingZoneMtfTimeframe: e.target.value })}
+                                            >
+                                                <option className="bg-white dark:bg-[#0c0e14]" value="auto">Auto (Smart HTF)</option>
+                                                <option className="bg-white dark:bg-[#0c0e14]" value="15m">15m</option>
+                                                <option className="bg-white dark:bg-[#0c0e14]" value="1h">1h</option>
+                                                <option className="bg-white dark:bg-[#0c0e14]" value="4h">4h</option>
+                                                <option className="bg-white dark:bg-[#0c0e14]" value="1d">1d</option>
+                                            </select>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                         </div>
+    </>
+));

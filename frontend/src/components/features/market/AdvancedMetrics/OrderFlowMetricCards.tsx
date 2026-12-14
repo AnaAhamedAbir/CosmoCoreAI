@@ -1,0 +1,519 @@
+import React from 'react';
+import { Lock } from 'lucide-react';
+import type { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
+
+export interface MetricCardsSectionProps {
+    featureKey: keyof AdvancedMetricsSettings;
+    settings: AdvancedMetricsSettings;
+    onSettingsChange: (settings: Partial<AdvancedMetricsSettings>) => void;
+    isPro: boolean;
+    requirePro: (featureLabel: string) => boolean;
+}
+
+export const OrderFlowMetricCards = React.memo<MetricCardsSectionProps>(({
+    featureKey: key,
+    settings,
+    onSettingsChange,
+    isPro,
+    requirePro,
+}) => (
+    <>
+                                {key === 'showDeltaProfile' && settings.showDeltaProfile && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Mode & Dock */}
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1">
+                                                {(['both', 'net', 'split'] as const).map((m) => (
+                                                    <button
+                                                        key={m}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ deltaProfileMode: m })}
+                                                        className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                                                            (settings.deltaProfileMode || 'both') === m
+                                                                ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-bold border border-cyan-500/40'
+                                                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                        }`}
+                                                    >
+                                                        {m === 'net' ? 'Net Δ' : m}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <div className="flex items-center gap-1 border-l border-slate-300 dark:border-white/10 pl-1.5">
+                                                {(['left', 'right'] as const).map((d) => (
+                                                    <button
+                                                        key={d}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ deltaProfileDock: d })}
+                                                        className={`px-1.5 py-0.5 rounded uppercase cursor-pointer transition-colors ${
+                                                            (settings.deltaProfileDock || 'right') === d
+                                                                ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                        }`}
+                                                        title={`Dock profile on ${d} side`}
+                                                    >
+                                                        {d[0]}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Scope (Rolling / Session / Visible) */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Scope:</span>
+                                            <div className="flex items-center gap-1">
+                                                {(
+                                                    [
+                                                        { id: 'rolling', label: 'Roll', pro: false },
+                                                        { id: 'session', label: 'Sess', pro: true },
+                                                        { id: 'visible', label: 'Vis', pro: true },
+                                                    ] as const
+                                                ).map((sc) => {
+                                                    const active = (settings.deltaProfileScope || 'rolling') === sc.id;
+                                                    const locked = sc.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={sc.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${sc.label} Delta Profile`)) return;
+                                                                onSettingsChange({ deltaProfileScope: sc.id });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `Scope: ${sc.id}`}
+                                                        >
+                                                            <span>{sc.label}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Custom Tick Multiplier */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Tick:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[0, 2, 5, 10].map((mult) => {
+                                                    const active = (settings.deltaProfileTickMult || 0) === mult;
+                                                    const locked = mult > 0 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={mult}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Custom Tick Grouping')) return;
+                                                                onSettingsChange({ deltaProfileTickMult: mult });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : mult === 0 ? 'Auto adaptive tick' : `${mult}x tick grouping`}
+                                                        >
+                                                            <span>{mult === 0 ? 'Auto' : `${mult}x`}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 4: Microstructure Overlays */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            {(
+                                                [
+                                                    { k: 'deltaProfileShowPoc', label: 'POC/VA', def: true },
+                                                    { k: 'deltaProfileShowDevDpoc', label: 'Dev dPOC', def: true },
+                                                    { k: 'deltaProfileShowExtremes', label: 'Extremes', def: true },
+                                                ] as const
+                                            ).map((opt) => {
+                                                const on = settings[opt.k] !== undefined ? Boolean(settings[opt.k]) : opt.def;
+                                                return (
+                                                    <button
+                                                        key={opt.k}
+                                                        type="button"
+                                                        onClick={() => onSettingsChange({ [opt.k]: !on })}
+                                                        className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                            on
+                                                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                                : 'text-slate-500 dark:text-gray-500 hover:text-slate-800 dark:hover:text-gray-200'
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                                {key === 'showFootprintImbalance' && settings.showFootprintImbalance && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Diagonal Imbalance Ratio */}
+                                        <div className="flex items-center justify-between gap-1">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Ratio:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[2, 3, 4, 5].map((r) => {
+                                                    const active = Math.abs((settings.footprintImbalanceRatio || 3) - r) < 0.1;
+                                                    const locked = r !== 3 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={r}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${r}x Imbalance Ratio`)) return;
+                                                                onSettingsChange({ footprintImbalanceRatio: r });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `${r}00% diagonal imbalance`}
+                                                        >
+                                                            <span>{r}x</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Stacked Count & Zone Overlays */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <div className="flex items-center gap-1">
+                                                <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Stack:</span>
+                                                {[2, 3, 4].map((cnt) => {
+                                                    const active = (settings.footprintStackedCount || 3) === cnt;
+                                                    const locked = !isPro;
+                                                    return (
+                                                        <button
+                                                            key={cnt}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Stacked Imbalance Zones')) return;
+                                                                onSettingsChange({ footprintStackedCount: cnt });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            <span>{cnt}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (!isPro && !requirePro('Stacked S/R Zones')) return;
+                                                        onSettingsChange({ footprintShowZones: !(settings.footprintShowZones !== false) });
+                                                    }}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        isPro && settings.footprintShowZones !== false
+                                                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Zones
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ footprintShowMitigated: !(settings.footprintShowMitigated !== false) })}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        settings.footprintShowMitigated !== false
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Mit
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                                {key === 'showTradeBubbles' && settings.showTradeBubbles && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Block Sensitivity Percentile */}
+                                        <div className="flex items-center justify-between gap-1">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Pct:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[90, 95, 99].map((pct) => {
+                                                    const active = Math.round(settings.tradeBubblePercentile || 95) === pct;
+                                                    const locked = pct !== 95 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={pct}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`p${pct} Whale Threshold`)) return;
+                                                                onSettingsChange({ tradeBubblePercentile: pct });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-bold border border-cyan-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `Top ${100 - pct}% trades`}
+                                                        >
+                                                            <span>p{pct}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Min USD Notional Filter */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Min$:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { v: 0, lbl: 'Auto' },
+                                                    { v: 25000, lbl: '25K' },
+                                                    { v: 100000, lbl: '100K' },
+                                                    { v: 250000, lbl: '250K' },
+                                                ].map((opt) => {
+                                                    const active = (settings.tradeBubbleMinNotional || 0) === opt.v;
+                                                    const locked = opt.v > 0 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={opt.v}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`$${opt.lbl}+ Notional Filter`)) return;
+                                                                onSettingsChange({ tradeBubbleMinNotional: opt.v });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            <span>{opt.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Sweeps Cluster & Labels */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <div className="flex items-center gap-1">
+                                                <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Size:</span>
+                                                {[
+                                                    { s: 0.75, lbl: 'S' },
+                                                    { s: 1, lbl: 'M' },
+                                                    { s: 1.35, lbl: 'L' },
+                                                ].map((sz) => {
+                                                    const active = Math.abs((settings.tradeBubbleScale || 1) - sz.s) < 0.05;
+                                                    return (
+                                                        <button
+                                                            key={sz.lbl}
+                                                            type="button"
+                                                            onClick={() => onSettingsChange({ tradeBubbleScale: sz.s })}
+                                                            className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            {sz.lbl}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (!isPro && !requirePro('Sweep Clustering')) return;
+                                                        onSettingsChange({ tradeBubbleClusterSweeps: !(settings.tradeBubbleClusterSweeps !== false) });
+                                                    }}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        (isPro ? settings.tradeBubbleClusterSweeps !== false : true)
+                                                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Sweeps
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ tradeBubbleShowLabels: !(settings.tradeBubbleShowLabels !== false) })}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        settings.tradeBubbleShowLabels !== false
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                >
+                                                    Lbl
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                                {key === 'showSpoofingDetection' && settings.showSpoofingDetection && (
+                                    <div className="mx-2 mb-1.5 p-2 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1.5 text-[10px] font-mono">
+                                        {/* Row 1: Min USD Notional Floor */}
+                                        <div className="flex items-center justify-between gap-1">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Min$:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { v: 0, lbl: 'Auto' },
+                                                    { v: 50000, lbl: '50K' },
+                                                    { v: 250000, lbl: '250K' },
+                                                    { v: 1000000, lbl: '1M' },
+                                                ].map((opt) => {
+                                                    const active = (settings.spoofMinNotional || 0) === opt.v;
+                                                    const locked = opt.v > 0 && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={opt.v}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`$${opt.lbl}+ Spoof Filter`)) return;
+                                                                onSettingsChange({ spoofMinNotional: opt.v });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold border border-rose-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : opt.v === 0 ? 'Adaptive median notional' : `Minimum $${opt.lbl} wall`}
+                                                        >
+                                                            <span>{opt.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Pull Speed Window */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <span className="text-[9.5px] text-slate-500 dark:text-gray-400">Pull:</span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { s: 3, lbl: '3s', pro: true },
+                                                    { s: 8, lbl: '8s', pro: false },
+                                                    { s: 15, lbl: '15s', pro: true },
+                                                ].map((opt) => {
+                                                    const active = Math.round(settings.spoofMaxLifetimeSec || 8) === opt.s;
+                                                    const locked = opt.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={opt.s}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro(`${opt.lbl} Pull Window`)) return;
+                                                                onSettingsChange({ spoofMaxLifetimeSec: opt.s });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold border border-purple-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                            title={locked ? 'Pro / Enterprise feature' : `Flag walls pulled within ${opt.lbl}`}
+                                                        >
+                                                            <span>&lt;{opt.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Mode, Layering & Candle Ghost Markers */}
+                                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                                            <div className="flex items-center gap-1">
+                                                {(
+                                                    [
+                                                        { id: 'all', lbl: 'All', pro: false },
+                                                        { id: 'pulled', lbl: 'Pulled', pro: true },
+                                                    ] as const
+                                                ).map((m) => {
+                                                    const active = (settings.spoofViewMode || 'all') === m.id;
+                                                    const locked = m.pro && !isPro;
+                                                    return (
+                                                        <button
+                                                            key={m.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (locked && !requirePro('Pulled-Only Filter')) return;
+                                                                onSettingsChange({ spoofViewMode: m.id });
+                                                            }}
+                                                            className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                                active
+                                                                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-bold border border-cyan-500/40'
+                                                                    : locked
+                                                                      ? 'text-slate-400 dark:text-gray-500 hover:text-amber-400'
+                                                                      : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            <span>{m.lbl}</span>
+                                                            {locked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (!isPro && !requirePro('Staircase Layering Detection')) return;
+                                                        onSettingsChange({ spoofDetectLayering: !(settings.spoofDetectLayering !== false) });
+                                                    }}
+                                                    className={`px-1.5 py-0.5 rounded flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                                        isPro && settings.spoofDetectLayering !== false
+                                                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                    title="Detect multi-level staircase layering spoofs (Pro)"
+                                                >
+                                                    <span>Layer</span>
+                                                    {!isPro && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSettingsChange({ spoofShowHistoryMarkers: !(settings.spoofShowHistoryMarkers !== false) })}
+                                                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                                                        settings.spoofShowHistoryMarkers !== false
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-bold'
+                                                            : 'text-slate-500 dark:text-gray-500'
+                                                    }`}
+                                                    title="Show time-pinned pulled spoof markers on chart candles"
+                                                >
+                                                    Ghost
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+    </>
+));

@@ -12,10 +12,11 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   symbol: string;
+  exchange?: string;
 }
 
-export const TechnicalIndicatorModal: React.FC<Props> = ({ isOpen, onClose, symbol }) => {
-  const { indicators, overallSentiment, confluenceAlerts, aiSummary, winRates, updateConfig } = useTechnicalIndicators(symbol, isOpen);
+export const TechnicalIndicatorModal: React.FC<Props> = ({ isOpen, onClose, symbol, exchange = 'binance' }) => {
+  const { indicators, overallSentiment, confluenceAlerts, aiSummary, winRates, updateConfig, statusMessage } = useTechnicalIndicators(symbol, isOpen, exchange);
   const { isThermalGuardActive } = useDeviceProfile();
   const { modalContainerRef, handleStartDrag, containerStyle } = useFloatingModalDrag({
     isOpen,
@@ -128,8 +129,11 @@ export const TechnicalIndicatorModal: React.FC<Props> = ({ isOpen, onClose, symb
           {indicators.length > 0 ? (
             <IndicatorList indicators={indicators} winRates={winRates} onSaveConfig={updateConfig} />
           ) : (
-            <div className="flex items-center justify-center h-32">
+            <div className="flex flex-col items-center justify-center gap-2.5 h-36 text-center px-4">
               <div className="w-6 h-6 border-2 border-brand-primary border-t-transparent rounded-full animate-spin"></div>
+              {statusMessage && (
+                <p className="text-[11px] font-mono text-slate-400">{statusMessage}</p>
+              )}
             </div>
           )}
         </div>

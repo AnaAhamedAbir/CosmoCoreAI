@@ -1821,7 +1821,8 @@ const OrderFlowHeatmap: React.FC = () => {
                         <TechnicalIndicatorModal
                             isOpen={isIndicatorModalOpen}
                             onClose={() => setIsIndicatorModalOpen(false)}
-                            symbol={symbol}
+                            symbol={activeChart?.symbol || symbol}
+                            exchange={activeChart?.exchange || exchange}
                         />
                     )}
 

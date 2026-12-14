@@ -23,17 +23,21 @@ const determineSignal = (score: number): SignalType => {
   return 'NEUTRAL';
 };
 
-export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => {
+export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean, exchange: string = 'binance') => {
   const [indicators, setIndicators] = useState<IndicatorData[]>([]);
   const [confluenceAlerts, setConfluenceAlerts] = useState<any[]>([]);
   const [aiSummary, setAiSummary] = useState<string>('');
   const [winRates, setWinRates] = useState<Record<string, number>>({});
   const [overallSentiment, setOverallSentiment] = useState<OverallSentiment>({ score: 50, signal: 'NEUTRAL' });
   const [wsRef, setWsRef] = useState<WebSocket | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Fetch real data via authenticated WebSocket
   useEffect(() => {
     if (!isModalOpen || !symbol) return;
+
+    setIndicators([]);
+    setStatusMessage('Connecting to real-time MTF indicator engine...');
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -41,14 +45,18 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
 
     const connect = async () => {
       const formattedSymbol = encodeURIComponent(symbol.replace('/', '-'));
-      const wsUrl = await buildAuthenticatedWsUrl(`/api/v1/indicators/ws/stream/${formattedSymbol}`);
-      if (!wsUrl || isCancelled) return;
+      const exParam = encodeURIComponent((exchange || 'binance').toLowerCase());
+      const wsUrl = await buildAuthenticatedWsUrl(`/api/v1/indicators/ws/stream/${formattedSymbol}?exchange=${exParam}`);
+      if (!wsUrl || isCancelled) {
+        if (!isCancelled) setStatusMessage('Authentication required — please sign in again.');
+        return;
+      }
 
       ws = new WebSocket(wsUrl);
       setWsRef(ws);
 
       ws.onopen = () => {
-        console.log(`Connected to Indicator Stream for ${symbol}`);
+        if (!isCancelled) setStatusMessage('Computing 50+ indicators across 6 timeframes...');
       };
 
       ws.onmessage = (event) => {
@@ -57,23 +65,31 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
           const payload = JSON.parse(event.data);
           
           if (payload.type === 'mtf_data') {
-            const mtfData = payload.data; // { "1m": [...], "5m": [...] }
+            const mtfData = payload.data || {}; // { "1m": [...], "5m": [...] }
             setConfluenceAlerts(payload.confluence_alerts || []);
             setAiSummary(payload.ai_summary || '');
             setWinRates(payload.win_rates || {});
-            
+
+            const tfKeys = Object.keys(mtfData);
+            if (tfKeys.length === 0) {
+              setStatusMessage(payload.ai_summary || `Waiting for live OHLCV candles for ${symbol}...`);
+              return;
+            }
+            setStatusMessage(null);
+            const fallbackTf = mtfData['15m'] ? '15m' : tfKeys[0];
+
             // Build unified MTF array
             const updatedIndicators = TECHNICAL_INDICATORS.map(config => {
               const mtfRecord: Record<string, any> = {};
               let defaultVal = '-';
               let defaultSig = 'NEUTRAL' as SignalType;
               
-              Object.keys(mtfData).forEach(tf => {
+              tfKeys.forEach(tf => {
                 const tfArray = mtfData[tf];
                 const backendData = tfArray.find((d: any) => d.id === config.id);
                 if (backendData) {
                   mtfRecord[tf] = { value: backendData.value, signal: backendData.signal };
-                  if (tf === '15m') { // Use 15m as default for gauge
+                  if (tf === fallbackTf) {
                     defaultVal = backendData.value;
                     defaultSig = backendData.signal;
                   }
@@ -98,11 +114,12 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
 
       ws.onerror = (error) => {
         console.error("Indicator WebSocket Error", error);
+        if (!isCancelled) setStatusMessage('Indicator stream connection issue — retrying...');
       };
 
       ws.onclose = () => {
         if (isCancelled) return;
-        console.log(`Indicator Stream disconnected for ${symbol}. Reconnecting in 5s...`);
+        setStatusMessage('Stream disconnected — reconnecting in 5s...');
         reconnectTimer = setTimeout(() => {
           void connect();
         }, 5000);
@@ -119,7 +136,7 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
         ws.close();
       }
     };
-  }, [symbol, isModalOpen]);
+  }, [symbol, exchange, isModalOpen]);
 
   // Calculate Overall Sentiment efficiently
   useEffect(() => {
@@ -157,5 +174,5 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
     }
   }, [wsRef]);
 
-  return { indicators, overallSentiment, confluenceAlerts, aiSummary, winRates, updateConfig };
+  return { indicators, overallSentiment, confluenceAlerts, aiSummary, winRates, updateConfig, statusMessage };
 };

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models, utils
@@ -148,6 +149,9 @@ def submit_manual_payment(
     if tier not in ("pro", "enterprise") or cycle not in ("monthly", "yearly"):
         raise HTTPException(status_code=400, detail="Invalid plan tier or billing cycle.")
 
+    duplicate_detail = (
+        "This Transaction ID (TrxID) has already been submitted. Please wait for Owner verification."
+    )
     provider_payment_id = f"{prov}:{clean_trx}"
     existing = (
         db.query(PaymentTransaction)
@@ -157,7 +161,7 @@ def submit_manual_payment(
     if existing:
         raise HTTPException(
             status_code=400,
-            detail="This Transaction ID (TrxID) has already been submitted. Please wait for Owner verification.",
+            detail=duplicate_detail,
         )
 
     cfg = get_platform_config()
@@ -189,7 +193,18 @@ def submit_manual_payment(
         },
     )
     db.add(tx)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        # Concurrent requests can both pass the pre-check before either commits.
+        if (
+            db.query(PaymentTransaction)
+            .filter(PaymentTransaction.provider_payment_id == provider_payment_id)
+            .first()
+        ):
+            raise HTTPException(status_code=400, detail=duplicate_detail) from exc
+        raise
     db.refresh(tx)
     return tx
 

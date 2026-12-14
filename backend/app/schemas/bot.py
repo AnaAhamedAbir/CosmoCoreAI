@@ -215,6 +215,8 @@ class StrategyConfig(BaseModel):
     trading_zone_atr_multiplier: Optional[float] = 0.45
     trading_zone_min_confidence: Optional[int] = 62
     trading_zone_enable_fakeout: Optional[bool] = True
+    trading_zone_confirm_on_close: Optional[bool] = True
+    trading_zone_use_live_force: Optional[bool] = True
     
     # --- Auto-Fibo Extensions TP ---
     enable_auto_fibo_tp: Optional[bool] = True

@@ -79,20 +79,29 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         y: number,
         w: number,
         h: number,
+        canvasW: number,
+        canvasH: number,
         strokeColor: string,
         spacing: number = 14
     ) {
-        if (w <= 2 || h <= 2) return;
+        const cx1 = Math.max(0, x);
+        const cy1 = Math.max(0, y);
+        const cx2 = Math.min(canvasW, x + w);
+        const cy2 = Math.min(canvasH, y + h);
+        const cw = cx2 - cx1;
+        const ch = cy2 - cy1;
+        if (cw <= 2 || ch <= 2) return;
+        const safeStep = Math.max(8, spacing);
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x, y, w, h);
+        ctx.rect(cx1, cy1, cw, ch);
         ctx.clip();
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        for (let offset = -h; offset < w + h; offset += spacing) {
-            ctx.moveTo(x + offset, y + h);
-            ctx.lineTo(x + offset + h, y);
+        for (let offset = -ch; offset < cw + ch; offset += safeStep) {
+            ctx.moveTo(cx1 + offset, cy1 + ch);
+            ctx.lineTo(cx1 + offset + ch, cy1);
         }
         ctx.stroke();
         ctx.restore();
@@ -231,7 +240,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         const visFrom = Number.isFinite(visFromRaw) ? visFromRaw : null;
         const visTo = Number.isFinite(visToRaw) ? visToRaw : null;
 
-        const resolveBoxX = (startSec: number, endSec: number): { x1: number; x2: number } | null => {
+        const resolveBoxX = (startSec: number, endSec: number): { x1: number; x2: number; leftClipped: boolean } | null => {
             if (visFrom !== null && visTo !== null) {
                 if (endSec < visFrom || startSec > visTo) return null;
             }
@@ -239,10 +248,11 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const x2Raw = timeScale.timeToCoordinate(endSec as any);
             if (x1Raw === null && x2Raw === null) {
                 if (visFrom !== null && visTo !== null && startSec <= visFrom && endSec >= visTo) {
-                    return { x1: 0, x2: width - 4 };
+                    return { x1: 0, x2: width - 4, leftClipped: true };
                 }
                 return null;
             }
+            const leftClipped = x1Raw !== null ? x1Raw < 0 : (visFrom !== null && startSec <= visFrom);
             const x1 = x1Raw !== null
                 ? Math.max(0, x1Raw)
                 : (visFrom !== null && startSec <= visFrom ? 0 : Math.max(0, width - 4));
@@ -250,7 +260,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ? Math.min(width - 4, x2Raw)
                 : (visTo !== null && endSec >= visTo ? width - 4 : x1);
             if (x2 <= x1 + 2) return null;
-            return { x1, x2 };
+            return { x1, x2, leftClipped };
         };
 
         ctx.save();
@@ -282,6 +292,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 if (x2 - x1 >= 52 && boxH >= 16) {
                     const tag = isBrk ? 'HIST · BRK ▲' : 'HIST · BKD ▼';
                     ctx.font = '700 8.5px Inter, system-ui, sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'alphabetic';
                     ctx.fillStyle = isBrk
                         ? (isDark ? 'rgba(52, 211, 153, 0.7)' : 'rgba(5, 150, 105, 0.75)')
                         : (isDark ? 'rgba(251, 113, 133, 0.7)' : 'rgba(225, 29, 72, 0.75)');
@@ -306,19 +318,27 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
         const xStart = activeSpanX.x1;
         const xLive = activeSpanX.x2;
-        // End the range box just past the live candle so aligned labels sit cleanly outside the box
-        const xRight = Math.min(width - 4, Math.max(xLive + 16, xStart + 60));
-        const boxW = Math.max(12, xRight - xStart);
+        // End the range box just past the live candle without stretching into empty future space when left-clipped
+        const xRight = activeSpanX.leftClipped
+            ? Math.min(width - 4, xLive + 16)
+            : Math.min(width - 4, Math.max(xLive + 16, xStart + 44));
+        if (xRight <= xStart + 4) {
+            ctx.restore();
+            return;
+        }
+        const boxW = xRight - xStart;
         const boxH = Math.max(4, yZoneBot - yZoneTop);
 
         const isCoiling = data.state === 'COILING';
         const isBreakout = data.state === 'BREAKOUT_CONFIRMED';
         const isBreakdown = data.state === 'BREAKDOWN_CONFIRMED';
-        const isFakeout = data.state === 'FAKEOUT_BULL_TRAP' || data.state === 'FAKEOUT_BEAR_TRAP';
+        const isFakeout = showFakeouts && (data.state === 'FAKEOUT_BULL_TRAP' || data.state === 'FAKEOUT_BEAR_TRAP');
+        const isOnScreenY = (y: number | null): y is number => y !== null && y >= -12 && y <= height + 12;
 
         interface RailItem {
             rawY: number;
             drawY: number;
+            priority: number; // 1=triggers, 2=POC, 3=trap, 4=TP1, 5=TP2
             title: string;
             priceText: string;
             bg: string;
@@ -447,7 +467,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         }
 
         // 2C. Volume Profile POC / Equilibrium dashed line
-        if (yPoc !== null && yPoc >= yZoneTop && yPoc <= yZoneBot) {
+        if (isOnScreenY(yPoc) && yPoc >= yZoneTop && yPoc <= yZoneBot) {
             ctx.save();
             ctx.setLineDash([5, 4]);
             ctx.strokeStyle = isDark ? 'rgba(250, 204, 21, 0.65)' : 'rgba(202, 138, 4, 0.72)';
@@ -461,6 +481,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             railItems.push({
                 rawY: yPoc,
                 drawY: yPoc,
+                priority: 2,
                 title: '◆ POC',
                 priceText: formatPrice(az.poc),
                 bg: isDark ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.95)',
@@ -471,18 +492,22 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         }
 
         // Zone Header Pill inside top-left of Trading Zone
-        if (boxW >= 120 && boxH >= 24) {
+        let headerPillY: number | null = null;
+        let headerPillRight = xStart + 6;
+        if (boxW >= 120 && boxH >= 24 && yZoneTop + 12 >= 6 && yZoneTop + 12 <= height - 6) {
             const zoneTitle = `TRADING ZONE · ${az.widthPct.toFixed(2)}% · ${az.durationBars}b`;
-            this._drawPill(
+            headerPillY = yZoneTop + 12;
+            const pw = this._drawPill(
                 ctx,
                 xStart + 6,
-                yZoneTop + 12,
+                headerPillY,
                 zoneTitle,
                 isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
                 zoneBorder,
                 isDark ? '#c7d2fe' : '#3730a3',
                 '700 8.5px Inter, system-ui, sans-serif'
             );
+            headerPillRight = xStart + 6 + pw;
         }
 
         // 3. Breakout Zone Corridor (Above Active Zone)
@@ -508,6 +533,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         yBrkTop,
                         boxW,
                         brkH,
+                        width,
+                        height,
                         isDark ? 'rgba(52, 211, 153, 0.15)' : 'rgba(5, 150, 105, 0.13)',
                         14
                     );
@@ -515,7 +542,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
 
             // Breakout Trigger Line
-            if (yBrkTrigger !== null) {
+            if (isOnScreenY(yBrkTrigger)) {
                 ctx.save();
                 ctx.setLineDash([4, 3]);
                 ctx.strokeStyle = isDark ? 'rgba(52, 211, 153, 0.92)' : 'rgba(5, 150, 105, 0.92)';
@@ -529,6 +556,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 railItems.push({
                     rawY: yBrkTrigger,
                     drawY: yBrkTrigger,
+                    priority: 1,
                     title: '▲ BREAKOUT',
                     priceText: formatPrice(data.breakoutZone.triggerPrice),
                     bg: isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)',
@@ -561,6 +589,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         yZoneBot,
                         boxW,
                         bkdH,
+                        width,
+                        height,
                         isDark ? 'rgba(251, 113, 133, 0.15)' : 'rgba(225, 29, 72, 0.13)',
                         14
                     );
@@ -568,7 +598,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
 
             // Breakdown Trigger Line
-            if (yBkdTrigger !== null) {
+            if (isOnScreenY(yBkdTrigger)) {
                 ctx.save();
                 ctx.setLineDash([4, 3]);
                 ctx.strokeStyle = isDark ? 'rgba(251, 113, 133, 0.92)' : 'rgba(225, 29, 72, 0.92)';
@@ -582,6 +612,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 railItems.push({
                     rawY: yBkdTrigger,
                     drawY: yBkdTrigger,
+                    priority: 1,
                     title: '▼ BREAKDOWN',
                     priceText: formatPrice(data.breakdownZone.triggerPrice),
                     bg: isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)',
@@ -592,10 +623,21 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // 4B. Subtle HTF Ceiling/Floor Warning Guide in Pro visual mode when HTF_BLOCKED
+        // 4B. Subtle HTF Ceiling/Floor/Opposition Warning Guide in Pro visual mode when HTF_BLOCKED
         if (isProVisual && mtfConfluence && mtfConfluence.alignment === 'HTF_BLOCKED') {
-            const isCeilingBlock = mtfConfluence.summary.toLowerCase().includes('ceiling');
-            const htfLevel = isCeilingBlock ? mtfConfluence.zoneTop : mtfConfluence.zoneBottom;
+            const sumLower = mtfConfluence.summary.toLowerCase();
+            const isCeilingBlock = sumLower.includes('ceiling');
+            const isFloorBlock = sumLower.includes('floor');
+            const isBearOpposed = sumLower.includes('bearish opposition');
+            const isUpperGuide = isCeilingBlock || isBearOpposed;
+            const htfLevel = isUpperGuide ? mtfConfluence.zoneTop : mtfConfluence.zoneBottom;
+            const htfTag = isCeilingBlock
+                ? 'CEILING'
+                : isFloorBlock
+                    ? 'FLOOR'
+                    : isBearOpposed
+                        ? 'BEAR OPPOSED'
+                        : 'BULL OPPOSED';
             const yHtf = series.priceToCoordinate(htfLevel);
             if (yHtf !== null && yHtf > 10 && yHtf < height - 10) {
                 ctx.save();
@@ -608,11 +650,20 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.stroke();
                 ctx.restore();
 
+                let htfPillX = xStart + 6;
+                let htfPillY = clampY(isUpperGuide ? yHtf - 11 : yHtf + 11, 12, height - 12);
+                if (headerPillY !== null && Math.abs(htfPillY - headerPillY) < 18) {
+                    if (headerPillRight + 135 < xRight) {
+                        htfPillX = headerPillRight + 6;
+                    } else {
+                        htfPillY = clampY(isUpperGuide ? Math.min(yHtf - 11, headerPillY - 19) : headerPillY + 19, 12, height - 12);
+                    }
+                }
                 this._drawPill(
                     ctx,
-                    xStart + 6,
-                    clampY(isCeilingBlock ? yHtf - 11 : yHtf + 11, 12, height - 12),
-                    `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${isCeilingBlock ? 'CEILING' : 'FLOOR'}`,
+                    htfPillX,
+                    htfPillY,
+                    `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${htfTag}`,
                     isDark ? 'rgba(120, 53, 15, 0.88)' : 'rgba(254, 243, 199, 0.95)',
                     isDark ? 'rgba(251, 191, 36, 0.70)' : 'rgba(217, 119, 6, 0.65)',
                     isDark ? '#fde68a' : '#92400e',
@@ -623,7 +674,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
         // 5. Projected Measured Move Targets (TP1 / TP2 with R:R badges + Pro target projection ladder)
         if (showTargets && !isMinimal) {
-            const addTargetToRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean) => {
+            const addTargetToRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean, priority: number) => {
                 const y = series.priceToCoordinate(price);
                 if (y === null || y < 8 || y > height - 8) return;
                 const alpha = emphasized ? 0.85 : 0.45;
@@ -646,6 +697,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 railItems.push({
                     rawY: y,
                     drawY: y,
+                    priority,
                     title: label,
                     priceText: formatPrice(price),
                     bg: emphasized
@@ -659,10 +711,12 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 });
             };
 
-            const emphasizeBull =
-                isBreakout || data.state === 'TESTING_UPPER' || data.biasDirection !== 'bearish';
-            const emphasizeBear =
-                isBreakdown || data.state === 'TESTING_LOWER' || data.biasDirection !== 'bullish';
+            const explicitBull =
+                isBreakout || data.state === 'TESTING_UPPER' || (showFakeouts && data.state === 'FAKEOUT_BEAR_TRAP');
+            const explicitBear =
+                isBreakdown || data.state === 'TESTING_LOWER' || (showFakeouts && data.state === 'FAKEOUT_BULL_TRAP');
+            const emphasizeBull = explicitBull || (!explicitBear && data.biasDirection !== 'bearish');
+            const emphasizeBear = explicitBear || (!explicitBull && data.biasDirection !== 'bullish');
 
             // Subtle measured-move projection ladder bar along right edge in Pro visual mode
             if (isProVisual && !isThermalGuard) {
@@ -686,10 +740,10 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 }
             }
 
-            addTargetToRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull);
-            addTargetToRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull);
-            addTargetToRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear);
-            addTargetToRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear);
+            addTargetToRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
+            addTargetToRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
+            addTargetToRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
+            addTargetToRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
         }
 
         // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
@@ -707,7 +761,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
                 const ex = timeScale.timeToCoordinate(ev.time as any);
                 const ey = series.priceToCoordinate(ev.price);
-                if (ex === null || ey === null || ex < 4 || ex > width - 4) continue;
+                if (ex === null || ey === null || ex < 4 || ex > width - 4 || ey < 4 || ey > height - 4) continue;
 
                 const isUpMarker = ev.kind === 'BREAKOUT' || ev.kind === 'FAKEOUT_BULL_TRAP';
                 const gy = clampY(isUpMarker ? ey - 7 : ey + 7, 8, height - 8);
@@ -753,6 +807,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             railItems.push({
                 rawY: latestVisibleTrap.y,
                 drawY: latestVisibleTrap.y,
+                priority: 3,
                 title: `⚠ ${latestVisibleTrap.label}`,
                 priceText: formatPrice(latestVisibleTrap.price),
                 bg: isDark ? 'rgba(107, 33, 168, 0.90)' : 'rgba(243, 232, 255, 0.96)',
@@ -766,8 +821,21 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         if (railItems.length > 0) {
             const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
             ctx.font = railFont;
+            const minGap = 19;
+            const topBound = Math.min(Math.max(12, topOffset + 8), Math.max(12, height - 24));
+            const botBound = Math.max(topBound + minGap, height - 12);
+            const maxSlots = Math.max(1, Math.floor((botBound - topBound) / minGap) + 1);
+
+            // Drop lowest-priority labels cleanly on short chart heights instead of stacking into a blob
+            let visibleRailItems = railItems;
+            if (visibleRailItems.length > maxSlots) {
+                visibleRailItems = [...visibleRailItems]
+                    .sort((a, b) => a.priority - b.priority || a.rawY - b.rawY)
+                    .slice(0, maxSlots);
+            }
+
             let maxColW = 114;
-            for (const item of railItems) {
+            for (const item of visibleRailItems) {
                 const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
                 if (w > maxColW) maxColW = w;
             }
@@ -792,35 +860,32 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const pillAlpha = railPlacement === 'overlay' ? 0.76 : 1;
 
             // Sort top-to-bottom and resolve vertical overlaps (minGap = 19px)
-            railItems.sort((a, b) => a.rawY - b.rawY);
-            const minGap = 19;
-            const topBound = 12;
-            const botBound = Math.max(topBound + minGap, height - 12);
+            visibleRailItems.sort((a, b) => a.rawY - b.rawY);
 
-            for (let i = 0; i < railItems.length; i++) {
-                railItems[i].drawY = clampY(railItems[i].rawY, topBound, botBound);
-                if (i > 0 && railItems[i].drawY - railItems[i - 1].drawY < minGap) {
-                    railItems[i].drawY = railItems[i - 1].drawY + minGap;
+            for (let i = 0; i < visibleRailItems.length; i++) {
+                visibleRailItems[i].drawY = clampY(visibleRailItems[i].rawY, topBound, botBound);
+                if (i > 0 && visibleRailItems[i].drawY - visibleRailItems[i - 1].drawY < minGap) {
+                    visibleRailItems[i].drawY = visibleRailItems[i - 1].drawY + minGap;
                 }
             }
             // Push up from bottom if overflowed, then keep top item inside viewport
-            if (railItems[railItems.length - 1].drawY > botBound) {
-                railItems[railItems.length - 1].drawY = botBound;
-                for (let i = railItems.length - 2; i >= 0; i--) {
-                    if (railItems[i + 1].drawY - railItems[i].drawY < minGap) {
-                        railItems[i].drawY = railItems[i + 1].drawY - minGap;
+            if (visibleRailItems[visibleRailItems.length - 1].drawY > botBound) {
+                visibleRailItems[visibleRailItems.length - 1].drawY = botBound;
+                for (let i = visibleRailItems.length - 2; i >= 0; i--) {
+                    if (visibleRailItems[i + 1].drawY - visibleRailItems[i].drawY < minGap) {
+                        visibleRailItems[i].drawY = visibleRailItems[i + 1].drawY - minGap;
                     }
                 }
             }
-            if (railItems[0].drawY < topBound) {
-                const shift = topBound - railItems[0].drawY;
-                for (let i = 0; i < railItems.length; i++) {
-                    railItems[i].drawY = Math.min(botBound, railItems[i].drawY + shift);
+            if (visibleRailItems[0].drawY < topBound) {
+                const shift = topBound - visibleRailItems[0].drawY;
+                for (let i = 0; i < visibleRailItems.length; i++) {
+                    visibleRailItems[i].drawY = Math.min(botBound, visibleRailItems[i].drawY + shift);
                 }
             }
 
             // Draw leader lines only when cleanly docked outside the box (right or left)
-            for (const item of railItems) {
+            for (const item of visibleRailItems) {
                 if (railPlacement === 'right') {
                     const elbowX = xRight + Math.max(4, Math.floor((labelColX - xRight) * 0.45));
                     ctx.save();
@@ -874,9 +939,26 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // 7. Minimal Fallback Corner Pill when floating HUD is disabled
+        // 7. Minimal Fallback Corner Pill when floating HUD is disabled (width-clamped for split/mobile panels)
         if (!showHud) {
-            const text = `ZONE · ${data.stateLabel} · ${data.biasDirection.toUpperCase()} ${data.biasPct}% · SQZ ${data.squeezeScore}%`;
+            const pillFont = '700 9.5px Inter, system-ui, sans-serif';
+            const displayState = !showFakeouts && (data.state === 'FAKEOUT_BULL_TRAP' || data.state === 'FAKEOUT_BEAR_TRAP')
+                ? 'ACTIVE RANGE'
+                : data.stateLabel;
+            let text = `ZONE · ${displayState} · ${data.biasDirection.toUpperCase()} ${data.biasPct}% · SQZ ${data.squeezeScore}%`;
+            const maxTextW = Math.max(60, width - 36);
+            ctx.save();
+            ctx.font = pillFont;
+            if (ctx.measureText(text).width > maxTextW) {
+                text = `ZONE · ${displayState} · ${data.biasPct}%`;
+                while (text.length > 8 && ctx.measureText(`${text}…`).width > maxTextW) {
+                    text = text.slice(0, -1);
+                }
+                if (ctx.measureText(text).width > maxTextW) {
+                    text = `${text.trimEnd()}…`;
+                }
+            }
+            ctx.restore();
             this._drawPill(
                 ctx,
                 12,
@@ -885,7 +967,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 isDark ? 'rgba(10, 14, 23, 0.88)' : 'rgba(255, 255, 255, 0.94)',
                 zoneBorder,
                 isDark ? '#e2e8f0' : '#1e293b',
-                '700 9.5px Inter, system-ui, sans-serif'
+                pillFont
             );
         }
 

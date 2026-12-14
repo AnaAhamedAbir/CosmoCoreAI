@@ -474,16 +474,22 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         tradingZoneAtrMult: Number.isFinite(Number(settings.tradingZoneAtrMult)) && Number(settings.tradingZoneAtrMult) > 0
             ? Math.min(2.0, Math.max(0.15, Number(settings.tradingZoneAtrMult)))
             : 0.45,
+        tradingZoneConfirmOnClose: typeof settings.tradingZoneConfirmOnClose === 'boolean'
+            ? settings.tradingZoneConfirmOnClose
+            : true,
         tradingZoneShowTargets: settings.tradingZoneShowTargets !== false,
         tradingZoneShowFakeouts: settings.tradingZoneShowFakeouts !== false,
         tradingZoneShowHistorical: Boolean(settings.tradingZoneShowHistorical),
         tradingZoneShowMtf: settings.tradingZoneShowMtf !== false,
-        tradingZoneMtfTimeframe: typeof settings.tradingZoneMtfTimeframe === 'string' && settings.tradingZoneMtfTimeframe
-            ? settings.tradingZoneMtfTimeframe
+        tradingZoneMtfTimeframe: ['auto', '15m', '1h', '4h', '1d'].includes(String(settings.tradingZoneMtfTimeframe))
+            ? String(settings.tradingZoneMtfTimeframe)
             : 'auto',
         tradingZoneL2Confluence: settings.tradingZoneL2Confluence !== false,
         tradingZoneCvdFusion: settings.tradingZoneCvdFusion !== false,
         tradingZoneLiqFusion: settings.tradingZoneLiqFusion !== false,
+        tradingZoneLiveForceArrow: typeof settings.tradingZoneLiveForceArrow === 'boolean'
+            ? settings.tradingZoneLiveForceArrow
+            : true,
         tradingZoneShowHud: settings.tradingZoneShowHud !== false,
         tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts !== false,
         tradingZoneVisualStyle: (['minimal', 'clean', 'pro'].includes(String(settings.tradingZoneVisualStyle))
@@ -811,6 +817,7 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         tradingZoneLookback: 80,
         tradingZoneSensitivity: 'balanced',
         tradingZoneAtrMult: 0.45,
+        tradingZoneConfirmOnClose: true,
         tradingZoneShowTargets: true,
         tradingZoneShowFakeouts: true,
         tradingZoneShowHistorical: false,
@@ -819,6 +826,7 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         tradingZoneL2Confluence: true,
         tradingZoneCvdFusion: true,
         tradingZoneLiqFusion: true,
+        tradingZoneLiveForceArrow: true,
         tradingZoneShowHud: true,
         tradingZoneEnableAlerts: true,
         tradingZoneVisualStyle: 'pro',
@@ -861,6 +869,8 @@ export const CLEAN_INDICATOR_SETTINGS: IndicatorSettings = sanitizeIndicatorSett
     showAetherFlow: false,
     showLiquiditySweepAbsorption: false,
     showTradingZone: false,
+    tradingZoneConfirmOnClose: true,
+    tradingZoneLiveForceArrow: true,
 });
 
 export const useBotStore = create<BotState>()(

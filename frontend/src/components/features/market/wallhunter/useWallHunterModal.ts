@@ -10,6 +10,7 @@ import type { CustomMLModel } from '@/types';
 import { applyWallHunterPreset, type WallHunterPreset, type WallHunterPresetId } from '../wallHunterPresets';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
+import { useSettings } from '@/context/SettingsContext';
 import { beginFloatingModalDrag, endFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useBotStore } from '@/store/botStore';
 import { getDefaultProxySymbol, toSafeNumber, toSafeInt } from './wallHunterHelpers';
@@ -35,6 +36,13 @@ export function useWallHunterModal({
 }: UseWallHunterModalParams) {
     const { isThermalGuardActive } = useDeviceProfile();
     const { confirmIfHighLatency } = useLatencyGuard();
+    const { userProfile } = useSettings();
+    const isProUser = Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
     const [savedKeys, setSavedKeys] = useState<any[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
@@ -315,6 +323,8 @@ export function useWallHunterModal({
         tradingZoneAtrMultiplier: 0.45 as number | '',
         tradingZoneMinConfidence: 62 as number | '',
         tradingZoneEnableFakeout: true,
+        tradingZoneConfirmOnClose: true,
+        tradingZoneUseLiveForce: true,
 
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
@@ -605,6 +615,8 @@ export function useWallHunterModal({
                             tradingZoneAtrMultiplier: c.trading_zone_atr_multiplier !== undefined ? c.trading_zone_atr_multiplier : 0.45,
                             tradingZoneMinConfidence: c.trading_zone_min_confidence !== undefined ? c.trading_zone_min_confidence : 62,
                             tradingZoneEnableFakeout: c.trading_zone_enable_fakeout !== undefined ? c.trading_zone_enable_fakeout : true,
+                            tradingZoneConfirmOnClose: c.trading_zone_confirm_on_close !== undefined ? Boolean(c.trading_zone_confirm_on_close) : true,
+                            tradingZoneUseLiveForce: c.trading_zone_use_live_force !== undefined ? Boolean(c.trading_zone_use_live_force) : true,
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
@@ -867,7 +879,10 @@ export function useWallHunterModal({
                     }
                     const pendingTzSync = useBotStore.getState().pendingTradingZoneSync;
                     if (pendingTzSync && pendingTzSync.symbol.toUpperCase() === symbol.toUpperCase() && Date.now() - pendingTzSync.timestamp < 60000) {
-                        const supportedTzTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+                        const supportedTzTfs = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d'];
+                        const indSnap = useBotStore.getState().indicatorSettings as any;
+                        const chartConfirmOnClose = indSnap?.tradingZoneConfirmOnClose !== false;
+                        const chartLiveForce = indSnap?.tradingZoneLiveForceArrow !== false;
                         setForm(prev => ({
                             ...prev,
                             enableTradingZone: true,
@@ -877,6 +892,8 @@ export function useWallHunterModal({
                             tradingZoneAtrMultiplier: Math.max(0.15, Math.min(2.0, Number(pendingTzSync.atrMultiplier || 0.45))),
                             tradingZoneMinConfidence: Math.max(20, Math.min(99, Number(pendingTzSync.minConfidence || 62))),
                             tradingZoneEnableFakeout: pendingTzSync.enableFakeout !== false,
+                            tradingZoneConfirmOnClose: chartConfirmOnClose,
+                            tradingZoneUseLiveForce: chartLiveForce,
                             positionDirection: symbol.includes(':') ? pendingTzSync.bias : prev.positionDirection,
                         }));
                         if (symbol.includes(':')) {
@@ -1062,7 +1079,10 @@ export function useWallHunterModal({
         if (!isOpen || !hasLoadedBotRef.current || !pendingTzSyncLive) return;
         if (pendingTzSyncLive.symbol.toUpperCase() !== symbol.toUpperCase()) return;
         if (Date.now() - pendingTzSyncLive.timestamp >= 60000) return;
-        const supportedTzTfs = ['1m', '5m', '15m', '1h', '4h', '1d'];
+        const supportedTzTfs = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d'];
+        const indSnapLive = useBotStore.getState().indicatorSettings as any;
+        const chartConfirmOnClose = indSnapLive?.tradingZoneConfirmOnClose !== false;
+        const chartLiveForce = indSnapLive?.tradingZoneLiveForceArrow !== false;
         setForm(prev => ({
             ...prev,
             enableTradingZone: true,
@@ -1072,6 +1092,8 @@ export function useWallHunterModal({
             tradingZoneAtrMultiplier: Math.max(0.15, Math.min(2.0, Number(pendingTzSyncLive.atrMultiplier || 0.45))),
             tradingZoneMinConfidence: Math.max(20, Math.min(99, Number(pendingTzSyncLive.minConfidence || 62))),
             tradingZoneEnableFakeout: pendingTzSyncLive.enableFakeout !== false,
+            tradingZoneConfirmOnClose: chartConfirmOnClose,
+            tradingZoneUseLiveForce: chartLiveForce,
             positionDirection: symbol.includes(':') ? pendingTzSyncLive.bias : prev.positionDirection,
         }));
         if (symbol.includes(':')) {
@@ -1458,6 +1480,10 @@ export function useWallHunterModal({
             setErrorMsg("Please select an API Key for Live Trading.");
             return;
         }
+        if (form.enableTradingZone && !isProUser) {
+            setErrorMsg("Auto Trading Zone & Breakout Bot requires a Pro or Enterprise plan.");
+            return;
+        }
 
         if (form.selectedStrategy !== 'cascading_bb') {
             const hasPrimaryTrigger =
@@ -1701,6 +1727,8 @@ export function useWallHunterModal({
                     trading_zone_atr_multiplier: Math.max(0.15, Math.min(2.0, toSafeNumber(form.tradingZoneAtrMultiplier, 0.45))),
                     trading_zone_min_confidence: Math.max(20, Math.min(99, toSafeInt(form.tradingZoneMinConfidence, 62))),
                     trading_zone_enable_fakeout: form.tradingZoneEnableFakeout,
+                    trading_zone_confirm_on_close: form.tradingZoneConfirmOnClose !== false,
+                    trading_zone_use_live_force: isProUser ? form.tradingZoneUseLiveForce !== false : false,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,

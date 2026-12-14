@@ -422,18 +422,20 @@ export const OrderFlowChartPanel = React.memo<{
                 cooldown_minutes: 15,
                 channels: ['in_app'],
                 note:
-                    levelLabel.toLowerCase().includes('imbalance') ||
-                    levelLabel.toLowerCase().includes('stacked') ||
-                    levelLabel.toLowerCase().includes('whale') ||
-                    levelLabel.toLowerCase().includes('spoof') ||
-                    levelLabel.toLowerCase().includes('layering') ||
-                    levelLabel.toLowerCase().includes('vwap') ||
-                    levelLabel.toLowerCase().includes('tpo') ||
-                    levelLabel.toLowerCase().includes('div') ||
-                    levelLabel.toLowerCase().includes('bull') ||
-                    levelLabel.toLowerCase().includes('bear')
-                        ? `OrderFlow ${levelLabel} (${config.interval})`
-                        : `Delta Profile ${levelLabel} (${config.interval})`,
+                    levelLabel.toLowerCase().includes('trading zone')
+                        ? `${levelLabel} (${config.interval})`
+                        : levelLabel.toLowerCase().includes('imbalance') ||
+                          levelLabel.toLowerCase().includes('stacked') ||
+                          levelLabel.toLowerCase().includes('whale') ||
+                          levelLabel.toLowerCase().includes('spoof') ||
+                          levelLabel.toLowerCase().includes('layering') ||
+                          levelLabel.toLowerCase().includes('vwap') ||
+                          levelLabel.toLowerCase().includes('tpo') ||
+                          levelLabel.toLowerCase().includes('div') ||
+                          levelLabel.toLowerCase().includes('bull') ||
+                          levelLabel.toLowerCase().includes('bear')
+                            ? `OrderFlow ${levelLabel} (${config.interval})`
+                            : `Delta Profile ${levelLabel} (${config.interval})`,
             });
             toast.success(`🔔 Sentinel Alert armed at ${formatDisplayPrice(price)} (${levelLabel})`);
         } catch (err: any) {
@@ -494,6 +496,52 @@ export const OrderFlowChartPanel = React.memo<{
         onManualTradeClick(config.id, config.symbol, price);
         setManualTradeTrigger(Date.now());
     }, [onManualTradeClick, config.id, config.symbol, setManualTradeTrigger]);
+
+    const handleToggleTradingZoneAlerts = useCallback(() => {
+        handlePanelIndicatorChange({
+            ...indicatorSettings,
+            tradingZoneEnableAlerts: indicatorSettings.tradingZoneEnableAlerts === false,
+        });
+    }, [handlePanelIndicatorChange, indicatorSettings]);
+
+    const handleSyncTradingZoneToBot = useCallback((payload: {
+        targetPrice: number;
+        bias: 'long' | 'short' | 'auto';
+        levelType: 'resistance' | 'support';
+        confluenceScore: number;
+        stateLabel: string;
+    }) => {
+        if (!isProUser) {
+            toast.error('Trading Zone Bot Sync requires a Pro or Enterprise plan.');
+            return;
+        }
+        const isFutures = config.symbol.includes(':');
+        const effectiveBias: 'long' | 'short' | 'auto' = isFutures ? payload.bias : 'long';
+        const calibratedMinConf = Math.max(55, Math.min(75, Math.round((payload.confluenceScore || 72) * 0.85)));
+        setPendingTradingZoneSync({
+            symbol: config.symbol,
+            timeframe: config.interval,
+            targetPrice: payload.targetPrice,
+            bias: effectiveBias,
+            lookback: indicatorSettings.tradingZoneLookback ?? 80,
+            sensitivity: indicatorSettings.tradingZoneSensitivity || 'balanced',
+            atrMultiplier: indicatorSettings.tradingZoneAtrMult ?? 0.45,
+            minConfidence: calibratedMinConf,
+            enableFakeout: indicatorSettings.tradingZoneShowFakeouts !== false,
+            timestamp: Date.now(),
+        });
+        setIsWallHunterOpen(true);
+        toast.success(`🎯 Synced Auto Trading Zone (${payload.stateLabel} · ${effectiveBias.toUpperCase()} · ${config.interval}) to WallHunter`);
+    }, [
+        isProUser,
+        config.symbol,
+        config.interval,
+        indicatorSettings.tradingZoneLookback,
+        indicatorSettings.tradingZoneSensitivity,
+        indicatorSettings.tradingZoneAtrMult,
+        indicatorSettings.tradingZoneShowFakeouts,
+        setPendingTradingZoneSync,
+    ]);
 
     const panelContent = (
         <div 
@@ -730,27 +778,8 @@ export const OrderFlowChartPanel = React.memo<{
                             toast.success(`Synced UT Bot (${indicatorSettings.utBotSensitivity}, ATR ${indicatorSettings.utBotAtrPeriod}) to WallHunter`);
                         }}
                         onToggleTrendFinderAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, trendFinderEnableAlerts: !indicatorSettings.trendFinderEnableAlerts })}
-                        onToggleTradingZoneAlerts={() => handlePanelIndicatorChange({ ...indicatorSettings, tradingZoneEnableAlerts: indicatorSettings.tradingZoneEnableAlerts === false })}
-                        onSyncTradingZoneToBot={(payload) => {
-                            if (!isProUser) {
-                                toast.error('Trading Zone Bot Sync requires a Pro or Enterprise plan.');
-                                return;
-                            }
-                            setPendingTradingZoneSync({
-                                symbol: config.symbol,
-                                timeframe: config.interval,
-                                targetPrice: payload.targetPrice,
-                                bias: payload.bias,
-                                lookback: indicatorSettings.tradingZoneLookback ?? 80,
-                                sensitivity: indicatorSettings.tradingZoneSensitivity || 'balanced',
-                                atrMultiplier: indicatorSettings.tradingZoneAtrMult ?? 0.45,
-                                minConfidence: Math.max(50, Math.min(85, payload.confluenceScore || 62)),
-                                enableFakeout: indicatorSettings.tradingZoneShowFakeouts !== false,
-                                timestamp: Date.now(),
-                            });
-                            setIsWallHunterOpen(true);
-                            toast.success(`🎯 Synced Auto Trading Zone (${payload.stateLabel} · ${payload.bias.toUpperCase()} @ ${formatDisplayPrice(payload.targetPrice)}) to WallHunter`);
-                        }}
+                        onToggleTradingZoneAlerts={handleToggleTradingZoneAlerts}
+                        onSyncTradingZoneToBot={handleSyncTradingZoneToBot}
                         onSyncTrendFinderToBot={(detectedPeriod) => {
                             const mode = indicatorSettings.trendFinderMode || 'auto';
                             const syncLookback = mode === 'fixed'

@@ -6,10 +6,11 @@ Single Python source of truth shared by:
   2. `TradingZoneTracker` (WallHunter Spot & Futures 24/7 Live Trading Bots & Background Alerts)
 
 Mathematical parity with `frontend/src/utils/tradingZonePro.ts`:
-  - Adaptive consolidation window search (preserving parent zone during fresh breakouts/fakeouts)
-  - Body-anchored quantile + swing pivot clustering + OHLCV Volume Profile (VAH / POC / VAL)
+  - Anchored adaptive consolidation window search (preserving parent zone across breakouts)
+  - Body-anchored quantile + swing pivot clustering + OHLCV Volume Profile (VAH / POC / VAL + bins)
   - Volatility Squeeze / Coiling detection (BB vs KC + ATR contraction)
   - ATR-buffered Breakout & Breakdown Trigger Zones + Measured Move TP1 / TP2 projections
+  - Confirm-on-close mode (prevents premature unclosed-bar breakouts and intra-bar whipsaws)
   - Real Breakout/Breakdown vs. Fakeout Liquidity Sweep Trap classifier (0-100% score)
   - Optional L2 Orderbook Wall Pressure Confluence & Multi-Timeframe (MTF) Zone Alignment
 """
@@ -29,12 +30,34 @@ _DEFAULT_HTF_MAP: Dict[str, str] = {
     "5m": "1h",
     "15m": "4h",
     "30m": "4h",
+    "45m": "4h",
     "1h": "4h",
     "2h": "1d",
     "4h": "1d",
     "6h": "1d",
     "12h": "1d",
     "1d": "1w",
+}
+
+_TF_SECONDS: Dict[str, int] = {
+    "1s": 1,
+    "5s": 5,
+    "15s": 15,
+    "30s": 30,
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "45m": 2700,
+    "1h": 3600,
+    "2h": 7200,
+    "4h": 14400,
+    "6h": 21600,
+    "12h": 43200,
+    "1d": 86400,
+    "1w": 604800,
+    "1M": 2592000,
 }
 
 _STATE_LABELS: Dict[str, str] = {
@@ -54,6 +77,17 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return min(hi, max(lo, v))
 
 
+def _rel_eps(ref: float) -> float:
+    return max(1e-12, abs(ref) * 1e-9)
+
+
+def _tf_to_seconds(tf: str) -> int:
+    clean = str(tf or "").strip()
+    if clean in _TF_SECONDS:
+        return _TF_SECONDS[clean]
+    return _TF_SECONDS.get(clean.lower(), 0)
+
+
 def _percentile(sorted_vals: List[float], p: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -71,40 +105,44 @@ def _percentile(sorted_vals: List[float], p: float) -> float:
 def _normalize_klines(klines: List[Dict[str, Any]]) -> List[Dict[str, float]]:
     if not klines:
         return []
-    out: List[Dict[str, float]] = []
+    by_time: Dict[int, Dict[str, float]] = {}
     for k in klines:
         if not isinstance(k, dict):
             continue
         try:
             t_raw = float(k.get("time", k.get("timestamp", 0)) or 0)
-            t = t_raw / 1000.0 if t_raw > 1e11 else t_raw
+            if not math.isfinite(t_raw) or t_raw <= 0:
+                continue
+            t_sec = int(math.floor(t_raw / 1000.0)) if t_raw > 1e10 else int(math.floor(t_raw))
             c = float(k["close"])
             o = float(k.get("open", c))
             h = float(k.get("high", max(o, c)))
             l = float(k.get("low", min(o, c)))
             v = float(k.get("volume", 0) or 0)
             if (
-                math.isfinite(t)
-                and math.isfinite(o)
+                math.isfinite(o)
                 and math.isfinite(h)
                 and math.isfinite(l)
                 and math.isfinite(c)
-                and h >= l
+                and o > 0
+                and l > 0
                 and c > 0
+                and h >= l
             ):
-                out.append(
-                    {
-                        "time": t,
-                        "open": o,
-                        "high": h,
-                        "low": l,
-                        "close": c,
-                        "volume": v if math.isfinite(v) and v > 0 else 0.0,
-                    }
-                )
+                # Clamp inverted OHLC so wicks are never negative and body <= bar range
+                safe_h = max(h, o, c)
+                safe_l = min(l, o, c)
+                by_time[t_sec] = {
+                    "time": t_sec,
+                    "open": o,
+                    "high": safe_h,
+                    "low": safe_l,
+                    "close": c,
+                    "volume": v if math.isfinite(v) and v > 0 else 0.0,
+                }
         except (TypeError, ValueError, KeyError):
             continue
-    return out
+    return [by_time[t] for t in sorted(by_time.keys())]
 
 
 def _compute_rma_atr(candles: List[Dict[str, float]], period: int = 14) -> List[float]:
@@ -133,33 +171,40 @@ def _compute_rma_atr(candles: List[Dict[str, float]], period: int = 14) -> List[
 
 def _compute_volume_profile(
     bars: List[Dict[str, float]], low_bound: float, high_bound: float, bins: int = 24
-) -> Tuple[float, float, float]:
+) -> Tuple[float, float, float, List[float]]:
     span = high_bound - low_bound
     if not math.isfinite(span) or span <= 0 or not bars:
         mid = (high_bound + low_bound) / 2.0
-        return mid, high_bound, low_bound
+        return mid, high_bound, low_bound, []
 
     step = span / bins
     profile = [0.0] * bins
     total_vol = 0.0
+    has_any_volume = any(c["volume"] > 0 for c in bars)
 
     for c in bars:
-        # Skip candles completely outside the zone bounds so outlier bars don't skew edge bins
         if c["high"] < low_bound or c["low"] > high_bound:
             continue
-        vol = c["volume"] if c["volume"] > 0 else 1.0
+        raw_vol = c["volume"] if has_any_volume else 1.0
+        if raw_vol <= 0:
+            continue
         lo = _clamp(c["low"], low_bound, high_bound)
         hi = _clamp(c["high"], low_bound, high_bound)
+        c_span = c["high"] - c["low"]
+        overlap_frac = _clamp((hi - lo) / c_span, 0.0, 1.0) if c_span > _rel_eps(c["close"]) else 1.0
+        eff_vol = raw_vol * overlap_frac
+        if eff_vol <= 0:
+            continue
         sb = int(_clamp(math.floor((lo - low_bound) / step), 0, bins - 1))
         eb = int(_clamp(math.floor((hi - low_bound) / step), 0, bins - 1))
-        per_bin = vol / max(1, eb - sb + 1)
+        per_bin = eff_vol / max(1, eb - sb + 1)
         for b in range(sb, eb + 1):
             profile[b] += per_bin
-        total_vol += vol
+        total_vol += eff_vol
 
     if total_vol <= 0:
         mid = (high_bound + low_bound) / 2.0
-        return mid, high_bound, low_bound
+        return mid, high_bound, low_bound, []
 
     poc_bin = max(range(bins), key=lambda b: profile[b])
     target_vol = total_vol * 0.70
@@ -177,10 +222,13 @@ def _compute_volume_profile(
             lo_bin -= 1
             acc_vol += profile[lo_bin]
 
+    max_bin_vol = profile[poc_bin] if profile[poc_bin] > 0 else 1.0
+    bins_normalized = [round(_clamp(v / max_bin_vol, 0.0, 1.0), 3) for v in profile]
+
     poc = low_bound + (poc_bin + 0.5) * step
     vah = low_bound + (hi_bin + 1) * step
     val = low_bound + lo_bin * step
-    return poc, vah, val
+    return poc, vah, val, bins_normalized
 
 
 def _compute_squeeze_metrics(candles: List[Dict[str, float]], atr_arr: List[float]) -> Tuple[int, bool]:
@@ -197,14 +245,15 @@ def _compute_squeeze_metrics(candles: List[Dict[str, float]], atr_arr: List[floa
     if cur_atr <= 0:
         return 0, False
 
+    eps = _rel_eps(mean)
     bb_half = 2.0 * std_dev
     kc_half = 1.5 * cur_atr
-    bb_kc_ratio = bb_half / max(kc_half, 1e-12)
+    bb_kc_ratio = bb_half / max(kc_half, eps)
 
     base_start = max(0, n - 55)
     base_atrs = [a for a in atr_arr[base_start:] if a > 0]
     base_atr = sum(base_atrs) / len(base_atrs) if base_atrs else cur_atr
-    atr_ratio = cur_atr / max(base_atr, 1e-12)
+    atr_ratio = cur_atr / max(base_atr, eps)
 
     bb_score = _clamp(((1.25 - bb_kc_ratio) / 0.75) * 100.0, 0.0, 100.0)
     atr_score = _clamp(((1.12 - atr_ratio) / 0.58) * 100.0, 0.0, 100.0)
@@ -218,7 +267,7 @@ def _compute_efficiency_ratio(bars: List[Dict[str, float]]) -> float:
         return 0.0
     net = abs(bars[-1]["close"] - bars[0]["close"])
     path = sum(abs(bars[i]["close"] - bars[i - 1]["close"]) for i in range(1, len(bars)))
-    if path <= 1e-12:
+    if path <= _rel_eps(bars[-1]["close"]):
         return 0.0
     return _clamp(net / path, 0.0, 1.0)
 
@@ -229,6 +278,7 @@ def _evaluate_candidate_box(
     end_idx: int,
     atr: float,
     atr_mult: float,
+    compute_vp: bool = False,
 ) -> Optional[Dict[str, Any]]:
     if end_idx <= start_idx + 6 or atr <= 0:
         return None
@@ -295,7 +345,7 @@ def _evaluate_candidate_box(
     seg = max(3, length // 3)
     early_mean = sum(c["close"] for c in bars[:seg]) / seg
     late_mean = sum(c["close"] for c in bars[length - seg :]) / seg
-    drift_ratio = abs(late_mean - early_mean) / max(range_height, 1e-12)
+    drift_ratio = abs(late_mean - early_mean) / max(range_height, _rel_eps(top))
 
     atr_span = range_height / atr
     if 1.4 <= atr_span <= 8.5:
@@ -306,7 +356,11 @@ def _evaluate_candidate_box(
         span_fitness = _clamp(1.0 - (atr_span - 8.5) / 10.0, 0.25, 1.0)
 
     touch_score = _clamp(((min(upper_touches, 5) + min(lower_touches, 5)) / 7.0) * 100.0, 0.0, 100.0)
-    balance_bonus = 14.0 if (upper_touches >= 2 and lower_touches >= 2) else (6.0 if (upper_touches >= 1 and lower_touches >= 1) else -10.0)
+    balance_bonus = (
+        14.0
+        if (upper_touches >= 2 and lower_touches >= 2)
+        else (6.0 if (upper_touches >= 1 and lower_touches >= 1) else -10.0)
+    )
     flatness_score = _clamp((1.0 - drift_ratio * 1.15) * 100.0, 0.0, 100.0)
     er_score = _clamp((1.0 - er * 1.35) * 100.0, 0.0, 100.0)
     duration_bonus = _clamp((length / 48.0) * 10.0, 2.0, 12.0)
@@ -328,9 +382,12 @@ def _evaluate_candidate_box(
         )
     )
 
-    poc, vah, val = _compute_volume_profile(bars, bottom, top, 24)
     equilibrium = (top + bottom) / 2.0
     width_pct = (range_height / bottom) * 100.0 if bottom > 0 else 0.0
+    if compute_vp:
+        poc, vah, val, vp_bins = _compute_volume_profile(bars, bottom, top, 24)
+    else:
+        poc, vah, val, vp_bins = equilibrium, top, bottom, []
 
     return {
         "start_index": start_idx,
@@ -338,14 +395,15 @@ def _evaluate_candidate_box(
         "start_time": bars[0]["time"],
         "end_time": bars[-1]["time"],
         "duration_bars": length,
-        "top": round(top, 8),
-        "bottom": round(bottom, 8),
-        "upper_band_bottom": round(upper_band_bottom, 8),
-        "lower_band_top": round(lower_band_top, 8),
-        "equilibrium": round(equilibrium, 8),
-        "poc": round(poc, 8),
-        "vah": round(vah, 8),
-        "val": round(val, 8),
+        "top": top,
+        "bottom": bottom,
+        "upper_band_bottom": upper_band_bottom,
+        "lower_band_top": lower_band_top,
+        "equilibrium": equilibrium,
+        "poc": poc,
+        "vah": vah,
+        "val": val,
+        "volume_profile_bins": vp_bins,
         "width_pct": round(width_pct, 3),
         "upper_touches": upper_touches,
         "lower_touches": lower_touches,
@@ -355,20 +413,30 @@ def _evaluate_candidate_box(
     }
 
 
+def _attach_volume_profile(box: Dict[str, Any], candles: List[Dict[str, float]]) -> None:
+    bars = candles[box["start_index"] : box["end_index"] + 1]
+    poc, vah, val, vp_bins = _compute_volume_profile(bars, box["bottom"], box["top"], 24)
+    box["poc"] = poc
+    box["vah"] = vah
+    box["val"] = val
+    box["volume_profile_bins"] = vp_bins
+
+
 def _evaluate_l2_confluence(
     orderbook: Optional[Dict[str, Any]],
     zone: Dict[str, Any],
     breakout_zone: Dict[str, float],
     breakdown_zone: Dict[str, float],
 ) -> Dict[str, Any]:
+    offline = {
+        "active": False,
+        "bid_wall_usd": 0.0,
+        "ask_wall_usd": 0.0,
+        "imbalance_pct": 0,
+        "bias_label": "OFFLINE",
+    }
     if not orderbook or not isinstance(orderbook, dict):
-        return {
-            "active": False,
-            "bid_wall_usd": 0.0,
-            "ask_wall_usd": 0.0,
-            "imbalance_pct": 0,
-            "bias_label": "OFFLINE",
-        }
+        return offline
 
     lower_min = breakdown_zone["bottom"]
     lower_max = zone["lower_band_top"]
@@ -377,6 +445,8 @@ def _evaluate_l2_confluence(
 
     bid_wall_usd = 0.0
     ask_wall_usd = 0.0
+    min_bid_px = float("inf")
+    max_ask_px = 0.0
 
     def _parse(row: Any) -> Optional[Tuple[float, float]]:
         try:
@@ -398,23 +468,55 @@ def _evaluate_l2_confluence(
 
     for row in orderbook.get("bids") or []:
         parsed = _parse(row)
-        if parsed and lower_min <= parsed[0] <= lower_max:
-            bid_wall_usd += parsed[1]
+        if not parsed:
+            continue
+        px, notional = parsed
+        if px < min_bid_px:
+            min_bid_px = px
+        if lower_min <= px <= lower_max:
+            bid_wall_usd += notional
 
     for row in orderbook.get("asks") or []:
         parsed = _parse(row)
-        if parsed and upper_min <= parsed[0] <= upper_max:
-            ask_wall_usd += parsed[1]
+        if not parsed:
+            continue
+        px, notional = parsed
+        if px > max_ask_px:
+            max_ask_px = px
+        if upper_min <= px <= upper_max:
+            ask_wall_usd += notional
+
+    # Track whether raw orderbook depth actually reached each boundary (prevents asymmetric ±100% bias on shallow books)
+    bids_cover_lower = min_bid_px <= lower_max
+    asks_cover_upper = max_ask_px >= upper_min
+
+    # Fallback to detected walls array whenever either side lacked raw book depth
+    walls = orderbook.get("walls") or []
+    if walls and (bid_wall_usd <= 0 or ask_wall_usd <= 0):
+        wall_bid = 0.0
+        wall_ask = 0.0
+        for w in walls:
+            parsed = _parse(w)
+            if not parsed:
+                continue
+            w_type = str(w.get("type", "") if isinstance(w, dict) else "").lower()
+            if w_type in ("buy", "bid") and lower_min <= parsed[0] <= lower_max:
+                wall_bid += parsed[1]
+            elif w_type in ("sell", "ask") and upper_min <= parsed[0] <= upper_max:
+                wall_ask += parsed[1]
+        if bid_wall_usd <= 0 and wall_bid > 0:
+            bid_wall_usd = wall_bid
+            bids_cover_lower = True
+        if ask_wall_usd <= 0 and wall_ask > 0:
+            ask_wall_usd = wall_ask
+            asks_cover_upper = True
 
     total = bid_wall_usd + ask_wall_usd
-    if total <= 0:
-        return {
-            "active": False,
-            "bid_wall_usd": 0.0,
-            "ask_wall_usd": 0.0,
-            "imbalance_pct": 0,
-            "bias_label": "OFFLINE",
-        }
+    # Guard against dust (<$1) and one-sided shallow orderbook snapshots that don't span both boundaries
+    if total < 1.0 or (not bids_cover_lower and not asks_cover_upper):
+        return offline
+    if (bid_wall_usd <= 0 and not bids_cover_lower) or (ask_wall_usd <= 0 and not asks_cover_upper):
+        return offline
 
     imbalance_pct = int(round(_clamp(((bid_wall_usd - ask_wall_usd) / total) * 100.0, -100.0, 100.0)))
     bias_label = (
@@ -431,6 +533,30 @@ def _evaluate_l2_confluence(
     }
 
 
+def _build_candidate_windows(sens: str, lb: int, max_n: int) -> List[int]:
+    base_windows = (
+        [14, 20, 28, 38, 50]
+        if sens == "tight"
+        else ([32, 48, 72, 100, 140, 180] if sens == "wide" else [20, 30, 44, 64, 88, 120])
+    )
+    windows = [w for w in base_windows if w <= lb and w < max_n - 2]
+    # Scale dynamically above sensitivity cap when user explicitly sets a larger lookback
+    max_cap = min(lb, max_n - 3)
+    if windows and max_cap > windows[-1]:
+        cur_w = windows[-1]
+        while cur_w < max_cap:
+            next_w = int(round(cur_w * 1.4))
+            if next_w >= max_cap:
+                if max_cap - windows[-1] >= 8:
+                    windows.append(max_cap)
+                break
+            windows.append(next_w)
+            cur_w = next_w
+    if not windows:
+        windows = [max(12, min(lb, max_n - 1))]
+    return windows
+
+
 def compute_trading_zone(
     klines: List[Dict[str, Any]],
     lookback: int = 80,
@@ -438,38 +564,44 @@ def compute_trading_zone(
     atr_multiplier: float = 0.45,
     include_historical: bool = False,
     orderbook: Optional[Dict[str, Any]] = None,
+    confirm_on_close: bool = True,
+    live_force: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Deterministic institutional Auto Trading Zone & Breakout/Breakdown engine.
     Returns structured dict matching TradingZoneResult.
+    When `confirm_on_close=True`, zone detection, events, and confirmed state are evaluated on
+    completed bars (`candles[:-1]`) while preserving live `current_price` and `live_preview_state`.
     """
     candles = _normalize_klines(klines)
-    n = len(candles)
-    if n < 20:
+    full_n = len(candles)
+    if full_n < 20:
         return None
+
+    use_closed = bool(confirm_on_close) and full_n >= 21
+    eval_candles = candles[:-1] if use_closed else candles
+    n = len(eval_candles)
+    live_bar = candles[-1]
+    current_price = live_bar["close"]
 
     sens = sensitivity if sensitivity in ("tight", "balanced", "wide") else "balanced"
     lb = int(_clamp(int(lookback or 80), 20, min(500, n)))
     atr_mult = _clamp(float(atr_multiplier or 0.45), 0.15, 2.0)
 
-    atr_arr = _compute_rma_atr(candles, 14)
+    atr_arr = _compute_rma_atr(eval_candles, 14)
     cur_atr = atr_arr[-1]
     if not math.isfinite(cur_atr) or cur_atr <= 0:
         return None
 
-    base_windows = (
-        [14, 20, 28, 38, 50]
-        if sens == "tight"
-        else ([32, 48, 72, 100, 140, 180] if sens == "wide" else [20, 30, 44, 64, 88, 120])
-    )
-    windows = [w for w in base_windows if w <= lb and w < n - 2]
-    if not windows:
-        windows = [max(12, min(lb, n - 1))]
+    windows = _build_candidate_windows(sens, lb, n)
+    max_offset = min(16, max(4, n - 18))
 
     best_box: Optional[Dict[str, Any]] = None
     best_score = -1e9
+    best_box_end_idx = n - 1
+    eval_last_close = eval_candles[-1]["close"]
 
-    for offset in (0, 1, 2, 3, 4):
+    for offset in range(0, max_offset + 1):
         end_idx = n - 1 - offset
         if end_idx < 14:
             continue
@@ -479,24 +611,48 @@ def compute_trading_zone(
             start_idx = end_idx - win + 1
             if start_idx < 0:
                 continue
-            cand = _evaluate_candidate_box(candles, start_idx, end_idx, local_atr, atr_mult)
+            cand = _evaluate_candidate_box(eval_candles, start_idx, end_idx, local_atr, atr_mult, compute_vp=False)
             if not cand:
                 continue
 
             offset_adj = 0.0
             if offset > 0:
-                post_slice = candles[end_idx + 1 :]
-                broke_up = any(b["high"] > cand["top"] for b in post_slice)
-                broke_down = any(b["low"] < cand["bottom"] for b in post_slice)
-                last_close = candles[-1]["close"]
-                dist = (
-                    last_close - cand["top"]
-                    if last_close > cand["top"]
-                    else (cand["bottom"] - last_close if last_close < cand["bottom"] else 0.0)
-                )
+                post_slice = eval_candles[end_idx + 1 :]
                 box_h = cand["top"] - cand["bottom"]
-                if (broke_up or broke_down) and dist <= box_h * 1.85:
-                    offset_adj = 4.0 - offset * 0.5
+                eq = cand["equilibrium"]
+                break_tol = local_atr * max(0.16, atr_mult * 0.42)
+                first_post = post_slice[0]
+                # True parent box: the very first bar after end_idx initiated the break/sweep
+                first_broke_up = first_post["close"] > cand["top"] or first_post["high"] >= cand["top"] + break_tol
+                first_broke_down = first_post["close"] < cand["bottom"] or first_post["low"] <= cand["bottom"] - break_tol
+                closed_above = any(b["close"] > cand["top"] + break_tol for b in post_slice)
+                closed_below = any(b["close"] < cand["bottom"] - break_tol for b in post_slice)
+                last_outside_up = eval_last_close > cand["top"] + break_tol * 0.5
+                last_outside_down = eval_last_close < cand["bottom"] - break_tol * 0.5
+                # Verify breakout hasn't fully invalidated back through equilibrium
+                still_valid_up = first_broke_up and closed_above and last_outside_up and not any(b["close"] < eq for b in post_slice)
+                still_valid_down = first_broke_down and closed_below and last_outside_down and not any(b["close"] > eq for b in post_slice)
+                # Allow 1-2 bar fresh liquidity sweep fakeouts to preserve parent box
+                fresh_sweep = offset <= 2 and (
+                    (first_broke_up and any(b["high"] >= cand["top"] + break_tol for b in post_slice))
+                    or (first_broke_down and any(b["low"] <= cand["bottom"] - break_tol for b in post_slice))
+                )
+                dist = (
+                    eval_last_close - cand["top"]
+                    if eval_last_close > cand["top"]
+                    else (cand["bottom"] - eval_last_close if eval_last_close < cand["bottom"] else 0.0)
+                )
+
+                if offset > 4:
+                    # Beyond 4 bars, ONLY preserve a pre-breakout box if a clean closed breakout is actively holding
+                    if (still_valid_up or still_valid_down) and dist <= box_h * 2.2:
+                        offset_adj = 4.0 - offset * 0.15
+                    else:
+                        continue
+                elif (still_valid_up or still_valid_down) and dist <= box_h * 2.2:
+                    offset_adj = 4.5 - offset * 0.25
+                elif fresh_sweep and dist <= box_h * 1.5:
+                    offset_adj = 2.0 - offset * 0.5
                 else:
                     offset_adj = -12.0 - offset * 2.0
 
@@ -504,16 +660,16 @@ def compute_trading_zone(
             if total_score > best_score:
                 best_score = total_score
                 best_box = cand
+                best_box_end_idx = end_idx
 
     if best_box is None:
         fallback_win = min(lb, max(16, n - 1))
         start_idx = max(0, n - fallback_win)
-        bars = candles[start_idx:]
+        bars = eval_candles[start_idx:]
         top = max(c["high"] for c in bars)
         bottom = min(c["low"] for c in bars)
         if top <= bottom:
             return None
-        poc, vah, val = _compute_volume_profile(bars, bottom, top, 24)
         h = top - bottom
         bt = _clamp(cur_atr * atr_mult * 0.65, h * 0.04, h * 0.22)
         best_box = {
@@ -522,14 +678,15 @@ def compute_trading_zone(
             "start_time": bars[0]["time"],
             "end_time": bars[-1]["time"],
             "duration_bars": len(bars),
-            "top": round(top, 8),
-            "bottom": round(bottom, 8),
-            "upper_band_bottom": round(top - bt, 8),
-            "lower_band_top": round(bottom + bt, 8),
-            "equilibrium": round((top + bottom) / 2.0, 8),
-            "poc": round(poc, 8),
-            "vah": round(vah, 8),
-            "val": round(val, 8),
+            "top": top,
+            "bottom": bottom,
+            "upper_band_bottom": top - bt,
+            "lower_band_top": bottom + bt,
+            "equilibrium": (top + bottom) / 2.0,
+            "poc": (top + bottom) / 2.0,
+            "vah": top,
+            "val": bottom,
+            "volume_profile_bins": [],
             "width_pct": round((h / bottom) * 100.0, 3) if bottom > 0 else 0.0,
             "upper_touches": 1,
             "lower_touches": 1,
@@ -537,76 +694,85 @@ def compute_trading_zone(
             "quality_score": 45,
             "resolution": "ACTIVE",
         }
+        best_box_end_idx = n - 1
+
+    # Compute Volume Profile ONCE on the winning parent consolidation box
+    _attach_volume_profile(best_box, eval_candles)
 
     active_zone = dict(best_box)
-    active_zone["end_index"] = n - 1
-    active_zone["end_time"] = candles[-1]["time"]
-    active_zone["duration_bars"] = n - active_zone["start_index"]
+    active_zone["end_index"] = full_n - 1
+    active_zone["end_time"] = live_bar["time"]
+    active_zone["duration_bars"] = full_n - active_zone["start_index"]
 
     range_height = max(active_zone["top"] - active_zone["bottom"], cur_atr * 0.5)
     corridor_depth = max(cur_atr * atr_mult * 1.35, range_height * 0.16)
     trigger_offset = cur_atr * max(0.16, atr_mult * 0.42)
 
     breakout_zone = {
-        "bottom": round(active_zone["top"], 8),
-        "top": round(active_zone["top"] + corridor_depth, 8),
-        "trigger_price": round(active_zone["top"] + trigger_offset, 8),
+        "bottom": active_zone["top"],
+        "top": active_zone["top"] + corridor_depth,
+        "trigger_price": active_zone["top"] + trigger_offset,
     }
     breakdown_zone = {
-        "top": round(active_zone["bottom"], 8),
-        "bottom": round(max(0.0, active_zone["bottom"] - corridor_depth), 8),
-        "trigger_price": round(max(0.0, active_zone["bottom"] - trigger_offset), 8),
+        "top": active_zone["bottom"],
+        "bottom": max(0.0, active_zone["bottom"] - corridor_depth),
+        "trigger_price": max(0.0, active_zone["bottom"] - trigger_offset),
     }
 
+    # Measured move targets (guaranteed ahead of trigger entry with honest R:R)
     brk_entry = breakout_zone["trigger_price"]
     brk_invalid = min(active_zone["poc"], active_zone["equilibrium"])
     brk_risk = max(brk_entry - brk_invalid, cur_atr * 0.5)
-    brk_tp1 = active_zone["top"] + range_height * 0.618
-    brk_tp2 = active_zone["top"] + range_height * 1.0
+    brk_tp1 = max(active_zone["top"] + range_height * 0.618, brk_entry + brk_risk * 0.75)
+    brk_tp2 = max(active_zone["top"] + range_height * 1.0, brk_tp1 + brk_risk * 0.5)
     breakout_targets = {
-        "tp1": round(brk_tp1, 8),
-        "tp2": round(brk_tp2, 8),
-        "invalidation": round(brk_invalid, 8),
-        "rr_tp1": round(max(0.1, (brk_tp1 - brk_entry) / brk_risk), 2),
-        "rr_tp2": round(max(0.2, (brk_tp2 - brk_entry) / brk_risk), 2),
+        "tp1": brk_tp1,
+        "tp2": brk_tp2,
+        "invalidation": brk_invalid,
+        "rr_tp1": round(max(0.0, (brk_tp1 - brk_entry) / brk_risk), 2),
+        "rr_tp2": round(max(0.0, (brk_tp2 - brk_entry) / brk_risk), 2),
     }
 
     bkd_entry = breakdown_zone["trigger_price"]
     bkd_invalid = max(active_zone["poc"], active_zone["equilibrium"])
     bkd_risk = max(bkd_invalid - bkd_entry, cur_atr * 0.5)
-    bkd_tp1 = max(0.0, active_zone["bottom"] - range_height * 0.618)
-    bkd_tp2 = max(0.0, active_zone["bottom"] - range_height * 1.0)
+    bkd_tp1 = max(0.0, min(active_zone["bottom"] - range_height * 0.618, bkd_entry - bkd_risk * 0.75))
+    bkd_tp2 = max(0.0, min(active_zone["bottom"] - range_height * 1.0, bkd_tp1 - bkd_risk * 0.5))
     breakdown_targets = {
-        "tp1": round(bkd_tp1, 8),
-        "tp2": round(bkd_tp2, 8),
-        "invalidation": round(bkd_invalid, 8),
-        "rr_tp1": round(max(0.1, (bkd_entry - bkd_tp1) / bkd_risk), 2),
-        "rr_tp2": round(max(0.2, (bkd_entry - bkd_tp2) / bkd_risk), 2),
+        "tp1": bkd_tp1,
+        "tp2": bkd_tp2,
+        "invalidation": bkd_invalid,
+        "rr_tp1": round(max(0.0, (bkd_entry - bkd_tp1) / bkd_risk), 2),
+        "rr_tp2": round(max(0.0, (bkd_entry - bkd_tp2) / bkd_risk), 2),
     }
 
-    squeeze_score, is_squeezing = _compute_squeeze_metrics(candles, atr_arr)
-    efficiency_ratio = _compute_efficiency_ratio(candles[active_zone["start_index"] :])
+    squeeze_score, is_squeezing = _compute_squeeze_metrics(eval_candles, atr_arr)
+    efficiency_ratio = _compute_efficiency_ratio(eval_candles[active_zone["start_index"] :])
 
-    vol_slice = [c["volume"] for c in candles[max(0, n - 21) : n - 1] if c["volume"] > 0]
+    vol_slice = [c["volume"] for c in eval_candles[max(0, n - 21) : n - 1] if c["volume"] > 0]
     avg_vol = sum(vol_slice) / len(vol_slice) if vol_slice else 0.0
-    last_bar = candles[-1]
-    prev_bar = candles[-2]
+    last_bar = eval_candles[-1]
+    prev_bar = eval_candles[-2]
     volume_ratio = (last_bar["volume"] / avg_vol) if (avg_vol > 0 and last_bar["volume"] > 0) else 1.0
 
     l2_conf = _evaluate_l2_confluence(orderbook, active_zone, breakout_zone, breakdown_zone)
 
     events: List[Dict[str, Any]] = []
-    scan_start = max(active_zone["start_index"] + 4, n - min(active_zone["duration_bars"], 40))
+    scan_start = max(active_zone["start_index"] + 4, n - min(n - active_zone["start_index"], 40))
 
     for i in range(scan_start, n):
-        bar = candles[i]
-        prev = candles[i - 1] if i > 0 else None
-        bar_range = max(bar["high"] - bar["low"], 1e-12)
+        bar = eval_candles[i]
+        prev = eval_candles[i - 1] if i > 0 else None
+        bar_eps = _rel_eps(bar["close"])
+        bar_range = max(bar["high"] - bar["low"], bar_eps)
         body_size = abs(bar["close"] - bar["open"])
-        upper_wick = bar["high"] - max(bar["open"], bar["close"])
-        lower_wick = min(bar["open"], bar["close"]) - bar["low"]
-        # Use local preceding 20-bar volume average so historical events aren't distorted by later volume spikes
-        loc_vols = [c["volume"] for c in candles[max(0, i - 20) : i] if c["volume"] > 0]
+        upper_wick = max(0.0, bar["high"] - max(bar["open"], bar["close"]))
+        lower_wick = max(0.0, min(bar["open"], bar["close"]) - bar["low"])
+        bar_atr = max(atr_arr[i] if atr_arr[i] > 0 else cur_atr, bar_eps)
+        is_current_eval_bar = i == n - 1
+
+        # Bar-local preceding 20-bar volume average (zero lookahead)
+        loc_vols = [c["volume"] for c in eval_candles[max(0, i - 20) : i] if c["volume"] > 0]
         loc_avg_vol = (sum(loc_vols) / len(loc_vols)) if loc_vols else avg_vol
         bar_vr = (bar["volume"] / loc_avg_vol) if (loc_avg_vol > 0 and bar["volume"] > 0) else 1.0
 
@@ -659,7 +825,7 @@ def compute_trading_zone(
                     "bar_index": i,
                     "kind": "FAKEOUT_BULL_TRAP",
                     "side": "bear",
-                    "price": round(trap_price, 8),
+                    "price": trap_price,
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BULL TRAP",
@@ -680,7 +846,7 @@ def compute_trading_zone(
                     "bar_index": i,
                     "kind": "FAKEOUT_BEAR_TRAP",
                     "side": "bull",
-                    "price": round(trap_price, 8),
+                    "price": trap_price,
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BEAR TRAP",
@@ -689,9 +855,15 @@ def compute_trading_zone(
             )
         elif is_breakout:
             body_dom = body_size / bar_range
-            ext_atr = _clamp((bar["close"] - active_zone["top"]) / max(cur_atr, 1e-12), 0.0, 2.0)
+            ext_atr = _clamp((bar["close"] - active_zone["top"]) / bar_atr, 0.0, 2.0)
             vol_score = _clamp((bar_vr / 1.8) * 100.0, 15.0, 100.0)
-            l2_boost = _clamp(50.0 + l2_conf["imbalance_pct"] * 0.5, 0.0, 100.0) if l2_conf["active"] else vol_score
+            # Only apply live L2 and live squeeze to the latest bar (avoid historical lookahead)
+            l2_boost = (
+                _clamp(50.0 + l2_conf["imbalance_pct"] * 0.5, 0.0, 100.0)
+                if (is_current_eval_bar and l2_conf["active"])
+                else vol_score
+            )
+            sqz_bonus = 8.0 if (is_current_eval_bar and is_squeezing) else 0.0
             conf = int(
                 round(
                     _clamp(
@@ -699,7 +871,7 @@ def compute_trading_zone(
                         + body_dom * 26.0
                         + vol_score * 0.28
                         + l2_boost * 0.18
-                        + (8.0 if is_squeezing else 0.0),
+                        + sqz_bonus,
                         30.0,
                         99.0,
                     )
@@ -711,7 +883,7 @@ def compute_trading_zone(
                     "bar_index": i,
                     "kind": "BREAKOUT",
                     "side": "bull",
-                    "price": round(bar["close"], 8),
+                    "price": bar["close"],
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BRK ▲",
@@ -720,9 +892,14 @@ def compute_trading_zone(
             )
         elif is_breakdown:
             body_dom = body_size / bar_range
-            ext_atr = _clamp((active_zone["bottom"] - bar["close"]) / max(cur_atr, 1e-12), 0.0, 2.0)
+            ext_atr = _clamp((active_zone["bottom"] - bar["close"]) / bar_atr, 0.0, 2.0)
             vol_score = _clamp((bar_vr / 1.8) * 100.0, 15.0, 100.0)
-            l2_boost = _clamp(50.0 - l2_conf["imbalance_pct"] * 0.5, 0.0, 100.0) if l2_conf["active"] else vol_score
+            l2_boost = (
+                _clamp(50.0 - l2_conf["imbalance_pct"] * 0.5, 0.0, 100.0)
+                if (is_current_eval_bar and l2_conf["active"])
+                else vol_score
+            )
+            sqz_bonus = 8.0 if (is_current_eval_bar and is_squeezing) else 0.0
             conf = int(
                 round(
                     _clamp(
@@ -730,7 +907,7 @@ def compute_trading_zone(
                         + body_dom * 26.0
                         + vol_score * 0.28
                         + l2_boost * 0.18
-                        + (8.0 if is_squeezing else 0.0),
+                        + sqz_bonus,
                         30.0,
                         99.0,
                     )
@@ -742,7 +919,7 @@ def compute_trading_zone(
                     "bar_index": i,
                     "kind": "BREAKDOWN",
                     "side": "bear",
-                    "price": round(bar["close"], 8),
+                    "price": bar["close"],
                     "confidence": conf,
                     "volume_ratio": round(bar_vr, 2),
                     "label": "BKD ▼",
@@ -750,28 +927,39 @@ def compute_trading_zone(
                 }
             )
 
-    current_price = last_bar["close"]
+    eval_price = last_bar["close"]
     price_pos_pct = ((current_price - active_zone["bottom"]) / range_height) * 100.0
     latest_event = events[-1] if events else None
-    is_fresh_event = bool(latest_event and (n - 1 - latest_event["bar_index"]) <= 2)
+    event_age = (n - 1 - latest_event["bar_index"]) if latest_event else 999
+    is_fresh_event = bool(latest_event and event_age <= 2)
+    is_fresh_break_event = bool(
+        latest_event and latest_event["kind"] in ("BREAKOUT", "BREAKDOWN") and event_age <= 1
+    )
+    bars_since_box_end = (n - 1) - best_box_end_idx
 
     state = "CONSOLIDATING"
     confirmation_score = int(round(active_zone["quality_score"] * 0.7 + squeeze_score * 0.3))
+    eval_eps = _rel_eps(eval_price)
 
-    if current_price > active_zone["top"] + range_height * 0.72 or current_price < active_zone["bottom"] - range_height * 0.72:
+    is_far_expanded = (
+        eval_price > active_zone["top"] + range_height * 0.72
+        or eval_price < active_zone["bottom"] - range_height * 0.72
+    )
+    # Do not skip BREAKOUT_CONFIRMED / BREAKDOWN_CONFIRMED on a violent fresh breakout candle
+    if is_far_expanded and not is_fresh_break_event and bars_since_box_end >= 2:
         state = "TRENDING_EXPANSION"
         confirmation_score = int(round(_clamp(65.0 + min(volume_ratio, 2.5) * 12.0, 50.0, 98.0)))
-    elif current_price > breakout_zone["trigger_price"] or (
-        current_price > active_zone["top"] and prev_bar["close"] > active_zone["top"]
+    elif eval_price > breakout_zone["trigger_price"] or (
+        eval_price > active_zone["top"] and prev_bar["close"] > active_zone["top"]
     ):
         state = "BREAKOUT_CONFIRMED"
-        body_ratio = abs(last_bar["close"] - last_bar["open"]) / max(last_bar["high"] - last_bar["low"], 1e-12)
+        body_ratio = abs(last_bar["close"] - last_bar["open"]) / max(last_bar["high"] - last_bar["low"], eval_eps)
         l2_adj = l2_conf["imbalance_pct"] * 0.15 if l2_conf["active"] else 0.0
         confirmation_score = int(
             round(
                 _clamp(
                     42.0
-                    + _clamp((current_price - active_zone["top"]) / cur_atr, 0.0, 1.5) * 18.0
+                    + _clamp((eval_price - active_zone["top"]) / cur_atr, 0.0, 1.5) * 18.0
                     + _clamp(volume_ratio, 0.5, 2.5) * 12.0
                     + body_ratio * 15.0
                     + l2_adj,
@@ -780,17 +968,17 @@ def compute_trading_zone(
                 )
             )
         )
-    elif current_price < breakdown_zone["trigger_price"] or (
-        current_price < active_zone["bottom"] and prev_bar["close"] < active_zone["bottom"]
+    elif eval_price < breakdown_zone["trigger_price"] or (
+        eval_price < active_zone["bottom"] and prev_bar["close"] < active_zone["bottom"]
     ):
         state = "BREAKDOWN_CONFIRMED"
-        body_ratio = abs(last_bar["close"] - last_bar["open"]) / max(last_bar["high"] - last_bar["low"], 1e-12)
+        body_ratio = abs(last_bar["close"] - last_bar["open"]) / max(last_bar["high"] - last_bar["low"], eval_eps)
         l2_adj = -l2_conf["imbalance_pct"] * 0.15 if l2_conf["active"] else 0.0
         confirmation_score = int(
             round(
                 _clamp(
                     42.0
-                    + _clamp((active_zone["bottom"] - current_price) / cur_atr, 0.0, 1.5) * 18.0
+                    + _clamp((active_zone["bottom"] - eval_price) / cur_atr, 0.0, 1.5) * 18.0
                     + _clamp(volume_ratio, 0.5, 2.5) * 12.0
                     + body_ratio * 15.0
                     + l2_adj,
@@ -799,18 +987,32 @@ def compute_trading_zone(
                 )
             )
         )
-    elif is_fresh_event and latest_event and latest_event["kind"] == "FAKEOUT_BULL_TRAP":
+    elif (
+        is_fresh_event
+        and latest_event
+        and latest_event["kind"] == "FAKEOUT_BULL_TRAP"
+        and eval_price > active_zone["lower_band_top"]
+    ):
         state = "FAKEOUT_BULL_TRAP"
         confirmation_score = latest_event["confidence"]
-    elif is_fresh_event and latest_event and latest_event["kind"] == "FAKEOUT_BEAR_TRAP":
+    elif (
+        is_fresh_event
+        and latest_event
+        and latest_event["kind"] == "FAKEOUT_BEAR_TRAP"
+        and eval_price < active_zone["upper_band_bottom"]
+    ):
         state = "FAKEOUT_BEAR_TRAP"
         confirmation_score = latest_event["confidence"]
-    elif current_price >= active_zone["upper_band_bottom"]:
+    elif eval_price >= active_zone["upper_band_bottom"]:
         state = "TESTING_UPPER"
-        confirmation_score = int(round(_clamp(50.0 + squeeze_score * 0.25 + (12.0 if volume_ratio > 1.2 else 0.0), 35.0, 92.0)))
-    elif current_price <= active_zone["lower_band_top"]:
+        confirmation_score = int(
+            round(_clamp(50.0 + squeeze_score * 0.25 + (12.0 if volume_ratio > 1.2 else 0.0), 35.0, 92.0))
+        )
+    elif eval_price <= active_zone["lower_band_top"]:
         state = "TESTING_LOWER"
-        confirmation_score = int(round(_clamp(50.0 + squeeze_score * 0.25 + (12.0 if volume_ratio > 1.2 else 0.0), 35.0, 92.0)))
+        confirmation_score = int(
+            round(_clamp(50.0 + squeeze_score * 0.25 + (12.0 if volume_ratio > 1.2 else 0.0), 35.0, 92.0))
+        )
     elif is_squeezing:
         state = "COILING"
         confirmation_score = squeeze_score
@@ -818,17 +1020,39 @@ def compute_trading_zone(
         state = "TRENDING_EXPANSION"
         confirmation_score = int(round(efficiency_ratio * 100.0))
 
+    # Optional non-executing live preview when confirm_on_close=True and live bar is testing/breaching trigger
+    live_preview_state: Optional[str] = None
+    if use_closed:
+        if current_price > breakout_zone["trigger_price"]:
+            live_preview_state = "BREAKOUT_CONFIRMED"
+        elif current_price < breakdown_zone["trigger_price"]:
+            live_preview_state = "BREAKDOWN_CONFIRMED"
+        elif current_price >= active_zone["upper_band_bottom"]:
+            live_preview_state = "TESTING_UPPER"
+        elif current_price <= active_zone["lower_band_top"]:
+            live_preview_state = "TESTING_LOWER"
+
+    # Directional volume pressure (50/50 split on flat doji; no artificial 1.0 weight when real volume exists)
+    pressure_slice = eval_candles[max(active_zone["start_index"], n - 14) :]
+    has_pressure_vol = any(bar["volume"] > 0 for bar in pressure_slice)
     up_vol = 0.0
     down_vol = 0.0
-    for bar in candles[max(active_zone["start_index"], n - 14) :]:
-        w = (bar["volume"] or 1.0) * (abs(bar["close"] - bar["open"]) / max(bar["high"] - bar["low"], 1e-12) + 0.25)
-        if bar["close"] >= bar["open"]:
+    for bar in pressure_slice:
+        base_v = bar["volume"] if has_pressure_vol else 1.0
+        if base_v <= 0:
+            continue
+        b_eps = _rel_eps(bar["close"])
+        w = base_v * (abs(bar["close"] - bar["open"]) / max(bar["high"] - bar["low"], b_eps) + 0.25)
+        if bar["close"] > bar["open"]:
             up_vol += w
-        else:
+        elif bar["close"] < bar["open"]:
             down_vol += w
+        else:
+            up_vol += w * 0.5
+            down_vol += w * 0.5
     vol_pressure = (up_vol / (up_vol + down_vol)) * 100.0 if (up_vol + down_vol) > 0 else 50.0
-    pos_score = _clamp(price_pos_pct, 0.0, 100.0)
-    poc_score = 62.0 if current_price >= active_zone["poc"] else 38.0
+    pos_score = _clamp(((eval_price - active_zone["bottom"]) / range_height) * 100.0, 0.0, 100.0)
+    poc_score = 62.0 if eval_price >= active_zone["poc"] else 38.0
     l2_score = _clamp(50.0 + l2_conf["imbalance_pct"] * 0.5, 0.0, 100.0) if l2_conf["active"] else vol_pressure
 
     raw_bias = pos_score * 0.35 + vol_pressure * 0.30 + poc_score * 0.15 + l2_score * 0.20
@@ -842,25 +1066,44 @@ def compute_trading_zone(
 
     historical_zones: List[Dict[str, Any]] = []
     if include_historical and active_zone["start_index"] >= 28:
-        hist_win = max(16, min(40, int(lb * 0.45)))
+        hist_win = max(16, min(48, int(lb * 0.45)))
         cursor_end = active_zone["start_index"] - 3
         while cursor_end >= hist_win + 4 and len(historical_zones) < 3:
             local_atr = atr_arr[cursor_end] or cur_atr
-            cand = _evaluate_candidate_box(candles, cursor_end - hist_win + 1, cursor_end, local_atr, atr_mult)
+            cand = _evaluate_candidate_box(
+                eval_candles, cursor_end - hist_win + 1, cursor_end, local_atr, atr_mult, compute_vp=False
+            )
             if cand and cand["quality_score"] >= 46:
-                next_bar = candles[min(n - 1, cursor_end + 3)]
-                cand["resolution"] = "BREAKOUT" if next_bar["close"] >= cand["equilibrium"] else "BREAKDOWN"
-                historical_zones.append(cand)
-                cursor_end = cand["start_index"] - 5
-            else:
-                cursor_end -= max(8, hist_win // 2)
+                post_hist = eval_candles[cursor_end + 1 : min(n, cursor_end + 8)]
+                resolved_up = any(b["close"] > cand["top"] for b in post_hist)
+                resolved_down = any(b["close"] < cand["bottom"] for b in post_hist)
+                if resolved_up or resolved_down:
+                    # Pick whichever boundary broke first
+                    res_dir = "BREAKOUT"
+                    for b in post_hist:
+                        if b["close"] > cand["top"]:
+                            res_dir = "BREAKOUT"
+                            break
+                        if b["close"] < cand["bottom"]:
+                            res_dir = "BREAKDOWN"
+                            break
+                    _attach_volume_profile(cand, eval_candles)
+                    cand["resolution"] = res_dir
+                    historical_zones.append(cand)
+                    cursor_end = cand["start_index"] - 5
+                    continue
+            cursor_end -= max(8, hist_win // 2)
         historical_zones.reverse()
 
-    return {
+    result = {
         "state": state,
         "state_label": _STATE_LABELS.get(state, state),
-        "current_price": round(current_price, 8),
-        "atr": round(cur_atr, 8),
+        "current_price": current_price,
+        "evaluated_price": eval_price,
+        "evaluated_bar_time": last_bar["time"],
+        "is_confirmed_on_close": use_closed,
+        "live_preview_state": live_preview_state,
+        "atr": cur_atr,
         "efficiency_ratio": round(efficiency_ratio, 2),
         "squeeze_score": squeeze_score,
         "is_squeezing": is_squeezing,
@@ -880,6 +1123,10 @@ def compute_trading_zone(
         "historical_zones": historical_zones,
         "calculated_at_bar": n - 1,
     }
+    if live_force and isinstance(live_force, dict) and live_force.get("source_status") != "OFFLINE":
+        from app.services.live_orderflow_force_service import apply_live_force_to_trading_zone
+        result = apply_live_force_to_trading_zone(result, live_force)
+    return result
 
 
 def evaluate_mtf_trading_zone(
@@ -889,13 +1136,30 @@ def evaluate_mtf_trading_zone(
     lookback: int = 80,
     sensitivity: str = "balanced",
     atr_multiplier: float = 0.45,
+    confirm_on_close: bool = True,
 ) -> Optional[Dict[str, Any]]:
+    if not htf_klines:
+        return None
+    cur = float(ltf_result["current_price"])
+    # Reconcile HTF last bar high/low/close with live LTF price without mutating caller list
+    reconciled_htf = list(htf_klines)
+    if reconciled_htf and isinstance(reconciled_htf[-1], dict) and cur > 0:
+        last_htf = dict(reconciled_htf[-1])
+        try:
+            last_htf["high"] = max(float(last_htf.get("high", cur)), cur)
+            last_htf["low"] = min(float(last_htf.get("low", cur)), cur)
+            last_htf["close"] = cur
+            reconciled_htf[-1] = last_htf
+        except (TypeError, ValueError):
+            pass
+
     htf = compute_trading_zone(
-        klines=htf_klines,
+        klines=reconciled_htf,
         lookback=min(lookback, 120),
         sensitivity=sensitivity,
         atr_multiplier=atr_multiplier,
         include_historical=False,
+        confirm_on_close=confirm_on_close,
     )
     if not htf:
         return None
@@ -909,7 +1173,6 @@ def evaluate_mtf_trading_zone(
         ltf_bull = ltf_result["bias_direction"] == "bullish"
         ltf_bear = ltf_result["bias_direction"] == "bearish"
 
-    cur = float(ltf_result["current_price"])
     htf_az = htf["active_zone"]
     near_htf_ceiling = htf_az["upper_band_bottom"] <= cur <= htf["breakout_zone"]["trigger_price"]
     near_htf_floor = htf["breakdown_zone"]["trigger_price"] <= cur <= htf_az["lower_band_top"]
@@ -922,6 +1185,12 @@ def evaluate_mtf_trading_zone(
     elif ltf_bear and near_htf_floor and htf["state"] != "BREAKDOWN_CONFIRMED":
         alignment = "HTF_BLOCKED"
         summary = f"{htf_timeframe.upper()} floor below"
+    elif ltf_bull and (htf["state"] in ("BREAKDOWN_CONFIRMED", "FAKEOUT_BULL_TRAP") or htf["bias_direction"] == "bearish"):
+        alignment = "HTF_BLOCKED"
+        summary = f"{htf_timeframe.upper()} bearish opposition"
+    elif ltf_bear and (htf["state"] in ("BREAKOUT_CONFIRMED", "FAKEOUT_BEAR_TRAP") or htf["bias_direction"] == "bullish"):
+        alignment = "HTF_BLOCKED"
+        summary = f"{htf_timeframe.upper()} bullish opposition"
     elif ltf_bull and (htf["bias_direction"] == "bullish" or htf["state"] == "BREAKOUT_CONFIRMED"):
         alignment = "ALIGNED_BULL"
         summary = f"{htf_timeframe.upper()} bullish alignment"
@@ -951,33 +1220,40 @@ async def detect_trading_zone_with_meta(
     mtf_timeframe: Optional[str] = "auto",
     include_orderbook: bool = True,
     include_historical: bool = False,
+    confirm_on_close: bool = True,
+    enable_live_force: bool = True,
 ) -> Dict[str, Any]:
     """
     Async orchestrator fetching OHLCV (+ optional HTF OHLCV & L2 Orderbook) and
-    computing the Auto Trading Zone & Breakout/Breakdown intelligence payload.
+    computing the Auto Trading Zone & Breakout/Breakdown intelligence payload off the event loop.
     """
     from app.services.market_depth_service import market_depth_service
 
     norm_sym = str(symbol or "").strip().upper()
-    tf = str(timeframe or "15m").strip().lower()
+    tf = str(timeframe or "15m").strip()
+    tf_key = tf if tf == "1M" else tf.lower()
+    tf_secs = _tf_to_seconds(tf_key)
     fetch_limit = min(500, max(lookback + 40, 160))
 
     resolved_htf: Optional[str] = None
     if mtf_timeframe:
-        clean_mtf = str(mtf_timeframe).strip().lower()
+        raw_mtf = str(mtf_timeframe).strip()
+        clean_mtf = raw_mtf if raw_mtf == "1M" else raw_mtf.lower()
         if clean_mtf == "auto":
-            cand_htf = _DEFAULT_HTF_MAP.get(tf)
-            if cand_htf and cand_htf != tf:
+            cand_htf = _DEFAULT_HTF_MAP.get(tf_key)
+            if cand_htf and cand_htf != tf_key:
                 resolved_htf = cand_htf
-        elif clean_mtf != tf and clean_mtf != "none":
-            resolved_htf = clean_mtf
+        elif clean_mtf != tf_key and clean_mtf != "none":
+            htf_secs = _tf_to_seconds(clean_mtf)
+            if htf_secs == 0 or tf_secs == 0 or htf_secs > tf_secs:
+                resolved_htf = clean_mtf
 
     primary_task = market_depth_service.fetch_ohlcv(
-        symbol=norm_sym, exchange_id=exchange_id, timeframe=tf, limit=fetch_limit
+        symbol=norm_sym, exchange_id=exchange_id, timeframe=tf_key, limit=fetch_limit, include_patterns=False
     )
     htf_task = (
         market_depth_service.fetch_ohlcv(
-            symbol=norm_sym, exchange_id=exchange_id, timeframe=resolved_htf, limit=200
+            symbol=norm_sym, exchange_id=exchange_id, timeframe=resolved_htf, limit=240, include_patterns=False
         )
         if resolved_htf
         else asyncio.sleep(0, result=None)
@@ -992,28 +1268,54 @@ async def detect_trading_zone_with_meta(
         primary_task, htf_task, ob_task, return_exceptions=True
     )
 
+    if isinstance(primary_res, Exception):
+        logger.warning(f"[TradingZone] Primary OHLCV fetch failed for {exchange_id}:{norm_sym} ({tf_key}): {primary_res}")
+    if isinstance(htf_res, Exception):
+        logger.warning(f"[TradingZone] HTF OHLCV fetch failed for {exchange_id}:{norm_sym} ({resolved_htf}): {htf_res}")
+    if isinstance(ob_res, Exception):
+        logger.warning(f"[TradingZone] Orderbook fetch failed for {exchange_id}:{norm_sym}: {ob_res}")
+
     primary_klines = primary_res if isinstance(primary_res, list) else []
     htf_klines = htf_res if isinstance(htf_res, list) else []
     orderbook = ob_res if isinstance(ob_res, dict) else None
 
-    zone_data = compute_trading_zone(
+    live_force = None
+    if enable_live_force and primary_klines:
+        try:
+            from app.services.live_orderflow_force_service import live_orderflow_force_service
+            last_close = float(primary_klines[-1].get("close", 0.0) or 0.0) if isinstance(primary_klines[-1], dict) else 0.0
+            live_force = await live_orderflow_force_service.compute_for_symbol(
+                exchange_id=exchange_id,
+                symbol=norm_sym,
+                current_price=last_close,
+                fallback_orderbook=orderbook,
+            )
+        except Exception as lf_err:
+            logger.warning(f"[TradingZone] Live flow force fetch failed for {exchange_id}:{norm_sym}: {lf_err}")
+
+    zone_data = await asyncio.to_thread(
+        compute_trading_zone,
         klines=primary_klines,
         lookback=lookback,
         sensitivity=sensitivity,
         atr_multiplier=atr_multiplier,
         include_historical=include_historical,
         orderbook=orderbook,
+        confirm_on_close=confirm_on_close,
+        live_force=live_force,
     )
 
     mtf_data = None
     if zone_data and resolved_htf and htf_klines:
-        mtf_data = evaluate_mtf_trading_zone(
+        mtf_data = await asyncio.to_thread(
+            evaluate_mtf_trading_zone,
             ltf_result=zone_data,
             htf_klines=htf_klines,
             htf_timeframe=resolved_htf,
             lookback=lookback,
             sensitivity=sensitivity,
             atr_multiplier=atr_multiplier,
+            confirm_on_close=confirm_on_close,
         )
 
     return {
@@ -1022,11 +1324,13 @@ async def detect_trading_zone_with_meta(
         "meta": {
             "symbol": norm_sym,
             "exchange": exchange_id,
-            "timeframe": tf,
+            "timeframe": tf_key,
             "mtf_timeframe": resolved_htf,
             "lookback": lookback,
             "sensitivity": sensitivity,
             "atr_multiplier": atr_multiplier,
+            "confirm_on_close": confirm_on_close,
             "orderbook_used": bool(orderbook and (orderbook.get("bids") or orderbook.get("asks"))),
+            "live_force_used": bool(live_force and live_force.get("source_status") != "OFFLINE"),
         },
     }

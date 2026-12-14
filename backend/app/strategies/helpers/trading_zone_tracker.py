@@ -5,12 +5,14 @@ Thread-safe 24/7 bot helper backed by `app.services.trading_zone_service.compute
 
 Capabilities:
   - Evaluates live OHLCV (+ optional L2 orderbook) on every bot tick / candle update
+  - Supports confirm-on-close mode (`confirm_on_close=True`) to avoid premature forming-bar whipsaws
   - Emits actionable trade signals with exact Entry, Invalidation (SL), TP1, TP2 & Confidence Score:
       * BREAKOUT_LONG      (confirmed close above Breakout Trigger Zone)
       * BREAKDOWN_SHORT    (confirmed close below Breakdown Trigger Zone)
       * FAKEOUT_SHORT      (Bull Trap liquidity sweep rejected back into range)
       * FAKEOUT_LONG       (Bear Trap liquidity sweep reclaimed back into range)
-  - Prevents duplicate firing on the same candle or during initial bot boot (`_is_first_eval`)
+  - Prevents duplicate firing on the same candle, same-bar opposite whipsaws, stale-breakout chasing,
+    retroactive firing on boot (`_is_first_eval`), and hot-reload in-flight races (`_config_epoch`).
 """
 
 from __future__ import annotations
@@ -32,17 +34,26 @@ _STATE_TO_EVENT_KIND = {
 }
 
 
+def _extract_bar_ts(res: Dict[str, Any]) -> int:
+    raw = res.get("evaluated_bar_time")
+    if raw is None:
+        az = res.get("active_zone") or {}
+        raw = az.get("end_time", 0)
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _build_signal_key(res: Dict[str, Any]) -> str:
-    """Build a stable dedup key that does not drift on every new bar when no matching event exists."""
+    """Build a stable dedup key anchored to the event bar or evaluated bar timestamp."""
     state = str(res.get("state", "CONSOLIDATING"))
     expected_kind = _STATE_TO_EVENT_KIND.get(state)
     latest_ev = res.get("latest_event") or {}
     if expected_kind and latest_ev.get("kind") == expected_kind and latest_ev.get("time") is not None:
-        return f"{state}:{latest_ev['time']}"
-    az = res.get("active_zone") or {}
-    # Anchor to the zone's start_time (stable across bars) rather than end_time (drifts every bar)
-    zone_anchor = az.get("start_time", az.get("end_time", 0))
-    return f"{state}:zone:{zone_anchor}"
+        return f"{state}:{int(latest_ev['time'])}"
+    bar_ts = _extract_bar_ts(res)
+    return f"{state}:bar:{bar_ts}"
 
 
 class TradingZoneTracker:
@@ -54,6 +65,8 @@ class TradingZoneTracker:
         atr_multiplier: float = 0.45,
         min_confidence: int = 62,
         enable_fakeout_reversals: bool = True,
+        confirm_on_close: bool = True,
+        use_live_force: bool = True,
         cooldown_seconds: int = 120,
     ):
         self.timeframe = timeframe
@@ -62,19 +75,27 @@ class TradingZoneTracker:
         self.atr_multiplier = max(0.15, min(2.0, float(atr_multiplier or 0.45)))
         self.min_confidence = max(20, min(99, int(min_confidence or 62)))
         self.enable_fakeout_reversals = bool(enable_fakeout_reversals)
+        self.confirm_on_close = bool(confirm_on_close)
+        self.use_live_force = bool(use_live_force)
         self.cooldown_seconds = max(0, int(cooldown_seconds or 0))
 
         self._lock = threading.RLock()
+        self._config_epoch: int = 0
         self.latest_result: Optional[Dict[str, Any]] = None
         self._last_signal_key: str = ""
         self._last_signal_ts: float = 0.0
+        self._last_committed_bar_ts: int = 0
+        self._last_committed_side: str = ""
         self._is_first_eval: bool = True
 
     def reset_state(self) -> None:
         with self._lock:
+            self._config_epoch += 1
             self.latest_result = None
             self._last_signal_key = ""
             self._last_signal_ts = 0.0
+            self._last_committed_bar_ts = 0
+            self._last_committed_side = ""
             self._is_first_eval = True
 
     def update_config(
@@ -86,9 +107,11 @@ class TradingZoneTracker:
         atr_multiplier: Optional[float] = None,
         min_confidence: Optional[int] = None,
         enable_fakeout_reversals: Optional[bool] = None,
+        confirm_on_close: Optional[bool] = None,
+        use_live_force: Optional[bool] = None,
         reset: bool = False,
     ) -> None:
-        """Thread-safe hot-reload of tracker parameters."""
+        """Thread-safe hot-reload of tracker parameters with epoch guard against in-flight updates."""
         with self._lock:
             if timeframe is not None:
                 self.timeframe = str(timeframe or "15m")
@@ -102,30 +125,55 @@ class TradingZoneTracker:
                 self.min_confidence = max(20, min(99, int(min_confidence or 62)))
             if enable_fakeout_reversals is not None:
                 self.enable_fakeout_reversals = bool(enable_fakeout_reversals)
+            if confirm_on_close is not None:
+                self.confirm_on_close = bool(confirm_on_close)
+            if use_live_force is not None:
+                self.use_live_force = bool(use_live_force)
             if reset:
+                self._config_epoch += 1
                 self.latest_result = None
                 self._last_signal_key = ""
                 self._last_signal_ts = 0.0
+                self._last_committed_bar_ts = 0
+                self._last_committed_side = ""
                 self._is_first_eval = True
 
-    def commit_signal(self, signal_key: str, now_ts: Optional[float] = None) -> None:
-        """Record a signal as consumed (called after bot direction/balance checks pass)."""
+    def commit_signal(
+        self,
+        signal_key: str,
+        now_ts: Optional[float] = None,
+        bar_ts: Optional[int] = None,
+        action: Optional[str] = None,
+    ) -> None:
+        """Record a signal as consumed (called ONLY after position actually opens)."""
         if not signal_key:
             return
         with self._lock:
             self._last_signal_key = signal_key
             self._last_signal_ts = float(now_ts if now_ts is not None else time.time())
+            resolved_bar_ts = int(bar_ts or 0)
+            if resolved_bar_ts <= 0 and self.latest_result is not None:
+                resolved_bar_ts = _extract_bar_ts(self.latest_result)
+            if resolved_bar_ts > 0:
+                self._last_committed_bar_ts = resolved_bar_ts
+            if action:
+                self._last_committed_side = str(action).upper()
 
     def update(
         self,
         klines: List[Dict[str, Any]],
         orderbook: Optional[Dict[str, Any]] = None,
+        live_force: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Recompute active Trading Zone, Breakout/Breakdown corridors & state."""
         with self._lock:
+            epoch = self._config_epoch
             lb = self.lookback
             sens = self.sensitivity
             atr_mult = self.atr_multiplier
+            confirm_close = self.confirm_on_close
+            use_lf = self.use_live_force
+
         res = compute_trading_zone(
             klines=klines,
             lookback=lb,
@@ -133,12 +181,18 @@ class TradingZoneTracker:
             atr_multiplier=atr_mult,
             include_historical=False,
             orderbook=orderbook,
+            confirm_on_close=confirm_close,
+            live_force=live_force if use_lf else None,
         )
         with self._lock:
+            # Discard stale in-flight compute if config/timeframe was hot-reloaded mid-flight
+            if epoch != self._config_epoch:
+                return None
             self.latest_result = res
             if self._is_first_eval and res is not None:
                 # Arm baseline on first boot so existing historical breakout doesn't fire retroactively
                 self._last_signal_key = _build_signal_key(res)
+                self._last_committed_bar_ts = _extract_bar_ts(res)
                 self._is_first_eval = False
         return res
 
@@ -146,6 +200,7 @@ class TradingZoneTracker:
         self,
         klines: Optional[List[Dict[str, Any]]] = None,
         orderbook: Optional[Dict[str, Any]] = None,
+        live_force: Optional[Dict[str, Any]] = None,
         now_ts: Optional[float] = None,
         allowed_sides: Optional[Iterable[str]] = None,
         auto_commit: bool = True,
@@ -153,11 +208,11 @@ class TradingZoneTracker:
         """
         Evaluate whether a fresh, tradeable Breakout / Breakdown / Fakeout Reversal signal
         has triggered. Returns None when consolidating, below min_confidence, disallowed side,
-        or on cooldown. Set `auto_commit=False` and call `commit_signal(sig["signal_key"])`
-        after external checks (balance/order execution) to avoid burning cooldown on rejected orders.
+        stale event, same-bar duplicate, blocked by Live Flow Force, or on cooldown. Set
+        `auto_commit=False` and call `commit_signal(...)` only after a position is confirmed open.
         """
         if klines is not None:
-            res = self.update(klines, orderbook=orderbook)
+            res = self.update(klines, orderbook=orderbook, live_force=live_force)
         else:
             with self._lock:
                 res = self.latest_result
@@ -176,30 +231,45 @@ class TradingZoneTracker:
                 return None
 
             now = float(now_ts if now_ts is not None else time.time())
+            cur_bar_ts = _extract_bar_ts(res)
             signal_key = _build_signal_key(res)
 
             if signal_key == self._last_signal_key:
                 return None
+            # Prevent same-bar duplicate or opposite-direction whipsaw on the same candle
+            if cur_bar_ts > 0 and cur_bar_ts == self._last_committed_bar_ts:
+                return None
             if cooldown_secs > 0 and (now - self._last_signal_ts) < cooldown_secs:
                 return None
+
+            # Recency guard: prevent chasing stale breakouts bars later after closing an unrelated trade
+            expected_kind = _STATE_TO_EVENT_KIND.get(state)
+            latest_ev = res.get("latest_event") or {}
+            calc_bar = int(res.get("calculated_at_bar", 0) or 0)
+            if expected_kind and latest_ev.get("kind") == expected_kind:
+                ev_bar = int(latest_ev.get("bar_index", -999))
+                if (calc_bar - ev_bar) > 1:
+                    return None
 
             az = res["active_zone"]
             brk_t = res["breakout_targets"]
             bkd_t = res["breakdown_targets"]
             px = float(res["current_price"])
-            atr = max(float(res.get("atr", 0.0) or 0.0), px * 0.002, 1e-8)
+            price_eps = max(1e-12, abs(px) * 1e-6)
+            atr = max(float(res.get("atr", 0.0) or 0.0), px * 0.002, price_eps)
 
             allowed_set = {str(s).upper() for s in allowed_sides} if allowed_sides is not None else None
 
             signal: Optional[Dict[str, Any]] = None
             if state == "BREAKOUT_CONFIRMED":
-                tp1 = brk_t["tp1"] if brk_t["tp1"] > px else (brk_t["tp2"] if brk_t["tp2"] > px else round(px + atr, 8))
-                tp2 = brk_t["tp2"] if brk_t["tp2"] > tp1 else round(tp1 + atr * 0.8, 8)
-                sl = brk_t["invalidation"] if brk_t["invalidation"] < px else round(max(0.0, px - atr), 8)
+                tp1 = brk_t["tp1"] if brk_t["tp1"] > px else (brk_t["tp2"] if brk_t["tp2"] > px else px + atr)
+                tp2 = brk_t["tp2"] if brk_t["tp2"] > tp1 else tp1 + atr * 0.8
+                sl = brk_t["invalidation"] if brk_t["invalidation"] < px else max(0.0, px - atr)
                 signal = {
                     "action": "BUY",
                     "signal_type": "BREAKOUT_LONG",
                     "signal_key": signal_key,
+                    "bar_time": cur_bar_ts,
                     "timeframe": tf,
                     "entry_price": px,
                     "stop_loss": sl,
@@ -214,13 +284,14 @@ class TradingZoneTracker:
                     "reason": f"Trading Zone Breakout confirmed ({conf}% score, {res['volume_ratio']}x vol)",
                 }
             elif state == "BREAKDOWN_CONFIRMED":
-                tp1 = bkd_t["tp1"] if bkd_t["tp1"] < px else (bkd_t["tp2"] if bkd_t["tp2"] < px else round(max(0.0, px - atr), 8))
-                tp2 = bkd_t["tp2"] if bkd_t["tp2"] < tp1 else round(max(0.0, tp1 - atr * 0.8), 8)
-                sl = bkd_t["invalidation"] if bkd_t["invalidation"] > px else round(px + atr, 8)
+                tp1 = bkd_t["tp1"] if bkd_t["tp1"] < px else (bkd_t["tp2"] if bkd_t["tp2"] < px else max(0.0, px - atr))
+                tp2 = bkd_t["tp2"] if bkd_t["tp2"] < tp1 else max(0.0, tp1 - atr * 0.8)
+                sl = bkd_t["invalidation"] if bkd_t["invalidation"] > px else px + atr
                 signal = {
                     "action": "SELL",
                     "signal_type": "BREAKDOWN_SHORT",
                     "signal_key": signal_key,
+                    "bar_time": cur_bar_ts,
                     "timeframe": tf,
                     "entry_price": px,
                     "stop_loss": sl,
@@ -235,13 +306,14 @@ class TradingZoneTracker:
                     "reason": f"Trading Zone Breakdown confirmed ({conf}% score, {res['volume_ratio']}x vol)",
                 }
             elif enable_fakeout and state == "FAKEOUT_BULL_TRAP":
-                tp1 = az["poc"] if az["poc"] < px else (az["bottom"] if az["bottom"] < px else round(max(0.0, px - atr), 8))
-                tp2 = az["bottom"] if az["bottom"] < tp1 else round(max(0.0, tp1 - atr * 0.8), 8)
-                sl = res["breakout_zone"]["top"] if res["breakout_zone"]["top"] > px else round(px + atr, 8)
+                tp1 = az["poc"] if az["poc"] < px else (az["bottom"] if az["bottom"] < px else max(0.0, px - atr))
+                tp2 = az["bottom"] if az["bottom"] < tp1 else max(0.0, tp1 - atr * 0.8)
+                sl = res["breakout_zone"]["top"] if res["breakout_zone"]["top"] > px else px + atr
                 signal = {
                     "action": "SELL",
                     "signal_type": "FAKEOUT_SHORT",
                     "signal_key": signal_key,
+                    "bar_time": cur_bar_ts,
                     "timeframe": tf,
                     "entry_price": px,
                     "stop_loss": sl,
@@ -256,13 +328,14 @@ class TradingZoneTracker:
                     "reason": f"Bull Trap fakeout sweep above {az['top']} rejected back inside zone",
                 }
             elif enable_fakeout and state == "FAKEOUT_BEAR_TRAP":
-                tp1 = az["poc"] if az["poc"] > px else (az["top"] if az["top"] > px else round(px + atr, 8))
-                tp2 = az["top"] if az["top"] > tp1 else round(tp1 + atr * 0.8, 8)
-                sl = res["breakdown_zone"]["bottom"] if res["breakdown_zone"]["bottom"] < px else round(max(0.0, px - atr), 8)
+                tp1 = az["poc"] if az["poc"] > px else (az["top"] if az["top"] > px else px + atr)
+                tp2 = az["top"] if az["top"] > tp1 else tp1 + atr * 0.8
+                sl = res["breakdown_zone"]["bottom"] if res["breakdown_zone"]["bottom"] < px else max(0.0, px - atr)
                 signal = {
                     "action": "BUY",
                     "signal_type": "FAKEOUT_LONG",
                     "signal_key": signal_key,
+                    "bar_time": cur_bar_ts,
                     "timeframe": tf,
                     "entry_price": px,
                     "stop_loss": sl,
@@ -280,11 +353,47 @@ class TradingZoneTracker:
             if signal is not None:
                 if allowed_set is not None and signal["action"] not in allowed_set:
                     return None
+
+                # Live Limit + Aggressive Flow Force trap / strong-opposition guard
+                lf = res.get("live_orderflow_force") if isinstance(res.get("live_orderflow_force"), dict) else None
+                if lf and lf.get("source_status") != "OFFLINE":
+                    lf_regime = str(lf.get("regime", "NEUTRAL"))
+                    lf_net = float(lf.get("net_score", 0.0) or 0.0)
+                    lf_agg = float(lf.get("aggressive_score", 0.0) or 0.0)
+                    lf_lmt = float(lf.get("limit_score", 0.0) or 0.0)
+                    signal["live_force_regime"] = lf_regime
+                    signal["live_force_net"] = lf_net
+                    signal["live_force_agg"] = lf_agg
+                    signal["live_force_lmt"] = lf_lmt
+
+                    if self.use_live_force:
+                        sig_type = signal["signal_type"]
+                        blocked_reason = None
+                        if sig_type == "BREAKOUT_LONG" and lf_regime in ("ABSORPTION_BEAR", "STRONG_SELLERS"):
+                            blocked_reason = f"Blocked BUY breakout by Live Flow Force: {lf_regime} (net={lf_net:+.1f}%, agg={lf_agg:+.1f}%, lmt={lf_lmt:+.1f}%)"
+                        elif sig_type == "BREAKDOWN_SHORT" and lf_regime in ("ABSORPTION_BULL", "STRONG_BUYERS"):
+                            blocked_reason = f"Blocked SELL breakdown by Live Flow Force: {lf_regime} (net={lf_net:+.1f}%, agg={lf_agg:+.1f}%, lmt={lf_lmt:+.1f}%)"
+                        elif sig_type == "FAKEOUT_SHORT" and lf_regime == "STRONG_BUYERS":
+                            blocked_reason = f"Blocked FAKEOUT_SHORT by Live Flow Force: {lf_regime} (net={lf_net:+.1f}%)"
+                        elif sig_type == "FAKEOUT_LONG" and lf_regime == "STRONG_SELLERS":
+                            blocked_reason = f"Blocked FAKEOUT_LONG by Live Flow Force: {lf_regime} (net={lf_net:+.1f}%)"
+                        if blocked_reason:
+                            logger.info(f"[TradingZoneTracker] {blocked_reason}")
+                            return None
+
                 if auto_commit:
                     self._last_signal_key = signal_key
                     self._last_signal_ts = now
+                    if cur_bar_ts > 0:
+                        self._last_committed_bar_ts = cur_bar_ts
+                    self._last_committed_side = signal["action"]
+                lf_tag = (
+                    f" | Flow={signal['live_force_regime']}({signal['live_force_net']:+.0f}%)"
+                    if "live_force_regime" in signal
+                    else ""
+                )
                 logger.info(
                     f"[TradingZoneTracker] {signal['signal_type']} ({tf}) "
-                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({conf}%)"
+                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({conf}%){lf_tag}"
                 )
             return signal

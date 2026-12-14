@@ -30,7 +30,9 @@ export const useOrderFlowData = (
     includeFootprint: boolean = true,
     tickStep: number = 0,
     imbalanceRatio: number = 3.0,
-    stackedCount: number = 3
+    stackedCount: number = 3,
+    enableVpvr: boolean = true,
+    backgroundCvdOnly: boolean = false
 ): OrderFlowData => {
     const [vpvrData, setVpvrData] = useState<VPVRData[]>([]);
     const [cvdData, setCvdData] = useState<CVDDataPoint[]>([]);
@@ -40,6 +42,10 @@ export const useOrderFlowData = (
     const [error, setError] = useState<string | null>(null);
     const includeFootprintRef = useRef<boolean>(includeFootprint);
     includeFootprintRef.current = includeFootprint;
+    const enableVpvrRef = useRef<boolean>(enableVpvr);
+    enableVpvrRef.current = enableVpvr;
+    const backgroundCvdOnlyRef = useRef<boolean>(backgroundCvdOnly);
+    backgroundCvdOnlyRef.current = backgroundCvdOnly;
     const tickStepRef = useRef<number>(tickStep);
     tickStepRef.current = tickStep;
     const imbalanceRatioRef = useRef<number>(imbalanceRatio);
@@ -137,14 +143,20 @@ export const useOrderFlowData = (
             }
             if (hasPendingFootprint) {
                 hasPendingFootprint = false;
-                setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
+                if (includeFootprintRef.current) {
+                    setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
+                }
             }
             orderFlowThrottleTimer = null;
         };
 
         const scheduleOrderFlowFlush = () => {
             if (!orderFlowThrottleTimer) {
-                const flushDelayMs = isThermalGuardActive() ? 900 : 220;
+                const flushDelayMs = isThermalGuardActive()
+                    ? 1000
+                    : backgroundCvdOnlyRef.current
+                        ? 1000
+                        : 220;
                 orderFlowThrottleTimer = setTimeout(flushOrderFlow, flushDelayMs);
             }
         };
@@ -173,9 +185,29 @@ export const useOrderFlowData = (
             const tsSec = toUnixSec(tsMs);
             const currentCandleTime = alignCandleBucketSec(tsSec, interval);
 
+            const cvdDelta = isBuy ? amount : -amount;
+
+            const prevBarDelta = pendingCvdByBar.get(currentCandleTime);
+            if (prevBarDelta) {
+                prevBarDelta.delta += cvdDelta;
+                if (isBuy) prevBarDelta.buy += amount;
+                else prevBarDelta.sell += amount;
+            } else {
+                pendingCvdByBar.set(currentCandleTime, {
+                    delta: cvdDelta,
+                    buy: isBuy ? amount : 0,
+                    sell: isBuy ? 0 : amount,
+                });
+            }
+
+            // Skip footprint cluster building & 4.5Hz array cloning when Footprint / Candle-Bias is OFF
+            if (!includeFootprintRef.current) {
+                return undefined;
+            }
+
             const activeFootprints = activeFootprintsRef.current;
             if (activeFootprints.length > 0 && currentCandleTime < Number(activeFootprints[activeFootprints.length - 1].time)) {
-                return;
+                return undefined;
             }
 
             if (!activeTickStepRef.current || activeTickStepRef.current <= 0) {
@@ -185,8 +217,6 @@ export const useOrderFlowData = (
                         : computeAdaptivePriceStep(price, 0.0004);
             }
             const activeTickStep = tickStepRef.current > 0 ? tickStepRef.current : activeTickStepRef.current;
-
-            const cvdDelta = isBuy ? amount : -amount;
 
             if (
                 activeFootprints.length === 0 ||
@@ -226,18 +256,6 @@ export const useOrderFlowData = (
             if (isBuy) fpTick.askVolume += amount;
             else fpTick.bidVolume += amount;
 
-            const prevBarDelta = pendingCvdByBar.get(currentCandleTime);
-            if (prevBarDelta) {
-                prevBarDelta.delta += cvdDelta;
-                if (isBuy) prevBarDelta.buy += amount;
-                else prevBarDelta.sell += amount;
-            } else {
-                pendingCvdByBar.set(currentCandleTime, {
-                    delta: cvdDelta,
-                    buy: isBuy ? amount : 0,
-                    sell: isBuy ? 0 : amount,
-                });
-            }
             hasPendingFootprint = true;
             return currentCandle;
         };
@@ -255,6 +273,7 @@ export const useOrderFlowData = (
                 // 1) True-CVD (Binance taker_buy_volume + per-candle delta + divergence)
                 // 2) Real trade-clustered Footprint history (recorded by FootprintRecorder)
                 // 3) OHLCV (for VPVR + baseline context)
+                const needsKlines = enableVpvrRef.current || includeFootprintRef.current;
                 const [cvdRes, fpRes, klinesRes] = await Promise.all([
                     marketDepthService.getOrderflowCVD(upperSym, exchange, interval, 1000).catch(() => null),
                     includeFootprintRef.current
@@ -266,7 +285,9 @@ export const useOrderFlowData = (
                               })
                               .catch(() => null)
                         : Promise.resolve(null),
-                    marketDepthService.getOHLCV(upperSym, exchange, interval, 1000).catch(() => []),
+                    needsKlines
+                        ? marketDepthService.getOHLCV(upperSym, exchange, interval, 1000).catch(() => [])
+                        : Promise.resolve([]),
                 ]);
 
                 if (!isMounted) return;
@@ -310,7 +331,7 @@ export const useOrderFlowData = (
                     }
                 }
 
-                if (rawKlines.length > 0) {
+                if (rawKlines.length > 0 && (enableVpvrRef.current || includeFootprintRef.current)) {
                     const parsedKlines = rawKlines.map((k: any) => ({
                         time: Number(k.time),
                         open: parseFloat(k.open),
@@ -320,6 +341,7 @@ export const useOrderFlowData = (
                         volume: parseFloat(k.volume || 0),
                     }));
 
+                    if (enableVpvrRef.current) {
                     const minPrice = Math.min(...parsedKlines.map((c) => c.low));
                     const maxPrice = Math.max(...parsedKlines.map((c) => c.high));
                     const step = (maxPrice - minPrice) / 60 || computeAdaptivePriceStep(parsedKlines[parsedKlines.length - 1].close);
@@ -375,7 +397,25 @@ export const useOrderFlowData = (
                         sellVolume: data.sell,
                     }));
                     setVpvrData(vpvr);
+                    } else {
+                        setVpvrData([]);
+                    }
 
+                    if (!includeFootprintRef.current) {
+                        activeFootprintsRef.current = [];
+                        if (preResolveBuffer.length > 0) {
+                            for (let i = 0; i < preResolveBuffer.length; i++) {
+                                const buffered = preResolveBuffer[i];
+                                if ((buffered.timestamp || 0) >= fetchStartedAtMs) {
+                                    applyLiveTickToState(buffered);
+                                }
+                            }
+                            preResolveBuffer.length = 0;
+                        }
+                        if (pendingCvdByBar.size > 0) {
+                            scheduleOrderFlowFlush();
+                        }
+                    } else {
                     // ── 3. Real Recorded Footprint Clusters + True-Delta Historical Context ──
                     const realFpMap = new Map<number, FootprintCandleData>();
                     if (fpRes && Array.isArray(fpRes.candles)) {
@@ -521,6 +561,7 @@ export const useOrderFlowData = (
                     if (pendingCvdByBar.size > 0) {
                         scheduleOrderFlowFlush();
                     }
+                    }
                 } else {
                     setVpvrData([]);
                     activeFootprintsRef.current = [];
@@ -538,7 +579,9 @@ export const useOrderFlowData = (
                         );
                         preResolveBuffer.length = 0;
                     }
-                    setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
+                    if (includeFootprintRef.current) {
+                        setFootprintData(cloneFootprintsForState(activeFootprintsRef.current));
+                    }
                     if (pendingCvdByBar.size > 0) {
                         scheduleOrderFlowFlush();
                     }
@@ -683,7 +726,7 @@ export const useOrderFlowData = (
                 unsubscribeLiveBatch = null;
             }
         };
-    }, [symbol, exchange, interval, enabled]);
+    }, [symbol, exchange, interval, enabled, enableVpvr]);
 
     // When Footprint is toggled ON OR user adjusts Tick Grouping / Imbalance / Stacked Count,
     // hydrate server real clusters cleanly WITHOUT wiping CVD or VPVR.

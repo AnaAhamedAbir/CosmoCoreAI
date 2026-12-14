@@ -294,6 +294,8 @@ class WallHunterBot(BaseWallHunterBot):
         self.trading_zone_atr_multiplier = float(config.get("trading_zone_atr_multiplier", 0.45) or 0.45)
         self.trading_zone_min_confidence = int(config.get("trading_zone_min_confidence", 62) or 62)
         self.trading_zone_enable_fakeout = bool(config.get("trading_zone_enable_fakeout", True))
+        self.trading_zone_confirm_on_close = bool(config.get("trading_zone_confirm_on_close", True))
+        self.trading_zone_use_live_force = bool(config.get("trading_zone_use_live_force", True))
         self.trading_zone_tracker = TradingZoneTracker(
             timeframe=self.trading_zone_timeframe,
             lookback=self.trading_zone_lookback,
@@ -301,6 +303,8 @@ class WallHunterBot(BaseWallHunterBot):
             atr_multiplier=self.trading_zone_atr_multiplier,
             min_confidence=self.trading_zone_min_confidence,
             enable_fakeout_reversals=self.trading_zone_enable_fakeout,
+            confirm_on_close=self.trading_zone_confirm_on_close,
+            use_live_force=self.trading_zone_use_live_force,
         ) if self.enable_trading_zone else None
         self.trading_zone_listener = TradingZoneStandaloneListener(self)
         self._trading_zone_task = None
@@ -868,11 +872,13 @@ class WallHunterBot(BaseWallHunterBot):
 
         if getattr(self, 'enable_trading_zone', False):
             tz_fake_str = "ON" if getattr(self, 'trading_zone_enable_fakeout', True) else "OFF"
+            tz_close_str = "ON" if getattr(self, 'trading_zone_confirm_on_close', True) else "OFF"
+            tz_flow_str = "ON" if getattr(self, 'trading_zone_use_live_force', True) else "OFF"
             trigger_logs_console.append(f"- Auto Trading Zone: ACTIVE")
             trigger_logs_console.append(
                 f"  TF: {getattr(self, 'trading_zone_timeframe', '15m')} | LB: {getattr(self, 'trading_zone_lookback', 80)} | "
                 f"Sens: {getattr(self, 'trading_zone_sensitivity', 'balanced')} | ATRx: {getattr(self, 'trading_zone_atr_multiplier', 0.45)} | "
-                f"MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | Fakeout: {tz_fake_str}"
+                f"MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str}"
             )
 
         trigger_console_str = "\n".join(trigger_logs_console)
@@ -1090,37 +1096,132 @@ class WallHunterBot(BaseWallHunterBot):
                         if tz_sig:
                             target_side = 'buy' if tz_sig['action'] == 'BUY' else 'sell'
                             allowed = True
-                            if strat_mode == 'auto':
+
+                            # Respect configured bot safety & confluence filters
+                            if allowed and getattr(self, 'enable_oib_filter', False):
+                                oib_ratio = self.calculate_oib(orderbook, depth=10)
+                                min_oib = getattr(self, 'min_oib_threshold', 0.4)
+                                if (target_side == 'buy' and oib_ratio < min_oib) or (target_side == 'sell' and (1.0 - oib_ratio) < min_oib):
+                                    self._set_decision_status("blocked", f"Trading Zone blocked by OIB Filter ({target_side.upper()})")
+                                    self.logger.info(f"🚫 [TradingZone][OIB] {tz_sig['signal_type']} rejected! OIB={oib_ratio*100:.1f}%")
+                                    allowed = False
+
+                            if allowed and getattr(self, 'enable_btc_correlation', False) and getattr(self, 'btc_correlation_tracker', None):
+                                if not self.btc_correlation_tracker.is_aligned(target_side):
+                                    self._set_decision_status("blocked", "Trading Zone blocked by BTC correlation")
+                                    self.logger.info(f"🚫 [TradingZone][BTC] {tz_sig['signal_type']} rejected! {self.btc_correlation_tracker.get_metrics_string()}")
+                                    allowed = False
+
+                            if allowed and getattr(self, 'enable_ut_trend_filter', False) and getattr(self, 'ut_bot_tracker', None):
+                                if not self.ut_bot_tracker.is_trend_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Trading Zone blocked by UT Trend ({target_side.upper()})")
+                                    self.logger.info(f"🚫 [TradingZone][UT Trend] {tz_sig['signal_type']} rejected! Trend misaligned.")
+                                    allowed = False
+
+                            if allowed and getattr(self, 'enable_supertrend_trend_filter', False) and getattr(self, 'supertrend_tracker', None):
+                                if not self.supertrend_tracker.is_trend_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Trading Zone blocked by Supertrend ({target_side.upper()})")
+                                    self.logger.info(f"🚫 [TradingZone][Supertrend] {tz_sig['signal_type']} rejected! Trend misaligned.")
+                                    allowed = False
+
+                            if allowed and getattr(self, 'dual_engine_tracker', None) and getattr(self.dual_engine_tracker, 'is_enabled', False):
+                                if not self.dual_engine_tracker.is_aligned(target_side):
+                                    self._set_decision_status("blocked", f"Trading Zone blocked by Dual Engine ({target_side.upper()})")
+                                    self.logger.info(f"🚫 [TradingZone][Dual Engine] {tz_sig['signal_type']} rejected!")
+                                    allowed = False
+
+                            if allowed and getattr(self, 'enable_ml_filter', False) and getattr(self, 'ml_predictor', None):
+                                try:
+                                    is_ai_valid = await self.ml_predictor.predict(orderbook, mid_price, target_side)
+                                    if not is_ai_valid:
+                                        self._set_decision_status("blocked", "Trading Zone blocked by ML L2 Filter")
+                                        self.logger.info(f"🚫 [TradingZone][ML] {tz_sig['signal_type']} rejected by L2 ML Confluence!")
+                                        allowed = False
+                                except Exception as ml_err:
+                                    self.logger.warning(f"⚠️ [TradingZone][ML] Predict error (pass-through): {ml_err}")
+
+                            if allowed and getattr(self, 'enable_trend_filter', False) and getattr(self, 'trend_finder', None):
+                                try:
+                                    fetch_limit = max(1200, min(2000, int(getattr(self, 'trend_filter_lookback', 200) or 200) + 50))
+                                    tf_klines = await market_depth_service.fetch_ohlcv(self.symbol, self.exchange_id, '1m', fetch_limit, include_patterns=False)
+                                    if tf_klines:
+                                        close_prices = [float(k['close']) for k in tf_klines]
+                                        volumes = [float(k.get('volume', 0)) for k in tf_klines]
+                                        trend_analysis = await asyncio.to_thread(self.trend_finder.analyze_trend, close_prices)
+                                        is_acceptable, tb_reason = self.trend_finder.is_trend_acceptable(trend_analysis, target_side)
+                                        if is_acceptable and getattr(self, 'enable_trend_volume', False):
+                                            vol_ok, vol_msg = self.trend_finder.check_volume_confirmation(volumes)
+                                            if not vol_ok:
+                                                is_acceptable = False
+                                                tb_reason = vol_msg
+                                        if not is_acceptable:
+                                            self._set_decision_status("blocked", f"Trading Zone blocked by Trend Filter: {str(tb_reason)[:60]}")
+                                            self.logger.info(f"🚫 [TradingZone][Trend Filter] {tz_sig['signal_type']} rejected! {tb_reason}")
+                                            allowed = False
+                                except Exception as tf_err:
+                                    self.logger.warning(f"⚠️ [TradingZone][Trend Filter] OHLCV fetch failed (pass-through): {tf_err}")
+
+                            if allowed and strat_mode == 'auto':
                                 has_bal = await self.spot_bidirectional_executor.validate_balance_for_side(target_side)
                                 if not has_bal:
                                     allowed = False
+
                             if allowed:
                                 tz_reason = f"Trading Zone {tz_sig['signal_type']}"
-                                self.logger.info(
-                                    f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
-                                    f"@ {tz_sig['entry_price']} | Score: {tz_sig['confidence']}% | TP1: {tz_sig['tp1']} | SL: {tz_sig['stop_loss']}"
+                                raw_sl = float(tz_sig.get('stop_loss') or 0.0)
+                                raw_tp = float(tz_sig.get('tp1') or 0.0)
+
+                                def _validate_tz_overrides(ref_px: float):
+                                    if target_side == 'buy':
+                                        ov_sl = raw_sl if (0.0 < raw_sl < ref_px) else None
+                                        ov_tp = raw_tp if (raw_tp > ref_px) else None
+                                    else:
+                                        ov_sl = raw_sl if (raw_sl > ref_px) else None
+                                        ov_tp = raw_tp if (0.0 < raw_tp < ref_px) else None
+                                    return ov_sl, ov_tp
+
+                                tz_flow_tag = (
+                                    f" | Flow: {tz_sig['live_force_regime']} ({tz_sig['live_force_net']:+.0f}%)"
+                                    if "live_force_regime" in tz_sig
+                                    else ""
                                 )
-                                tz_executed = False
                                 if self.enable_proxy_wall:
                                     try:
                                         native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)
                                         native_mid = (native_book['bids'][0][0] + native_book['asks'][0][0]) / 2
+                                        tz_ov_sl, tz_ov_tp = _validate_tz_overrides(native_mid)
+                                        self.logger.info(
+                                            f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
+                                            f"@ {native_mid:.6g} | Score: {tz_sig['confidence']}% | TP1: {tz_ov_tp} | SL: {tz_ov_sl}{tz_flow_tag}"
+                                        )
                                         await self.execute_snipe(
                                             tz_sig['entry_price'], target_side, native_mid,
                                             native_book['bids'][0][0], native_book['asks'][0][0],
+                                            override_sl_price=tz_ov_sl,
+                                            override_tp_price=tz_ov_tp,
                                             reason=tz_reason,
                                         )
-                                        tz_executed = True
                                     except Exception as e:
                                         self.logger.warning(f"Aborting Trading Zone proxy snipe: {e}")
                                 else:
+                                    tz_ov_sl, tz_ov_tp = _validate_tz_overrides(mid_price)
+                                    self.logger.info(
+                                        f"🎯 TRADING ZONE TRIGGER! Executing {tz_sig['signal_type']} ({target_side.upper()}) "
+                                        f"@ {mid_price:.6g} | Score: {tz_sig['confidence']}% | TP1: {tz_ov_tp} | SL: {tz_ov_sl}{tz_flow_tag}"
+                                    )
                                     await self.execute_snipe(
                                         tz_sig['entry_price'], target_side, mid_price, best_bid, best_ask,
+                                        override_sl_price=tz_ov_sl,
+                                        override_tp_price=tz_ov_tp,
                                         reason=tz_reason,
                                     )
-                                    tz_executed = True
-                                if tz_executed:
-                                    self.trading_zone_tracker.commit_signal(tz_sig.get('signal_key', ''))
+                                # Commit signal & cooldown ONLY if a position actually opened
+                                if bool(self.active_pos):
+                                    self.trading_zone_tracker.commit_signal(
+                                        tz_sig.get('signal_key', ''),
+                                        bar_ts=tz_sig.get('bar_time'),
+                                        action=tz_sig.get('action'),
+                                    )
                                     self.tracked_walls.clear()
                         if self.active_pos:
                             continue

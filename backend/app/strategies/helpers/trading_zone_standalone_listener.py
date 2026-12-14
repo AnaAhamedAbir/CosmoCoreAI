@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from typing import Any, Dict, Optional
 from app.services.market_depth_service import market_depth_service
 
 logger = logging.getLogger(__name__)
@@ -11,9 +12,31 @@ _POLL_INTERVAL_MAP = {
     "15m": 15.0,
     "30m": 25.0,
     "1h": 30.0,
+    "2h": 45.0,
     "4h": 60.0,
+    "6h": 90.0,
+    "12h": 120.0,
     "1d": 120.0,
 }
+
+
+def _snapshot_orderbook(raw_ob: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Create a thread-safe shallow snapshot of bids/asks/walls on the event loop thread
+    so CCXT Pro's in-place WebSocket list mutations cannot race with `asyncio.to_thread`.
+    """
+    if not raw_ob or not isinstance(raw_ob, dict):
+        return None
+    bids = raw_ob.get("bids")
+    asks = raw_ob.get("asks")
+    walls = raw_ob.get("walls")
+    snap: Dict[str, Any] = {
+        "bids": [list(lvl) if isinstance(lvl, (list, tuple)) else dict(lvl) for lvl in bids] if bids else [],
+        "asks": [list(lvl) if isinstance(lvl, (list, tuple)) else dict(lvl) for lvl in asks] if asks else [],
+    }
+    if walls:
+        snap["walls"] = [dict(w) if isinstance(w, dict) else list(w) for w in walls]
+    return snap
 
 
 class TradingZoneStandaloneListener:
@@ -60,12 +83,29 @@ class TradingZoneStandaloneListener:
                     exchange_id=self.exchange_id,
                     timeframe=self.tracker.timeframe,
                     limit=fetch_limit,
+                    include_patterns=False,
                 )
 
                 if klines and len(klines) >= 20:
                     latest_time = klines[-1].get("time", klines[-1].get("timestamp", 0))
-                    orderbook = getattr(self.bot, "latest_orderbook", None)
-                    await asyncio.to_thread(self.tracker.update, klines, orderbook)
+                    ob_snapshot = _snapshot_orderbook(getattr(self.bot, "latest_orderbook", None))
+                    live_force = None
+                    if getattr(self.tracker, "use_live_force", True):
+                        try:
+                            from app.services.live_orderflow_force_service import live_orderflow_force_service
+                            last_close = float(klines[-1].get("close", 0.0) or 0.0)
+                            prev_res = getattr(self.tracker, "latest_result", None)
+                            prev_atr = float(prev_res.get("atr", 0.0) or 0.0) if isinstance(prev_res, dict) else None
+                            live_force = await live_orderflow_force_service.compute_for_symbol(
+                                exchange_id=self.exchange_id,
+                                symbol=active_symbol,
+                                current_price=last_close,
+                                fallback_orderbook=ob_snapshot,
+                                atr=prev_atr if (prev_atr and prev_atr > 0.0) else None,
+                            )
+                        except Exception as lf_err:
+                            logger.debug(f"[TradingZone] Live force fetch skipped for {active_symbol}: {lf_err}")
+                    await asyncio.to_thread(self.tracker.update, klines, ob_snapshot, live_force)
                     self.last_candle_time = latest_time
 
                 poll_sec = _POLL_INTERVAL_MAP.get(str(self.tracker.timeframe or "15m").lower(), 15.0)

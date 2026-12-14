@@ -1,14 +1,16 @@
 /**
- * Modular Opportunistic Order-Flow & Liquidation Pool Fusion for Trading Zone Pro
- * ================================================================================
+ * Modular Opportunistic Order-Flow, Liquidation Pool & Live Force Fusion for Trading Zone Pro
+ * ===========================================================================================
  * Strictly isolated pure post-processor:
  * - Zero network requests, zero side effects, zero coupling to Smart S&R or Adaptive Trend Finder.
- * - Consumes already-loaded CVD (`useOrderFlowData`) and Liquidation Pools (`useGodModeData`)
- *   ONLY when available in memory; gracefully becomes a no-op on Spot / Forex / Eco mode.
+ * - Consumes already-loaded CVD (`useOrderFlowData`), Liquidation Pools (`useGodModeData`), and
+ *   Real-Time Limit+Aggressive Flow Force (`useLiveOrderFlowForce`) ONLY when explicitly enabled
+ *   and available in memory; gracefully becomes a no-op on Spot / Forex / Eco mode.
  */
 
 import type { CVDDataPoint, CVDMeta } from '@/components/features/market/CVDChart';
 import type { GodModeState } from '@/hooks/useGodModeData';
+import type { LiveOrderFlowForceSnapshot } from './liveOrderFlowForce';
 import type { TradingZoneResult } from './tradingZonePro';
 
 export type CvdFlowStatus =
@@ -38,15 +40,33 @@ export interface OrderFlowFusionSummary {
     aboveLiqUsd: number;
     belowLiqUsd: number;
     scoreAdjustment: number;
+    liveForceActive?: boolean;
+    liveForceFlag?: string;
+    liveForceLabel?: string;
+    liveForceScoreAdj?: number;
+    liveForceSnapshot?: LiveOrderFlowForceSnapshot | null;
 }
+
+export type TradingZoneOrderFlowFusionMeta = OrderFlowFusionSummary;
 
 export interface TradingZoneOrderFlowInputs {
     cvdData?: CVDDataPoint[] | null;
     cvdMeta?: CVDMeta | null;
     godModeData?: GodModeState | null;
+    enableCvd?: boolean;
+    enableLiq?: boolean;
+    enableLiveForce?: boolean;
+    liveForce?: LiveOrderFlowForceSnapshot | null;
+    candles?: Array<{ time: number; close: number }> | null;
+    timeframe?: string;
 }
 
+const MIN_LIQ_POOL_USD = 25_000;
+const LTF_GODMODE_TIMEFRAMES = new Set(['1m', '3m', '5m']);
+
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+const normSec = (t: number): number => (t > 10_000_000_000 ? Math.floor(t / 1000) : Math.floor(t));
 
 const formatCompactUsd = (val: number): string => {
     if (!Number.isFinite(val) || val <= 0) return '$0';
@@ -56,15 +76,91 @@ const formatCompactUsd = (val: number): string => {
     return `$${val.toFixed(0)}`;
 };
 
+function isGodModePriceConsistent(gm: GodModeState | null, basePrice: number): boolean {
+    if (!gm) return false;
+    const gmPx = Number(gm.current_price);
+    if (!Number.isFinite(gmPx) || gmPx <= 0 || !Number.isFinite(basePrice) || basePrice <= 0) {
+        return true;
+    }
+    return Math.abs(gmPx - basePrice) / basePrice <= 0.05;
+}
+
+function isCvdSeriesFresh(
+    cvdSeries: CVDDataPoint[],
+    base: TradingZoneResult,
+    candles: Array<{ time: number; close: number }> | null | undefined
+): boolean {
+    if (cvdSeries.length === 0) return false;
+    const lastCvdTimeRaw = Number(cvdSeries[cvdSeries.length - 1]?.time);
+    const refTimeRaw = Number(base.evaluatedBarTime ?? base.activeZone.endTime);
+    if (!Number.isFinite(lastCvdTimeRaw) || !Number.isFinite(refTimeRaw)) return true;
+
+    const lastCvdTime = normSec(lastCvdTimeRaw);
+    const refTime = normSec(refTimeRaw);
+
+    let barStepSec = 60;
+    if (Array.isArray(candles) && candles.length >= 2) {
+        const t1 = normSec(Number(candles[candles.length - 1]?.time));
+        const t0 = normSec(Number(candles[candles.length - 2]?.time));
+        if (Number.isFinite(t1) && Number.isFinite(t0) && t1 > t0) {
+            barStepSec = Math.max(60, t1 - t0);
+        }
+    }
+    return Math.abs(refTime - lastCvdTime) <= barStepSec * 5;
+}
+
+function computeWindowPriceMoveAtr(
+    recentCvd: CVDDataPoint[],
+    candles: Array<{ time: number; close: number }> | null | undefined,
+    atr: number
+): number {
+    if (!Number.isFinite(atr) || atr <= 0 || recentCvd.length < 2) return 0;
+
+    // Prefer chart candles aligned to the same window size when provided
+    if (Array.isArray(candles) && candles.length >= recentCvd.length) {
+        const slice = candles.slice(-recentCvd.length);
+        const startClose = Number(slice[0]?.close);
+        const endClose = Number(slice[slice.length - 1]?.close);
+        if (Number.isFinite(startClose) && Number.isFinite(endClose) && startClose > 0 && endClose > 0) {
+            return (endClose - startClose) / atr;
+        }
+    }
+
+    // Fallback to close prices embedded in CVDDataPoint
+    const firstClose = Number(recentCvd[0]?.close);
+    const lastClose = Number(recentCvd[recentCvd.length - 1]?.close);
+    if (Number.isFinite(firstClose) && Number.isFinite(lastClose) && firstClose > 0 && lastClose > 0) {
+        return (lastClose - firstClose) / atr;
+    }
+
+    return 0;
+}
+
 export function applyTradingZoneOrderFlowFusion(
     base: TradingZoneResult | null,
     inputs: TradingZoneOrderFlowInputs
 ): TradingZoneResult | null {
     if (!base) return null;
 
+    const cvdAllowed = inputs.enableCvd !== false;
+    const liqAllowed = inputs.enableLiq !== false;
+    const liveForceAllowed = inputs.enableLiveForce !== false;
+    if (!cvdAllowed && !liqAllowed && !liveForceAllowed) return base;
+
     const cvdSeries = Array.isArray(inputs.cvdData) ? inputs.cvdData : [];
     const cvdMeta = inputs.cvdMeta || null;
-    const gm = inputs.godModeData || null;
+    const rawGm = inputs.godModeData || null;
+    const gm = isGodModePriceConsistent(rawGm, base.currentPrice) ? rawGm : null;
+    const liveForce = inputs.liveForce || null;
+
+    const isBullBreak =
+        base.state === 'BREAKOUT_CONFIRMED' ||
+        base.state === 'TESTING_UPPER' ||
+        base.state === 'FAKEOUT_BEAR_TRAP';
+    const isBearBreak =
+        base.state === 'BREAKDOWN_CONFIRMED' ||
+        base.state === 'TESTING_LOWER' ||
+        base.state === 'FAKEOUT_BULL_TRAP';
 
     let cvdActive = false;
     let isTrueDelta = Boolean(cvdMeta?.isTrueDelta);
@@ -73,91 +169,112 @@ export function applyTradingZoneOrderFlowFusion(
     let cvdScoreAdj = 0;
     let cvdBiasAdj = 0;
 
-    // 1. Opportunistic CVD Flow Confirmation / Divergence
-    if (cvdSeries.length >= 6) {
-        cvdActive = true;
-        const win = Math.min(8, cvdSeries.length);
-        const recent = cvdSeries.slice(-win);
-        const firstVal = Number(recent[0]?.value ?? 0);
-        const lastVal = Number(recent[recent.length - 1]?.value ?? 0);
-        const cvdSlope = lastVal - firstVal;
+    // 1. Opportunistic CVD Flow Confirmation / Live Divergence (strictly gated by enableCvd)
+    if (cvdAllowed) {
+        if (cvdSeries.length >= 6 && isCvdSeriesFresh(cvdSeries, base, inputs.candles)) {
+            const win = Math.min(8, cvdSeries.length);
+            const recent = cvdSeries.slice(-win);
+            const firstVal = Number(recent[0]?.value);
+            const lastVal = Number(recent[recent.length - 1]?.value);
 
-        const deltas = recent.map((p) => Math.abs(Number(p.delta ?? 0))).filter((d) => d > 0);
-        const avgAbsDelta = deltas.length > 0 ? deltas.reduce((a, b) => a + b, 0) / deltas.length : 1;
-        const normSlope = cvdSlope / Math.max(avgAbsDelta, 1e-9);
+            if (Number.isFinite(firstVal) && Number.isFinite(lastVal)) {
+                cvdActive = true;
+                const cvdSlope = lastVal - firstVal;
 
-        const isBullBreak =
-            base.state === 'BREAKOUT_CONFIRMED' ||
-            base.state === 'TESTING_UPPER' ||
-            base.state === 'FAKEOUT_BEAR_TRAP';
-        const isBearBreak =
-            base.state === 'BREAKDOWN_CONFIRMED' ||
-            base.state === 'TESTING_LOWER' ||
-            base.state === 'FAKEOUT_BULL_TRAP';
+                // Normalize multi-bar net CVD slope by sum of absolute bar-to-bar steps -> directional ratio in [-1, +1].
+                // Uses consecutive `value` diffs first so missing/zero optional `delta` never falls back to raw unscaled units.
+                let sumAbsStep = 0;
+                for (let i = 1; i < recent.length; i++) {
+                    const prevV = Number(recent[i - 1]?.value);
+                    const currV = Number(recent[i]?.value);
+                    const valDiff = Number.isFinite(prevV) && Number.isFinite(currV) ? Math.abs(currV - prevV) : NaN;
+                    const rawDelta = Math.abs(Number(recent[i]?.delta ?? NaN));
+                    const absStep =
+                        Number.isFinite(valDiff) && valDiff > 0
+                            ? valDiff
+                            : Number.isFinite(rawDelta) && rawDelta > 0
+                                ? rawDelta
+                                : 0;
+                    sumAbsStep += absStep;
+                }
 
-        if (cvdMeta?.divergence === 'BEARISH' || (isBullBreak && normSlope <= -0.6)) {
-            cvdStatus = 'BEAR_DIVERGENCE';
-            cvdLabel = 'CVD BEAR DIV ⚠';
-            // Bearish CVD divergence weakens bullish breakouts, but confirms bearish breakdowns / bull traps
-            cvdScoreAdj = isBearBreak ? 5 : -10;
-            cvdBiasAdj = -7;
-        } else if (cvdMeta?.divergence === 'BULLISH' || (isBearBreak && normSlope >= 0.6)) {
-            cvdStatus = 'BULL_DIVERGENCE';
-            cvdLabel = 'CVD BULL DIV ⚠';
-            // Bullish CVD divergence weakens bearish breakdowns, but confirms bullish breakouts / bear traps
-            cvdScoreAdj = isBullBreak ? 5 : -10;
-            cvdBiasAdj = 7;
-        } else if (normSlope >= 0.45) {
-            cvdStatus = 'ORGANIC_BULL';
-            cvdLabel = isTrueDelta ? 'TRUE CVD +Δ ✓' : 'CVD +Δ ✓';
-            cvdScoreAdj = isBullBreak ? 8 : 3;
-            cvdBiasAdj = 6;
-        } else if (normSlope <= -0.45) {
-            cvdStatus = 'ORGANIC_BEAR';
-            cvdLabel = isTrueDelta ? 'TRUE CVD -Δ ✓' : 'CVD -Δ ✓';
-            cvdScoreAdj = isBearBreak ? 8 : 3;
-            cvdBiasAdj = -6;
-        } else {
-            cvdStatus = 'NEUTRAL';
-            cvdLabel = isTrueDelta ? 'TRUE CVD FLAT' : 'CVD FLAT';
-        }
-    } else if (gm?.candle_orderflow) {
-        cvdActive = true;
-        isTrueDelta = true;
-        const cof = gm.candle_orderflow;
-        const isBullBreak =
-            base.state === 'BREAKOUT_CONFIRMED' ||
-            base.state === 'TESTING_UPPER' ||
-            base.state === 'FAKEOUT_BEAR_TRAP';
-        const isBearBreak =
-            base.state === 'BREAKDOWN_CONFIRMED' ||
-            base.state === 'TESTING_LOWER' ||
-            base.state === 'FAKEOUT_BULL_TRAP';
-        if (cof.divergence === 'BEAR_DIV') {
-            cvdStatus = 'BEAR_DIVERGENCE';
-            cvdLabel = 'OF BEAR DIV ⚠';
-            cvdScoreAdj = isBearBreak ? 4 : -8;
-            cvdBiasAdj = -5;
-        } else if (cof.divergence === 'BULL_DIV') {
-            cvdStatus = 'BULL_DIVERGENCE';
-            cvdLabel = 'OF BULL DIV ⚠';
-            cvdScoreAdj = isBullBreak ? 4 : -8;
-            cvdBiasAdj = 5;
-        } else if (cof.close_bias === 'BULLISH') {
-            cvdStatus = 'ORGANIC_BULL';
-            cvdLabel = 'OF +Δ ✓';
-            cvdBiasAdj = 4;
-        } else if (cof.close_bias === 'BEARISH') {
-            cvdStatus = 'ORGANIC_BEAR';
-            cvdLabel = 'OF -Δ ✓';
-            cvdBiasAdj = -4;
-        } else {
-            cvdStatus = 'NEUTRAL';
-            cvdLabel = 'OF NEUTRAL';
+                const normSlope = sumAbsStep > 1e-12 ? clamp(cvdSlope / sumAbsStep, -1, 1) : 0;
+                const priceMoveAtr = computeWindowPriceMoveAtr(recent, inputs.candles, base.atr);
+
+                // Compute live divergence directly from recent price action + live CVD slope (never stale cvdMeta.divergence)
+                const liveBearDiv =
+                    (isBullBreak && normSlope <= -0.30) ||
+                    (priceMoveAtr >= 0.40 && normSlope <= -0.32);
+                const liveBullDiv =
+                    (isBearBreak && normSlope >= 0.30) ||
+                    (priceMoveAtr <= -0.40 && normSlope >= 0.32);
+
+                if (liveBearDiv) {
+                    cvdStatus = 'BEAR_DIVERGENCE';
+                    cvdLabel = 'CVD BEAR DIV ⚠';
+                    // Bearish CVD divergence weakens bullish breakouts, confirms bearish breakdowns / bull traps
+                    cvdScoreAdj = isBearBreak ? 5 : isBullBreak ? -10 : -5;
+                    cvdBiasAdj = -7;
+                } else if (liveBullDiv) {
+                    cvdStatus = 'BULL_DIVERGENCE';
+                    cvdLabel = 'CVD BULL DIV ⚠';
+                    // Bullish CVD divergence weakens bearish breakdowns, confirms bullish breakouts / bear traps
+                    cvdScoreAdj = isBullBreak ? 5 : isBearBreak ? -10 : -5;
+                    cvdBiasAdj = 7;
+                } else if (normSlope >= 0.35) {
+                    cvdStatus = 'ORGANIC_BULL';
+                    cvdLabel = isTrueDelta ? 'TRUE CVD +Δ ✓' : 'CVD +Δ ✓';
+                    // Never reward opposing bearish states with positive confirmation score
+                    cvdScoreAdj = isBullBreak ? 8 : isBearBreak ? -5 : 3;
+                    cvdBiasAdj = 6;
+                } else if (normSlope <= -0.35) {
+                    cvdStatus = 'ORGANIC_BEAR';
+                    cvdLabel = isTrueDelta ? 'TRUE CVD -Δ ✓' : 'CVD -Δ ✓';
+                    // Never reward opposing bullish states with positive confirmation score
+                    cvdScoreAdj = isBearBreak ? 8 : isBullBreak ? -5 : 3;
+                    cvdBiasAdj = -6;
+                } else {
+                    cvdStatus = 'NEUTRAL';
+                    cvdLabel = isTrueDelta ? 'TRUE CVD FLAT' : 'CVD FLAT';
+                }
+            }
+        } else if (gm?.candle_orderflow) {
+            // Restrict 1m GodMode candle_orderflow fallback to LTF (1m/3m/5m) and non-EARLY bar phase
+            const tf = String(inputs.timeframe || '').toLowerCase();
+            const isLtf = LTF_GODMODE_TIMEFRAMES.has(tf);
+            const cof = gm.candle_orderflow;
+            if (isLtf && cof.phase !== 'EARLY') {
+                cvdActive = true;
+                isTrueDelta = true;
+                if (cof.divergence === 'BEAR_DIV') {
+                    cvdStatus = 'BEAR_DIVERGENCE';
+                    cvdLabel = 'OF BEAR DIV ⚠';
+                    cvdScoreAdj = isBearBreak ? 4 : isBullBreak ? -8 : -4;
+                    cvdBiasAdj = -5;
+                } else if (cof.divergence === 'BULL_DIV') {
+                    cvdStatus = 'BULL_DIVERGENCE';
+                    cvdLabel = 'OF BULL DIV ⚠';
+                    cvdScoreAdj = isBullBreak ? 4 : isBearBreak ? -8 : -4;
+                    cvdBiasAdj = 5;
+                } else if (cof.close_bias === 'BULLISH') {
+                    cvdStatus = 'ORGANIC_BULL';
+                    cvdLabel = 'OF +Δ ✓';
+                    cvdScoreAdj = isBullBreak ? 5 : isBearBreak ? -4 : 2;
+                    cvdBiasAdj = 4;
+                } else if (cof.close_bias === 'BEARISH') {
+                    cvdStatus = 'ORGANIC_BEAR';
+                    cvdLabel = 'OF -Δ ✓';
+                    cvdScoreAdj = isBearBreak ? 5 : isBullBreak ? -4 : 2;
+                    cvdBiasAdj = -4;
+                } else {
+                    cvdStatus = 'NEUTRAL';
+                    cvdLabel = 'OF NEUTRAL';
+                }
+            }
         }
     }
 
-    // 2. Opportunistic Liquidation Pool Magnet / Sweep Trap Risk (Futures only when GodMode active)
+    // 2. Opportunistic Liquidation Pool Magnet / Sweep Trap Risk (strictly gated by enableLiq)
     let liqActive = false;
     let liqFlag: LiqClusterFlag = 'OFFLINE';
     let liqLabel = '';
@@ -166,82 +283,253 @@ export function applyTradingZoneOrderFlowFusion(
     let liqScoreAdj = 0;
     let liqBiasAdj = 0;
 
-    const pools = Array.isArray(gm?.liquidation_pools) ? gm!.liquidation_pools! : [];
-    const summary = gm?.liquidation_pool_summary || null;
+    if (liqAllowed && gm) {
+        const pools = Array.isArray(gm.liquidation_pools) ? gm.liquidation_pools : [];
+        const summary = gm.liquidation_pool_summary || null;
 
-    if (pools.length > 0 || summary) {
-        liqActive = true;
-        const upperLimit = Math.max(base.breakoutZone.top, base.breakoutTargets.tp1);
-        const lowerLimit = Math.min(base.breakdownZone.bottom, base.breakdownTargets.tp1);
+        if (pools.length > 0 || summary) {
+            const upperLimit = Math.max(base.breakoutZone.top, base.breakoutTargets.tp1);
+            const lowerLimit = Math.min(base.breakdownZone.bottom, base.breakdownTargets.tp1);
 
-        for (const p of pools) {
-            const px = Number(p?.price);
-            const usd = Number(p?.estimated_usd || 0);
-            if (!Number.isFinite(px) || usd <= 0) continue;
-            if (p.side === 'SHORT_LIQ' && px >= base.activeZone.upperBandBottom && px <= upperLimit) {
-                aboveLiqUsd += usd;
-            } else if (p.side === 'LONG_LIQ' && px <= base.activeZone.lowerBandTop && px >= lowerLimit) {
-                belowLiqUsd += usd;
+            for (const p of pools) {
+                if (!p || p.is_sweeping) continue;
+                const px = Number(p.price);
+                const rawUsd = Number(p.estimated_usd);
+                const depletedUsd = Number(p.depleted_usd || 0);
+                const remainingUsd = Number.isFinite(rawUsd)
+                    ? rawUsd - (Number.isFinite(depletedUsd) && depletedUsd > 0 ? depletedUsd : 0)
+                    : 0;
+                if (!Number.isFinite(px) || !Number.isFinite(remainingUsd) || remainingUsd <= 0) continue;
+
+                if (p.side === 'SHORT_LIQ' && px >= base.activeZone.upperBandBottom && px <= upperLimit) {
+                    aboveLiqUsd += remainingUsd;
+                } else if (p.side === 'LONG_LIQ' && px <= base.activeZone.lowerBandTop && px >= lowerLimit) {
+                    belowLiqUsd += remainingUsd;
+                }
             }
-        }
 
-        if (aboveLiqUsd === 0 && summary?.nearest_short_pool) {
-            const sp = summary.nearest_short_pool;
-            if (sp.price >= base.activeZone.upperBandBottom && sp.price <= upperLimit) {
-                aboveLiqUsd = Number(sp.estimated_usd || 0);
+            if (aboveLiqUsd === 0 && summary?.nearest_short_pool) {
+                const sp = summary.nearest_short_pool;
+                const spPx = Number(sp.price);
+                const spUsd = Number(sp.estimated_usd);
+                if (
+                    Number.isFinite(spPx) &&
+                    Number.isFinite(spUsd) &&
+                    spUsd > 0 &&
+                    spPx >= base.activeZone.upperBandBottom &&
+                    spPx <= upperLimit
+                ) {
+                    aboveLiqUsd = spUsd;
+                }
             }
-        }
-        if (belowLiqUsd === 0 && summary?.nearest_long_pool) {
-            const lp = summary.nearest_long_pool;
-            if (lp.price <= base.activeZone.lowerBandTop && lp.price >= lowerLimit) {
-                belowLiqUsd = Number(lp.estimated_usd || 0);
+            if (belowLiqUsd === 0 && summary?.nearest_long_pool) {
+                const lp = summary.nearest_long_pool;
+                const lpPx = Number(lp.price);
+                const lpUsd = Number(lp.estimated_usd);
+                if (
+                    Number.isFinite(lpPx) &&
+                    Number.isFinite(lpUsd) &&
+                    lpUsd > 0 &&
+                    lpPx <= base.activeZone.lowerBandTop &&
+                    lpPx >= lowerLimit
+                ) {
+                    belowLiqUsd = lpUsd;
+                }
             }
-        }
 
-        const nearUpperSweepZone =
-            (base.state === 'TESTING_UPPER' || base.state === 'BREAKOUT_CONFIRMED') &&
-            aboveLiqUsd > 0 &&
-            cvdStatus === 'BEAR_DIVERGENCE';
-        const nearLowerSweepZone =
-            (base.state === 'TESTING_LOWER' || base.state === 'BREAKDOWN_CONFIRMED') &&
-            belowLiqUsd > 0 &&
-            cvdStatus === 'BULL_DIVERGENCE';
+            // Only activate liquidation fusion when meaningful pools (>= $25K) actually sit in the zone corridors
+            if (aboveLiqUsd >= MIN_LIQ_POOL_USD || belowLiqUsd >= MIN_LIQ_POOL_USD) {
+                liqActive = true;
 
-        if (nearUpperSweepZone || nearLowerSweepZone) {
-            liqFlag = 'LIQ_SWEEP_TRAP_RISK';
-            liqLabel = `LIQ SWEEP RISK ⚠`;
-            liqScoreAdj = -10;
-        } else if (aboveLiqUsd > belowLiqUsd * 1.35 && aboveLiqUsd > 0) {
-            liqFlag = 'SHORT_LIQ_MAGNET';
-            liqLabel = `LIQ ▲ ${formatCompactUsd(aboveLiqUsd)}`;
-            liqScoreAdj = base.biasDirection === 'bullish' ? 5 : 0;
-            liqBiasAdj = 5;
-        } else if (belowLiqUsd > aboveLiqUsd * 1.35 && belowLiqUsd > 0) {
-            liqFlag = 'LONG_LIQ_MAGNET';
-            liqLabel = `LIQ ▼ ${formatCompactUsd(belowLiqUsd)}`;
-            liqScoreAdj = base.biasDirection === 'bearish' ? 5 : 0;
-            liqBiasAdj = -5;
-        } else {
-            liqFlag = 'BALANCED';
-            liqLabel = 'LIQ BALANCED';
+                const nearUpperSweepZone =
+                    (base.state === 'TESTING_UPPER' || base.state === 'BREAKOUT_CONFIRMED') &&
+                    aboveLiqUsd >= MIN_LIQ_POOL_USD &&
+                    cvdStatus === 'BEAR_DIVERGENCE';
+                const nearLowerSweepZone =
+                    (base.state === 'TESTING_LOWER' || base.state === 'BREAKDOWN_CONFIRMED') &&
+                    belowLiqUsd >= MIN_LIQ_POOL_USD &&
+                    cvdStatus === 'BULL_DIVERGENCE';
+
+                if (nearUpperSweepZone || nearLowerSweepZone) {
+                    liqFlag = 'LIQ_SWEEP_TRAP_RISK';
+                    liqLabel = 'LIQ SWEEP RISK ⚠';
+                    liqScoreAdj = -10;
+                    liqBiasAdj = nearUpperSweepZone ? -4 : 4;
+                } else if (aboveLiqUsd >= MIN_LIQ_POOL_USD && aboveLiqUsd > belowLiqUsd * 1.35) {
+                    liqFlag = 'SHORT_LIQ_MAGNET';
+                    liqLabel = `LIQ ▲ ${formatCompactUsd(aboveLiqUsd)}`;
+                    liqScoreAdj = isBullBreak || base.biasDirection === 'bullish' ? 5 : isBearBreak ? -4 : 0;
+                    liqBiasAdj = 5;
+                } else if (belowLiqUsd >= MIN_LIQ_POOL_USD && belowLiqUsd > aboveLiqUsd * 1.35) {
+                    liqFlag = 'LONG_LIQ_MAGNET';
+                    liqLabel = `LIQ ▼ ${formatCompactUsd(belowLiqUsd)}`;
+                    liqScoreAdj = isBearBreak || base.biasDirection === 'bearish' ? 5 : isBullBreak ? -4 : 0;
+                    liqBiasAdj = -5;
+                } else {
+                    liqFlag = 'BALANCED';
+                    liqLabel = 'LIQ BALANCED';
+                }
+            } else {
+                // Zero meaningful pools inside zone corridors -> stay OFFLINE rather than misleadingly reporting BALANCED
+                aboveLiqUsd = 0;
+                belowLiqUsd = 0;
+            }
         }
     }
 
-    if (!cvdActive && !liqActive) {
+    // 3. Real-Time Limit + Aggressive Trader Dominance Force Fusion (strictly gated by enableLiveForce)
+    let liveForceActive = false;
+    let liveForceFlag = 'OFFLINE';
+    let liveForceLabel = '';
+    let liveForceScoreAdj = 0;
+    let liveForceBiasAdj = 0;
+
+    if (liveForceAllowed && liveForce && liveForce.sourceStatus !== 'OFFLINE') {
+        liveForceActive = true;
+        liveForceFlag = liveForce.regime;
+        liveForceLabel = liveForce.badgeLabel;
+
+        const isBullState = base.state === 'BREAKOUT_CONFIRMED' || base.state === 'TESTING_UPPER';
+        const isBearState = base.state === 'BREAKDOWN_CONFIRMED' || base.state === 'TESTING_LOWER';
+
+        if (isBullState) {
+            switch (liveForce.regime) {
+                case 'STRONG_BUYERS':
+                    liveForceScoreAdj = 8;
+                    liveForceBiasAdj = 6;
+                    liveForceLabel = 'FLOW ▲▲ BUYERS';
+                    break;
+                case 'BUYERS':
+                    liveForceScoreAdj = 4;
+                    liveForceBiasAdj = 3;
+                    liveForceLabel = 'FLOW ▲ BUYERS';
+                    break;
+                case 'ABSORPTION_BEAR':
+                    liveForceScoreAdj = -12;
+                    liveForceBiasAdj = -6;
+                    liveForceLabel = '⚡ SELL ABSORB TRAP';
+                    break;
+                case 'STRONG_SELLERS':
+                    liveForceScoreAdj = -10;
+                    liveForceBiasAdj = -6;
+                    liveForceLabel = 'FLOW ▼▼ OPPOSED';
+                    break;
+                case 'SELLERS':
+                    liveForceScoreAdj = -6;
+                    liveForceBiasAdj = -3;
+                    liveForceLabel = 'FLOW ▼ OPPOSED';
+                    break;
+                case 'CONFLICT':
+                    liveForceScoreAdj = -4;
+                    liveForceBiasAdj = 0;
+                    liveForceLabel = '⚡ FLOW FIGHT';
+                    break;
+                default:
+                    break;
+            }
+        } else if (isBearState) {
+            switch (liveForce.regime) {
+                case 'STRONG_SELLERS':
+                    liveForceScoreAdj = 8;
+                    liveForceBiasAdj = -6;
+                    liveForceLabel = 'FLOW ▼▼ SELLERS';
+                    break;
+                case 'SELLERS':
+                    liveForceScoreAdj = 4;
+                    liveForceBiasAdj = -3;
+                    liveForceLabel = 'FLOW ▼ SELLERS';
+                    break;
+                case 'ABSORPTION_BULL':
+                    liveForceScoreAdj = -12;
+                    liveForceBiasAdj = 6;
+                    liveForceLabel = '⚡ BUY ABSORB TRAP';
+                    break;
+                case 'STRONG_BUYERS':
+                    liveForceScoreAdj = -10;
+                    liveForceBiasAdj = 6;
+                    liveForceLabel = 'FLOW ▲▲ OPPOSED';
+                    break;
+                case 'BUYERS':
+                    liveForceScoreAdj = -6;
+                    liveForceBiasAdj = 3;
+                    liveForceLabel = 'FLOW ▲ OPPOSED';
+                    break;
+                case 'CONFLICT':
+                    liveForceScoreAdj = -4;
+                    liveForceBiasAdj = 0;
+                    liveForceLabel = '⚡ FLOW FIGHT';
+                    break;
+                default:
+                    break;
+            }
+        } else if (base.state === 'FAKEOUT_BULL_TRAP') {
+            if (liveForce.regime === 'STRONG_SELLERS' || liveForce.regime === 'ABSORPTION_BEAR') {
+                liveForceScoreAdj = 6;
+                liveForceBiasAdj = -4;
+                liveForceLabel =
+                    liveForce.regime === 'ABSORPTION_BEAR' ? '⚡ SELL ABSORB ✓' : 'FLOW ▼▼ CONFIRMS';
+            } else if (liveForce.regime === 'STRONG_BUYERS') {
+                liveForceScoreAdj = -6;
+                liveForceBiasAdj = 0;
+                liveForceLabel = 'FLOW ▲▲ OPPOSED';
+            }
+        } else if (base.state === 'FAKEOUT_BEAR_TRAP') {
+            if (liveForce.regime === 'STRONG_BUYERS' || liveForce.regime === 'ABSORPTION_BULL') {
+                liveForceScoreAdj = 6;
+                liveForceBiasAdj = 4;
+                liveForceLabel =
+                    liveForce.regime === 'ABSORPTION_BULL' ? '⚡ BUY ABSORB ✓' : 'FLOW ▲▲ CONFIRMS';
+            } else if (liveForce.regime === 'STRONG_SELLERS') {
+                liveForceScoreAdj = -6;
+                liveForceBiasAdj = 0;
+                liveForceLabel = 'FLOW ▼▼ OPPOSED';
+            }
+        } else {
+            // Neutral / consolidating / coiling / trending states: subtle directional bias nudge
+            liveForceScoreAdj = 0;
+            liveForceBiasAdj = clamp(Math.round(liveForce.netScore * 0.06), -5, 5);
+        }
+    }
+
+    if (!cvdActive && !liqActive && !liveForceActive) {
         return base;
     }
 
-    const totalScoreAdj = cvdScoreAdj + liqScoreAdj;
-    const nextBiasPct = Math.round(clamp(base.biasPct + cvdBiasAdj + liqBiasAdj, 5, 95));
+    const totalScoreAdj = cvdScoreAdj + liqScoreAdj + liveForceScoreAdj;
+    const nextBiasPct = Math.round(clamp(base.biasPct + cvdBiasAdj + liqBiasAdj + liveForceBiasAdj, 5, 95));
     const nextBiasDir: 'bullish' | 'bearish' | 'neutral' =
         nextBiasPct >= 56 ? 'bullish' : nextBiasPct <= 44 ? 'bearish' : 'neutral';
-    const nextConf = Math.round(clamp(base.confirmationScore + totalScoreAdj, 25, 99));
+
+    // Preserve base scores < 25 when totalScoreAdj === 0 instead of artificially inflating to 25
+    const nextConf =
+        totalScoreAdj === 0
+            ? base.confirmationScore
+            : Math.round(clamp(base.confirmationScore + totalScoreAdj, Math.min(25, base.confirmationScore), 99));
+
+    // Keep fresh latestEvent confidence synchronized with OrderFlow fusion score adjustments
+    let nextEvents = base.events;
+    let nextLatestEvent = base.latestEvent;
+    if (
+        totalScoreAdj !== 0 &&
+        base.latestEvent &&
+        (base.latestEvent.time === base.evaluatedBarTime || base.latestEvent.barIndex >= base.calculatedAtBar - 1)
+    ) {
+        const adjustedEventConf = Math.round(
+            clamp(base.latestEvent.confidence + totalScoreAdj, Math.min(25, base.latestEvent.confidence), 99)
+        );
+        nextLatestEvent = { ...base.latestEvent, confidence: adjustedEventConf };
+        nextEvents = base.events.map((ev, idx) =>
+            idx === base.events.length - 1 ? nextLatestEvent! : ev
+        );
+    }
 
     return {
         ...base,
         biasPct: nextBiasPct,
         biasDirection: nextBiasDir,
         confirmationScore: nextConf,
+        events: nextEvents,
+        latestEvent: nextLatestEvent,
         orderFlowFusion: {
             active: true,
             cvdActive,
@@ -254,6 +542,11 @@ export function applyTradingZoneOrderFlowFusion(
             aboveLiqUsd: Math.round(aboveLiqUsd),
             belowLiqUsd: Math.round(belowLiqUsd),
             scoreAdjustment: totalScoreAdj,
+            liveForceActive,
+            liveForceFlag,
+            liveForceLabel,
+            liveForceScoreAdj,
+            liveForceSnapshot: liveForceActive ? liveForce : null,
         },
     };
 }

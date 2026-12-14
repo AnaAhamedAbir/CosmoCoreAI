@@ -10,9 +10,10 @@ import type { SMCResult } from '@/utils/smartMoneyConcepts';
 import { calculateAdaptiveTrendFinder, type TrendFinderResult } from '@/utils/indicators';
 import { calculateIchimokuPro, playIchimokuAlertSound, type IchimokuProResult } from '@/utils/ichimokuPro';
 import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSound, type TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
-import { calculateTradingZonePro, evaluateMtfTradingZone, type TradingZoneMtfConfluence, type TradingZoneResult } from '@/utils/tradingZonePro';
+import { calculateTradingZonePro, evaluateMtfTradingZoneFromResult, type TradingZoneMtfConfluence, type TradingZoneResult } from '@/utils/tradingZonePro';
 import { applyTradingZoneOrderFlowFusion } from '@/utils/tradingZoneOrderFlowFusion';
-import { sanitizeAndSortCandles } from '@/utils/candleTime';
+import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
+import { intervalToSec, sanitizeAndSortCandles } from '@/utils/candleTime';
 import { formatDisplayPrice, startStaggeredInterval } from '../orderFlowHelpers';
 
 export interface UseChartProOverlayIndicatorsParams {
@@ -57,12 +58,13 @@ export interface UseChartProOverlayIndicatorsParams {
     liveOrderbookRef: React.MutableRefObject<{ bids: any[]; asks: any[] }>;
     cvdDataRef: React.MutableRefObject<any[]>;
     cvdMetaRef: React.MutableRefObject<any>;
+    liveForceRef?: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
     setFiboData: React.Dispatch<React.SetStateAction<FibonacciData | null>>;
     setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuProResult | null>>;
     setTrendFinderData: React.Dispatch<React.SetStateAction<TrendFinderResult | null>>;
     setTrendFinderMtfData: React.Dispatch<React.SetStateAction<TrendMtfConfluence | null>>;
-    setTradingZoneData: React.Dispatch<React.SetStateAction<TradingZoneResult | null>>;
-    setTradingZoneMtfData: React.Dispatch<React.SetStateAction<TradingZoneMtfConfluence | null>>;
+    setTradingZoneData: (result: TradingZoneResult | null, ctxKey?: string) => void;
+    setTradingZoneMtfData: (mtf: TradingZoneMtfConfluence | null, ctxKey?: string) => void;
 }
 
 export function useChartProOverlayIndicators({
@@ -107,6 +109,7 @@ export function useChartProOverlayIndicators({
     liveOrderbookRef,
     cvdDataRef,
     cvdMetaRef,
+    liveForceRef,
     setFiboData,
     setIchimokuData,
     setTrendFinderData,
@@ -117,6 +120,22 @@ export function useChartProOverlayIndicators({
     const htfFiboInFlightRef = useRef<Set<string>>(new Set());
     const ichimokuInitedRef = useRef<boolean>(false);
     const lastAlertedIchimokuSigRef = useRef<string>('');
+    const tradingZoneParamKeyRef = useRef<string>('');
+    const lastTradingZoneSigRef = useRef<string>('');
+    const lastTradingZoneMtfSigRef = useRef<string>('');
+    const cachedHtfZoneRef = useRef<{
+        cacheKey: string;
+        lastBarTime: number;
+        lastBarHigh: number;
+        lastBarLow: number;
+        lastBarClose: number;
+        configSig: string;
+        htfResult: TradingZoneResult | null;
+    } | null>(null);
+    const tzShowFakeoutsRef = useRef<boolean>(indicatorSettings.tradingZoneShowFakeouts !== false);
+    tzShowFakeoutsRef.current = indicatorSettings.tradingZoneShowFakeouts !== false;
+    const tzEnableAlertsRef = useRef<boolean>(indicatorSettings.tradingZoneEnableAlerts !== false);
+    tzEnableAlertsRef.current = indicatorSettings.tradingZoneEnableAlerts !== false;
 
     useEffect(() => {
         if (!indicatorSettings.showAutoFibo) {
@@ -661,23 +680,48 @@ export function useChartProOverlayIndicators({
     // Auto Trading Zone & Breakout/Breakdown Pro Calculation (Active Zone + Squeeze + Fakeout Trap + MTF + L2 Boost + Alerts)
     useEffect(() => {
         if (!indicatorSettings.showTradingZone) {
-            setTradingZoneData(null);
-            setTradingZoneMtfData(null);
+            setTradingZoneData(null, '');
+            setTradingZoneMtfData(null, '');
             tradingZoneInitedRef.current = false;
             tradingZoneContextKeyRef.current = '';
+            tradingZoneParamKeyRef.current = '';
+            lastAlertedTradingZoneRef.current = '';
+            lastTradingZoneSigRef.current = '';
+            lastTradingZoneMtfSigRef.current = '';
+            cachedHtfZoneRef.current = null;
             return;
         }
 
+        const tzLookback = indicatorSettings.tradingZoneLookback ?? 80;
+        const tzSensitivity = indicatorSettings.tradingZoneSensitivity || 'balanced';
+        const tzAtrMult = indicatorSettings.tradingZoneAtrMult ?? 0.45;
+        const tzConfirmOnClose = indicatorSettings.tradingZoneConfirmOnClose !== false;
+        const tzIncludeHistorical = Boolean(indicatorSettings.tradingZoneShowHistorical);
+        const tzUseL2 = isProUser && indicatorSettings.tradingZoneL2Confluence !== false;
+        const tzUseCvd = isProUser && indicatorSettings.tradingZoneCvdFusion !== false;
+        const tzUseLiq = isProUser && indicatorSettings.tradingZoneLiqFusion !== false;
+        const tzUseLiveForce = isProUser && indicatorSettings.tradingZoneLiveForceArrow !== false;
+
         const ctxKey = `${exchange}:${symbol.toUpperCase()}:${interval}`;
+        const coreParamKey = `${tzLookback}:${tzSensitivity}:${tzAtrMult}:${tzConfirmOnClose ? 1 : 0}`;
         if (tradingZoneContextKeyRef.current !== ctxKey) {
             tradingZoneContextKeyRef.current = ctxKey;
+            tradingZoneParamKeyRef.current = coreParamKey;
             tradingZoneInitedRef.current = false;
+            lastAlertedTradingZoneRef.current = '';
+            lastTradingZoneSigRef.current = '';
+            lastTradingZoneMtfSigRef.current = '';
+            cachedHtfZoneRef.current = null;
             latestTradingZoneResultRef.current = null;
-            setTradingZoneData(null);
-            setTradingZoneMtfData(null);
-        } else {
-            // Re-arm alert baseline when sensitivity/lookback/ATR parameters change so tweaks don't trigger spurious alerts
+            setTradingZoneData(null, '');
+            setTradingZoneMtfData(null, '');
+        } else if (tradingZoneParamKeyRef.current !== coreParamKey) {
+            // Re-arm alert baseline ONLY when core detection parameters change (NOT on scrollback/tab-resume/split-chart switch/display toggles)
+            tradingZoneParamKeyRef.current = coreParamKey;
             tradingZoneInitedRef.current = false;
+            lastTradingZoneSigRef.current = '';
+            lastTradingZoneMtfSigRef.current = '';
+            cachedHtfZoneRef.current = null;
         }
 
         let isCancelled = false;
@@ -685,42 +729,126 @@ export function useChartProOverlayIndicators({
         let lastCalcAt = 0;
         let lastOfSig = '';
 
-        const tzLookback = indicatorSettings.tradingZoneLookback ?? 80;
-        const tzSensitivity = indicatorSettings.tradingZoneSensitivity || 'balanced';
-        const tzAtrMult = indicatorSettings.tradingZoneAtrMult ?? 0.45;
-        const tzIncludeHistorical = Boolean(indicatorSettings.tradingZoneShowHistorical);
-        const tzUseL2 = isProUser && indicatorSettings.tradingZoneL2Confluence !== false;
-        const tzUseCvd = isProUser && indicatorSettings.tradingZoneCvdFusion !== false;
-        const tzUseLiq = isProUser && indicatorSettings.tradingZoneLiqFusion !== false;
+        const resolveStrictlyHigherTf = (chartInt: string, configured: string): string | null => {
+            const chartSec = intervalToSec(chartInt);
+            const ladder = ['15m', '1h', '4h', '1d', '1w'];
+            if (configured === 'auto') {
+                const autoMap: Record<string, string | null> = {
+                    '1s': '1m',
+                    '5s': '1m',
+                    '15s': '5m',
+                    '30s': '5m',
+                    '1m': '15m',
+                    '3m': '15m',
+                    '5m': '1h',
+                    '15m': '4h',
+                    '30m': '4h',
+                    '45m': '4h',
+                    '1h': '4h',
+                    '2h': '1d',
+                    '4h': '1d',
+                    '6h': '1d',
+                    '12h': '1d',
+                    '1d': '1w',
+                    '1w': null,
+                    '1M': null,
+                };
+                const mapped = chartInt in autoMap ? autoMap[chartInt] : null;
+                if (mapped && intervalToSec(mapped) > chartSec) return mapped;
+                const next = ladder.find((tf) => intervalToSec(tf) > chartSec);
+                return next || null;
+            }
+            if (intervalToSec(configured) > chartSec) return configured;
+            // Auto-bump manual TF if user chose a timeframe <= chart interval
+            const bumped = ladder.find((tf) => intervalToSec(tf) > chartSec);
+            return bumped || null;
+        };
+
+        const emitMtfIfChanged = (conf: TradingZoneMtfConfluence | null) => {
+            const mtfSig = conf
+                ? `${ctxKey}|${conf.timeframe}|${conf.state}|${conf.alignment}|${conf.zoneTop.toPrecision(7)}|${conf.zoneBottom.toPrecision(7)}|${conf.poc.toPrecision(7)}|${conf.biasPct}|${conf.summary}`
+                : `${ctxKey}|null`;
+            if (mtfSig === lastTradingZoneMtfSigRef.current) return;
+            lastTradingZoneMtfSigRef.current = mtfSig;
+            setTradingZoneMtfData(conf, ctxKey);
+        };
+
+        const evaluateCachedHtf = (ltfResult: TradingZoneResult, rawHtfCandles: any[], htf: string, cacheKey: string) => {
+            if (!Array.isArray(rawHtfCandles) || rawHtfCandles.length < 20) {
+                emitMtfIfChanged(null);
+                return;
+            }
+            // Reconcile last HTF candle with live price without mutating shared cache array
+            const lastRaw = rawHtfCandles[rawHtfCandles.length - 1];
+            const livePx = ltfResult.currentPrice;
+            const recHigh = livePx > 0 ? Math.max(Number(lastRaw.high), livePx) : Number(lastRaw.high);
+            const recLow = livePx > 0 ? Math.min(Number(lastRaw.low), livePx) : Number(lastRaw.low);
+            const recClose = livePx > 0 ? livePx : Number(lastRaw.close);
+            const lastBarTime = Number(lastRaw.time || 0);
+            const configSig = `${Math.min(tzLookback, 120)}:${tzSensitivity}:${tzAtrMult}:${tzConfirmOnClose ? 1 : 0}`;
+
+            const cachedHtf = cachedHtfZoneRef.current;
+            let htfResult: TradingZoneResult | null;
+            const quantizedClose = recClose > 0 ? Number(recClose.toPrecision(6)) : 0;
+            const quantizedHigh = recHigh > 0 ? Number(recHigh.toPrecision(6)) : 0;
+            const quantizedLow = recLow > 0 ? Number(recLow.toPrecision(6)) : 0;
+
+            if (
+                cachedHtf &&
+                cachedHtf.cacheKey === cacheKey &&
+                cachedHtf.lastBarTime === lastBarTime &&
+                cachedHtf.configSig === configSig &&
+                cachedHtf.lastBarHigh === quantizedHigh &&
+                cachedHtf.lastBarLow === quantizedLow &&
+                cachedHtf.lastBarClose === quantizedClose
+            ) {
+                htfResult = cachedHtf.htfResult;
+            } else {
+                const htfCopy = rawHtfCandles.slice();
+                htfCopy[htfCopy.length - 1] = {
+                    ...lastRaw,
+                    high: recHigh,
+                    low: recLow,
+                    close: recClose,
+                };
+                htfResult = calculateTradingZonePro(htfCopy, {
+                    lookback: Math.min(tzLookback, 120),
+                    sensitivity: tzSensitivity,
+                    atrMultiplier: tzAtrMult,
+                    includeHistorical: false,
+                    confirmOnClose: tzConfirmOnClose,
+                });
+                cachedHtfZoneRef.current = {
+                    cacheKey,
+                    lastBarTime,
+                    lastBarHigh: quantizedHigh,
+                    lastBarLow: quantizedLow,
+                    lastBarClose: quantizedClose,
+                    configSig,
+                    htfResult,
+                };
+            }
+
+            const conf = evaluateMtfTradingZoneFromResult(ltfResult, htfResult, htf);
+            if (!isCancelled) emitMtfIfChanged(conf);
+        };
 
         const syncMtfZone = (ltfResult: TradingZoneResult) => {
             if (!isProUser || indicatorSettings.tradingZoneShowMtf === false) {
-                setTradingZoneMtfData(null);
+                emitMtfIfChanged(null);
                 return;
             }
             const configuredTf = indicatorSettings.tradingZoneMtfTimeframe || 'auto';
-            const htf = configuredTf === 'auto' ? getDefaultMtfTimeframe(interval) : configuredTf;
+            const htf = resolveStrictlyHigherTf(interval, configuredTf);
             if (!htf || htf === interval) {
-                setTradingZoneMtfData(null);
+                emitMtfIfChanged(null);
                 return;
             }
             const cacheKey = `${exchange}:${symbol.toUpperCase()}:${htf}`;
             const cached = htfCandlesCacheRef.current[cacheKey];
             const now = Date.now();
             if (cached && now - cached.lastFetch < 60000) {
-                if (cached.candles.length >= 20) {
-                    const conf = evaluateMtfTradingZone(
-                        ltfResult,
-                        cached.candles,
-                        htf,
-                        tzLookback,
-                        tzSensitivity,
-                        tzAtrMult
-                    );
-                    if (!isCancelled) setTradingZoneMtfData(conf);
-                } else {
-                    if (!isCancelled) setTradingZoneMtfData(null);
-                }
+                evaluateCachedHtf(ltfResult, cached.candles, htf, cacheKey);
                 return;
             }
 
@@ -743,19 +871,14 @@ export function useChartProOverlayIndicators({
                     const formatted = sanitizeAndSortCandles(Array.isArray(fetched) ? fetched : []);
                     htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
                     const latestLtf = latestTradingZoneResultRef.current || ltfResult;
-                    const conf = formatted.length >= 20
-                        ? evaluateMtfTradingZone(
-                            latestLtf,
-                            formatted,
-                            htf,
-                            tzLookback,
-                            tzSensitivity,
-                            tzAtrMult
-                        )
-                        : null;
-                    if (!isCancelled) setTradingZoneMtfData(conf);
+                    evaluateCachedHtf(latestLtf, formatted, htf, cacheKey);
                 })
                 .catch(() => {
+                    if (
+                        isCancelled ||
+                        activeSymbolRef.current.toUpperCase() !== reqSym ||
+                        activeExchangeRef.current !== reqEx
+                    ) return;
                     // Short backoff (15s) on error so we don't spam the API every second
                     htfCandlesCacheRef.current[cacheKey] = {
                         candles: cached?.candles || [],
@@ -771,8 +894,12 @@ export function useChartProOverlayIndicators({
             if (isCancelled || (!force && document.hidden)) return;
             const candles = allCandlesRef.current;
             if (!candles || candles.length < 20) {
-                setTradingZoneData(null);
-                setTradingZoneMtfData(null);
+                if (lastTradingZoneSigRef.current !== '') {
+                    lastTradingZoneSigRef.current = '';
+                    lastTradingZoneMtfSigRef.current = '';
+                    setTradingZoneData(null, '');
+                    setTradingZoneMtfData(null, '');
+                }
                 return;
             }
             const now = Date.now();
@@ -780,11 +907,28 @@ export function useChartProOverlayIndicators({
             const cvdArr = tzUseCvd ? cvdDataRef.current : null;
             const cvdLen = Array.isArray(cvdArr) ? cvdArr.length : 0;
             const cvdLast = cvdLen > 0 ? Number(cvdArr![cvdLen - 1]?.value ?? 0) : 0;
-            const gmLive = tzUseLiq ? autoFiboLiveRef.current.godModeData : null;
-            const gmPoolsLen = Array.isArray(gmLive?.liquidation_pools) ? gmLive.liquidation_pools.length : 0;
-            const gmDiv = gmLive?.candle_orderflow?.divergence || '';
+            const cvdPrev = cvdLen > 5 ? Number(cvdArr![cvdLen - 6]?.value ?? 0) : 0;
+            const gmLive = (tzUseLiq || tzUseCvd) ? autoFiboLiveRef.current.godModeData : null;
+            const gmPools = tzUseLiq && Array.isArray(gmLive?.liquidation_pools) ? gmLive!.liquidation_pools! : [];
+            const gmPoolsLen = gmPools.length;
+            let gmPoolsUsdSum = 0;
+            for (let i = 0; i < Math.min(gmPoolsLen, 12); i++) {
+                gmPoolsUsdSum += Number(gmPools[i]?.estimated_usd || 0) - Number(gmPools[i]?.depleted_usd || 0);
+            }
+            const gmSummary = tzUseLiq ? gmLive?.liquidation_pool_summary : null;
+            const gmShortPx = Number(gmSummary?.nearest_short_pool?.price || 0);
+            const gmLongPx = Number(gmSummary?.nearest_long_pool?.price || 0);
+            const gmShortTot = Math.round(Number(gmSummary?.total_short_liq_usd || 0) / 1000);
+            const gmLongTot = Math.round(Number(gmSummary?.total_long_liq_usd || 0) / 1000);
+            const gmDiv = tzUseCvd ? (gmLive?.candle_orderflow?.divergence || '') : '';
+            const gmBias = tzUseCvd ? (gmLive?.candle_orderflow?.close_bias || '') : '';
+            const gmPhase = tzUseCvd ? (gmLive?.candle_orderflow?.phase || '') : '';
+            const liveForceSnap = tzUseLiveForce ? (liveForceRef?.current ?? null) : null;
+            const lfSig = liveForceSnap && liveForceSnap.sourceStatus !== 'OFFLINE'
+                ? `${liveForceSnap.sourceStatus}:${liveForceSnap.regime}:${Math.round(liveForceSnap.netScore / 5)}`
+                : '0';
             const ofSig = isProUser
-                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${gmDiv}`
+                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdPrev.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmDiv}:${gmBias}:${gmPhase}|${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${Math.round(gmPoolsUsdSum / 1000)}:${gmShortPx.toPrecision(5)}:${gmLongPx.toPrecision(5)}:${gmShortTot}:${gmLongTot}|${tzUseLiveForce ? 1 : 0}:${lfSig}`
                 : '';
             // Refresh on candle version change, opportunistic Order-Flow change, or throttled L2 interval
             if (
@@ -804,23 +948,69 @@ export function useChartProOverlayIndicators({
                 sensitivity: tzSensitivity,
                 atrMultiplier: tzAtrMult,
                 includeHistorical: tzIncludeHistorical,
+                confirmOnClose: tzConfirmOnClose,
                 orderbook: tzUseL2 ? liveOrderbookRef.current : null,
             });
-            const result = isProUser && (tzUseCvd || tzUseLiq)
+            const result = isProUser && (tzUseCvd || tzUseLiq || tzUseLiveForce)
                 ? applyTradingZoneOrderFlowFusion(baseResult, {
                     cvdData: tzUseCvd ? cvdDataRef.current : null,
                     cvdMeta: tzUseCvd ? cvdMetaRef.current : null,
-                    godModeData: tzUseLiq ? autoFiboLiveRef.current.godModeData : null,
+                    godModeData: (tzUseLiq || tzUseCvd) ? autoFiboLiveRef.current.godModeData : null,
+                    enableCvd: tzUseCvd,
+                    enableLiq: tzUseLiq,
+                    enableLiveForce: tzUseLiveForce,
+                    liveForce: liveForceSnap,
+                    candles,
+                    timeframe: interval,
                 })
                 : baseResult;
             latestTradingZoneResultRef.current = result;
-            setTradingZoneData(result);
 
             if (result) {
+                const az = result.activeZone;
+                const of = result.orderFlowFusion;
+                const tzSig = [
+                    ctxKey,
+                    result.state,
+                    result.livePreviewState || '',
+                    result.confirmationScore,
+                    result.biasPct,
+                    result.squeezeScore,
+                    result.volumeRatio,
+                    result.pricePositionPct,
+                    result.currentPrice.toPrecision(7),
+                    az.startTime,
+                    az.endTime,
+                    az.top.toPrecision(7),
+                    az.bottom.toPrecision(7),
+                    az.poc.toPrecision(7),
+                    az.vah.toPrecision(7),
+                    az.val.toPrecision(7),
+                    az.qualityScore,
+                    az.upperTouches,
+                    az.lowerTouches,
+                    result.breakoutZone.triggerPrice.toPrecision(7),
+                    result.breakdownZone.triggerPrice.toPrecision(7),
+                    result.breakoutTargets.tp1.toPrecision(7),
+                    result.breakdownTargets.tp1.toPrecision(7),
+                    result.l2Confluence.active ? `${result.l2Confluence.bidWallUsd}:${result.l2Confluence.askWallUsd}:${result.l2Confluence.imbalancePct}` : '0',
+                    of?.active ? `${of.cvdStatus}:${of.cvdLabel}:${of.liqFlag}:${of.liqLabel}:${of.aboveLiqUsd}:${of.belowLiqUsd}:${of.liveForceActive ? 1 : 0}:${of.liveForceFlag || ''}:${of.liveForceLabel || ''}` : '0',
+                    result.events.length,
+                    result.latestEvent ? `${result.latestEvent.time}:${result.latestEvent.kind}:${result.latestEvent.confidence}` : '',
+                    result.historicalZones.length,
+                ].join('|');
+
+                if (tzSig !== lastTradingZoneSigRef.current) {
+                    lastTradingZoneSigRef.current = tzSig;
+                    setTradingZoneData(result, ctxKey);
+                }
+
                 syncMtfZone(result);
 
                 // Sound + Toast alerts once per newly triggered Breakout / Breakdown / Fakeout / Coiling state
-                if (indicatorSettings.tradingZoneEnableAlerts !== false) {
+                if (tzEnableAlertsRef.current) {
+                    const isTrapState =
+                        result.state === 'FAKEOUT_BULL_TRAP' || result.state === 'FAKEOUT_BEAR_TRAP';
                     const alertableStates = [
                         'BREAKOUT_CONFIRMED',
                         'BREAKDOWN_CONFIRMED',
@@ -828,7 +1018,7 @@ export function useChartProOverlayIndicators({
                         'FAKEOUT_BEAR_TRAP',
                         'COILING',
                     ];
-                    if (alertableStates.includes(result.state)) {
+                    if (alertableStates.includes(result.state) && (!isTrapState || tzShowFakeoutsRef.current)) {
                         const stateToEventKind: Record<string, string> = {
                             BREAKOUT_CONFIRMED: 'BREAKOUT',
                             BREAKDOWN_CONFIRMED: 'BREAKDOWN',
@@ -838,10 +1028,12 @@ export function useChartProOverlayIndicators({
                         const expectedKind = stateToEventKind[result.state];
                         const hasMatchingEvent =
                             Boolean(expectedKind) && result.latestEvent?.kind === expectedKind;
-                        // Anchor COILING & no-event states to activeZone.startTime so they alert once per zone, not every bar
+                        // Anchor COILING & no-event states to evaluatedBarTime / activeZone.startTime so they alert once per zone, not every tick
                         const bucketKey = hasMatchingEvent
                             ? String(result.latestEvent!.time)
-                            : `zone:${result.activeZone.startTime}`;
+                            : result.evaluatedBarTime
+                                ? `bar:${result.evaluatedBarTime}`
+                                : `zone:${result.activeZone.startTime}`;
                         const alertKey = `${symbol.toUpperCase()}:${interval}:${result.state}:${bucketKey}`;
                         if (!tradingZoneInitedRef.current) {
                             lastAlertedTradingZoneRef.current = alertKey;
@@ -868,7 +1060,12 @@ export function useChartProOverlayIndicators({
                 }
                 tradingZoneInitedRef.current = true;
             } else {
-                setTradingZoneMtfData(null);
+                if (lastTradingZoneSigRef.current !== '') {
+                    lastTradingZoneSigRef.current = '';
+                    lastTradingZoneMtfSigRef.current = '';
+                    setTradingZoneData(null, '');
+                    setTradingZoneMtfData(null, '');
+                }
             }
         };
 
@@ -888,13 +1085,14 @@ export function useChartProOverlayIndicators({
         indicatorSettings.tradingZoneLookback,
         indicatorSettings.tradingZoneSensitivity,
         indicatorSettings.tradingZoneAtrMult,
+        indicatorSettings.tradingZoneConfirmOnClose,
         indicatorSettings.tradingZoneShowHistorical,
         indicatorSettings.tradingZoneShowMtf,
         indicatorSettings.tradingZoneMtfTimeframe,
         indicatorSettings.tradingZoneL2Confluence,
         indicatorSettings.tradingZoneCvdFusion,
         indicatorSettings.tradingZoneLiqFusion,
-        indicatorSettings.tradingZoneEnableAlerts,
+        indicatorSettings.tradingZoneLiveForceArrow,
         candlesReadyTick,
         symbol,
         exchange,

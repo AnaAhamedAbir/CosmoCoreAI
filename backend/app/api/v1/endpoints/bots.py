@@ -17,7 +17,23 @@ from app import utils
 from app.models.trade import Trade
 from app.schemas.trade import TradeResponse
 from app.core.config import settings # ✅ সেটিংস ইম্পোর্ট
+from app.core.plans import PLAN_CATALOG, resolve_user_plan_tier
 from fastapi import Request # ✅ Request ইম্পোর্ট যোগ করা হয়েছে
+
+
+def _assert_trading_zone_pro_entitlement(current_user: models.User, config_dict: Dict[str, Any] | None) -> None:
+    if not config_dict or not config_dict.get("enable_trading_zone"):
+        return
+    plan_tier = resolve_user_plan_tier(current_user)
+    plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+    pro_unlocked = bool(getattr(plan_limits, "smart_sr_pro_enabled", False)) or bool(
+        getattr(current_user, "is_superuser", False)
+    )
+    if not pro_unlocked:
+        raise HTTPException(
+            status_code=403,
+            detail="Auto Trading Zone & Breakout Bot Automation requires a Pro or Enterprise plan.",
+        )
 
 
 
@@ -142,6 +158,7 @@ def create_bot(
     """
     # ✅ ফিক্স: model_dump থেকে 'status' বাদ দেওয়া হয়েছে যাতে কনফ্লিক্ট না হয়
     bot_data = bot_in.model_dump(exclude={"status"}) 
+    _assert_trading_zone_pro_entitlement(current_user, bot_data.get("config"))
     
     bot = models.Bot(
         **bot_data,
@@ -163,13 +180,22 @@ async def update_bot(
     current_user: models.User = Depends(deps.get_current_user),
 ) -> Any:
     """
-    Update a bot configuration.
+    Update a bot configuration (preserves untouched config keys on partial updates).
     """
     bot = db.query(models.Bot).filter(models.Bot.id == bot_id, models.Bot.owner_id == current_user.id).first()
     if not bot:
         raise HTTPException(status_code=404, detail="Bot not found")
     
     update_data = bot_in.model_dump(exclude_unset=True)
+    config_patch = None
+    if "config" in update_data and bot_in.config is not None:
+        # Only overwrite fields explicitly provided by the caller so legacy/partial UIs don't wipe advanced settings
+        config_patch = bot_in.config.model_dump(exclude_unset=True)
+        merged_config = dict(bot.config or {})
+        merged_config.update(config_patch)
+        _assert_trading_zone_pro_entitlement(current_user, merged_config)
+        update_data["config"] = merged_config
+
     for field, value in update_data.items():
         setattr(bot, field, value)
         
@@ -179,8 +205,9 @@ async def update_bot(
     
     # NEW: If bot is active, try to apply config live
     if bot.status == "active" and hasattr(request.app.state, "bot_manager"):
-        if "config" in update_data and update_data["config"]:
-            await request.app.state.bot_manager.update_live_bot(bot_id, update_data["config"])
+        live_patch = config_patch if config_patch else update_data.get("config")
+        if live_patch:
+            await request.app.state.bot_manager.update_live_bot(bot_id, live_patch)
             
     return bot
 
@@ -329,6 +356,7 @@ async def control_bot(
     if action == "start":
         if bot.status == "active":
             raise HTTPException(status_code=400, detail="Bot is already running")
+        _assert_trading_zone_pro_entitlement(current_user, bot.config if isinstance(bot.config, dict) else None)
         from app.services.account_risk_guard import account_risk_guard
         can_start, risk_block_reason = account_risk_guard.check_can_start_bot(
             current_user.id,

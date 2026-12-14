@@ -817,6 +817,33 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         self.trading_zone_enable_fakeout = bool(new_config.get("trading_zone_enable_fakeout", True))
         updates.append(f"Trading Zone Fakeouts: {'ON' if self.trading_zone_enable_fakeout else 'OFF'}")
 
+    if "trading_zone_confirm_on_close" in new_config and bool(new_config["trading_zone_confirm_on_close"]) != getattr(self, "trading_zone_confirm_on_close", True):
+        self.trading_zone_confirm_on_close = bool(new_config.get("trading_zone_confirm_on_close", True))
+        updates.append(f"Trading Zone Close-Confirm: {'ON' if self.trading_zone_confirm_on_close else 'OFF'}")
+        tz_reset_needed = True
+
+    if "trading_zone_use_live_force" in new_config and bool(new_config["trading_zone_use_live_force"]) != getattr(self, "trading_zone_use_live_force", True):
+        self.trading_zone_use_live_force = bool(new_config.get("trading_zone_use_live_force", True))
+        updates.append(f"Trading Zone Live Flow Force: {'ON' if self.trading_zone_use_live_force else 'OFF'}")
+
+    def _start_tz_listener_serialized(bot_obj, prev_task):
+        listener = getattr(bot_obj, "trading_zone_listener", None)
+        if not listener:
+            return None
+        listener.tracker = bot_obj.trading_zone_tracker
+
+        async def _runner():
+            if prev_task is not None and not prev_task.done():
+                prev_task.cancel()
+                try:
+                    await prev_task
+                except BaseException:
+                    pass
+            if getattr(bot_obj, "enable_trading_zone", False) and getattr(bot_obj, "running", False):
+                await listener.start()
+
+        return _spawn_if_running(bot_obj, _runner())
+
     tz_just_enabled = False
     if "enable_trading_zone" in new_config and new_config["enable_trading_zone"] != getattr(self, "enable_trading_zone", False):
         self.enable_trading_zone = bool(new_config.get("enable_trading_zone", False))
@@ -831,6 +858,8 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     atr_multiplier=getattr(self, "trading_zone_atr_multiplier", 0.45),
                     min_confidence=getattr(self, "trading_zone_min_confidence", 62),
                     enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
+                    confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
+                    use_live_force=getattr(self, "trading_zone_use_live_force", True),
                 )
             else:
                 self.trading_zone_tracker.update_config(
@@ -840,18 +869,21 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     atr_multiplier=getattr(self, "trading_zone_atr_multiplier", 0.45),
                     min_confidence=getattr(self, "trading_zone_min_confidence", 62),
                     enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
+                    confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
+                    use_live_force=getattr(self, "trading_zone_use_live_force", True),
                     reset=True,
                 )
-            if getattr(self, "trading_zone_listener", None) and (
-                not getattr(self, "_trading_zone_task", None) or self._trading_zone_task.done()
-            ):
-                self.trading_zone_listener.tracker = self.trading_zone_tracker
-                self._trading_zone_task = _spawn_if_running(self, self.trading_zone_listener.start())
+            old_task = getattr(self, "_trading_zone_task", None)
+            self._trading_zone_task = _start_tz_listener_serialized(self, old_task)
         else:
-            if getattr(self, "trading_zone_listener", None) and getattr(self.trading_zone_listener, "running", False):
-                _spawn_if_running(self, self.trading_zone_listener.stop())
-            if getattr(self, "_trading_zone_task", None) and not self._trading_zone_task.done():
-                self._trading_zone_task.cancel()
+            # Synchronously signal stop + cancel task so rapid OFF -> ON never races with a deferred stop()
+            listener = getattr(self, "trading_zone_listener", None)
+            if listener is not None:
+                listener.running = False
+                listener.trigger_refresh()
+            old_task = getattr(self, "_trading_zone_task", None)
+            if old_task is not None and not old_task.done():
+                old_task.cancel()
             self._trading_zone_task = None
 
     if not tz_just_enabled and getattr(self, "trading_zone_tracker", None):
@@ -862,10 +894,16 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
             atr_multiplier=getattr(self, "trading_zone_atr_multiplier", 0.45),
             min_confidence=getattr(self, "trading_zone_min_confidence", 62),
             enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
+            confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
+            use_live_force=getattr(self, "trading_zone_use_live_force", True),
             reset=tz_reset_needed,
         )
-        if tz_reset_needed and getattr(self, "trading_zone_listener", None):
-            self.trading_zone_listener.trigger_refresh()
+        if getattr(self, "enable_trading_zone", False):
+            cur_task = getattr(self, "_trading_zone_task", None)
+            if cur_task is None or cur_task.done():
+                self._trading_zone_task = _start_tz_listener_serialized(self, None)
+            elif tz_reset_needed and getattr(self, "trading_zone_listener", None):
+                self.trading_zone_listener.trigger_refresh()
 
     if "auto_fibo_timeframe" in new_config and new_config["auto_fibo_timeframe"] != getattr(self, "auto_fibo_timeframe", "5m"):
         self.auto_fibo_timeframe = new_config.get("auto_fibo_timeframe", "5m")

@@ -1,4 +1,6 @@
 import React from 'react';
+import { Lock } from 'lucide-react';
+import { useSettings } from '@/context/SettingsContext';
 import type { IndicatorSectionBaseProps } from './TrendAndMaSection';
 import { BufferedNumberInput } from './BufferedNumberInput';
 
@@ -9,6 +11,7 @@ export interface TrendAndZoneProSectionProps extends IndicatorSectionBaseProps {
     setDevLocal: React.Dispatch<React.SetStateAction<string>>;
     multiplierLocal: string;
     setMultiplierLocal: React.Dispatch<React.SetStateAction<string>>;
+    isProUser?: boolean;
 }
 
 export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
@@ -22,7 +25,17 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
     setDevLocal,
     multiplierLocal,
     setMultiplierLocal,
-}) => (
+    isProUser: isProUserProp,
+}) => {
+    const { userProfile } = useSettings();
+    const isProUser = isProUserProp ?? Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
+    const isMinimalVisual = (settings.tradingZoneVisualStyle || 'pro') === 'minimal';
+    return (
     <>
                         <div className="flex flex-col gap-2 p-2 hover:bg-gray-100/60 dark:hover:bg-white/5 rounded-lg transition-colors group border-t border-gray-200/80 dark:border-white/5 mt-1 pt-3">
                            <div className="flex items-center justify-between">
@@ -355,14 +368,33 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
 
                                     {/* Pro Feature Toggles */}
                                     <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                                        <label className="flex items-center cursor-pointer group">
+                                        <label
+                                            className="flex items-center cursor-pointer group col-span-2"
+                                            title="Evaluate confirmed breakout/breakdown/fakeout signals on closed candles to prevent intra-bar repainting"
+                                        >
                                             <input
                                                 type="checkbox"
-                                                checked={settings.tradingZoneShowTargets !== false}
-                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowTargets: settings.tradingZoneShowTargets === false })}
+                                                checked={settings.tradingZoneConfirmOnClose !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneConfirmOnClose: settings.tradingZoneConfirmOnClose === false })}
                                                 className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
                                             />
-                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">TP1 / TP2 Targets</span>
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Confirm on Candle Close</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">NO-REPAINT</span>
+                                        </label>
+                                        <label
+                                            className={`flex items-center group ${isMinimalVisual ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={isMinimalVisual ? 'Disabled in Minimal visual mode (switch to Clean or Pro to show TP1/TP2 targets)' : 'Show measured-move TP1/TP2 target projections'}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={isMinimalVisual}
+                                                checked={!isMinimalVisual && settings.tradingZoneShowTargets !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowTargets: settings.tradingZoneShowTargets === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">
+                                                TP1 / TP2{isMinimalVisual ? ' (N/A)' : ' Targets'}
+                                            </span>
                                         </label>
                                         <label className="flex items-center cursor-pointer group">
                                             <input
@@ -391,35 +423,59 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Breakout Alerts</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group" title="Pro plan: L2 Orderbook wall pressure confluence">
+                                        <label
+                                            className={`flex items-center group ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={isProUser ? 'Pro plan: L2 Orderbook wall pressure confluence' : 'Upgrade to Pro to unlock L2 Orderbook wall confluence'}
+                                        >
                                             <input
                                                 type="checkbox"
-                                                checked={settings.tradingZoneL2Confluence !== false}
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneL2Confluence !== false}
                                                 onChange={() => onSettingsChange({ ...settings, tradingZoneL2Confluence: settings.tradingZoneL2Confluence === false })}
-                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">L2 Wall Boost</span>
-                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Confirms breakouts with live True CVD delta & warns on CVD divergence">
+                                        <label
+                                            className={`flex items-center group ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={isProUser ? 'Pro plan: Confirms breakouts with live True CVD delta & warns on CVD divergence' : 'Upgrade to Pro to unlock True CVD Fusion'}
+                                        >
                                             <input
                                                 type="checkbox"
-                                                checked={settings.tradingZoneCvdFusion !== false}
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneCvdFusion !== false}
                                                 onChange={() => onSettingsChange({ ...settings, tradingZoneCvdFusion: settings.tradingZoneCvdFusion === false })}
-                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">True CVD Fusion</span>
-                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group" title="Pro plan: Detects Liquidation Pool Magnets & Sweep Trap Risk when Liq Heatmap is active">
+                                        <label
+                                            className={`flex items-center group ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                !isProUser
+                                                    ? 'Upgrade to Pro to unlock Liquidation Pool Magnet fusion'
+                                                    : !settings.showLiquidationHeatmap
+                                                        ? 'Requires Liquidation Heatmap indicator to be enabled on this chart'
+                                                        : 'Pro plan: Detects Liquidation Pool Magnets & Sweep Trap Risk'
+                                            }
+                                        >
                                             <input
                                                 type="checkbox"
-                                                checked={settings.tradingZoneLiqFusion !== false}
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneLiqFusion !== false}
                                                 onChange={() => onSettingsChange({ ...settings, tradingZoneLiqFusion: settings.tradingZoneLiqFusion === false })}
-                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Liq Pool Magnet</span>
-                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
                                         </label>
                                         <label className="flex items-center cursor-pointer group">
                                             <input
@@ -430,19 +486,59 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Historical Zones</span>
                                         </label>
-                                        <label className="flex items-center cursor-pointer group col-span-2" title="Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection">
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                isProUser
+                                                    ? 'Pro plan: Continuous real-time Limit (L2 Depth) + Aggressive (@aggTrade) trader dominance arrow on chart & HUD meter'
+                                                    : 'Upgrade to Pro to unlock Live Flow Arrow (LMT+AGG)'
+                                            }
+                                        >
                                             <input
                                                 type="checkbox"
-                                                checked={settings.tradingZoneShowMtf !== false}
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneLiveForceArrow !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneLiveForceArrow: settings.tradingZoneLiveForceArrow === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Live Flow Arrow (LMT+AGG)</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-cyan-500/15 text-cyan-600 dark:text-cyan-300">LIVE</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={isProUser ? 'Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection' : 'Upgrade to Pro to unlock MTF Zone Confluence'}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneShowMtf !== false}
                                                 onChange={() => onSettingsChange({ ...settings, tradingZoneShowMtf: settings.tradingZoneShowMtf === false })}
-                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
                                             />
                                             <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">MTF Zone Confluence</span>
-                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">PRO</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
                                         </label>
                                     </div>
 
-                                    {settings.tradingZoneShowMtf !== false && (
+                                    {isProUser && settings.tradingZoneLiqFusion !== false && !settings.showLiquidationHeatmap && (
+                                        <div className="text-[9px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 leading-snug">
+                                            Liq Pool Magnet activates when <strong>Liquidation Heatmap</strong> is enabled.
+                                        </div>
+                                    )}
+
+                                    {!isProUser && (
+                                        <div className="text-[9px] text-slate-500 dark:text-gray-400 bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded px-2 py-1 flex items-center gap-1">
+                                            <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-500" />
+                                            <span>Pro plan unlocks Live Flow Arrow, L2 Wall Boost, CVD Fusion, Liq Pool Magnet &amp; MTF Confluence.</span>
+                                        </div>
+                                    )}
+
+                                    {isProUser && settings.tradingZoneShowMtf !== false && (
                                         <div className="flex items-center justify-between bg-gray-100 dark:bg-white/5 px-2 py-1 rounded border border-gray-200 dark:border-white/5">
                                             <span className="text-[10px] text-gray-600 dark:text-gray-400 font-bold uppercase">HTF Zone TF:</span>
                                             <select
@@ -462,4 +558,5 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                             )}
                          </div>
     </>
-));
+    );
+});

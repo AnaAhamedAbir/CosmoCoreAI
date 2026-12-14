@@ -1,3 +1,5 @@
+import type { TradingZoneSensitivity } from '../utils/tradingZonePro';
+
 export interface SessionSettings {
     show: boolean;
     name: string;
@@ -332,8 +334,9 @@ export interface IndicatorSettings {
     // ── Auto Trading Zone & Breakout/Breakdown Pro ──
     showTradingZone?: boolean;
     tradingZoneLookback?: number;
-    tradingZoneSensitivity?: 'tight' | 'balanced' | 'wide';
+    tradingZoneSensitivity?: TradingZoneSensitivity;
     tradingZoneAtrMult?: number;
+    tradingZoneConfirmOnClose?: boolean;
     tradingZoneShowTargets?: boolean;
     tradingZoneShowFakeouts?: boolean;
     tradingZoneShowHistorical?: boolean;
@@ -342,6 +345,7 @@ export interface IndicatorSettings {
     tradingZoneL2Confluence?: boolean;
     tradingZoneCvdFusion?: boolean;
     tradingZoneLiqFusion?: boolean;
+    tradingZoneLiveForceArrow?: boolean;
     tradingZoneShowHud?: boolean;
     tradingZoneEnableAlerts?: boolean;
     tradingZoneVisualStyle?: 'minimal' | 'clean' | 'pro';

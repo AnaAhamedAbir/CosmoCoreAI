@@ -1,6 +1,8 @@
 import React from 'react';
-import { Target } from 'lucide-react';
+import { Lock, Target } from 'lucide-react';
+import { toast } from 'react-hot-toast';
 import type { CustomMLModel } from '@/types';
+import { useSettings } from '@/context/SettingsContext';
 import { HeatmapSymbolSelector } from '../HeatmapSymbolSelector';
 import { GodModeBotTriggerSettings } from '../GodModeBotTriggerSettings';
 import { parseIntInput, parseFloatInput, toSafeNumber, toSafeInt } from './wallHunterHelpers';
@@ -28,6 +30,14 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
     effectiveProxySymbol,
     mlModels,
 }) => {
+    const { userProfile } = useSettings();
+    const isProUser = Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
+
     return (
                         <div className="animate-fadeIn space-y-2.5">
                             {/* Interactive Trading Session Filter Chips */}
@@ -1031,7 +1041,16 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
 
                             {/* Auto Trading Zone & Breakout/Breakdown Strategy Card */}
                             <div className={`border rounded-lg p-2.5 transition-colors cursor-pointer ${form.enableTradingZone ? 'bg-indigo-500/10 border-indigo-500/40' : 'bg-white/5 border-white/10 hover:border-indigo-500/30'}`}>
-                                <div className="flex items-center justify-between" onClick={() => handleFormChange('enableTradingZone', !form.enableTradingZone)}>
+                                <div
+                                    className="flex items-center justify-between"
+                                    onClick={() => {
+                                        if (!form.enableTradingZone && !isProUser) {
+                                            toast.error('Auto Trading Zone & Breakout Bot requires a Pro or Enterprise plan.');
+                                            return;
+                                        }
+                                        handleFormChange('enableTradingZone', !form.enableTradingZone);
+                                    }}
+                                >
                                     <div className="flex items-center gap-2">
                                         <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${form.enableTradingZone ? 'bg-indigo-500/20 text-indigo-400' : 'bg-white/5 text-gray-500'}`}>
                                             <span className="text-sm">🎯</span>
@@ -1039,12 +1058,15 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                         <div>
                                             <div className="flex items-center gap-1.5">
                                                 <h4 className="text-[13px] font-black text-white uppercase tracking-wider">Auto Trading Zone &amp; Breakout</h4>
-                                                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">PRO</span>
+                                                <span className={`inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded font-bold border ${isProUser ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                                                    {!isProUser && <Lock className="w-2.5 h-2.5" />}
+                                                    PRO
+                                                </span>
                                             </div>
                                             <p className="text-[10px] text-gray-400">24/7 auto-trade Breakouts, Breakdowns &amp; Fakeout Traps</p>
                                         </div>
                                     </div>
-                                    <div className={`w-8 h-4 rounded-full p-0.5 transition-colors duration-200 ${form.enableTradingZone ? 'bg-indigo-500' : 'bg-gray-700'}`}>
+                                    <div className={`w-8 h-4 rounded-full p-0.5 transition-colors duration-200 ${form.enableTradingZone ? 'bg-indigo-500' : 'bg-gray-700'} ${!isProUser && !form.enableTradingZone ? 'opacity-50' : ''}`}>
                                         <div className={`w-3 h-3 bg-white rounded-full shadow-md transform transition-transform duration-200 ${form.enableTradingZone ? 'translate-x-4' : 'translate-x-0'}`}></div>
                                     </div>
                                 </div>
@@ -1058,7 +1080,7 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                                 value={form.tradingZoneTimeframe}
                                                 onChange={(e) => handleFormChange('tradingZoneTimeframe', e.target.value)}
                                             >
-                                                {['1m', '5m', '15m', '1h', '4h', '1d'].map((tf) => (
+                                                {['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d'].map((tf) => (
                                                     <option key={tf} value={tf}>{tf}</option>
                                                 ))}
                                             </select>
@@ -1122,6 +1144,48 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                             </div>
                                             <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${form.tradingZoneEnableFakeout ? 'bg-purple-500' : 'bg-gray-700'}`}>
                                                 <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${form.tradingZoneEnableFakeout ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                            </div>
+                                        </div>
+                                        <div
+                                            className={`col-span-2 flex items-center justify-between p-1.5 rounded-lg cursor-pointer transition-colors ${form.tradingZoneConfirmOnClose !== false ? 'bg-emerald-500/15 border border-emerald-500/35' : 'bg-white/5 border border-white/10'}`}
+                                            onClick={() => handleFormChange('tradingZoneConfirmOnClose', form.tradingZoneConfirmOnClose === false)}
+                                        >
+                                            <div>
+                                                <span className="text-[9.5px] font-black text-emerald-300 uppercase block">Confirm on Candle Close</span>
+                                                <span className="text-[8.5px] text-gray-400 block">Wait for bar close to prevent intra-bar whipsaw entries</span>
+                                            </div>
+                                            <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${form.tradingZoneConfirmOnClose !== false ? 'bg-emerald-500' : 'bg-gray-700'}`}>
+                                                <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${form.tradingZoneConfirmOnClose !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                            </div>
+                                        </div>
+                                        <div
+                                            className={`col-span-2 flex items-center justify-between p-1.5 rounded-lg transition-colors ${
+                                                !isProUser
+                                                    ? 'bg-white/[0.03] border border-amber-500/25 opacity-70 cursor-not-allowed'
+                                                    : form.tradingZoneUseLiveForce !== false
+                                                        ? 'bg-cyan-500/15 border border-cyan-500/35 cursor-pointer'
+                                                        : 'bg-white/5 border border-white/10 cursor-pointer'
+                                            }`}
+                                            onClick={() => {
+                                                if (!isProUser) {
+                                                    toast.error('Live Flow Force Filter requires a Pro or Enterprise plan.');
+                                                    return;
+                                                }
+                                                handleFormChange('tradingZoneUseLiveForce', form.tradingZoneUseLiveForce === false);
+                                            }}
+                                        >
+                                            <div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="text-[9.5px] font-black text-cyan-300 uppercase">Live Flow Force Filter (LMT+AGG)</span>
+                                                    <span className={`inline-flex items-center gap-0.5 text-[8px] px-1 py-0.25 rounded font-bold border ${isProUser ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                                                        {!isProUser && <Lock className="w-2 h-2" />}
+                                                        PRO
+                                                    </span>
+                                                </div>
+                                                <span className="text-[8.5px] text-gray-400 block">Blocks breakouts into absorption walls &amp; strong counter-flow</span>
+                                            </div>
+                                            <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${isProUser && form.tradingZoneUseLiveForce !== false ? 'bg-cyan-500' : 'bg-gray-700'}`}>
+                                                <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneUseLiveForce !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
                                             </div>
                                         </div>
                                     </div>

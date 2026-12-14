@@ -46,6 +46,7 @@ import { TrendFinderHUD } from '@/components/features/market/TrendFinderHUD';
 import { TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
 import { TradingZoneRenderer } from '@/components/features/market/TradingZoneRenderer';
 import { TradingZoneHUD, TradingZoneBotSyncPayload } from '@/components/features/market/TradingZoneHUD';
+import { LiveOrderFlowForceRenderer } from '@/components/features/market/LiveOrderFlowForceRenderer';
 import { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
 import { SessionsRenderer } from '@/components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '@/components/features/market/SupertrendRenderer';
@@ -94,6 +95,7 @@ import { parseIntervalToMs, formatDisplayPrice, startStaggeredInterval, ChartDra
 
 import { useChartStructureIndicators } from './hooks/useChartStructureIndicators';
 import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicators';
+import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
@@ -232,11 +234,15 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             return next;
         });
     }, []);
+    const showHeatmapOverlay = Boolean(showHeatmap || indicatorSettings.showHeatmap);
+    const needsFootprintData = Boolean(showFootprint || (showHeatmapOverlay && orderFlowConfig.showCandleBias));
+    const needsVpvrData = Boolean(showVPVR);
+    const isBackgroundCvdOnly = Boolean(!showCVD && !needsFootprintData && !needsVpvrData);
     const isOrderFlowOverlayActive = Boolean(
         showVPVR ||
             showCVD ||
             showFootprint ||
-            ((showHeatmap || indicatorSettings.showHeatmap) && orderFlowConfig.showCandleBias) ||
+            (showHeatmapOverlay && orderFlowConfig.showCandleBias) ||
             indicatorSettings.showQuantumAI ||
             (indicatorSettings.showUTBot && indicatorSettings.utBotOrderFlowConfirm) ||
             (isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneCvdFusion !== false)
@@ -246,10 +252,12 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         exchange,
         interval,
         isOrderFlowOverlayActive,
-        showFootprint,
+        needsFootprintData,
         orderFlowConfig.tickStep,
         orderFlowConfig.imbalanceRatio,
-        orderFlowConfig.stackedCount
+        orderFlowConfig.stackedCount,
+        needsVpvrData,
+        isBackgroundCvdOnly
     );
     const chartSplitContainerRef = useRef<HTMLDivElement>(null);
     const [cvdPaneHeightPct, setCvdPaneHeightPct] = useState<number>(() => {
@@ -315,7 +323,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     cvdDataRef.current = cvdData;
     const cvdMetaRef = useRef(cvdMeta);
     cvdMetaRef.current = cvdMeta;
-    const showHeatmapOverlay = Boolean(showHeatmap || indicatorSettings.showHeatmap);
     const { heatmapData: realHeatmapData, bucketSize: heatmapBucketSize } = useHeatmapData(
         symbol,
         exchange,
@@ -370,15 +377,54 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     });
     const [bbData, setBbData] = useState<BollingerBandsDataPoint[]>([]);
     const [vwapSDData, setVwapSDData] = useState<VWAPSDDataPoint[]>([]);
-    const [tradingZoneData, setTradingZoneData] = useState<TradingZoneResult | null>(null);
-    const [tradingZoneMtfData, setTradingZoneMtfData] = useState<TradingZoneMtfConfluence | null>(null);
+    const currentTradingZoneCtxKey = `${exchange}:${symbol.toUpperCase()}:${interval}`;
+    const [tradingZoneState, setTradingZoneState] = useState<{ ctxKey: string; data: TradingZoneResult | null }>({ ctxKey: '', data: null });
+    const [tradingZoneMtfState, setTradingZoneMtfState] = useState<{ ctxKey: string; data: TradingZoneMtfConfluence | null }>({ ctxKey: '', data: null });
+    const setTradingZoneData = useCallback((data: TradingZoneResult | null, ctxKey: string = '') => {
+        setTradingZoneState({ ctxKey, data });
+    }, []);
+    const setTradingZoneMtfData = useCallback((data: TradingZoneMtfConfluence | null, ctxKey: string = '') => {
+        setTradingZoneMtfState({ ctxKey, data });
+    }, []);
+    const tradingZoneData = tradingZoneState.ctxKey === currentTradingZoneCtxKey ? tradingZoneState.data : null;
+    const tradingZoneMtfData = tradingZoneMtfState.ctxKey === currentTradingZoneCtxKey ? tradingZoneMtfState.data : null;
     const tradingZoneInitedRef = useRef<boolean>(false);
     const tradingZoneContextKeyRef = useRef<string>('');
     const lastAlertedTradingZoneRef = useRef<string>('');
     const tradingZoneHtfInFlightRef = useRef<Set<string>>(new Set());
     const latestTradingZoneResultRef = useRef<TradingZoneResult | null>(null);
+    const handleTradingZoneToggleAlerts = useCallback(() => {
+        onToggleTradingZoneAlerts?.();
+    }, [onToggleTradingZoneAlerts]);
+    const handleTradingZoneSnapPrice = useCallback((px: number, label: string) => {
+        onChartBackgroundClick?.(px);
+        toast.success(`🎯 Snapped ${label} @ ${formatDisplayPrice(px)} to Manual Trade`);
+    }, [onChartBackgroundClick]);
+    const handleTradingZoneSyncToBot = useCallback((payload: TradingZoneBotSyncPayload) => {
+        onSyncTradingZoneToBot?.(payload);
+    }, [onSyncTradingZoneToBot]);
     const liveOrderbookRef = useRef<{ bids: any[]; asks: any[]; walls: any[] }>({ bids: [], asks: [], walls: [] });
     liveOrderbookRef.current = { bids, asks, walls };
+    const currentPriceLiveRef = useRef<number>(0);
+    currentPriceLiveRef.current = currentPrice > 0 ? currentPrice : Number(lastCandleRef.current?.close || 0);
+    const tzAtrRef = useRef<number>(0);
+    tzAtrRef.current = Number(latestTradingZoneResultRef.current?.atr || 0);
+    const liveForceRedrawRef = useRef<(() => void) | null>(null);
+    const handleLiveForceCanvasUpdate = useCallback(() => {
+        liveForceRedrawRef.current?.();
+    }, []);
+    const tzLiveForceEnabled = Boolean(
+        isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneLiveForceArrow !== false
+    );
+    const { liveForceRef, liveForceSnapshot } = useLiveOrderFlowForce({
+        enabled: tzLiveForceEnabled,
+        symbol,
+        exchange,
+        liveOrderbookRef,
+        currentPriceRef: currentPriceLiveRef,
+        atrRef: tzAtrRef,
+        onCanvasUpdate: handleLiveForceCanvasUpdate,
+    });
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
     const [tooltipPos, setTooltipPos] = useState<{ x: number, y: number } | null>(null);
 
@@ -2110,6 +2156,12 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         setTrendFinderMtfData(null);
         lastAlertedTrendSigRef.current = '';
         trendFinderInitedRef.current = false;
+        setTradingZoneData(null, '');
+        setTradingZoneMtfData(null, '');
+        lastAlertedTradingZoneRef.current = '';
+        tradingZoneInitedRef.current = false;
+        tradingZoneHtfInFlightRef.current.clear();
+        latestTradingZoneResultRef.current = null;
         sweepTrackerRef.current.reset();
         if (sweepDecayTimerRef.current) {
             clearTimeout(sweepDecayTimerRef.current);
@@ -2325,6 +2377,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         liveOrderbookRef,
         cvdDataRef,
         cvdMetaRef,
+        liveForceRef,
         setFiboData,
         setIchimokuData,
         setTrendFinderData,
@@ -2861,8 +2914,24 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showHud={isActiveChart && indicatorSettings.tradingZoneShowHud !== false}
                             visualStyle={indicatorSettings.tradingZoneVisualStyle || 'pro'}
                             isThermalGuard={isThermalGuard}
-                            topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + (showHeatmapOverlay || showFootprint ? 38 : 0)}
+                            topOffset={
+                                (indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) +
+                                (showHeatmapOverlay || showFootprint ? 38 : 0) +
+                                (indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud === false ? 30 : 0)
+                            }
                             formatPrice={formatDisplayPrice}
+                        />
+                    )}
+                    {tzLiveForceEnabled && (
+                        <LiveOrderFlowForceRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={tzLiveForceEnabled}
+                            candlesRef={allCandlesRef}
+                            liveForceRef={liveForceRef}
+                            isDark={isDark}
+                            isThermalGuard={isThermalGuard}
+                            registerRedrawRef={liveForceRedrawRef}
                         />
                     )}
                     {showFootprint && (
@@ -3198,6 +3267,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             data={tradingZoneData}
                             mtfConfluence={tradingZoneMtfData}
                             showMtf={isProUser && indicatorSettings.tradingZoneShowMtf !== false}
+                            showTargets={indicatorSettings.tradingZoneShowTargets !== false && (indicatorSettings.tradingZoneVisualStyle || 'pro') !== 'minimal'}
+                            showFakeouts={indicatorSettings.tradingZoneShowFakeouts !== false}
+                            showLiveForce={tzLiveForceEnabled}
+                            liveForceSnapshot={liveForceSnapshot}
+                            trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}
                             alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}
                             isThermalGuard={isThermalGuard}
@@ -3205,13 +3279,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             topOffset={indicatorSettings.showEMA && Object.keys(mtfEmaValues).length > 0 && !deviceProfile.isPhoneMobileUI ? 38 : 8}
                             rightOffset={indicatorSettings.showSessions ? 228 : 8}
                             formatPrice={formatDisplayPrice}
-                            onToggleAlerts={() => onToggleTradingZoneAlerts?.()}
+                            onToggleAlerts={handleTradingZoneToggleAlerts}
                             onCreatePriceAlert={onCreateDeltaPriceAlert}
-                            onSnapPrice={(px, label) => {
-                                onChartBackgroundClick?.(px);
-                                toast.success(`🎯 Snapped ${label} @ ${formatDisplayPrice(px)} to Manual Trade`);
-                            }}
-                            onSyncToBot={(payload) => onSyncTradingZoneToBot?.(payload)}
+                            onSnapPrice={handleTradingZoneSnapPrice}
+                            onSyncToBot={handleTradingZoneSyncToBot}
                         />
                     )}
                     {indicatorSettings.showEMA && isActiveChart && indicatorSettings.emaShowHud !== false && emaCloudData?.telemetry && (

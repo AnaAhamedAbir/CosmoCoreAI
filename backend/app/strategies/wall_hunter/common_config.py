@@ -826,6 +826,10 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         self.trading_zone_use_live_force = bool(new_config.get("trading_zone_use_live_force", True))
         updates.append(f"Trading Zone Live Flow Force: {'ON' if self.trading_zone_use_live_force else 'OFF'}")
 
+    if "trading_zone_early_ignition" in new_config and bool(new_config["trading_zone_early_ignition"]) != getattr(self, "trading_zone_early_ignition", False):
+        self.trading_zone_early_ignition = bool(new_config.get("trading_zone_early_ignition", False))
+        updates.append(f"Trading Zone Early Ignition: {'ON' if self.trading_zone_early_ignition else 'OFF'}")
+
     def _start_tz_listener_serialized(bot_obj, prev_task):
         listener = getattr(bot_obj, "trading_zone_listener", None)
         if not listener:
@@ -860,6 +864,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
                     confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
                     use_live_force=getattr(self, "trading_zone_use_live_force", True),
+                    enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
                 )
             else:
                 self.trading_zone_tracker.update_config(
@@ -871,6 +876,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
                     confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
                     use_live_force=getattr(self, "trading_zone_use_live_force", True),
+                    enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
                     reset=True,
                 )
             old_task = getattr(self, "_trading_zone_task", None)
@@ -896,6 +902,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
             enable_fakeout_reversals=getattr(self, "trading_zone_enable_fakeout", True),
             confirm_on_close=getattr(self, "trading_zone_confirm_on_close", True),
             use_live_force=getattr(self, "trading_zone_use_live_force", True),
+            enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
             reset=tz_reset_needed,
         )
         if getattr(self, "enable_trading_zone", False):

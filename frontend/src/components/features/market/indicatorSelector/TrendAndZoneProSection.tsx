@@ -508,6 +508,35 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                             </span>
                                         </label>
                                         <label
+                                            className={`flex items-center group col-span-2 ${
+                                                !isProUser || settings.tradingZoneLiveForceArrow === false
+                                                    ? 'opacity-55 cursor-not-allowed'
+                                                    : 'cursor-pointer'
+                                            }`}
+                                            title={
+                                                !isProUser
+                                                    ? 'Upgrade to Pro to unlock Pre-Breakout Probability & Candle Psychology'
+                                                    : settings.tradingZoneLiveForceArrow === false
+                                                        ? 'Requires Live Flow Arrow (LMT+AGG) to be enabled'
+                                                        : 'Pro v2: Real-time Candle Psychology (Ignition / Trapped / Absorption), Wall Pulling/Reloading & Pre-Breakout Probability Gauge'
+                                            }
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser || settings.tradingZoneLiveForceArrow === false}
+                                                checked={isProUser && settings.tradingZoneLiveForceArrow !== false && settings.tradingZoneShowPreBreakout !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowPreBreakout: settings.tradingZoneShowPreBreakout === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">
+                                                Pre-Breakout &amp; Psychology{isProUser && settings.tradingZoneLiveForceArrow === false ? ' (Off)' : ''}
+                                            </span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">V2</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
+                                        <label
                                             className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
                                             title={isProUser ? 'Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection' : 'Upgrade to Pro to unlock MTF Zone Confluence'}
                                         >

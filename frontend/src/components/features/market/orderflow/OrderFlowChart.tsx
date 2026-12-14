@@ -48,6 +48,7 @@ import { TradingZoneRenderer } from '@/components/features/market/TradingZoneRen
 import { TradingZoneHUD, TradingZoneBotSyncPayload } from '@/components/features/market/TradingZoneHUD';
 import { LiveOrderFlowForceRenderer } from '@/components/features/market/LiveOrderFlowForceRenderer';
 import { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import type { LiveZoneContextInput } from '@/utils/liveOrderFlowForce';
 import { SessionsRenderer } from '@/components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '@/components/features/market/SupertrendRenderer';
 import { UTBotPrimitive } from '@/components/features/market/UTBotPrimitive';
@@ -409,12 +410,42 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     currentPriceLiveRef.current = currentPrice > 0 ? currentPrice : Number(lastCandleRef.current?.close || 0);
     const tzAtrRef = useRef<number>(0);
     tzAtrRef.current = Number(latestTradingZoneResultRef.current?.atr || 0);
+    const tzZoneContextRef = useRef<LiveZoneContextInput | null>(null);
+    const activeTzForCtx = tradingZoneData || latestTradingZoneResultRef.current;
+    const liveBarForCtx = lastCandleRef.current as any;
+    if (activeTzForCtx?.activeZone && activeTzForCtx.activeZone.top > activeTzForCtx.activeZone.bottom) {
+        const mtf = tradingZoneMtfData;
+        const htfBias: 'bullish' | 'bearish' | 'neutral' | null = mtf
+            ? mtf.alignment === 'ALIGNED_BULL' || mtf.state === 'BREAKOUT_CONFIRMED' || mtf.biasPct >= 56
+                ? 'bullish'
+                : mtf.alignment === 'ALIGNED_BEAR' || mtf.state === 'BREAKDOWN_CONFIRMED' || mtf.biasPct <= 44
+                    ? 'bearish'
+                    : 'neutral'
+            : null;
+        tzZoneContextRef.current = {
+            top: activeTzForCtx.activeZone.top,
+            bottom: activeTzForCtx.activeZone.bottom,
+            equilibrium: activeTzForCtx.activeZone.equilibrium,
+            state: activeTzForCtx.state,
+            isSqueezing: activeTzForCtx.isSqueezing,
+            squeezeScore: activeTzForCtx.squeezeScore,
+            htfBias,
+            candleOpen: Number.isFinite(Number(liveBarForCtx?.open)) ? Number(liveBarForCtx.open) : undefined,
+            candleHigh: Number.isFinite(Number(liveBarForCtx?.high)) ? Number(liveBarForCtx.high) : undefined,
+            candleLow: Number.isFinite(Number(liveBarForCtx?.low)) ? Number(liveBarForCtx.low) : undefined,
+        };
+    } else {
+        tzZoneContextRef.current = null;
+    }
     const liveForceRedrawRef = useRef<(() => void) | null>(null);
     const handleLiveForceCanvasUpdate = useCallback(() => {
         liveForceRedrawRef.current?.();
     }, []);
     const tzLiveForceEnabled = Boolean(
         isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneLiveForceArrow !== false
+    );
+    const tzPreBreakoutEnabled = Boolean(
+        tzLiveForceEnabled && indicatorSettings.tradingZoneShowPreBreakout !== false
     );
     const { liveForceRef, liveForceSnapshot } = useLiveOrderFlowForce({
         enabled: tzLiveForceEnabled,
@@ -423,6 +454,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         liveOrderbookRef,
         currentPriceRef: currentPriceLiveRef,
         atrRef: tzAtrRef,
+        zoneContextRef: tzZoneContextRef,
+        liveCandleRef: lastCandleRef,
         onCanvasUpdate: handleLiveForceCanvasUpdate,
     });
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
@@ -2927,6 +2960,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             chart={chartRef.current}
                             series={candlestickSeriesRef.current}
                             visible={tzLiveForceEnabled}
+                            showPreBreakout={tzPreBreakoutEnabled}
                             candlesRef={allCandlesRef}
                             liveForceRef={liveForceRef}
                             isDark={isDark}
@@ -3270,6 +3304,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showTargets={indicatorSettings.tradingZoneShowTargets !== false && (indicatorSettings.tradingZoneVisualStyle || 'pro') !== 'minimal'}
                             showFakeouts={indicatorSettings.tradingZoneShowFakeouts !== false}
                             showLiveForce={tzLiveForceEnabled}
+                            showPreBreakout={tzPreBreakoutEnabled}
                             liveForceSnapshot={liveForceSnapshot}
                             trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}

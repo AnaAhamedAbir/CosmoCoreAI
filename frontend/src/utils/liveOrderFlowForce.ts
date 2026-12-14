@@ -11,6 +11,24 @@
  * Designed for 100% mathematical parity with `backend/app/services/live_orderflow_force_service.py`.
  */
 
+import {
+    computeLiveFlowPsychology,
+    type CandlePsychologyState,
+    type WallActionState,
+    type LiveZoneContextInput,
+    type DepthHistorySample,
+    type LiveFlowPsychologyTelemetry,
+} from './preBreakoutPsychology';
+
+export {
+    computeLiveFlowPsychology,
+    type CandlePsychologyState,
+    type WallActionState,
+    type LiveZoneContextInput,
+    type DepthHistorySample,
+    type LiveFlowPsychologyTelemetry,
+};
+
 export type LiveForceRegime =
     | 'STRONG_BUYERS'
     | 'BUYERS'
@@ -60,6 +78,7 @@ export interface LiveOrderFlowForceSnapshot {
     subLabel: string;
     sourceStatus: LiveForceSourceStatus;
     updatedAt: number;
+    psychology?: LiveFlowPsychologyTelemetry | null;
 }
 
 export interface LiveOrderFlowForceEngine {
@@ -70,6 +89,7 @@ export interface LiveOrderFlowForceEngine {
         asks: LiveForceOrderBookLevel[];
         atr?: number;
         nowMs?: number;
+        zoneContext?: LiveZoneContextInput | null;
     }): LiveOrderFlowForceSnapshot;
     reset(): void;
 }
@@ -125,6 +145,8 @@ export function computeLiveOrderFlowForce(params: {
     limitWeight?: number;
     prevSnapshot?: LiveOrderFlowForceSnapshot | null;
     emaAlpha?: number;
+    depthHistory?: DepthHistorySample[];
+    zoneContext?: LiveZoneContextInput | null;
 }): LiveOrderFlowForceSnapshot {
     const now = Number.isFinite(params.nowMs) && (params.nowMs as number) > 0 ? (params.nowMs as number) : Date.now();
     const windowSec = clamp(Number(params.windowSec) || DEFAULT_WINDOW_SEC, 5, 120);
@@ -371,6 +393,24 @@ export function computeLiveOrderFlowForce(params: {
                     ? `AGG -- · LMT ${fmtSigned(limitScore)}`
                     : 'LIVE FLOW OFFLINE';
 
+    const psychology: LiveFlowPsychologyTelemetry | null =
+        sourceStatus !== 'OFFLINE'
+            ? computeLiveFlowPsychology({
+                  trades,
+                  nowMs: now,
+                  currentPrice: curPx,
+                  aggressiveScore,
+                  limitScore,
+                  netScore,
+                  regime,
+                  sourceStatus,
+                  limitBidUsd,
+                  limitAskUsd,
+                  depthHistory: Array.isArray(params.depthHistory) ? params.depthHistory : [],
+                  zoneContext: params.zoneContext ?? null,
+              })
+            : null;
+
     return {
         aggressiveScore: round1(aggressiveScore),
         limitScore: round1(limitScore),
@@ -396,8 +436,13 @@ export function computeLiveOrderFlowForce(params: {
         subLabel,
         sourceStatus,
         updatedAt: now,
+        psychology,
     };
 }
+
+const MAX_DEPTH_HISTORY_SAMPLES = 45;
+const DEPTH_HISTORY_WINDOW_MS = 10_500;
+const DEPTH_SAMPLE_MIN_INTERVAL_MS = 250;
 
 export function createLiveOrderFlowForceEngine(options?: {
     windowSec?: number;
@@ -412,20 +457,35 @@ export function createLiveOrderFlowForceEngine(options?: {
     const emaAlpha = Number.isFinite(options?.emaAlpha) ? (options!.emaAlpha as number) : DEFAULT_EMA_ALPHA;
 
     let buffer: LiveForceTradeSample[] = [];
+    let depthHistory: DepthHistorySample[] = [];
     let prevSnapshot: LiveOrderFlowForceSnapshot | null = null;
 
     const pruneBuffer = (nowMs: number) => {
-        if (buffer.length === 0) return;
-        const cutoff = nowMs - windowMs;
-        let firstValid = 0;
-        while (firstValid < buffer.length && buffer[firstValid].timestampMs < cutoff) {
-            firstValid++;
+        if (buffer.length > 0) {
+            const cutoff = nowMs - windowMs;
+            let firstValid = 0;
+            while (firstValid < buffer.length && buffer[firstValid].timestampMs < cutoff) {
+                firstValid++;
+            }
+            if (firstValid > 0) {
+                buffer = firstValid >= buffer.length ? [] : buffer.slice(firstValid);
+            }
+            if (buffer.length > MAX_RING_TRADES) {
+                buffer = buffer.slice(buffer.length - MAX_RING_TRADES);
+            }
         }
-        if (firstValid > 0) {
-            buffer = firstValid >= buffer.length ? [] : buffer.slice(firstValid);
-        }
-        if (buffer.length > MAX_RING_TRADES) {
-            buffer = buffer.slice(buffer.length - MAX_RING_TRADES);
+        if (depthHistory.length > 0) {
+            const depthCutoff = nowMs - DEPTH_HISTORY_WINDOW_MS;
+            let firstDepth = 0;
+            while (firstDepth < depthHistory.length && depthHistory[firstDepth].timestampMs < depthCutoff) {
+                firstDepth++;
+            }
+            if (firstDepth > 0) {
+                depthHistory = firstDepth >= depthHistory.length ? [] : depthHistory.slice(firstDepth);
+            }
+            if (depthHistory.length > MAX_DEPTH_HISTORY_SAMPLES) {
+                depthHistory = depthHistory.slice(depthHistory.length - MAX_DEPTH_HISTORY_SAMPLES);
+            }
         }
     };
 
@@ -466,7 +526,25 @@ export function createLiveOrderFlowForceEngine(options?: {
                 limitWeight,
                 prevSnapshot,
                 emaAlpha,
+                depthHistory,
+                zoneContext: params.zoneContext ?? null,
             });
+
+            if (snap.sourceStatus !== 'OFFLINE') {
+                const lastSample = depthHistory.length > 0 ? depthHistory[depthHistory.length - 1] : null;
+                if (!lastSample || now - lastSample.timestampMs >= DEPTH_SAMPLE_MIN_INTERVAL_MS) {
+                    depthHistory.push({
+                        timestampMs: now,
+                        limitBidUsd: snap.limitBidUsd,
+                        limitAskUsd: snap.limitAskUsd,
+                        currentPrice: Number(params.currentPrice) || 0,
+                        netScore: snap.netScore,
+                    });
+                    if (depthHistory.length > MAX_DEPTH_HISTORY_SAMPLES) {
+                        depthHistory = depthHistory.slice(depthHistory.length - MAX_DEPTH_HISTORY_SAMPLES);
+                    }
+                }
+            }
 
             prevSnapshot = snap.sourceStatus === 'OFFLINE' ? null : snap;
             return snap;
@@ -474,6 +552,7 @@ export function createLiveOrderFlowForceEngine(options?: {
 
         reset() {
             buffer = [];
+            depthHistory = [];
             prevSnapshot = null;
         },
     };

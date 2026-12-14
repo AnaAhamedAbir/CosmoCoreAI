@@ -6,6 +6,7 @@ import {
     type LiveForceOrderBookLevel,
     type LiveForceTradeSample,
     type LiveOrderFlowForceSnapshot,
+    type LiveZoneContextInput,
 } from '@/utils/liveOrderFlowForce';
 
 export interface UseLiveOrderFlowForceParams {
@@ -15,6 +16,8 @@ export interface UseLiveOrderFlowForceParams {
     liveOrderbookRef: React.MutableRefObject<{ bids: any[]; asks: any[]; walls?: any[] }>;
     currentPriceRef: React.MutableRefObject<number>;
     atrRef?: React.MutableRefObject<number>;
+    zoneContextRef?: React.MutableRefObject<LiveZoneContextInput | null>;
+    liveCandleRef?: React.MutableRefObject<{ open?: number; high?: number; low?: number; close?: number } | null>;
     onCanvasUpdate?: () => void;
 }
 
@@ -85,6 +88,8 @@ export function useLiveOrderFlowForce({
     liveOrderbookRef,
     currentPriceRef,
     atrRef,
+    zoneContextRef,
+    liveCandleRef,
     onCanvasUpdate,
 }: UseLiveOrderFlowForceParams): UseLiveOrderFlowForceResult {
     const liveForceRef = useRef<LiveOrderFlowForceSnapshot | null>(null);
@@ -132,7 +137,11 @@ export function useLiveOrderFlowForce({
             const bids = normalizeBookLevels(ob?.bids);
             const asks = normalizeBookLevels(ob?.asks);
 
-            let refPrice = Number(currentPriceRef.current || 0);
+            const liveCandle = liveCandleRef?.current;
+            const liveCandleClose = Number(liveCandle?.close || 0);
+            let refPrice = Number.isFinite(liveCandleClose) && liveCandleClose > 0
+                ? liveCandleClose
+                : Number(currentPriceRef.current || 0);
             if (!Number.isFinite(refPrice) || refPrice <= 0) {
                 if (bids.length > 0 && asks.length > 0) {
                     refPrice = (bids[0].price + asks[0].price) / 2;
@@ -146,12 +155,28 @@ export function useLiveOrderFlowForce({
             if (!Number.isFinite(refPrice) || refPrice <= 0) return;
 
             const atrVal = atrRef?.current;
+            const baseZoneCtx = zoneContextRef?.current ?? null;
+            const freshZoneCtx: LiveZoneContextInput | null = baseZoneCtx
+                ? {
+                    ...baseZoneCtx,
+                    candleOpen: Number.isFinite(Number(liveCandle?.open)) && Number(liveCandle?.open) > 0
+                        ? Number(liveCandle?.open)
+                        : baseZoneCtx.candleOpen,
+                    candleHigh: Number.isFinite(Number(liveCandle?.high)) && Number(liveCandle?.high) > 0
+                        ? Number(liveCandle?.high)
+                        : baseZoneCtx.candleHigh,
+                    candleLow: Number.isFinite(Number(liveCandle?.low)) && Number(liveCandle?.low) > 0
+                        ? Number(liveCandle?.low)
+                        : baseZoneCtx.candleLow,
+                }
+                : null;
             const snapshot = engine.evaluate({
                 currentPrice: refPrice,
                 bids,
                 asks,
                 atr: Number.isFinite(atrVal) && (atrVal as number) > 0 ? atrVal : undefined,
                 nowMs,
+                zoneContext: freshZoneCtx,
             });
 
             liveForceRef.current = snapshot;
@@ -165,6 +190,9 @@ export function useLiveOrderFlowForce({
                 !prev ||
                 snapshot.regime !== prev.regime ||
                 snapshot.sourceStatus !== prev.sourceStatus ||
+                snapshot.psychology?.psychologyState !== prev.psychology?.psychologyState ||
+                snapshot.psychology?.wallAction !== prev.psychology?.wallAction ||
+                Math.abs((snapshot.psychology?.breakoutUpProb ?? 50) - (prev.psychology?.breakoutUpProb ?? 50)) >= 3 ||
                 Math.abs(snapshot.netScore - prev.netScore) >= 2 ||
                 Math.abs(snapshot.aggressiveScore - prev.aggressiveScore) >= 3 ||
                 Math.abs(snapshot.limitScore - prev.limitScore) >= 3;
@@ -189,7 +217,7 @@ export function useLiveOrderFlowForce({
             engine.reset();
             liveForceRef.current = null;
         };
-    }, [enabled, symbol, exchange, liveOrderbookRef, currentPriceRef, atrRef]);
+    }, [enabled, symbol, exchange, liveOrderbookRef, currentPriceRef, atrRef, zoneContextRef, liveCandleRef]);
 
     return { liveForceRef, liveForceSnapshot };
 }

@@ -15,6 +15,7 @@ export interface LiveOrderFlowForceRendererProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     visible: boolean;
+    showPreBreakout?: boolean;
     candlesRef: React.MutableRefObject<any[]>;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
     isDark?: boolean;
@@ -115,7 +116,7 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
     }
 
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, candlesRef, liveForceRef, isDark, isThermalGuard } = this._primitive;
+        const { chart, series, visible, showPreBreakout, candlesRef, liveForceRef, isDark, isThermalGuard } = this._primitive;
         if (!chart || !series || !visible || !candlesRef || !liveForceRef) return;
 
         const snap = liveForceRef.current;
@@ -179,9 +180,48 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                     ? '⚡ SELL ABSORB'
                     : '⚡ FIGHT';
 
+        // Optional v2 Pre-Breakout & Candle Psychology pill (avoid duplicating ABSORB text)
+        const psych = showPreBreakout ? snap.psychology : null;
+        let psychBadgeText = '';
+        let psychTone: 'bull' | 'bear' | 'warn' | 'neutral' = 'neutral';
+        let psychEarlyReady = false;
+        if (psych && (psych.psychologyState !== 'BALANCED' || psych.preBreakoutDirection !== 'neutral')) {
+            psychEarlyReady = Boolean(psych.earlyIgnitionReady);
+            const isRedundantAbsorb =
+                hasDualBadge &&
+                (psych.psychologyState === 'ABSORBING_BULL' || psych.psychologyState === 'ABSORBING_BEAR');
+
+            if (isRedundantAbsorb) {
+                if (psych.preBreakoutDirection !== 'neutral') {
+                    psychBadgeText = psych.preBreakoutLabel;
+                    psychTone = psych.preBreakoutDirection === 'up' ? 'bull' : 'bear';
+                } else if (psych.wallAction !== 'BALANCED' && psych.wallActionLabel) {
+                    psychBadgeText = psych.wallActionLabel;
+                    psychTone =
+                        psych.wallAction === 'ASK_PULLING' || psych.wallAction === 'BID_RELOADING'
+                            ? 'bull'
+                            : 'bear';
+                }
+            } else if (psych.psychologyState !== 'BALANCED') {
+                psychTone = psych.psychologyTone;
+                if (psych.preBreakoutDirection === 'up') {
+                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · BRK ${psych.breakoutUpProb}%`;
+                } else if (psych.preBreakoutDirection === 'down') {
+                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · BKD ${psych.breakdownDownProb}%`;
+                } else {
+                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · ${psych.breakoutUpProb}%`;
+                }
+            } else if (psych.preBreakoutDirection !== 'neutral') {
+                psychBadgeText = psych.preBreakoutLabel;
+                psychTone = psych.preBreakoutDirection === 'up' ? 'bull' : 'bear';
+            }
+        }
+        const hasPsychBadge = psychBadgeText.length > 0;
+
         const primaryFont = '800 9.5px Inter, system-ui, sans-serif';
         const subFont = '600 8px ui-monospace, SFMono-Regular, monospace';
         const dualFont = '800 8.5px Inter, system-ui, sans-serif';
+        const psychFont = '800 8px Inter, system-ui, sans-serif';
 
         ctx.save();
         ctx.font = primaryFont;
@@ -197,16 +237,29 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         const pillW = padLeft + emblemSize + gap + textColW + padRight;
         const pillH = 29;
         const dualH = 16;
-        const totalH = hasDualBadge ? pillH + 4 + dualH : pillH;
+        const psychH = 16;
+        let psychW = 0;
+        if (hasPsychBadge) {
+            ctx.font = psychFont;
+            psychW = Math.min(Math.max(pillW + 24, 156), Math.ceil(ctx.measureText(psychBadgeText).width + 14));
+        }
+        const stackMaxW = Math.max(pillW, psychW);
+        const totalH =
+            pillH +
+            (hasDualBadge ? 4 + dualH : 0) +
+            (hasPsychBadge ? 4 + psychH : 0);
 
         // Place cleanly to the right of the live candle; fall back to left side if right edge is tight
         const preferRightX = candleX + 14;
-        const dockRight = preferRightX + pillW <= width - 8;
+        const dockRight = preferRightX + stackMaxW <= width - 8;
         const pillX = dockRight
             ? preferRightX
             : clamp(candleX - pillW - 14, 8, Math.max(8, width - pillW - 8));
-        const pillCenterY = clamp(candleY, totalH / 2 + 10, Math.max(totalH / 2 + 10, height - totalH / 2 - 10));
-        const pillTop = Math.round(pillCenterY - totalH / 2);
+        const pillTop = clamp(
+            Math.round(candleY - pillH / 2),
+            10,
+            Math.max(10, height - totalH - 10)
+        );
 
         // Subtle leader line connecting live candle close to badge
         const leaderStartX = dockRight ? candleX + 4 : candleX - 4;
@@ -283,12 +336,13 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         ctx.fill();
 
         // Dual Absorption / Fight Pill underneath primary badge
+        let nextRowY = pillTop + pillH + 4;
         if (hasDualBadge) {
             ctx.font = dualFont;
             const dualTextW = ctx.measureText(dualText).width;
             const dualW = Math.min(pillW, Math.ceil(dualTextW + 14));
             const dualX = pillX;
-            const dualY = pillTop + pillH + 4;
+            const dualY = nextRowY;
 
             const isBuyAbs = snap.regime === 'ABSORPTION_BULL';
             const isSellAbs = snap.regime === 'ABSORPTION_BEAR';
@@ -319,6 +373,50 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(dualText, dualX + 7, dualY + dualH / 2 + 0.5);
+            nextRowY += dualH + 4;
+        }
+
+        // V2 Pre-Breakout & Candle Psychology Pill
+        if (hasPsychBadge) {
+            ctx.font = psychFont;
+            const pX = dockRight
+                ? clamp(pillX, 8, Math.max(8, width - psychW - 8))
+                : clamp(pillX + pillW - psychW, 8, Math.max(8, width - psychW - 8));
+            const pY = nextRowY;
+
+            const pBg = psychTone === 'bull'
+                ? (isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)')
+                : psychTone === 'bear'
+                    ? (isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)')
+                    : psychTone === 'warn'
+                        ? (isDark ? 'rgba(120, 53, 15, 0.92)' : 'rgba(255, 251, 235, 0.96)')
+                        : (isDark ? 'rgba(30, 41, 59, 0.90)' : 'rgba(241, 245, 249, 0.96)');
+            const pBorder = psychTone === 'bull'
+                ? (isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(5, 150, 105, 0.72)')
+                : psychTone === 'bear'
+                    ? (isDark ? 'rgba(251, 113, 133, 0.82)' : 'rgba(225, 29, 72, 0.72)')
+                    : psychTone === 'warn'
+                        ? (isDark ? 'rgba(251, 191, 36, 0.82)' : 'rgba(217, 119, 6, 0.72)')
+                        : (isDark ? 'rgba(148, 163, 184, 0.50)' : 'rgba(100, 116, 139, 0.45)');
+            const pFg = psychTone === 'bull'
+                ? (isDark ? '#6ee7b7' : '#047857')
+                : psychTone === 'bear'
+                    ? (isDark ? '#fda4af' : '#be123c')
+                    : psychTone === 'warn'
+                        ? (isDark ? '#fde68a' : '#b45309')
+                        : (isDark ? '#e2e8f0' : '#334155');
+
+            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, 4.5);
+            ctx.fillStyle = pBg;
+            ctx.fill();
+            ctx.strokeStyle = pBorder;
+            ctx.lineWidth = psychEarlyReady ? 1.4 : 1;
+            ctx.stroke();
+
+            ctx.fillStyle = pFg;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(psychBadgeText, pX + 7, pY + psychH / 2 + 0.5);
         }
 
         // Subtle direction bar along left edge of main pill
@@ -350,6 +448,7 @@ class LiveOrderFlowForcePrimitive implements ISeriesPrimitive {
     chart: IChartApi | null = null;
     series: ISeriesApi<'Candlestick'> | null = null;
     visible: boolean = false;
+    showPreBreakout: boolean = true;
     candlesRef: React.MutableRefObject<any[]> | null = null;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null> | null = null;
     isDark: boolean = true;
@@ -387,6 +486,7 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
     chart,
     series,
     visible,
+    showPreBreakout = true,
     candlesRef,
     liveForceRef,
     isDark = true,
@@ -429,12 +529,13 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
         if (!primitive) return;
 
         primitive.visible = visible;
+        primitive.showPreBreakout = showPreBreakout;
         primitive.candlesRef = candlesRef;
         primitive.liveForceRef = liveForceRef;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
         primitive.updateAllViews();
-    }, [chart, series, visible, candlesRef, liveForceRef, isDark, isThermalGuard]);
+    }, [chart, series, visible, showPreBreakout, candlesRef, liveForceRef, isDark, isThermalGuard]);
 
     return null;
 });

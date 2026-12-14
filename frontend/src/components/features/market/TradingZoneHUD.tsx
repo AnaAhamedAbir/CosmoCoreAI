@@ -25,6 +25,7 @@ interface TradingZoneHUDProps {
     showTargets?: boolean;
     showFakeouts?: boolean;
     showLiveForce?: boolean;
+    showPreBreakout?: boolean;
     liveForceSnapshot?: LiveOrderFlowForceSnapshot | null;
     trendFinderHudActive?: boolean;
     isProUser?: boolean;
@@ -59,6 +60,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     showTargets = true,
     showFakeouts = true,
     showLiveForce = false,
+    showPreBreakout = true,
     liveForceSnapshot = null,
     trendFinderHudActive = false,
     isProUser = true,
@@ -420,6 +422,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             snapshot={liveForceSnapshot}
                             isProUser={isProUser}
                             isThermalGuard={isThermalGuard}
+                            showPreBreakout={showPreBreakout}
                         />
                     )}
 

@@ -217,6 +217,7 @@ class StrategyConfig(BaseModel):
     trading_zone_enable_fakeout: Optional[bool] = True
     trading_zone_confirm_on_close: Optional[bool] = True
     trading_zone_use_live_force: Optional[bool] = True
+    trading_zone_early_ignition: Optional[bool] = False
     
     # --- Auto-Fibo Extensions TP ---
     enable_auto_fibo_tp: Optional[bool] = True

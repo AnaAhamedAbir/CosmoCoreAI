@@ -45,6 +45,9 @@ export interface OrderFlowFusionSummary {
     liveForceLabel?: string;
     liveForceScoreAdj?: number;
     liveForceSnapshot?: LiveOrderFlowForceSnapshot | null;
+    psychologyLabel?: string;
+    preBreakoutLabel?: string;
+    breakoutUpProb?: number;
 }
 
 export type TradingZoneOrderFlowFusionMeta = OrderFlowFusionSummary;
@@ -383,6 +386,9 @@ export function applyTradingZoneOrderFlowFusion(
     let liveForceLabel = '';
     let liveForceScoreAdj = 0;
     let liveForceBiasAdj = 0;
+    let psychologyLabel: string | undefined = undefined;
+    let preBreakoutLabel: string | undefined = undefined;
+    let breakoutUpProb: number | undefined = undefined;
 
     if (liveForceAllowed && liveForce && liveForce.sourceStatus !== 'OFFLINE') {
         liveForceActive = true;
@@ -489,6 +495,32 @@ export function applyTradingZoneOrderFlowFusion(
             liveForceScoreAdj = 0;
             liveForceBiasAdj = clamp(Math.round(liveForce.netScore * 0.06), -5, 5);
         }
+
+        // Subtle v2 Candle Psychology adjustment (matches backend live_orderflow_force_service.py)
+        const psych = liveForce.psychology || null;
+        if (psych) {
+            psychologyLabel = `${psych.psychologyGlyph} ${psych.psychologyLabel}`;
+            preBreakoutLabel = psych.preBreakoutLabel;
+            breakoutUpProb = psych.breakoutUpProb;
+
+            if (isBullState) {
+                if (psych.psychologyState === 'IGNITION_BULL' || psych.psychologyState === 'TRAPPED_SELLERS') {
+                    liveForceScoreAdj += 3;
+                    liveForceBiasAdj += 2;
+                } else if (psych.psychologyState === 'FADING_BULL') {
+                    liveForceScoreAdj -= 4;
+                    liveForceBiasAdj -= 2;
+                }
+            } else if (isBearState) {
+                if (psych.psychologyState === 'IGNITION_BEAR' || psych.psychologyState === 'TRAPPED_BUYERS') {
+                    liveForceScoreAdj += 3;
+                    liveForceBiasAdj -= 2;
+                } else if (psych.psychologyState === 'FADING_BEAR') {
+                    liveForceScoreAdj -= 4;
+                    liveForceBiasAdj += 2;
+                }
+            }
+        }
     }
 
     if (!cvdActive && !liqActive && !liveForceActive) {
@@ -547,6 +579,9 @@ export function applyTradingZoneOrderFlowFusion(
             liveForceLabel,
             liveForceScoreAdj,
             liveForceSnapshot: liveForceActive ? liveForce : null,
+            psychologyLabel,
+            preBreakoutLabel,
+            breakoutUpProb,
         },
     };
 }

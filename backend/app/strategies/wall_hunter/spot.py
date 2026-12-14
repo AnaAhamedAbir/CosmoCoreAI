@@ -296,6 +296,7 @@ class WallHunterBot(BaseWallHunterBot):
         self.trading_zone_enable_fakeout = bool(config.get("trading_zone_enable_fakeout", True))
         self.trading_zone_confirm_on_close = bool(config.get("trading_zone_confirm_on_close", True))
         self.trading_zone_use_live_force = bool(config.get("trading_zone_use_live_force", True))
+        self.trading_zone_early_ignition = bool(config.get("trading_zone_early_ignition", False))
         self.trading_zone_tracker = TradingZoneTracker(
             timeframe=self.trading_zone_timeframe,
             lookback=self.trading_zone_lookback,
@@ -305,6 +306,7 @@ class WallHunterBot(BaseWallHunterBot):
             enable_fakeout_reversals=self.trading_zone_enable_fakeout,
             confirm_on_close=self.trading_zone_confirm_on_close,
             use_live_force=self.trading_zone_use_live_force,
+            enable_early_ignition=self.trading_zone_early_ignition,
         ) if self.enable_trading_zone else None
         self.trading_zone_listener = TradingZoneStandaloneListener(self)
         self._trading_zone_task = None
@@ -874,11 +876,12 @@ class WallHunterBot(BaseWallHunterBot):
             tz_fake_str = "ON" if getattr(self, 'trading_zone_enable_fakeout', True) else "OFF"
             tz_close_str = "ON" if getattr(self, 'trading_zone_confirm_on_close', True) else "OFF"
             tz_flow_str = "ON" if getattr(self, 'trading_zone_use_live_force', True) else "OFF"
+            tz_ign_str = "ON" if getattr(self, 'trading_zone_early_ignition', False) else "OFF"
             trigger_logs_console.append(f"- Auto Trading Zone: ACTIVE")
             trigger_logs_console.append(
                 f"  TF: {getattr(self, 'trading_zone_timeframe', '15m')} | LB: {getattr(self, 'trading_zone_lookback', 80)} | "
                 f"Sens: {getattr(self, 'trading_zone_sensitivity', 'balanced')} | ATRx: {getattr(self, 'trading_zone_atr_multiplier', 0.45)} | "
-                f"MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str}"
+                f"MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str} | EarlyIgn: {tz_ign_str}"
             )
 
         trigger_console_str = "\n".join(trigger_logs_console)
@@ -1185,6 +1188,9 @@ class WallHunterBot(BaseWallHunterBot):
                                     if "live_force_regime" in tz_sig
                                     else ""
                                 )
+                                if "psychology_state" in tz_sig:
+                                    prob_val = tz_sig['breakout_up_prob'] if target_side == 'buy' else tz_sig['breakdown_down_prob']
+                                    tz_flow_tag += f" | Psych: {tz_sig['psychology_state']} | Pre-BRK: {prob_val}%"
                                 if self.enable_proxy_wall:
                                     try:
                                         native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)

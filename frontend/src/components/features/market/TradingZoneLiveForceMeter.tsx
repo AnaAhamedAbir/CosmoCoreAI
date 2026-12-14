@@ -5,6 +5,7 @@ export interface TradingZoneLiveForceMeterProps {
     snapshot: LiveOrderFlowForceSnapshot | null;
     isProUser?: boolean;
     isThermalGuard?: boolean;
+    showPreBreakout?: boolean;
 }
 
 const formatCompactUsd = (val: number): string => {
@@ -19,6 +20,7 @@ export const TradingZoneLiveForceMeter: React.FC<TradingZoneLiveForceMeterProps>
     snapshot,
     isProUser = true,
     isThermalGuard = false,
+    showPreBreakout = true,
 }) => {
     if (!isProUser) return null;
 
@@ -161,6 +163,107 @@ export const TradingZoneLiveForceMeter: React.FC<TradingZoneLiveForceMeterProps>
                     </div>
                 </div>
             </div>
+
+            {/* V2 Pre-Breakout Probability & Candle Psychology Section */}
+            {showPreBreakout && snapshot.psychology && (() => {
+                const psych = snapshot.psychology;
+                const psychPillCls =
+                    psych.psychologyTone === 'bull'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/35'
+                        : psych.psychologyTone === 'bear'
+                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35'
+                            : psych.psychologyTone === 'warn'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
+                                : 'bg-slate-500/10 text-slate-600 dark:text-gray-300 border-slate-500/25';
+
+                const wallChipCls =
+                    psych.wallAction === 'ASK_PULLING' || psych.wallAction === 'BID_RELOADING'
+                        ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 border-cyan-500/30'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-300 border-amber-500/30';
+
+                const probText =
+                    psych.preBreakoutDirection === 'up'
+                        ? `PRE-BRK UP ${psych.breakoutUpProb}%`
+                        : psych.preBreakoutDirection === 'down'
+                            ? `PRE-BKD DN ${psych.breakdownDownProb}%`
+                            : `COIL ${psych.breakoutUpProb}/${psych.breakdownDownProb}%`;
+
+                const probCls =
+                    psych.preBreakoutDirection === 'up'
+                        ? `text-emerald-600 dark:text-emerald-300 ${
+                            psych.earlyIgnitionReady
+                                ? `px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/45 ${isThermalGuard ? '' : 'animate-pulse'}`
+                                : ''
+                        }`
+                        : psych.preBreakoutDirection === 'down'
+                            ? `text-rose-600 dark:text-rose-300 ${
+                                psych.earlyIgnitionReady
+                                    ? `px-1 py-0.2 rounded bg-rose-500/15 border border-rose-500/45 ${isThermalGuard ? '' : 'animate-pulse'}`
+                                    : ''
+                            }`
+                            : 'text-slate-500 dark:text-gray-400';
+
+                const reasonsLine = psych.reasons.length > 0 ? psych.reasons.join(' · ') : '';
+
+                return (
+                    <div className="pt-1 mt-0.5 border-t border-slate-200/70 dark:border-white/10 flex flex-col gap-1">
+                        {/* Top Mini-Row: Candle Psychology + Wall Action + Pre-Breakout Prob */}
+                        <div className="flex items-center justify-between gap-1 flex-wrap">
+                            <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                                <span className={`px-1 py-0.5 rounded text-[7.5px] font-extrabold border leading-none ${psychPillCls}`}>
+                                    {psych.psychologyGlyph} {psych.psychologyLabel}
+                                </span>
+                                {psych.wallAction !== 'BALANCED' && psych.wallActionLabel && (
+                                    <span className={`px-1 py-0.5 rounded text-[7px] font-mono font-bold border leading-none ${wallChipCls}`}>
+                                        {psych.wallActionLabel}
+                                    </span>
+                                )}
+                            </div>
+                            <span className={`text-[7.5px] font-mono font-extrabold shrink-0 ${probCls}`}>
+                                {probText}
+                            </span>
+                        </div>
+
+                        {/* Split Pre-Breakout Probability Gauge Bar with 50% Center Tick */}
+                        <div className="flex flex-col gap-0.5 font-mono text-[7.5px]">
+                            <div className="flex items-center justify-between leading-none">
+                                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                    UP {psych.breakoutUpProb}%
+                                </span>
+                                <span className="text-slate-400 uppercase tracking-wider text-[7px]">
+                                    Pre-Breakout
+                                </span>
+                                <span className="text-rose-600 dark:text-rose-400 font-bold">
+                                    DN {psych.breakdownDownProb}%
+                                </span>
+                            </div>
+                            <div className="relative w-full h-1.5 rounded-full overflow-hidden flex bg-slate-200 dark:bg-white/10">
+                                <div
+                                    className="h-full bg-emerald-500 transition-all duration-200"
+                                    style={{ width: `${psych.breakoutUpProb}%` }}
+                                />
+                                <div
+                                    className="h-full bg-rose-500 transition-all duration-200"
+                                    style={{ width: `${psych.breakdownDownProb}%` }}
+                                />
+                                <div
+                                    className="absolute top-0 bottom-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-white/80 dark:bg-[#090b10]/90 pointer-events-none"
+                                />
+                            </div>
+                        </div>
+
+                        {/* Single-Line Live Reasons Strip */}
+                        {reasonsLine && (
+                            <div
+                                title={reasonsLine}
+                                className="text-[7.5px] font-mono text-slate-500 dark:text-gray-400 truncate leading-tight"
+                            >
+                                {reasonsLine}
+                            </div>
+                        )}
+                    </div>
+                );
+            })()}
         </div>
     );
 });

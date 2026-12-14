@@ -67,6 +67,7 @@ class TradingZoneTracker:
         enable_fakeout_reversals: bool = True,
         confirm_on_close: bool = True,
         use_live_force: bool = True,
+        enable_early_ignition: bool = False,
         cooldown_seconds: int = 120,
     ):
         self.timeframe = timeframe
@@ -77,6 +78,7 @@ class TradingZoneTracker:
         self.enable_fakeout_reversals = bool(enable_fakeout_reversals)
         self.confirm_on_close = bool(confirm_on_close)
         self.use_live_force = bool(use_live_force)
+        self.enable_early_ignition = bool(enable_early_ignition)
         self.cooldown_seconds = max(0, int(cooldown_seconds or 0))
 
         self._lock = threading.RLock()
@@ -109,6 +111,7 @@ class TradingZoneTracker:
         enable_fakeout_reversals: Optional[bool] = None,
         confirm_on_close: Optional[bool] = None,
         use_live_force: Optional[bool] = None,
+        enable_early_ignition: Optional[bool] = None,
         reset: bool = False,
     ) -> None:
         """Thread-safe hot-reload of tracker parameters with epoch guard against in-flight updates."""
@@ -129,6 +132,8 @@ class TradingZoneTracker:
                 self.confirm_on_close = bool(confirm_on_close)
             if use_live_force is not None:
                 self.use_live_force = bool(use_live_force)
+            if enable_early_ignition is not None:
+                self.enable_early_ignition = bool(enable_early_ignition)
             if reset:
                 self._config_epoch += 1
                 self.latest_result = None
@@ -225,10 +230,10 @@ class TradingZoneTracker:
         with self._lock:
             min_conf = self.min_confidence
             enable_fakeout = self.enable_fakeout_reversals
+            use_live_force = self.use_live_force
+            enable_early_ignition = self.enable_early_ignition
             cooldown_secs = self.cooldown_seconds
             tf = self.timeframe
-            if conf < min_conf:
-                return None
 
             now = float(now_ts if now_ts is not None else time.time())
             cur_bar_ts = _extract_bar_ts(res)
@@ -242,15 +247,6 @@ class TradingZoneTracker:
             if cooldown_secs > 0 and (now - self._last_signal_ts) < cooldown_secs:
                 return None
 
-            # Recency guard: prevent chasing stale breakouts bars later after closing an unrelated trade
-            expected_kind = _STATE_TO_EVENT_KIND.get(state)
-            latest_ev = res.get("latest_event") or {}
-            calc_bar = int(res.get("calculated_at_bar", 0) or 0)
-            if expected_kind and latest_ev.get("kind") == expected_kind:
-                ev_bar = int(latest_ev.get("bar_index", -999))
-                if (calc_bar - ev_bar) > 1:
-                    return None
-
             az = res["active_zone"]
             brk_t = res["breakout_targets"]
             bkd_t = res["breakdown_targets"]
@@ -259,103 +255,194 @@ class TradingZoneTracker:
             atr = max(float(res.get("atr", 0.0) or 0.0), px * 0.002, price_eps)
 
             allowed_set = {str(s).upper() for s in allowed_sides} if allowed_sides is not None else None
+            lf = res.get("live_orderflow_force") if isinstance(res.get("live_orderflow_force"), dict) else None
+            psych = (
+                lf.get("psychology")
+                if (lf and lf.get("source_status") != "OFFLINE" and isinstance(lf.get("psychology"), dict))
+                else None
+            )
+
+            # Recency guard for confirmed states: prevent chasing stale breakouts bars later
+            expected_kind = _STATE_TO_EVENT_KIND.get(state)
+            latest_ev = res.get("latest_event") or {}
+            calc_bar = int(res.get("calculated_at_bar", 0) or 0)
+            is_stale_confirmed = False
+            if expected_kind and latest_ev.get("kind") == expected_kind:
+                ev_bar = int(latest_ev.get("bar_index", -999))
+                if (calc_bar - ev_bar) > 1:
+                    is_stale_confirmed = True
 
             signal: Optional[Dict[str, Any]] = None
-            if state == "BREAKOUT_CONFIRMED":
-                tp1 = brk_t["tp1"] if brk_t["tp1"] > px else (brk_t["tp2"] if brk_t["tp2"] > px else px + atr)
-                tp2 = brk_t["tp2"] if brk_t["tp2"] > tp1 else tp1 + atr * 0.8
-                sl = brk_t["invalidation"] if brk_t["invalidation"] < px else max(0.0, px - atr)
-                signal = {
-                    "action": "BUY",
-                    "signal_type": "BREAKOUT_LONG",
-                    "signal_key": signal_key,
-                    "bar_time": cur_bar_ts,
-                    "timeframe": tf,
-                    "entry_price": px,
-                    "stop_loss": sl,
-                    "tp1": tp1,
-                    "tp2": tp2,
-                    "confidence": conf,
-                    "bias_pct": res["bias_pct"],
-                    "squeeze_score": res["squeeze_score"],
-                    "zone_top": az["top"],
-                    "zone_bottom": az["bottom"],
-                    "poc": az["poc"],
-                    "reason": f"Trading Zone Breakout confirmed ({conf}% score, {res['volume_ratio']}x vol)",
-                }
-            elif state == "BREAKDOWN_CONFIRMED":
-                tp1 = bkd_t["tp1"] if bkd_t["tp1"] < px else (bkd_t["tp2"] if bkd_t["tp2"] < px else max(0.0, px - atr))
-                tp2 = bkd_t["tp2"] if bkd_t["tp2"] < tp1 else max(0.0, tp1 - atr * 0.8)
-                sl = bkd_t["invalidation"] if bkd_t["invalidation"] > px else px + atr
-                signal = {
-                    "action": "SELL",
-                    "signal_type": "BREAKDOWN_SHORT",
-                    "signal_key": signal_key,
-                    "bar_time": cur_bar_ts,
-                    "timeframe": tf,
-                    "entry_price": px,
-                    "stop_loss": sl,
-                    "tp1": tp1,
-                    "tp2": tp2,
-                    "confidence": conf,
-                    "bias_pct": res["bias_pct"],
-                    "squeeze_score": res["squeeze_score"],
-                    "zone_top": az["top"],
-                    "zone_bottom": az["bottom"],
-                    "poc": az["poc"],
-                    "reason": f"Trading Zone Breakdown confirmed ({conf}% score, {res['volume_ratio']}x vol)",
-                }
-            elif enable_fakeout and state == "FAKEOUT_BULL_TRAP":
-                tp1 = az["poc"] if az["poc"] < px else (az["bottom"] if az["bottom"] < px else max(0.0, px - atr))
-                tp2 = az["bottom"] if az["bottom"] < tp1 else max(0.0, tp1 - atr * 0.8)
-                sl = res["breakout_zone"]["top"] if res["breakout_zone"]["top"] > px else px + atr
-                signal = {
-                    "action": "SELL",
-                    "signal_type": "FAKEOUT_SHORT",
-                    "signal_key": signal_key,
-                    "bar_time": cur_bar_ts,
-                    "timeframe": tf,
-                    "entry_price": px,
-                    "stop_loss": sl,
-                    "tp1": tp1,
-                    "tp2": tp2,
-                    "confidence": conf,
-                    "bias_pct": res["bias_pct"],
-                    "squeeze_score": res["squeeze_score"],
-                    "zone_top": az["top"],
-                    "zone_bottom": az["bottom"],
-                    "poc": az["poc"],
-                    "reason": f"Bull Trap fakeout sweep above {az['top']} rejected back inside zone",
-                }
-            elif enable_fakeout and state == "FAKEOUT_BEAR_TRAP":
-                tp1 = az["poc"] if az["poc"] > px else (az["top"] if az["top"] > px else px + atr)
-                tp2 = az["top"] if az["top"] > tp1 else tp1 + atr * 0.8
-                sl = res["breakdown_zone"]["bottom"] if res["breakdown_zone"]["bottom"] < px else max(0.0, px - atr)
-                signal = {
-                    "action": "BUY",
-                    "signal_type": "FAKEOUT_LONG",
-                    "signal_key": signal_key,
-                    "bar_time": cur_bar_ts,
-                    "timeframe": tf,
-                    "entry_price": px,
-                    "stop_loss": sl,
-                    "tp1": tp1,
-                    "tp2": tp2,
-                    "confidence": conf,
-                    "bias_pct": res["bias_pct"],
-                    "squeeze_score": res["squeeze_score"],
-                    "zone_top": az["top"],
-                    "zone_bottom": az["bottom"],
-                    "poc": az["poc"],
-                    "reason": f"Bear Trap fakeout sweep below {az['bottom']} reclaimed back inside zone",
-                }
+            if not is_stale_confirmed and conf >= min_conf:
+                if state == "BREAKOUT_CONFIRMED":
+                    tp1 = brk_t["tp1"] if brk_t["tp1"] > px else (brk_t["tp2"] if brk_t["tp2"] > px else px + atr)
+                    tp2 = brk_t["tp2"] if brk_t["tp2"] > tp1 else tp1 + atr * 0.8
+                    sl = brk_t["invalidation"] if brk_t["invalidation"] < px else max(0.0, px - atr)
+                    signal = {
+                        "action": "BUY",
+                        "signal_type": "BREAKOUT_LONG",
+                        "signal_key": signal_key,
+                        "bar_time": cur_bar_ts,
+                        "timeframe": tf,
+                        "entry_price": px,
+                        "stop_loss": sl,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "confidence": conf,
+                        "bias_pct": res["bias_pct"],
+                        "squeeze_score": res["squeeze_score"],
+                        "zone_top": az["top"],
+                        "zone_bottom": az["bottom"],
+                        "poc": az["poc"],
+                        "reason": f"Trading Zone Breakout confirmed ({conf}% score, {res['volume_ratio']}x vol)",
+                    }
+                elif state == "BREAKDOWN_CONFIRMED":
+                    tp1 = bkd_t["tp1"] if bkd_t["tp1"] < px else (bkd_t["tp2"] if bkd_t["tp2"] < px else max(0.0, px - atr))
+                    tp2 = bkd_t["tp2"] if bkd_t["tp2"] < tp1 else max(0.0, tp1 - atr * 0.8)
+                    sl = bkd_t["invalidation"] if bkd_t["invalidation"] > px else px + atr
+                    signal = {
+                        "action": "SELL",
+                        "signal_type": "BREAKDOWN_SHORT",
+                        "signal_key": signal_key,
+                        "bar_time": cur_bar_ts,
+                        "timeframe": tf,
+                        "entry_price": px,
+                        "stop_loss": sl,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "confidence": conf,
+                        "bias_pct": res["bias_pct"],
+                        "squeeze_score": res["squeeze_score"],
+                        "zone_top": az["top"],
+                        "zone_bottom": az["bottom"],
+                        "poc": az["poc"],
+                        "reason": f"Trading Zone Breakdown confirmed ({conf}% score, {res['volume_ratio']}x vol)",
+                    }
+                elif enable_fakeout and state == "FAKEOUT_BULL_TRAP":
+                    tp1 = az["poc"] if az["poc"] < px else (az["bottom"] if az["bottom"] < px else max(0.0, px - atr))
+                    tp2 = az["bottom"] if az["bottom"] < tp1 else max(0.0, tp1 - atr * 0.8)
+                    sl = res["breakout_zone"]["top"] if res["breakout_zone"]["top"] > px else px + atr
+                    signal = {
+                        "action": "SELL",
+                        "signal_type": "FAKEOUT_SHORT",
+                        "signal_key": signal_key,
+                        "bar_time": cur_bar_ts,
+                        "timeframe": tf,
+                        "entry_price": px,
+                        "stop_loss": sl,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "confidence": conf,
+                        "bias_pct": res["bias_pct"],
+                        "squeeze_score": res["squeeze_score"],
+                        "zone_top": az["top"],
+                        "zone_bottom": az["bottom"],
+                        "poc": az["poc"],
+                        "reason": f"Bull Trap fakeout sweep above {az['top']} rejected back inside zone",
+                    }
+                elif enable_fakeout and state == "FAKEOUT_BEAR_TRAP":
+                    tp1 = az["poc"] if az["poc"] > px else (az["top"] if az["top"] > px else px + atr)
+                    tp2 = az["top"] if az["top"] > tp1 else tp1 + atr * 0.8
+                    sl = res["breakdown_zone"]["bottom"] if res["breakdown_zone"]["bottom"] < px else max(0.0, px - atr)
+                    signal = {
+                        "action": "BUY",
+                        "signal_type": "FAKEOUT_LONG",
+                        "signal_key": signal_key,
+                        "bar_time": cur_bar_ts,
+                        "timeframe": tf,
+                        "entry_price": px,
+                        "stop_loss": sl,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "confidence": conf,
+                        "bias_pct": res["bias_pct"],
+                        "squeeze_score": res["squeeze_score"],
+                        "zone_top": az["top"],
+                        "zone_bottom": az["bottom"],
+                        "poc": az["poc"],
+                        "reason": f"Bear Trap fakeout sweep below {az['bottom']} reclaimed back inside zone",
+                    }
+
+            # Pro Early Ignition Mode (opt-in only when enable_early_ignition AND use_live_force are enabled)
+            if (
+                signal is None
+                and enable_early_ignition
+                and use_live_force
+                and psych is not None
+                and bool(psych.get("early_ignition_ready", False))
+                and state in ("CONSOLIDATING", "COILING", "SQUEEZE_COIL", "TESTING_UPPER", "TESTING_LOWER")
+            ):
+                p_state = str(psych.get("psychology_state", "BALANCED"))
+                up_prob = int(psych.get("breakout_up_prob", 50) or 50)
+                dn_prob = int(psych.get("breakdown_down_prob", 50) or 50)
+                eq = float(az.get("equilibrium", (az["top"] + az["bottom"]) / 2.0))
+
+                if (
+                    up_prob >= 74
+                    and p_state in ("IGNITION_BULL", "TRAPPED_SELLERS")
+                    and px >= eq
+                    and (allowed_set is None or "BUY" in allowed_set)
+                ):
+                    eff_conf = max(conf, up_prob)
+                    early_key = f"EARLY_IGNITION_LONG:bar:{cur_bar_ts}"
+                    if eff_conf >= min_conf and early_key != self._last_signal_key:
+                        tp1 = brk_t["tp1"] if brk_t["tp1"] > px else (brk_t["tp2"] if brk_t["tp2"] > px else px + atr)
+                        tp2 = brk_t["tp2"] if brk_t["tp2"] > tp1 else tp1 + atr * 0.8
+                        sl = brk_t["invalidation"] if brk_t["invalidation"] < px else max(0.0, px - atr)
+                        signal = {
+                            "action": "BUY",
+                            "signal_type": "EARLY_IGNITION_LONG",
+                            "signal_key": early_key,
+                            "bar_time": cur_bar_ts,
+                            "timeframe": tf,
+                            "entry_price": px,
+                            "stop_loss": sl,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "confidence": eff_conf,
+                            "bias_pct": res["bias_pct"],
+                            "squeeze_score": res["squeeze_score"],
+                            "zone_top": az["top"],
+                            "zone_bottom": az["bottom"],
+                            "poc": az["poc"],
+                            "reason": f"Pro Early Ignition Long ({p_state}, Pre-BRK {up_prob}%)",
+                        }
+                elif (
+                    dn_prob >= 74
+                    and p_state in ("IGNITION_BEAR", "TRAPPED_BUYERS")
+                    and px <= eq
+                    and (allowed_set is None or "SELL" in allowed_set)
+                ):
+                    eff_conf = max(conf, dn_prob)
+                    early_key = f"EARLY_IGNITION_SHORT:bar:{cur_bar_ts}"
+                    if eff_conf >= min_conf and early_key != self._last_signal_key:
+                        tp1 = bkd_t["tp1"] if bkd_t["tp1"] < px else (bkd_t["tp2"] if bkd_t["tp2"] < px else max(0.0, px - atr))
+                        tp2 = bkd_t["tp2"] if bkd_t["tp2"] < tp1 else max(0.0, tp1 - atr * 0.8)
+                        sl = bkd_t["invalidation"] if bkd_t["invalidation"] > px else px + atr
+                        signal = {
+                            "action": "SELL",
+                            "signal_type": "EARLY_IGNITION_SHORT",
+                            "signal_key": early_key,
+                            "bar_time": cur_bar_ts,
+                            "timeframe": tf,
+                            "entry_price": px,
+                            "stop_loss": sl,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "confidence": eff_conf,
+                            "bias_pct": res["bias_pct"],
+                            "squeeze_score": res["squeeze_score"],
+                            "zone_top": az["top"],
+                            "zone_bottom": az["bottom"],
+                            "poc": az["poc"],
+                            "reason": f"Pro Early Ignition Short ({p_state}, Pre-BKD {dn_prob}%)",
+                        }
 
             if signal is not None:
                 if allowed_set is not None and signal["action"] not in allowed_set:
                     return None
 
-                # Live Limit + Aggressive Flow Force trap / strong-opposition guard
-                lf = res.get("live_orderflow_force") if isinstance(res.get("live_orderflow_force"), dict) else None
+                # Attach Live Flow Force + v2 Psychology telemetry & enforce trap/opposition guard
                 if lf and lf.get("source_status") != "OFFLINE":
                     lf_regime = str(lf.get("regime", "NEUTRAL"))
                     lf_net = float(lf.get("net_score", 0.0) or 0.0)
@@ -366,7 +453,14 @@ class TradingZoneTracker:
                     signal["live_force_agg"] = lf_agg
                     signal["live_force_lmt"] = lf_lmt
 
-                    if self.use_live_force:
+                    if psych is not None:
+                        signal["psychology_state"] = psych.get("psychology_state", "BALANCED")
+                        signal["breakout_up_prob"] = int(psych.get("breakout_up_prob", 50) or 50)
+                        signal["breakdown_down_prob"] = int(psych.get("breakdown_down_prob", 50) or 50)
+                        signal["wall_action"] = psych.get("wall_action", "BALANCED")
+                        signal["psychology_reasons"] = list(psych.get("reasons") or [])
+
+                    if use_live_force:
                         sig_type = signal["signal_type"]
                         blocked_reason = None
                         if sig_type == "BREAKOUT_LONG" and lf_regime in ("ABSORPTION_BEAR", "STRONG_SELLERS"):
@@ -382,7 +476,7 @@ class TradingZoneTracker:
                             return None
 
                 if auto_commit:
-                    self._last_signal_key = signal_key
+                    self._last_signal_key = signal["signal_key"]
                     self._last_signal_ts = now
                     if cur_bar_ts > 0:
                         self._last_committed_bar_ts = cur_bar_ts
@@ -392,8 +486,13 @@ class TradingZoneTracker:
                     if "live_force_regime" in signal
                     else ""
                 )
+                psych_tag = (
+                    f" | Psych={signal['psychology_state']} PreBRK={signal['breakout_up_prob']}%/{signal['breakdown_down_prob']}%"
+                    if "psychology_state" in signal
+                    else ""
+                )
                 logger.info(
                     f"[TradingZoneTracker] {signal['signal_type']} ({tf}) "
-                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({conf}%){lf_tag}"
+                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({signal['confidence']}%){lf_tag}{psych_tag}"
                 )
             return signal

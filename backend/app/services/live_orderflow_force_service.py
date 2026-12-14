@@ -17,12 +17,14 @@ Real-Time Limit + Aggressive Trader Dominance Force Engine (Backend)
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import json
 import logging
 import math
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+
+from app.services.pre_breakout_psychology_service import compute_live_flow_psychology
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,7 @@ def _offline_snapshot(now_ms: float) -> Dict[str, Any]:
         "is_conflict": False,
         "source_status": "OFFLINE",
         "updated_at": int(now_ms),
+        "psychology": None,
     }
 
 
@@ -115,6 +118,8 @@ def compute_live_orderflow_force(
     limit_weight: float = 0.40,
     prev_snapshot: Optional[Dict[str, Any]] = None,
     ema_alpha: float = 0.28,
+    depth_history: Optional[Iterable[Dict[str, Any]]] = None,
+    zone_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Pure normalized Limit + Aggressive Trader Dominance Force computation.
@@ -310,6 +315,21 @@ def compute_live_orderflow_force(
         dominance_side = "neutral"
         strength = "weak"
 
+    psychology = compute_live_flow_psychology(
+        trades=trades,
+        now_ms=now,
+        current_price=ref_price,
+        aggressive_score=agg_score,
+        limit_score=limit_score,
+        net_score=net_score,
+        regime=regime,
+        source_status=source_status,
+        limit_bid_usd=limit_bid_usd,
+        limit_ask_usd=limit_ask_usd,
+        depth_history=depth_history,
+        zone_context=zone_context,
+    )
+
     return {
         "aggressive_score": round(agg_score, 2),
         "limit_score": round(limit_score, 2),
@@ -332,6 +352,7 @@ def compute_live_orderflow_force(
         "is_conflict": is_conflict,
         "source_status": source_status,
         "updated_at": int(now),
+        "psychology": psychology,
     }
 
 
@@ -394,6 +415,21 @@ def apply_live_force_to_trading_zone(
     else:
         bias_adj = int(_clamp(round(net_score * 0.06), -5, 5))
 
+    # Subtle v2 candle psychology boost/warning parity with tradingZoneOrderFlowFusion.ts
+    psych = live_force.get("psychology") if isinstance(live_force.get("psychology"), dict) else None
+    if psych:
+        p_state = str(psych.get("psychology_state", "BALANCED"))
+        if state in ("BREAKOUT_CONFIRMED", "TESTING_UPPER"):
+            if p_state in ("IGNITION_BULL", "TRAPPED_SELLERS"):
+                score_adj += 3
+            elif p_state == "FADING_BULL":
+                score_adj -= 4
+        elif state in ("BREAKDOWN_CONFIRMED", "TESTING_LOWER"):
+            if p_state in ("IGNITION_BEAR", "TRAPPED_BUYERS"):
+                score_adj += 3
+            elif p_state == "FADING_BEAR":
+                score_adj -= 4
+
     base_conf = int(result.get("confirmation_score", 0) or 0)
     if score_adj != 0:
         next_conf = int(round(_clamp(base_conf + score_adj, 25, 99)))
@@ -439,6 +475,7 @@ class LiveOrderFlowForceService:
     def __init__(self, max_symbols: int = 200):
         self._max_symbols = max(16, int(max_symbols))
         self._prev_snapshots: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._depth_histories: "OrderedDict[str, Deque[Dict[str, Any]]]" = OrderedDict()
 
     def _get_prev(self, key: str) -> Optional[Dict[str, Any]]:
         snap = self._prev_snapshots.get(key)
@@ -450,7 +487,31 @@ class LiveOrderFlowForceService:
         self._prev_snapshots[key] = snap
         self._prev_snapshots.move_to_end(key)
         while len(self._prev_snapshots) > self._max_symbols:
-            self._prev_snapshots.popitem(last=False)
+            evicted_key, _ = self._prev_snapshots.popitem(last=False)
+            self._depth_histories.pop(evicted_key, None)
+
+    def _get_depth_history(self, key: str, now_ms: float) -> List[Dict[str, Any]]:
+        hist = self._depth_histories.get(key)
+        if hist is None:
+            return []
+        self._depth_histories.move_to_end(key)
+        # Keep rolling 12s window so 4s..10s baseline stays fresh
+        cutoff = now_ms - 12_000.0
+        while hist and float(hist[0].get("timestamp_ms", 0.0)) < cutoff:
+            hist.popleft()
+        return list(hist)
+
+    def _append_depth_history(self, key: str, sample: Dict[str, Any]) -> None:
+        hist = self._depth_histories.get(key)
+        if hist is None:
+            hist = deque(maxlen=24)
+            self._depth_histories[key] = hist
+        else:
+            self._depth_histories.move_to_end(key)
+        if not hist or (sample["timestamp_ms"] - float(hist[-1].get("timestamp_ms", 0.0))) >= 250.0:
+            hist.append(sample)
+        while len(self._depth_histories) > self._max_symbols:
+            self._depth_histories.popitem(last=False)
 
     async def compute_for_symbol(
         self,
@@ -459,6 +520,7 @@ class LiveOrderFlowForceService:
         current_price: float = 0.0,
         fallback_orderbook: Optional[Dict[str, Any]] = None,
         atr: Optional[float] = None,
+        zone_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         now_ms = time.time() * 1000.0
         norm_sym = str(symbol or "").strip().upper()
@@ -534,6 +596,7 @@ class LiveOrderFlowForceService:
         # Drop stale EMA state older than 60s so re-activated symbols seed cleanly
         if prev is not None and (now_ms - float(prev.get("updated_at", 0) or 0)) > 60_000.0:
             prev = None
+        depth_hist = self._get_depth_history(cache_key, now_ms)
 
         snapshot = compute_live_orderflow_force(
             trades=trades,
@@ -543,9 +606,21 @@ class LiveOrderFlowForceService:
             atr=atr,
             now_ms=now_ms,
             prev_snapshot=prev,
+            depth_history=depth_hist,
+            zone_context=zone_context,
         )
         if snapshot.get("source_status") != "OFFLINE":
             self._set_prev(cache_key, snapshot)
+            self._append_depth_history(
+                cache_key,
+                {
+                    "timestamp_ms": now_ms,
+                    "limit_bid_usd": snapshot.get("limit_bid_usd", 0.0),
+                    "limit_ask_usd": snapshot.get("limit_ask_usd", 0.0),
+                    "current_price": float(current_price or 0.0),
+                    "net_score": snapshot.get("net_score", 0.0),
+                },
+            )
         return snapshot
 
 

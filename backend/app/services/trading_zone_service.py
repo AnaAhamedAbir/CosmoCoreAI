@@ -1279,20 +1279,6 @@ async def detect_trading_zone_with_meta(
     htf_klines = htf_res if isinstance(htf_res, list) else []
     orderbook = ob_res if isinstance(ob_res, dict) else None
 
-    live_force = None
-    if enable_live_force and primary_klines:
-        try:
-            from app.services.live_orderflow_force_service import live_orderflow_force_service
-            last_close = float(primary_klines[-1].get("close", 0.0) or 0.0) if isinstance(primary_klines[-1], dict) else 0.0
-            live_force = await live_orderflow_force_service.compute_for_symbol(
-                exchange_id=exchange_id,
-                symbol=norm_sym,
-                current_price=last_close,
-                fallback_orderbook=orderbook,
-            )
-        except Exception as lf_err:
-            logger.warning(f"[TradingZone] Live flow force fetch failed for {exchange_id}:{norm_sym}: {lf_err}")
-
     zone_data = await asyncio.to_thread(
         compute_trading_zone,
         klines=primary_klines,
@@ -1302,7 +1288,6 @@ async def detect_trading_zone_with_meta(
         include_historical=include_historical,
         orderbook=orderbook,
         confirm_on_close=confirm_on_close,
-        live_force=live_force,
     )
 
     mtf_data = None
@@ -1317,6 +1302,47 @@ async def detect_trading_zone_with_meta(
             atr_multiplier=atr_multiplier,
             confirm_on_close=confirm_on_close,
         )
+
+    live_force = None
+    if enable_live_force and zone_data and primary_klines:
+        try:
+            from app.services.live_orderflow_force_service import (
+                live_orderflow_force_service,
+                apply_live_force_to_trading_zone,
+            )
+
+            az = zone_data.get("active_zone") or {}
+            live_bar = primary_klines[-1] if isinstance(primary_klines[-1], dict) else {}
+            last_close = float(zone_data.get("current_price") or live_bar.get("close") or 0.0)
+            htf_bias_val = None
+            if isinstance(mtf_data, dict):
+                htf_bp = int(mtf_data.get("bias_pct", 50) or 50)
+                htf_bias_val = "bullish" if htf_bp >= 56 else ("bearish" if htf_bp <= 44 else "neutral")
+
+            zone_context = {
+                "top": float(az.get("top", 0.0) or 0.0),
+                "bottom": float(az.get("bottom", 0.0) or 0.0),
+                "equilibrium": float(az.get("equilibrium", 0.0) or 0.0),
+                "state": zone_data.get("state"),
+                "is_squeezing": bool(zone_data.get("is_squeezing", False)),
+                "squeeze_score": int(zone_data.get("squeeze_score", 0) or 0),
+                "htf_bias": htf_bias_val,
+                "candle_open": float(live_bar.get("open", last_close) or last_close),
+                "candle_high": float(live_bar.get("high", last_close) or last_close),
+                "candle_low": float(live_bar.get("low", last_close) or last_close),
+            }
+            live_force = await live_orderflow_force_service.compute_for_symbol(
+                exchange_id=exchange_id,
+                symbol=norm_sym,
+                current_price=last_close,
+                fallback_orderbook=orderbook,
+                atr=float(zone_data.get("atr") or 0.0) or None,
+                zone_context=zone_context,
+            )
+            if live_force and live_force.get("source_status") != "OFFLINE":
+                zone_data = apply_live_force_to_trading_zone(zone_data, live_force)
+        except Exception as lf_err:
+            logger.warning(f"[TradingZone] Live flow force fetch failed for {exchange_id}:{norm_sym}: {lf_err}")
 
     return {
         "data": zone_data,

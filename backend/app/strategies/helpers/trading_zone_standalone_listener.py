@@ -93,15 +93,34 @@ class TradingZoneStandaloneListener:
                     if getattr(self.tracker, "use_live_force", True):
                         try:
                             from app.services.live_orderflow_force_service import live_orderflow_force_service
-                            last_close = float(klines[-1].get("close", 0.0) or 0.0)
+                            live_bar = klines[-1] if isinstance(klines[-1], dict) else {}
+                            last_close = float(live_bar.get("close", 0.0) or 0.0)
                             prev_res = getattr(self.tracker, "latest_result", None)
                             prev_atr = float(prev_res.get("atr", 0.0) or 0.0) if isinstance(prev_res, dict) else None
+                            zone_context = {
+                                "candle_open": float(live_bar.get("open", last_close) or last_close),
+                                "candle_high": float(live_bar.get("high", last_close) or last_close),
+                                "candle_low": float(live_bar.get("low", last_close) or last_close),
+                            }
+                            if isinstance(prev_res, dict):
+                                prev_az = prev_res.get("active_zone") or {}
+                                zone_context.update(
+                                    {
+                                        "top": float(prev_az.get("top", 0.0) or 0.0),
+                                        "bottom": float(prev_az.get("bottom", 0.0) or 0.0),
+                                        "equilibrium": float(prev_az.get("equilibrium", 0.0) or 0.0),
+                                        "state": prev_res.get("state"),
+                                        "is_squeezing": bool(prev_res.get("is_squeezing", False)),
+                                        "squeeze_score": int(prev_res.get("squeeze_score", 0) or 0),
+                                    }
+                                )
                             live_force = await live_orderflow_force_service.compute_for_symbol(
                                 exchange_id=self.exchange_id,
                                 symbol=active_symbol,
                                 current_price=last_close,
                                 fallback_orderbook=ob_snapshot,
                                 atr=prev_atr if (prev_atr and prev_atr > 0.0) else None,
+                                zone_context=zone_context,
                             )
                         except Exception as lf_err:
                             logger.debug(f"[TradingZone] Live force fetch skipped for {active_symbol}: {lf_err}")

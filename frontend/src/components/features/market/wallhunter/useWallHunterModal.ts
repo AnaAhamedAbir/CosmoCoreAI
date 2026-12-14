@@ -325,6 +325,7 @@ export function useWallHunterModal({
         tradingZoneEnableFakeout: true,
         tradingZoneConfirmOnClose: true,
         tradingZoneUseLiveForce: true,
+        tradingZoneEarlyIgnition: false,
 
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
@@ -617,6 +618,7 @@ export function useWallHunterModal({
                             tradingZoneEnableFakeout: c.trading_zone_enable_fakeout !== undefined ? c.trading_zone_enable_fakeout : true,
                             tradingZoneConfirmOnClose: c.trading_zone_confirm_on_close !== undefined ? Boolean(c.trading_zone_confirm_on_close) : true,
                             tradingZoneUseLiveForce: c.trading_zone_use_live_force !== undefined ? Boolean(c.trading_zone_use_live_force) : true,
+                            tradingZoneEarlyIgnition: c.trading_zone_early_ignition !== undefined ? Boolean(c.trading_zone_early_ignition) : false,
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
@@ -1729,6 +1731,7 @@ export function useWallHunterModal({
                     trading_zone_enable_fakeout: form.tradingZoneEnableFakeout,
                     trading_zone_confirm_on_close: form.tradingZoneConfirmOnClose !== false,
                     trading_zone_use_live_force: isProUser ? form.tradingZoneUseLiveForce !== false : false,
+                    trading_zone_early_ignition: isProUser && form.tradingZoneUseLiveForce !== false ? Boolean(form.tradingZoneEarlyIgnition) : false,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,

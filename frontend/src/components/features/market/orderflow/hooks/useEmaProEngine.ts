@@ -6,7 +6,6 @@ import { applySlopeColors, buildAtrBands, buildRibbonCloud, calculateFlexibleMA,
 import { calculateBollingerBands, calculateRSI, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds, reconcileHtfCandlesWithLive, type BollingerBandsDataPoint } from '@/utils/indicators';
 import { sanitizeAndSortCandles } from '@/utils/candleTime';
 import { formatDisplayPrice } from '../orderFlowHelpers';
-import type { IchimokuProResult } from '@/utils/ichimokuPro';
 
 export interface UseEmaProEngineParams {
     symbol: string;
@@ -42,7 +41,6 @@ export interface UseEmaProEngineParams {
     setMtfEmaValues: React.Dispatch<React.SetStateAction<Record<string, number>>>;
     setEmaCloudData: React.Dispatch<React.SetStateAction<EmaCloudData | null>>;
     setBbData: React.Dispatch<React.SetStateAction<BollingerBandsDataPoint[]>>;
-    setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuProResult | null>>;
 }
 
 export function useEmaProEngine({
@@ -79,7 +77,6 @@ export function useEmaProEngine({
     setMtfEmaValues,
     setEmaCloudData,
     setBbData,
-    setIchimokuData,
 }: UseEmaProEngineParams) {
     // Shared MTF EMA Cache Refresher (used by both syncMtfEma and live runFastIndicators)
     const refreshMtfEmaCache = useCallback((tf: string, currentSymbol: string, currentExchange: string, currentInterval: string) => {
@@ -129,7 +126,6 @@ export function useEmaProEngine({
             }
             lastEmaHudSigRef.current = '';
             setEmaCloudData(null);
-            setIchimokuData(null);
             setMtfEmaValues({});
             return;
         }
@@ -414,8 +410,8 @@ export function useEmaProEngine({
     // ── Multi-Timeframe & Ribbon EMA Synchronizer ──
     const syncMtfEma = useCallback(async (customCandles?: any[]) => {
         const candles = customCandles || allCandlesRef.current;
-        syncEmaPro(candles, indicatorSettings, false);
-    }, [syncEmaPro, indicatorSettings]);
+        syncEmaPro(candles, indicatorSettingsRef.current, false);
+    }, [syncEmaPro]);
 
     // Update Indicators
     useEffect(() => {

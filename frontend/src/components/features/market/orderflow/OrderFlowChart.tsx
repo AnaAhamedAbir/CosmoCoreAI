@@ -1689,7 +1689,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         setMtfEmaValues,
         setEmaCloudData,
         setBbData,
-        setIchimokuData,
     });
 
 

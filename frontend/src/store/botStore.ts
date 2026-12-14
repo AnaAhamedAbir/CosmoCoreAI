@@ -234,14 +234,24 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         emaMode: (settings.emaMode === 'ribbon' ? 'ribbon' : 'mtf') as 'mtf' | 'ribbon',
         emaType: (['EMA', 'SMA', 'DEMA', 'HMA'].includes(String(settings.emaType)) ? settings.emaType : 'EMA') as 'EMA' | 'SMA' | 'DEMA' | 'HMA',
         emaSource: (['close', 'hl2', 'hlc3', 'ohlc4'].includes(String(settings.emaSource)) ? settings.emaSource : 'close') as 'close' | 'hl2' | 'hlc3' | 'ohlc4',
-        emaRibbonPeriods: Array.isArray(settings.emaRibbonPeriods) && settings.emaRibbonPeriods.length === 4
-            ? [
-                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[0]) || 9))),
-                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[1]) || 21))),
-                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[2]) || 50))),
-                Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[3]) || 200))),
-              ]
-            : [9, 21, 50, 200],
+        emaRibbonPeriods: (() => {
+            if (Array.isArray(settings.emaRibbonPeriods) && settings.emaRibbonPeriods.length === 4) {
+                const p0 = Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[0]) || 9)));
+                const p1 = Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[1]) || 21)));
+                const p2 = Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[2]) || 50)));
+                const p3 = Math.min(500, Math.max(1, Math.floor(Number(settings.emaRibbonPeriods[3]) || 200)));
+                if (
+                    settings.emaRibbonPeriods[0] === p0 &&
+                    settings.emaRibbonPeriods[1] === p1 &&
+                    settings.emaRibbonPeriods[2] === p2 &&
+                    settings.emaRibbonPeriods[3] === p3
+                ) {
+                    return settings.emaRibbonPeriods;
+                }
+                return [p0, p1, p2, p3] as [number, number, number, number];
+            }
+            return [9, 21, 50, 200] as [number, number, number, number];
+        })(),
         emaShowCloud: settings.emaShowCloud !== false,
         emaSlopeColoring: Boolean(settings.emaSlopeColoring),
         emaShowAtrBand: Boolean(settings.emaShowAtrBand),

@@ -295,9 +295,9 @@ class IchimokuRendererImpl implements IPrimitivePaneRenderer {
                             const grad = ctx.createLinearGradient(0, Math.max(0, seg.minY), 0, Math.min(height, seg.maxY));
                             if (seg.isBull) {
                                 grad.addColorStop(0, `rgba(${rgb}, ${baseAlpha.toFixed(3)})`);
-                                grad.addColorStop(1, `rgba(${rgb}, ${(baseAlpha * 0.35).toFixed(3)})`);
+                                grad.addColorStop(1, `rgba(${rgb}, ${(baseAlpha * 0.48).toFixed(3)})`);
                             } else {
-                                grad.addColorStop(0, `rgba(${rgb}, ${(baseAlpha * 0.35).toFixed(3)})`);
+                                grad.addColorStop(0, `rgba(${rgb}, ${(baseAlpha * 0.48).toFixed(3)})`);
                                 grad.addColorStop(1, `rgba(${rgb}, ${baseAlpha.toFixed(3)})`);
                             }
                             ctx.fillStyle = grad;

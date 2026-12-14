@@ -4,17 +4,9 @@ import { toast } from 'react-hot-toast';
 import { manualTradeService, type FastPositionResponse } from '@/services/manualTradeService';
 import type { OpenLimitOrder } from '@/hooks/useOpenOrders';
 import type { DragPnlPreview } from '@/components/features/market/TradePositionOverlay';
-import {
-    type ChartTpSlPreferences,
-    loadChartTpSlPreferences,
-    saveChartTpSlPreferences,
-    resolveSmartBracketSnap,
-    isSlBeyondLiquidation,
-    computeMirroredTpFromSl,
-} from '@/utils/chartBracketSnap';
+import { type ChartTpSlPreferences, loadChartTpSlPreferences, saveChartTpSlPreferences, resolveSmartBracketSnap, isSlBeyondLiquidation, computeMirroredTpFromSl } from '@/utils/chartBracketSnap';
 import { computeTradePnl, formatCompactPnl, resolveEffectiveEntryContext, resolveOrderEntryContext } from '@/utils/positionPnl';
 import type { OrderbookWall } from '@/utils/liquidityWallMagnet';
-import { formatDisplayPrice } from '../orderFlowHelpers';
 
 export interface PendingOrderModification {
     orderId: string;

@@ -1,6 +1,5 @@
 import React, { useEffect, useRef } from 'react';
 import { LineStyle, type ISeriesApi } from 'lightweight-charts';
-import { formatDisplayPrice } from '../orderFlowHelpers';
 
 export interface UseWallAndBotLinesParams {
     chartRef: React.MutableRefObject<any>;

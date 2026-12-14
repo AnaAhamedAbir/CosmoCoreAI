@@ -3,8 +3,6 @@ import { LineStyle, type CandlestickData, type ISeriesApi } from 'lightweight-ch
 import { subscribeLiveBbo, subscribeLiveMarkPrice, getLatestLiveBbo, getLatestLiveTick, getLatestMarkPrice } from '@/hooks/useLevel2MarketData';
 import type { FastPositionResponse } from '@/services/manualTradeService';
 import { SpreadCorridorPrimitive } from '@/components/features/market/SpreadCorridorPrimitive';
-import { alignCandleBucketSec } from '@/utils/candleTime';
-import { formatDisplayPrice } from '../orderFlowHelpers';
 
 export interface UseLiveMarketLinesParams {
     symbol: string;

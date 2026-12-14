@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useMemo, useState, useCallback } from 'react';
-import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, createSeriesMarkers, LineStyle, LineType } from 'lightweight-charts';
+import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, createSeriesMarkers, LineStyle } from 'lightweight-charts';
 import { WickSRRenderer, WickSrBotSyncAction } from '@/components/features/market/WickSRRenderer';
 import { useSmartSR } from '@/hooks/useSmartSR';
 import { LiquiditySweepAbsorptionRenderer } from '@/components/features/market/LiquiditySweepAbsorptionRenderer';
@@ -32,16 +32,15 @@ import { FibonacciCloudRenderer, FibonacciData } from '@/components/features/mar
 import { AutoFiboHUD } from '@/components/features/market/AutoFiboHUD';
 import { EmaCloudRenderer } from '@/components/features/market/EmaCloudRenderer';
 import { EmaProHUD } from '@/components/features/market/EmaProHUD';
-import { applySlopeColors, buildAtrBands, buildRibbonCloud, calculateFlexibleMA, calculateMTFFlexibleMA, calculateWilderATR, computeSlopeState, detectRibbonCrossovers, EmaCloudData, EmaCrossSignal, EmaHudTelemetry, EmaTelemetryLine, findEmaWallConfluence, RIBBON_DEFAULT_COLORS } from '@/utils/emaPro';
+import { EmaCloudData, RIBBON_DEFAULT_COLORS } from '@/utils/emaPro';
 import { IchimokuRenderer } from '@/components/features/market/IchimokuRenderer';
 import { IchimokuHUD } from '@/components/features/market/IchimokuHUD';
 import type { IchimokuProResult } from '@/utils/ichimokuPro';
 import { QuantumAiResult } from '@/utils/quantumAi';
-import { calculateGodModeSignal } from '@/utils/godModeSignal';
 import { safeRemoveChart } from '@/utils/chartLifecycle';
 import { IndicatorSettings } from '@/components/features/market/IndicatorSelector';
 import { MACDRenderer } from '@/components/features/market/MACDRenderer';
-import { calculateBollingerBands, BollingerBandsDataPoint, calculateRSI, TrendFinderResult, UTBotDataPoint, calculateSessions, SessionData, SupertrendDataPoint, MsbObResult, VWAPSDDataPoint, reconcileHtfCandlesWithLive, DEFAULT_EMA_TIMEFRAMES, intervalToSeconds } from '@/utils/indicators';
+import { calculateBollingerBands, BollingerBandsDataPoint, calculateRSI, TrendFinderResult, calculateSessions, SessionData, SupertrendDataPoint, MsbObResult, VWAPSDDataPoint, DEFAULT_EMA_TIMEFRAMES } from '@/utils/indicators';
 import { TrendFinderRenderer } from '@/components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '@/components/features/market/TrendFinderHUD';
 import { TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
@@ -51,8 +50,8 @@ import { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZone
 import { SessionsRenderer } from '@/components/features/market/SessionsRenderer';
 import { SupertrendRenderer } from '@/components/features/market/SupertrendRenderer';
 import { UTBotPrimitive } from '@/components/features/market/UTBotPrimitive';
-import { UTBotHUD, playUTBotSignalSound } from '@/components/features/market/UTBotHUD';
-import { calculateUTBotPro, UTBotProResult } from '@/utils/utBotPro';
+import { UTBotHUD } from '@/components/features/market/UTBotHUD';
+import { UTBotProResult } from '@/utils/utBotPro';
 import { MsbObRenderer } from '@/components/features/market/MsbObRenderer';
 import { SMCRenderer } from '@/components/features/market/SMCRenderer';
 import { SmcProHUD } from '@/components/features/market/SmcProHUD';
@@ -98,6 +97,8 @@ import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicato
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
+import { useEmaProEngine } from './hooks/useEmaProEngine';
+import { useChartMarkers } from './hooks/useChartMarkers';
 import { QuantumAiHud } from './QuantumAiHud';
 import { OrderDragConfirmModal } from './OrderDragConfirmModal';
 
@@ -140,6 +141,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const lastUtBotCandleCountRef = useRef<number>(0);
     const [utBotHudData, setUtBotHudData] = useState<Pick<UTBotProResult, 'marketBias' | 'backtest' | 'activeSetup' | 'latestAdx' | 'latestRsi'> | null>(null);
     const syncUTBotOverlayRef = useRef<(candles: any[], settings: IndicatorSettings, liveLastOnly?: boolean, isInitialLoad?: boolean) => void>(() => {});
+    const safeSetMarkersRef = useRef<() => void>(() => {});
     const mlPredictionMarkersRef = useRef<any[]>([]);
     const quantumAiMarkersRef = useRef<any[]>([]);
     const botTradeMarkersRef = useRef<any[]>([]);
@@ -1640,453 +1642,62 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         }
     }, [showCrosshairAIPredict]);
 
-    // Shared MTF EMA Cache Refresher (used by both syncMtfEma and live runFastIndicators)
-    const refreshMtfEmaCache = useCallback((tf: string, currentSymbol: string, currentExchange: string, currentInterval: string) => {
-        const cacheKey = `${currentExchange}:${currentSymbol}:${tf}`;
-        if (htfEmaInFlightRef.current.has(cacheKey)) return;
-        htfEmaInFlightRef.current.add(cacheKey);
-        const fetchLimit = intervalToSeconds(tf) < intervalToSeconds(currentInterval) ? 1000 : 500;
-        marketDepthService.getOHLCV(currentSymbol, currentExchange, tf, fetchLimit)
-            .then((fetched) => {
-                if (
-                    activeSymbolRef.current.toUpperCase() !== currentSymbol ||
-                    activeExchangeRef.current !== currentExchange ||
-                    activeIntervalRef.current !== currentInterval
-                ) return;
-                if (Array.isArray(fetched) && fetched.length > 0) {
-                    const formatted = sanitizeAndSortCandles(fetched);
-                    htfCandlesCacheRef.current[cacheKey] = { candles: formatted, lastFetch: Date.now() };
-                    const liveSettings = indicatorSettingsRef.current;
-                    if (liveSettings.showEMA && allCandlesRef.current.length > 0) {
-                        syncEmaProRef.current(allCandlesRef.current, liveSettings, true);
-                    }
-                }
-            })
-            .catch(() => {})
-            .finally(() => {
-                htfEmaInFlightRef.current.delete(cacheKey);
-            });
-    }, []);
-    const refreshMtfEmaCacheRef = useRef(refreshMtfEmaCache);
-    refreshMtfEmaCacheRef.current = refreshMtfEmaCache;
-
-    // Unified EMA Pro Engine (MTF Stack + 4x Ribbon + Cloud + Slope + ATR Stretch + Cross Signals + L2 Confluence)
-    const syncEmaPro = useCallback((candles: any[], settings: IndicatorSettings, isLiveTick: boolean = false) => {
-        if (!chartRef.current) return;
-        const chart = chartRef.current;
-
-        if (!settings.showEMA) {
-            emaSeriesMapRef.current.forEach((series) => {
-                try { series.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
-            });
-            if (emaSeriesRef.current) {
-                try { emaSeriesRef.current.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
-            }
-            if (emaMarkersRef.current.length > 0) {
-                emaMarkersRef.current = [];
-                safeSetMarkersRef.current();
-            }
-            lastEmaHudSigRef.current = '';
-            setEmaCloudData(null);
-            setIchimokuData(null);
-            setMtfEmaValues({});
-            return;
-        }
-
-        if (!candles || candles.length === 0) return;
-
-        if (emaSeriesRef.current) {
-            try { emaSeriesRef.current.applyOptions({ visible: false, lastValueVisible: false, title: '' }); } catch {}
-        }
-
-        const emaMode = settings.emaMode || 'mtf';
-        const maType = settings.emaType || 'EMA';
-        const maSource = settings.emaSource || 'close';
-        const renderMode = settings.emaRenderMode || 'smooth';
-        const lineWidth = ([1, 2, 3].includes(Number(settings.emaLineWidth)) ? Number(settings.emaLineWidth) : 1) as 1 | 2 | 3;
-        const emaLineType = (emaMode === 'mtf' && renderMode === 'stepped') ? LineType.WithSteps : LineType.Curved;
-        const showPriceLabels = settings.emaShowPriceLabels !== false;
-        const slopeColoring = Boolean(settings.emaSlopeColoring);
-        const showCloud = settings.emaShowCloud !== false;
-        const showAtrBand = Boolean(settings.emaShowAtrBand);
-        const atrMult = settings.emaAtrMult ?? 2.0;
-        const showSignals = settings.emaShowSignals !== false;
-        const showConfluence = settings.emaShowConfluence !== false;
-
-        const atrSeries = calculateWilderATR(candles, 14);
-        const latestAtr = atrSeries[atrSeries.length - 1] || 0;
-        const { walls: liveWalls, godModeData: liveGodMode, currentPrice: livePx } = autoFiboLiveRef.current;
-        const curPx = livePx > 0 ? livePx : Number(candles[candles.length - 1]?.close || 0);
-        const nowMs = Date.now();
-        const curSym = symbol.toUpperCase();
-        const curEx = exchange;
-        const curInt = interval;
-
-        const activeSpecs: { key: string; label: string; period: number; color: string; pts: { time: any; value: number }[] }[] = [];
-
-        if (emaMode === 'ribbon') {
-            const periods = Array.isArray(settings.emaRibbonPeriods) && settings.emaRibbonPeriods.length === 4
-                ? settings.emaRibbonPeriods
-                : [9, 21, 50, 200];
-            periods.forEach((p, idx) => {
-                const key = `ribbon_${idx}`;
-                const color = (settings.emaCustomColors && settings.emaCustomColors[key]) || RIBBON_DEFAULT_COLORS[idx];
-                const pts = calculateFlexibleMA(candles, p, maType, maSource);
-                activeSpecs.push({ key, label: `${p}`, period: p, color, pts });
-            });
-        } else {
-            const activeTfs = settings.emaTimeframes && settings.emaTimeframes.length > 0 ? settings.emaTimeframes : ['1m'];
-            const period = Math.max(1, Math.floor(Number(settings.emaPeriod) || 7));
-            activeTfs.forEach((tf) => {
-                const tfStyle = DEFAULT_EMA_TIMEFRAMES[tf] || { timeframe: tf, label: tf, color: '#f59e0b', lineWidth: 1 };
-                const color = (settings.emaCustomColors && settings.emaCustomColors[tf]) || tfStyle.color;
-                let pts: { time: any; value: number }[] = [];
-                if (tf === curInt) {
-                    pts = calculateFlexibleMA(candles, period, maType, maSource);
-                } else {
-                    const cacheKey = `${curEx}:${curSym}:${tf}`;
-                    const cached = htfCandlesCacheRef.current[cacheKey];
-                    const hasFreshCache = Boolean(cached && nowMs - cached.lastFetch < 30000 && cached.candles.length >= period);
-                    if (!hasFreshCache) {
-                        refreshMtfEmaCacheRef.current(tf, curSym, curEx, curInt);
-                    }
-                    const cachedCandles = (cached && cached.candles.length >= period) ? cached.candles : null;
-                    const reconciled = cachedCandles ? reconcileHtfCandlesWithLive(cachedCandles, candles, tf) : null;
-                    pts = calculateMTFFlexibleMA(candles, curInt, tf, period, renderMode, reconciled, maType, maSource);
-                }
-                activeSpecs.push({ key: tf, label: tfStyle.label, period, color, pts });
-            });
-        }
-
-        const activeKeySet = new Set(activeSpecs.map(s => s.key));
-        emaSeriesMapRef.current.forEach((series, key) => {
-            if (!activeKeySet.has(key)) {
-                try { chart.removeSeries(series); } catch {}
-                emaSeriesMapRef.current.delete(key);
-            }
-        });
-
-        const newLatestValues: Record<string, number> = {};
-        const telemetryLines: EmaTelemetryLine[] = [];
-
-        activeSpecs.forEach((spec) => {
-            let series = emaSeriesMapRef.current.get(spec.key);
-            const title = showPriceLabels
-                ? (emaMode === 'ribbon' ? `${maType} ${spec.period}` : `${maType} ${spec.period} (${spec.key})`)
-                : '';
-
-            if (!series) {
-                series = chart.addSeries(LineSeries, {
-                    color: spec.color,
-                    lineWidth,
-                    lineType: emaLineType,
-                    priceScaleId: 'right',
-                    title,
-                    lastValueVisible: showPriceLabels,
-                    priceLineVisible: false,
-                    crosshairMarkerVisible: true,
-                    visible: true,
-                    priceFormat: {
-                        type: 'custom',
-                        minMove: 0.0000000001,
-                        formatter: formatDisplayPrice,
-                    },
-                });
-                emaSeriesMapRef.current.set(spec.key, series);
-            } else {
-                series.applyOptions({
-                    color: spec.color,
-                    lineWidth,
-                    lineType: emaLineType,
-                    title,
-                    visible: true,
-                    lastValueVisible: showPriceLabels,
-                    priceLineVisible: false,
-                });
-            }
-
-            if (spec.pts.length > 0) {
-                const coloredPts = applySlopeColors(spec.pts, latestAtr, slopeColoring, spec.color);
-                series.setData(coloredPts as any);
-                const lastVal = spec.pts[spec.pts.length - 1].value;
-                newLatestValues[spec.key] = lastVal;
-
-                const pctDist = curPx > 0 ? ((curPx - lastVal) / lastVal) * 100 : 0;
-                const atrDist = latestAtr > 0 ? (curPx - lastVal) / latestAtr : 0;
-                const tolerance = Math.min(lastVal * 0.0025, latestAtr > 0 ? latestAtr * 0.5 : lastVal * 0.0025);
-                const confluence = showConfluence
-                    ? findEmaWallConfluence(lastVal, tolerance, liveWalls, liveGodMode?.magnet_zones || [])
-                    : undefined;
-
-                telemetryLines.push({
-                    key: spec.key,
-                    label: spec.label,
-                    period: spec.period,
-                    value: lastVal,
-                    color: spec.color,
-                    pctDist,
-                    atrDist,
-                    position: curPx >= lastVal ? 'ABOVE' : 'BELOW',
-                    slope: computeSlopeState(spec.pts, latestAtr),
-                    confluence,
-                });
-            } else {
-                try {
-                    series.setData([]);
-                    series.applyOptions({ visible: false, lastValueVisible: false, title: '' });
-                } catch {}
-            }
-        });
-
-        // Order specs fastest-to-slowest regardless of pill click order or custom ribbon values
-        const orderedSpecs = [...activeSpecs].sort((a, b) =>
-            emaMode === 'ribbon'
-                ? a.period - b.period
-                : intervalToSeconds(a.key) - intervalToSeconds(b.key)
-        );
-        const fastSpec = orderedSpecs[0];
-        const midSpec = orderedSpecs[1];
-        const slowSpec = emaMode === 'ribbon' ? orderedSpecs[2] : orderedSpecs[orderedSpecs.length - 1];
-
-        const fastPts = fastSpec?.pts || [];
-        const midPts = midSpec?.pts || [];
-        const slowPts = slowSpec?.pts || [];
-
-        const cloudPoints = showCloud && orderedSpecs.length >= 2 && fastPts.length > 0 && slowPts.length > 0
-            ? buildRibbonCloud(fastPts, slowPts)
-            : [];
-        const atrBands = showAtrBand && fastPts.length > 0
-            ? buildAtrBands(candles, fastPts, atrSeries, atrMult)
-            : [];
-        const crossSignals: EmaCrossSignal[] = orderedSpecs.length >= 2 && fastPts.length > 0 && midPts.length > 0
-            ? detectRibbonCrossovers(
-                fastPts,
-                midPts,
-                emaMode === 'ribbon' ? fastSpec.period : fastSpec.label,
-                emaMode === 'ribbon' ? midSpec.period : midSpec.label
-              )
-            : [];
-
-        if (showSignals && crossSignals.length > 0) {
-            const nextMarkers = crossSignals.map(sig => ({
-                time: sig.time,
-                position: sig.type === 'golden' ? 'belowBar' : 'aboveBar',
-                color: sig.type === 'golden' ? '#10b981' : '#f43f5e',
-                shape: sig.type === 'golden' ? 'arrowUp' : 'arrowDown',
-                text: sig.label,
-            }));
-            emaMarkersRef.current = nextMarkers;
-            safeSetMarkersRef.current();
-        } else if (emaMarkersRef.current.length > 0) {
-            emaMarkersRef.current = [];
-            safeSetMarkersRef.current();
-        }
-
-        // Stack Alignment & Stretch Gauge
-        const orderedTelemetry = [...telemetryLines].sort((a, b) =>
-            emaMode === 'ribbon'
-                ? a.period - b.period
-                : intervalToSeconds(a.key) - intervalToSeconds(b.key)
-        );
-        const aboveCount = orderedTelemetry.filter(l => l.position === 'ABOVE').length;
-        const belowCount = orderedTelemetry.length - aboveCount;
-        const stackTotal = orderedTelemetry.length;
-        const stackScore = Math.max(aboveCount, belowCount);
-        const stackBias: EmaHudTelemetry['stackBias'] =
-            stackTotal > 0 && aboveCount === stackTotal
-                ? 'BULL STACK'
-                : stackTotal > 0 && belowCount === stackTotal
-                    ? 'BEAR STACK'
-                    : 'CONFLICT';
-
-        const primaryLine = orderedTelemetry[0];
-        const stretchAtr = primaryLine ? primaryLine.atrDist : 0;
-        const stretchPct = primaryLine ? primaryLine.pctDist : 0;
-        const stretchState: EmaHudTelemetry['stretchState'] =
-            stretchAtr >= 2.2
-                ? 'EXTENDED BULL'
-                : stretchAtr <= -2.2
-                    ? 'EXTENDED BEAR'
-                    : Math.abs(stretchAtr) <= 0.6
-                        ? 'EQUILIBRIUM'
-                        : 'PULLBACK';
-
-        const lastCross = crossSignals.length > 0 ? crossSignals[crossSignals.length - 1] : null;
-        const telemetry: EmaHudTelemetry | null = orderedTelemetry.length > 0
-            ? {
-                mode: emaMode,
-                maType,
-                source: maSource,
-                stackScore,
-                stackTotal,
-                stackBias,
-                stretchAtr,
-                stretchPct,
-                stretchState,
-                currentPrice: curPx,
-                atr: latestAtr,
-                lines: orderedTelemetry,
-                lastCross,
-            }
-            : null;
-
-        const hudSig = [
-            emaMode, maType, maSource, showCloud ? 1 : 0, showAtrBand ? atrMult : 0, isDark ? 1 : 0,
-            Math.round(curPx * 10000),
-            orderedTelemetry.map(l => `${l.key}:${l.value.toFixed(5)}:${l.slope}:${l.confluence?.badgeText || ''}`).join(','),
-            lastCross ? `${lastCross.time}:${lastCross.type}` : '',
-        ].join('|');
-
-        if (!isLiveTick || hudSig !== lastEmaHudSigRef.current) {
-            lastEmaHudSigRef.current = hudSig;
-            setEmaCloudData({
-                cloudPoints,
-                atrBands,
-                telemetry,
-                showCloud,
-                showAtrBand,
-                isDark,
-            });
-        }
-
-        if (Object.keys(newLatestValues).length > 0) {
-            setMtfEmaValues(prev => {
-                const next: Record<string, number> = {};
-                let changed = false;
-                activeSpecs.forEach(s => {
-                    if (newLatestValues[s.key] !== undefined) {
-                        next[s.key] = newLatestValues[s.key];
-                    } else if (prev[s.key] !== undefined) {
-                        next[s.key] = prev[s.key];
-                    }
-                    if (next[s.key] !== prev[s.key]) changed = true;
-                });
-                if (!changed && Object.keys(next).length === Object.keys(prev).length) return prev;
-                return next;
-            });
-        }
-    }, [interval, symbol, exchange, isDark]);
-
-    const syncEmaProRef = useRef(syncEmaPro);
-    syncEmaProRef.current = syncEmaPro;
-
-    // ── Multi-Timeframe & Ribbon EMA Synchronizer ──
-    const syncMtfEma = useCallback(async (customCandles?: any[]) => {
-        const candles = customCandles || allCandlesRef.current;
-        syncEmaPro(candles, indicatorSettings, false);
-    }, [syncEmaPro, indicatorSettings]);
-
-    // Update Indicators
-    useEffect(() => {
-        if (!emaSeriesRef.current || !bbUpperSeriesRef.current || !bbMiddleSeriesRef.current || !bbLowerSeriesRef.current || !rsiSeriesRef.current) return;
-
-        const data = allCandlesRef.current;
-
-        syncMtfEma(data);
-        const showBB = indicatorSettings.showBB;
-        bbUpperSeriesRef.current.applyOptions({ visible: showBB, priceLineVisible: false, lastValueVisible: false });
-        bbMiddleSeriesRef.current.applyOptions({ visible: showBB, priceLineVisible: false, lastValueVisible: false });
-        bbLowerSeriesRef.current.applyOptions({ visible: showBB, priceLineVisible: false, lastValueVisible: false });
-        rsiSeriesRef.current.applyOptions({ visible: indicatorSettings.showRSI, priceLineVisible: false, lastValueVisible: false });
-        if (utBotPrimitiveRef.current) utBotPrimitiveRef.current.setVisible(indicatorSettings.showUTBot);
-
-        if (chartRef.current) {
-            chartRef.current.priceScale('left').applyOptions({ visible: indicatorSettings.showRSI || indicatorSettings.showMACD });
-            requestAnimationFrame(() => measureAxisOffsetsRef.current());
-        }
-
-        if (volumeSeriesRef.current) {
-            volumeSeriesRef.current.applyOptions({ visible: indicatorSettings.showVolume });
-        }
-
-        if (data.length === 0) return;
-
-        const bbP = Math.max(1, Math.floor(Number(indicatorSettings.bbPeriod) || 20));
-        const bbDev = Number.isFinite(Number(indicatorSettings.bbStdDev)) && Number(indicatorSettings.bbStdDev) > 0 ? Number(indicatorSettings.bbStdDev) : 2;
-        const rsiP = Math.max(1, Math.floor(Number(indicatorSettings.rsiPeriod) || 14));
-
-        if (showBB && bbUpperSeriesRef.current && bbMiddleSeriesRef.current && bbLowerSeriesRef.current) {
-            const bbResult = calculateBollingerBands(data, bbP, bbDev);
-            bbUpperSeriesRef.current.setData(bbResult.map(d => ({ time: d.time, value: d.upper })) as any);
-            bbMiddleSeriesRef.current.setData(bbResult.map(d => ({ time: d.time, value: d.middle })) as any);
-            bbLowerSeriesRef.current.setData(bbResult.map(d => ({ time: d.time, value: d.lower })) as any);
-            setBbData(bbResult);
-        } else if (!showBB && bbData.length > 0) {
-            setBbData([]);
-        }
-        if (indicatorSettings.showRSI && rsiSeriesRef.current) {
-            rsiSeriesRef.current.setData(calculateRSI(data, rsiP) as any);
-        }
-
-        syncUTBotOverlayRef.current(data, indicatorSettings, false);
-
-    }, [
-        syncMtfEma,
-        indicatorSettings.showBB,
-        indicatorSettings.bbPeriod,
-        indicatorSettings.bbStdDev,
-        indicatorSettings.showRSI,
-        indicatorSettings.rsiPeriod,
-        indicatorSettings.showUTBot,
-        indicatorSettings.utBotSensitivity,
-        indicatorSettings.utBotAtrPeriod,
-        indicatorSettings.utBotUseHeikinAshi,
-        indicatorSettings.utBotTrendFilter,
-        indicatorSettings.utBotEmaPeriod,
-        indicatorSettings.utBotChopFilter,
-        indicatorSettings.utBotAdxThreshold,
-        indicatorSettings.utBotCandleClose,
-        indicatorSettings.utBotCooldownBars,
-        indicatorSettings.utBotOrderFlowConfirm,
-        indicatorSettings.utBotHideWeakSignals,
-        indicatorSettings.utBotShowSLTP,
-        indicatorSettings.utBotTp1RR,
-        indicatorSettings.utBotTp2RR,
-        indicatorSettings.utBotRetestSniper,
-        indicatorSettings.utBotDualMode,
-        indicatorSettings.utBotSlowSensitivity,
-        indicatorSettings.utBotSlowAtrPeriod,
-        indicatorSettings.utBotClimaxGuard,
-        indicatorSettings.utBotMaxExtensionAtr,
-        indicatorSettings.utBotPullbackEntry,
-        indicatorSettings.utBotFakeoutReversal,
-        indicatorSettings.utBotShowHud,
-        indicatorSettings.utBotEnableAlerts,
-        indicatorSettings.showVolume,
-        indicatorSettings.showMACD,
-        indicatorSettings.showEMA,
-        indicatorSettings.emaPeriod,
-        indicatorSettings.emaTimeframes,
-        indicatorSettings.emaRenderMode,
-        indicatorSettings.emaShowPriceLabels,
-        indicatorSettings.emaCustomColors,
-        indicatorSettings.emaMode,
-        indicatorSettings.emaType,
-        indicatorSettings.emaSource,
-        indicatorSettings.emaRibbonPeriods,
-        indicatorSettings.emaShowCloud,
-        indicatorSettings.emaSlopeColoring,
-        indicatorSettings.emaShowAtrBand,
-        indicatorSettings.emaAtrMult,
-        indicatorSettings.emaLineWidth,
-        indicatorSettings.emaShowHud,
-        indicatorSettings.emaShowConfluence,
-        indicatorSettings.emaShowSignals,
-        candlesReadyTick
-    ]);
-
-    // ML Prediction Lines handled by MLPredictionRenderer component in JSX
-
-    // Reference live order flow data to avoid React dependency array thrashing
-    const smcDataRef = useRef({ walls, cvdData, footprintData, currentPrice });
-    smcDataRef.current = { walls, cvdData, footprintData, currentPrice };
-
     // Shared AutoFibo refs (read by EMA Pro, SMC, AutoFibo, and symbol reset)
     const lastFiboSigRef = useRef<string>('');
     const autoFiboLiveRef = useRef({ walls, godModeData, currentPrice });
     autoFiboLiveRef.current = { walls, godModeData, currentPrice };
     const fiboAlertCooldownRef = useRef<Map<number, number>>(new Map());
     const prevFiboAlertPriceRef = useRef<number>(0);
+
+    const {
+        refreshMtfEmaCache,
+        refreshMtfEmaCacheRef,
+        syncEmaPro,
+        syncEmaProRef,
+        syncMtfEma,
+    } = useEmaProEngine({
+        symbol,
+        exchange,
+        interval,
+        isDark,
+        indicatorSettings,
+        candlesReadyTick,
+        bbData,
+        godModeData,
+        chartRef,
+        emaSeriesRef,
+        emaSeriesMapRef,
+        bbUpperSeriesRef,
+        bbLowerSeriesRef,
+        bbMiddleSeriesRef,
+        rsiSeriesRef,
+        volumeSeriesRef,
+        htfCandlesCacheRef,
+        htfEmaInFlightRef,
+        allCandlesRef,
+        activeSymbolRef,
+        activeExchangeRef,
+        activeIntervalRef,
+        indicatorSettingsRef,
+        autoFiboLiveRef,
+        lastEmaHudSigRef,
+        emaMarkersRef,
+        safeSetMarkersRef,
+        syncUTBotOverlayRef,
+        utBotPrimitiveRef,
+        measureAxisOffsetsRef,
+        setMtfEmaValues,
+        setEmaCloudData,
+        setBbData,
+        setIchimokuData,
+    });
+
+
+    // ML Prediction Lines handled by MLPredictionRenderer component in JSX
+
+    // Reference live order flow data to avoid React dependency array thrashing
+    const smcDataRef = useRef({ walls, cvdData, footprintData, currentPrice });
+    smcDataRef.current = { walls, cvdData, footprintData, currentPrice };
 
     useChartStructureIndicators({
         symbol,
@@ -2119,426 +1730,44 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     });
 
 
-    // ── Safe Marker Setter Utility ──
-    const safeSetMarkers = () => {
-        if (!markersPluginRef.current) return;
-        const allMarkers = [
-            ...botTradeMarkersRef.current,
-            ...utBotMarkersRef.current,
-            ...quantumAiMarkersRef.current,
-            ...patternMarkersRef.current,
-            ...aetherMarkersRef.current,
-            ...mlPredictionMarkersRef.current,
-            ...godModeMarkersRef.current,
-            ...emaMarkersRef.current,
-        ];
+    const { safeSetMarkers } = useChartMarkers({
+        symbol,
+        interval,
+        indicatorSettings,
+        isThermalGuard,
+        thermalIntervalScale,
+        staggerDelayMs,
+        candlesReadyTick,
+        quantumAiData,
+        godModeData,
+        aetherFlowData,
+        patternData,
+        setPatternData,
+        setUtBotHudData,
+        candlestickSeriesRef,
+        markersPluginRef,
+        allCandlesRef,
+        candlesVersionRef,
+        lastCandleRef,
+        botTradeMarkersRef,
+        utBotMarkersRef,
+        quantumAiMarkersRef,
+        patternMarkersRef,
+        aetherMarkersRef,
+        mlPredictionMarkersRef,
+        godModeMarkersRef,
+        emaMarkersRef,
+        utBotPrimitiveRef,
+        wallsRef,
+        footprintDataRef,
+        safeSetMarkersRef,
+        syncUTBotOverlayRef,
+        prevUTBotStateRef,
+        lastAlertedUtBotSigRef,
+        lastUtBotHudSigRef,
+        lastUtBotCandleCountRef,
+    });
 
-        const grouped = allMarkers.reduce((acc, curr) => {
-            if (!acc[curr.time]) acc[curr.time] = [];
-            acc[curr.time].push(curr);
-            return acc;
-        }, {} as Record<string, any[]>);
-
-        const deduplicatedMarkers = Object.keys(grouped).map(timeStr => {
-            const items = grouped[timeStr];
-            const bullItems = items.filter(i => i.position === 'belowBar');
-            const bearItems = items.filter(i => i.position === 'aboveBar');
-            const inItems = items.filter(i => i.position === 'inBar');
-
-            const final = [];
-            if (bullItems.length > 0) final.push({ ...bullItems[0], text: Array.from(new Set(bullItems.map(i => i.text))).filter(t => t).join(', ') });
-            if (bearItems.length > 0) final.push({ ...bearItems[0], text: Array.from(new Set(bearItems.map(i => i.text))).filter(t => t).join(', ') });
-            if (inItems.length > 0) final.push({ ...inItems[0], text: Array.from(new Set(inItems.map(i => i.text))).filter(t => t).join(', ') });
-            return final;
-        }).flat().sort((a, b) => a.time - b.time);
-
-        try {
-            markersPluginRef.current.setMarkers(deduplicatedMarkers);
-        } catch (err) {
-            console.error('Failed to set markers:', err);
-        }
-    };
-
-    // Unified UT Bot Pro overlay updater used by initial history load, setting toggles, and live ticks
-    syncUTBotOverlayRef.current = (
-        candles: any[],
-        settings: IndicatorSettings,
-        liveLastOnly: boolean = false,
-        isInitialLoad: boolean = false
-    ) => {
-        if (!candlestickSeriesRef.current || !utBotPrimitiveRef.current) return;
-
-        if (!settings.showUTBot) {
-            utBotPrimitiveRef.current.setPayload({
-                fastPoints: [],
-                slowPoints: [],
-                activeSetup: null,
-                showSLTP: false,
-                tp1RR: settings.utBotTp1RR || 1.5,
-                tp2RR: settings.utBotTp2RR || 2.5,
-                visible: false,
-            });
-            if (lastUtBotHudSigRef.current !== '') {
-                lastUtBotHudSigRef.current = '';
-                setUtBotHudData(null);
-            }
-            lastAlertedUtBotSigRef.current = '';
-
-            if (prevUTBotStateRef.current) {
-                prevUTBotStateRef.current = false;
-                if (candles.length > 0) {
-                    const cleanedCandles = candles.map(c => ({ ...c, color: undefined, wickColor: undefined }));
-                    candlestickSeriesRef.current.setData(cleanedCandles);
-                    allCandlesRef.current = cleanedCandles;
-                }
-                if (lastCandleRef.current) {
-                    const { color: _c, wickColor: _wc, ...rest } = lastCandleRef.current as any;
-                    lastCandleRef.current = rest;
-                }
-                if (utBotMarkersRef.current.length > 0) {
-                    utBotMarkersRef.current = [];
-                    safeSetMarkers();
-                }
-            }
-            return;
-        }
-
-        prevUTBotStateRef.current = true;
-        const pro = calculateUTBotPro({
-            candles,
-            sensitivity: settings.utBotSensitivity,
-            atrPeriod: settings.utBotAtrPeriod,
-            useHeikinAshi: settings.utBotUseHeikinAshi,
-            trendFilter: settings.utBotTrendFilter,
-            emaPeriod: settings.utBotEmaPeriod,
-            chopFilter: settings.utBotChopFilter,
-            adxThreshold: settings.utBotAdxThreshold,
-            candleClose: settings.utBotCandleClose,
-            cooldownBars: settings.utBotCooldownBars,
-            orderFlowConfirm: settings.utBotOrderFlowConfirm,
-            hideWeakSignals: settings.utBotHideWeakSignals,
-            tp1RR: settings.utBotTp1RR,
-            tp2RR: settings.utBotTp2RR,
-            retestSniper: settings.utBotRetestSniper,
-            dualMode: settings.utBotDualMode,
-            slowSensitivity: settings.utBotSlowSensitivity,
-            slowAtrPeriod: settings.utBotSlowAtrPeriod,
-            climaxGuard: settings.utBotClimaxGuard !== false,
-            maxExtensionAtr: settings.utBotMaxExtensionAtr || 1.6,
-            pullbackEntry: settings.utBotPullbackEntry !== false,
-            fakeoutReversal: settings.utBotFakeoutReversal !== false,
-            walls: wallsRef.current,
-            footprintData: footprintDataRef.current,
-        });
-
-        utBotPrimitiveRef.current.setPayload({
-            fastPoints: pro.fastPoints,
-            slowPoints: pro.slowPoints,
-            activeSetup: pro.activeSetup,
-            showSLTP: Boolean(settings.utBotShowSLTP),
-            tp1RR: settings.utBotTp1RR || 1.5,
-            tp2RR: settings.utBotTp2RR || 2.5,
-            visible: true,
-        });
-
-        // Update HUD state only when meaningful metrics change to prevent 200ms tick re-render churn
-        const hudSig = `${pro.marketBias}|${pro.backtest.wins}/${pro.backtest.losses}/${pro.backtest.netR}|${pro.latestAdx}|${pro.latestRsi}|${pro.activeSetup?.time}:${pro.activeSetup?.kind}:${pro.activeSetup?.grade}:${pro.activeSetup?.sl}:${pro.activeSetup?.isInvalidated}`;
-        if (settings.utBotShowHud !== false) {
-            if (hudSig !== lastUtBotHudSigRef.current) {
-                lastUtBotHudSigRef.current = hudSig;
-                setUtBotHudData({
-                    marketBias: pro.marketBias,
-                    backtest: pro.backtest,
-                    activeSetup: pro.activeSetup,
-                    latestAdx: pro.latestAdx,
-                    latestRsi: pro.latestRsi,
-                });
-            }
-        } else if (lastUtBotHudSigRef.current !== '') {
-            lastUtBotHudSigRef.current = '';
-            setUtBotHudData(null);
-        }
-
-        const nextMarkers = pro.signals.map(s => {
-            if (!s.isConfirmed) {
-                return {
-                    time: s.time,
-                    position: s.side === 'buy' ? 'belowBar' : 'aboveBar',
-                    color: '#f59e0b',
-                    shape: s.side === 'buy' ? 'arrowUp' : 'arrowDown',
-                    text: s.side === 'buy' ? 'PRE BUY' : 'PRE SELL',
-                };
-            }
-            if (s.kind === 'SWEEP_BUY' || s.kind === 'SWEEP_SELL') {
-                return {
-                    time: s.time,
-                    position: s.side === 'buy' ? 'belowBar' : 'aboveBar',
-                    color: s.side === 'buy' ? '#a855f7' : '#ec4899',
-                    shape: s.side === 'buy' ? 'arrowUp' : 'arrowDown',
-                    text: s.side === 'buy'
-                        ? (settings.utBotOrderFlowConfirm ? `SWEEP L ${s.grade}` : 'SWEEP L')
-                        : (settings.utBotOrderFlowConfirm ? `SWEEP S ${s.grade}` : 'SWEEP S'),
-                };
-            }
-            if (s.kind === 'DIP_BUY' || s.kind === 'DIP_SELL') {
-                return {
-                    time: s.time,
-                    position: s.side === 'buy' ? 'belowBar' : 'aboveBar',
-                    color: s.side === 'buy' ? '#06b6d4' : '#f43f5e',
-                    shape: s.side === 'buy' ? 'arrowUp' : 'arrowDown',
-                    text: s.side === 'buy'
-                        ? (settings.utBotOrderFlowConfirm ? `DIP BUY ${s.grade}` : 'DIP BUY')
-                        : (settings.utBotOrderFlowConfirm ? `DIP SELL ${s.grade}` : 'DIP SELL'),
-                };
-            }
-            if (s.isSnipe) {
-                return {
-                    time: s.time,
-                    position: s.side === 'buy' ? 'belowBar' : 'aboveBar',
-                    color: s.side === 'buy' ? '#10b981' : '#f97316',
-                    shape: s.side === 'buy' ? 'arrowUp' : 'arrowDown',
-                    text: s.side === 'buy'
-                        ? (settings.utBotOrderFlowConfirm ? `SNIPE L ${s.grade}` : 'SNIPE L')
-                        : (settings.utBotOrderFlowConfirm ? `SNIPE S ${s.grade}` : 'SNIPE S'),
-                };
-            }
-            return {
-                time: s.time,
-                position: s.side === 'buy' ? 'belowBar' : 'aboveBar',
-                color: s.side === 'buy' ? '#22c55e' : '#ef4444',
-                shape: s.side === 'buy' ? 'arrowUp' : 'arrowDown',
-                text: s.side === 'buy'
-                    ? (settings.utBotOrderFlowConfirm ? `BUY ${s.grade}` : 'BUY')
-                    : (settings.utBotOrderFlowConfirm ? `SELL ${s.grade}` : 'SELL'),
-            };
-        });
-
-        const prevMarkers = utBotMarkersRef.current;
-        const markersChanged =
-            prevMarkers.length !== nextMarkers.length ||
-            nextMarkers.some((m, idx) => prevMarkers[idx]?.time !== m.time || prevMarkers[idx]?.text !== m.text);
-        if (markersChanged) {
-            utBotMarkersRef.current = nextMarkers;
-            safeSetMarkers();
-        }
-
-        // Fire real-time sound + toast alert once per newly confirmed live signal
-        if (settings.utBotEnableAlerts && candles.length > 0 && pro.signals.length > 0) {
-            const latestConfirmed = [...pro.signals].reverse().find(s => s.isConfirmed);
-            const liveThresholdIdx = settings.utBotCandleClose ? candles.length - 2 : candles.length - 1;
-            if (latestConfirmed && latestConfirmed.barIndex >= liveThresholdIdx) {
-                const alertKey = `${latestConfirmed.time}:${latestConfirmed.kind}`;
-                if (isInitialLoad) {
-                    // Seed without firing historical sound on initial page load
-                    lastAlertedUtBotSigRef.current = alertKey;
-                } else if (lastAlertedUtBotSigRef.current !== alertKey) {
-                    lastAlertedUtBotSigRef.current = alertKey;
-                    playUTBotSignalSound(latestConfirmed.side, latestConfirmed.grade);
-                    const label = latestConfirmed.kind.replace('_', ' ');
-                    const msg = `${symbol.toUpperCase()} (${interval}) · UT Bot ${label} [${latestConfirmed.grade}] @ ${formatDisplayPrice(latestConfirmed.price)}`;
-                    if (latestConfirmed.side === 'buy') {
-                        toast.success(msg, { duration: 4000 });
-                    } else {
-                        toast.error(msg, { duration: 4000 });
-                    }
-                }
-            }
-        }
-
-        const utData = pro.fastPoints;
-        if (candles.length === 0) return;
-
-        // Only call full setData when a new bar closed AND its final trend color actually changed (prevents 1,000-bar flash on every close!)
-        const barCountChanged = candles.length !== lastUtBotCandleCountRef.current;
-        lastUtBotCandleCountRef.current = candles.length;
-
-        const prevClosedColorUnchanged = (() => {
-            if (!liveLastOnly || !barCountChanged || candles.length < 2 || utData.length < 2) return false;
-            const prevBar = candles[candles.length - 2];
-            const prevUt = utData[utData.length - 2];
-            if (!prevBar || !prevUt || prevBar.time !== prevUt.time) return false;
-            const expectedColor = prevUt.color === 'green' ? '#22c55e' : prevUt.color === 'red' ? '#ef4444' : '#3b82f6';
-            return prevBar.color === expectedColor;
-        })();
-
-        if (liveLastOnly && (!barCountChanged || prevClosedColorUnchanged)) {
-            if (utData.length === 0) return;
-            const lastUT = utData[utData.length - 1];
-            const lastIdx = candles.length - 1;
-            const baseCandle = candles[lastIdx];
-            if (baseCandle && baseCandle.time === lastUT.time) {
-                const candleColor = lastUT.color === 'green' ? '#22c55e' : lastUT.color === 'red' ? '#ef4444' : '#3b82f6';
-                const coloredBar = { ...baseCandle, color: candleColor, wickColor: candleColor };
-                allCandlesRef.current[lastIdx] = coloredBar;
-                if (lastCandleRef.current && lastCandleRef.current.time === coloredBar.time) {
-                    lastCandleRef.current = { ...lastCandleRef.current, color: candleColor, wickColor: candleColor };
-                }
-                candlestickSeriesRef.current.update(coloredBar);
-            }
-            return;
-        }
-
-        const utMap = new Map<any, UTBotDataPoint>();
-        for (let i = 0; i < utData.length; i++) utMap.set(utData[i].time, utData[i]);
-
-        const newCandles = candles.map(c => {
-            const utPoint = utMap.get(c.time);
-            if (utPoint) {
-                const color = utPoint.color === 'green' ? '#22c55e' : utPoint.color === 'red' ? '#ef4444' : '#3b82f6';
-                return { ...c, color, wickColor: color };
-            }
-            return { ...c, color: undefined, wickColor: undefined };
-        });
-        candlestickSeriesRef.current.setData(newCandles);
-        allCandlesRef.current = newCandles;
-        if (newCandles.length > 0) {
-            const lastColored = newCandles[newCandles.length - 1];
-            lastCandleRef.current = lastCandleRef.current && lastCandleRef.current.time === lastColored.time
-                ? { ...lastCandleRef.current, color: lastColored.color, wickColor: lastColored.wickColor }
-                : { ...lastColored };
-        }
-    };
-
-        const safeSetMarkersRef = useRef(safeSetMarkers);
-    safeSetMarkersRef.current = safeSetMarkers;
-
-    // ── Quantum AI Marker Rendering Effect ──
-    useEffect(() => {
-        if (!markersPluginRef.current) return;
-        if (!indicatorSettings.showQuantumAI || quantumAiData.length === 0) {
-            quantumAiMarkersRef.current = [];
-        } else {
-            quantumAiMarkersRef.current = quantumAiData
-                .filter(d => d.bullEntry || d.bearEntry)
-                .map(d => ({
-                    time: d.time,
-                    position: d.bullEntry ? 'belowBar' : 'aboveBar',
-                    color: d.bullEntry ? '#a855f7' : '#ec4899', // purple for bull, pink for bear
-                    shape: d.bullEntry ? 'arrowUp' : 'arrowDown',
-                    text: d.bullEntry
-                        ? `⚡ ${Math.round(d.bullConfidence)}%`
-                        : `⚡ ${Math.round(d.bearConfidence)}%`,
-                }));
-        }
-        safeSetMarkers();
-    }, [quantumAiData, indicatorSettings.showQuantumAI]);
-
-    // ── God Mode Signal Marker Rendering Effect ──
-    useEffect(() => {
-        if (!markersPluginRef.current || !lastCandleRef.current) return;
-        if (!indicatorSettings.showLiquidationHeatmap || !indicatorSettings.liquidationShowSignalArrow || !godModeData) {
-            godModeMarkersRef.current = [];
-        } else {
-            const result = calculateGodModeSignal(godModeData as any);
-            if (result.signal !== 'NEUTRAL') {
-                const isBuy = result.signal === 'BUY';
-                godModeMarkersRef.current = [{
-                    time: lastCandleRef.current.time,
-                    position: isBuy ? 'belowBar' : 'aboveBar',
-                    color: isBuy ? '#10b981' : '#ef4444',
-                    shape: isBuy ? 'arrowUp' : 'arrowDown',
-                    text: `GM ${result.signal} (${result.score})`
-                }];
-            } else {
-                godModeMarkersRef.current = [];
-            }
-        }
-        safeSetMarkers();
-    }, [godModeData, indicatorSettings.showLiquidationHeatmap, indicatorSettings.liquidationShowSignalArrow, candlesReadyTick]);
-
-    // ── SMC Flow / Aether Flow Marker Rendering Effect ──
-    useEffect(() => {
-        if (!markersPluginRef.current) return;
-        if (!indicatorSettings.showAetherFlow || !aetherFlowData) {
-            aetherMarkersRef.current = [];
-        } else {
-            let markers: any[] = [];
-            if (indicatorSettings.aetherUtBot && aetherFlowData.ut_bot?.length > 0) {
-                aetherFlowData.ut_bot.forEach(d => {
-                    const isBuy = indicatorSettings.aetherSupertrend ? d.filtered_buy : d.buy_signal;
-                    const isSell = indicatorSettings.aetherSupertrend ? d.filtered_sell : d.sell_signal;
-                    if (isBuy) markers.push({ time: d.time, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', text: 'BUY' });
-                    if (isSell) markers.push({ time: d.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'SELL' });
-                });
-            }
-            if (indicatorSettings.aetherSmc && aetherFlowData.smc) {
-                aetherFlowData.smc.swing_highs?.forEach((d: any) => {
-                    markers.push({ time: d.time, position: 'aboveBar', color: '#f59e0b', shape: 'circle', text: 'HH' });
-                });
-                aetherFlowData.smc.swing_lows?.forEach((d: any) => {
-                    markers.push({ time: d.time, position: 'belowBar', color: '#3b82f6', shape: 'circle', text: 'LL' });
-                });
-            }
-            if (indicatorSettings.aether3BarReversal && aetherFlowData.three_bar_reversal) {
-                aetherFlowData.three_bar_reversal.forEach((d: any) => {
-                    if (d.type === 'bullish') markers.push({ time: d.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: '3BR Bull' });
-                    if (d.type === 'bearish') markers.push({ time: d.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: '3BR Bear' });
-                });
-            }
-            if (indicatorSettings.aetherSupertrend && aetherFlowData.supertrend && aetherFlowData.supertrend.length > 0) {
-                let lastTrend = aetherFlowData.supertrend[0].trend;
-                for (let i = 1; i < aetherFlowData.supertrend.length; i++) {
-                    const d = aetherFlowData.supertrend[i];
-                    if (d.trend !== lastTrend) {
-                        if (d.trend === 'bullish') markers.push({ time: d.time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: 'ST Buy' });
-                        if (d.trend === 'bearish') markers.push({ time: d.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'ST Sell' });
-                        lastTrend = d.trend;
-                    }
-                }
-            }
-            aetherMarkersRef.current = markers;
-        }
-        safeSetMarkers();
-    }, [aetherFlowData, indicatorSettings.showAetherFlow, indicatorSettings.aetherUtBot, indicatorSettings.aetherSupertrend, indicatorSettings.aetherSmc, indicatorSettings.aether3BarReversal]);
-
-    // ── Candlestick Pattern Interval & Marker Data ──
-    useEffect(() => {
-        if (!indicatorSettings.showCandlestickPatterns) {
-            setPatternData([]);
-            return;
-        }
-
-        let lastVersion = -1;
-        const runPatternExtraction = () => {
-            if (document.hidden) return;
-            const candles = allCandlesRef.current;
-            if (candles.length === 0) return;
-            if (lastVersion === candlesVersionRef.current) return;
-            lastVersion = candlesVersionRef.current;
-            const markers: any[] = [];
-            candles.forEach(c => {
-                if (c.patterns && c.patterns.length > 0) {
-                    c.patterns.forEach((p: any) => {
-                        const isBullish = p.direction === 'bullish';
-                        markers.push({
-                            time: c.time,
-                            position: isBullish ? 'belowBar' : 'aboveBar',
-                            color: isBullish ? '#22c55e' : '#ef4444',
-                            shape: isBullish ? 'arrowUp' : 'arrowDown',
-                            text: p.name
-                        });
-                    });
-                }
-            });
-            setPatternData(markers);
-        };
-
-        return startStaggeredInterval(
-            runPatternExtraction,
-            Math.round((isThermalGuard ? 7500 : 5000) * thermalIntervalScale),
-            staggerDelayMs
-        );
-    }, [indicatorSettings.showCandlestickPatterns, isThermalGuard, thermalIntervalScale, staggerDelayMs]);
-
-    useEffect(() => {
-        if (!markersPluginRef.current) return;
-        if (!indicatorSettings.showCandlestickPatterns) {
-            patternMarkersRef.current = [];
-        } else {
-            patternMarkersRef.current = patternData;
-        }
-        safeSetMarkers();
-    }, [patternData, indicatorSettings.showCandlestickPatterns]);
 
     // Refs to track last applied events to avoid redundant calculations
     const lastAppliedTradeRef = useRef<any>(null);

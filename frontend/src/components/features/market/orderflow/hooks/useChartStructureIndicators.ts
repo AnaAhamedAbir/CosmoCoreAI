@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { marketDepthService } from '@/services/marketDepthService';
 import type { IndicatorSettings } from '@/components/features/market/IndicatorSelector';
-import { calculateSMC, DEFAULT_SMC_SETTINGS, type SMCResult } from '@/utils/smartMoneyConcepts';
+import { calculateSMC, type SMCResult } from '@/utils/smartMoneyConcepts';
 import { buildSmcProOverlay, computeMtfSmcPoi, resolveSmcHtf, type SmcMtfPoi, type SmcProOverlayData } from '@/utils/smcPro';
 import { calculateICTSuite, type ICTResult } from '@/utils/ictKillzones';
 import { calculateLuxIctConcepts, type LuxIctResult } from '@/utils/luxIctConcepts';

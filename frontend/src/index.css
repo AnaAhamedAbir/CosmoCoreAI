@@ -1398,6 +1398,12 @@ html.light .cosmo-theme-modal [class*="text-sky-4"] {
   color: #0369a1 !important;
 }
 
+html.light .cosmo-theme-modal [class*="text-teal-2"],
+html.light .cosmo-theme-modal [class*="text-teal-3"],
+html.light .cosmo-theme-modal [class*="text-teal-4"] {
+  color: #0f766e !important;
+}
+
 html.light .cosmo-theme-modal [class*="text-blue-2"],
 html.light .cosmo-theme-modal [class*="text-indigo-3"],
 html.light .cosmo-theme-modal [class*="text-indigo-4"],

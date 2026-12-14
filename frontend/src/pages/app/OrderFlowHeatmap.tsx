@@ -1823,6 +1823,38 @@ const OrderFlowHeatmap: React.FC = () => {
                             onClose={() => setIsIndicatorModalOpen(false)}
                             symbol={activeChart?.symbol || symbol}
                             exchange={activeChart?.exchange || exchange}
+                            onSendToManualTrade={(price) => {
+                                handleManualTradeClick(activeChartId, activeChart?.symbol || symbol, price);
+                                setManualTradeTrigger(Date.now());
+                            }}
+                            onSyncToWallHunter={() => {
+                                setIsWallHunterOpen(true);
+                            }}
+                            onPlotIndicator={(indicatorId) => {
+                                const plotMap: Record<string, { patch: Partial<IndicatorSettings>; label: string }> = {
+                                    ema5: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 5 }, label: 'EMA 5' },
+                                    ema10: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 10 }, label: 'EMA 10' },
+                                    ema20: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 20 }, label: 'EMA 20' },
+                                    ema50: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 50 }, label: 'EMA 50' },
+                                    ema100: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 100 }, label: 'EMA 100' },
+                                    ema200: { patch: { showEMA: true, emaMode: 'mtf', emaType: 'EMA', emaPeriod: 200 }, label: 'EMA 200' },
+                                    bb: { patch: { showBB: true }, label: 'Bollinger Bands' },
+                                    rsi: { patch: { showRSI: true }, label: 'RSI' },
+                                    macd: { patch: { showMACD: true }, label: 'MACD' },
+                                    ichimoku: { patch: { showIchimoku: true }, label: 'Ichimoku Cloud' },
+                                    supertrend: { patch: { showSupertrend: true }, label: 'SuperTrend' },
+                                    vwap: { patch: { showVWAPSD: true }, label: 'VWAP SD' },
+                                    fib: { patch: { showAutoFibo: true }, label: 'Auto Fibonacci' },
+                                    ict_po3: { patch: { showICTPO3: true }, label: 'ICT Power of Three' },
+                                };
+                                const entry = plotMap[indicatorId];
+                                if (!entry) return;
+                                handleChartIndicatorSettingsChange(activeChartId, {
+                                    ...activeChartSettings,
+                                    ...entry.patch,
+                                });
+                                toast.success(`📈 Plotted ${entry.label} on ${activeChartLabel} chart`);
+                            }}
                         />
                     )}
 

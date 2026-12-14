@@ -127,10 +127,14 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
         db.close()
 
     await websocket.accept()
-    # Decode symbol e.g., BTC-USDT to BTC/USDT
+    # Decode symbol e.g., BTC-USDT -> BTC/USDT or BTC-USDC:USDC -> BTC/USDC:USDC
     symbol = symbol_param.replace("-", "/").upper()
-    
-    exchange = ccxt.binance({'enableRateLimit': True})
+    is_futures = ":" in symbol
+
+    exchange_opts = {'enableRateLimit': True}
+    if is_futures:
+        exchange_opts['options'] = {'defaultType': 'future'}
+    exchange = ccxt.binance(exchange_opts)
     timeframes = ['1m', '5m', '15m', '1h', '4h', '1d']
     user_configs = {}
     
@@ -143,10 +147,10 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
                     config = data.get('config')
                     if ind_id and config:
                         user_configs[ind_id] = config
-        except Exception as e:
+        except Exception:
             pass
             
-    asyncio.create_task(listen_for_configs())
+    listen_task = asyncio.create_task(listen_for_configs())
     
     def calculate_indicators(df, tf_name):
         # Selectively calculate using pandas_ta with user_configs
@@ -370,8 +374,20 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
         last_ai_summary = "Initializing AI analysis..."
         
         while True:
-            # Fetch all timeframes concurrently
-            tasks = [exchange.fetch_ohlcv(symbol, timeframe=tf, limit=200) for tf in timeframes]
+            # Fetch all timeframes concurrently (with graceful fallback to spot symbol if futures lookup fails)
+            async def fetch_tf(tf: str):
+                try:
+                    return await exchange.fetch_ohlcv(symbol, timeframe=tf, limit=200)
+                except Exception:
+                    if is_futures:
+                        try:
+                            base_sym = symbol.split(":")[0]
+                            return await exchange.fetch_ohlcv(base_sym, timeframe=tf, limit=200)
+                        except Exception:
+                            return []
+                    return []
+
+            tasks = [fetch_tf(tf) for tf in timeframes]
             results_ohlcv = await asyncio.gather(*tasks)
             
             mtf_payload = {"type": "mtf_data", "data": {}}
@@ -427,4 +443,5 @@ async def websocket_indicator_stream(websocket: WebSocket, symbol_param: str):
     except Exception as e:
         print(f"Error in MTF indicator stream: {e}")
     finally:
+        listen_task.cancel()
         await exchange.close()

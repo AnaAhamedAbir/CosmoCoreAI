@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { IndicatorConfig, SignalType, TECHNICAL_INDICATORS } from './indicatorConfig';
 import { isFloatingModalDragging } from '@/hooks/useFloatingModalDrag';
+import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
 
 export interface IndicatorData extends IndicatorConfig {
   value: number | string;
@@ -30,19 +31,19 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
   const [overallSentiment, setOverallSentiment] = useState<OverallSentiment>({ score: 50, signal: 'NEUTRAL' });
   const [wsRef, setWsRef] = useState<WebSocket | null>(null);
 
-  // Fetch real data via WebSocket
+  // Fetch real data via authenticated WebSocket
   useEffect(() => {
     if (!isModalOpen || !symbol) return;
 
     let ws: WebSocket | null = null;
-    let reconnectTimer: NodeJS.Timeout;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let isCancelled = false;
 
-    const connect = () => {
-      const host = window.location.host;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const formattedSymbol = symbol.replace('/', '-');
-      const wsUrl = `${protocol}//${host}/api/v1/indicators/ws/stream/${formattedSymbol}`;
-      
+    const connect = async () => {
+      const formattedSymbol = encodeURIComponent(symbol.replace('/', '-'));
+      const wsUrl = await buildAuthenticatedWsUrl(`/api/v1/indicators/ws/stream/${formattedSymbol}`);
+      if (!wsUrl || isCancelled) return;
+
       ws = new WebSocket(wsUrl);
       setWsRef(ws);
 
@@ -100,15 +101,19 @@ export const useTechnicalIndicators = (symbol: string, isModalOpen: boolean) => 
       };
 
       ws.onclose = () => {
+        if (isCancelled) return;
         console.log(`Indicator Stream disconnected for ${symbol}. Reconnecting in 5s...`);
-        reconnectTimer = setTimeout(connect, 5000);
+        reconnectTimer = setTimeout(() => {
+          void connect();
+        }, 5000);
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
-      clearTimeout(reconnectTimer);
+      isCancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) {
         ws.onclose = null; // prevent reconnect loop
         ws.close();

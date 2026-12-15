@@ -124,7 +124,29 @@ class TradingZoneStandaloneListener:
                             )
                         except Exception as lf_err:
                             logger.debug(f"[TradingZone] Live force fetch skipped for {active_symbol}: {lf_err}")
-                    await asyncio.to_thread(self.tracker.update, klines, ob_snapshot, live_force)
+
+                    sl_cluster_map = None
+                    if getattr(self.tracker, "use_sl_clusters", True) or getattr(self.tracker, "anti_stop_hunt_sl", True):
+                        try:
+                            from app.services.stop_loss_cluster_service import stop_loss_cluster_service
+                            live_bar = klines[-1] if isinstance(klines[-1], dict) else {}
+                            last_close = float(live_bar.get("close", 0.0) or 0.0)
+                            prev_res = getattr(self.tracker, "latest_result", None)
+                            prev_atr = float(prev_res.get("atr", 0.0) or 0.0) if isinstance(prev_res, dict) else 0.0
+                            prev_az = prev_res.get("active_zone") if isinstance(prev_res, dict) else None
+                            sl_cluster_map = await stop_loss_cluster_service.compute_for_symbol(
+                                exchange_id=self.exchange_id,
+                                symbol=active_symbol,
+                                candles=klines,
+                                current_price=last_close,
+                                atr=prev_atr,
+                                active_zone=prev_az,
+                                live_force=live_force,
+                            )
+                        except Exception as sl_err:
+                            logger.debug(f"[TradingZone] SL clusters fetch skipped for {active_symbol}: {sl_err}")
+
+                    await asyncio.to_thread(self.tracker.update, klines, ob_snapshot, live_force, sl_cluster_map)
                     self.last_candle_time = latest_time
 
                 poll_sec = _POLL_INTERVAL_MAP.get(str(self.tracker.timeframe or "15m").lower(), 15.0)

@@ -566,6 +566,7 @@ def compute_trading_zone(
     orderbook: Optional[Dict[str, Any]] = None,
     confirm_on_close: bool = True,
     live_force: Optional[Dict[str, Any]] = None,
+    sl_cluster_map: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Deterministic institutional Auto Trading Zone & Breakout/Breakdown engine.
@@ -1126,6 +1127,9 @@ def compute_trading_zone(
     if live_force and isinstance(live_force, dict) and live_force.get("source_status") != "OFFLINE":
         from app.services.live_orderflow_force_service import apply_live_force_to_trading_zone
         result = apply_live_force_to_trading_zone(result, live_force)
+    if sl_cluster_map and isinstance(sl_cluster_map, dict):
+        from app.services.stop_loss_cluster_service import apply_sl_clusters_to_trading_zone
+        result = apply_sl_clusters_to_trading_zone(result, sl_cluster_map)
     return result
 
 
@@ -1222,6 +1226,7 @@ async def detect_trading_zone_with_meta(
     include_historical: bool = False,
     confirm_on_close: bool = True,
     enable_live_force: bool = True,
+    enable_sl_clusters: bool = True,
 ) -> Dict[str, Any]:
     """
     Async orchestrator fetching OHLCV (+ optional HTF OHLCV & L2 Orderbook) and
@@ -1344,6 +1349,28 @@ async def detect_trading_zone_with_meta(
         except Exception as lf_err:
             logger.warning(f"[TradingZone] Live flow force fetch failed for {exchange_id}:{norm_sym}: {lf_err}")
 
+    sl_cluster_map = None
+    if enable_sl_clusters and zone_data and primary_klines:
+        try:
+            from app.services.stop_loss_cluster_service import (
+                stop_loss_cluster_service,
+                apply_sl_clusters_to_trading_zone,
+            )
+
+            sl_cluster_map = await stop_loss_cluster_service.compute_for_symbol(
+                exchange_id=exchange_id,
+                symbol=norm_sym,
+                candles=primary_klines,
+                current_price=float(zone_data.get("current_price") or 0.0),
+                atr=float(zone_data.get("atr") or 0.0),
+                active_zone=zone_data.get("active_zone"),
+                live_force=live_force,
+            )
+            if sl_cluster_map:
+                zone_data = apply_sl_clusters_to_trading_zone(zone_data, sl_cluster_map)
+        except Exception as sl_err:
+            logger.warning(f"[TradingZone] SL cluster fetch failed for {exchange_id}:{norm_sym}: {sl_err}")
+
     return {
         "data": zone_data,
         "mtf": mtf_data,
@@ -1358,5 +1385,6 @@ async def detect_trading_zone_with_meta(
             "confirm_on_close": confirm_on_close,
             "orderbook_used": bool(orderbook and (orderbook.get("bids") or orderbook.get("asks"))),
             "live_force_used": bool(live_force and live_force.get("source_status") != "OFFLINE"),
+            "sl_clusters_used": bool(sl_cluster_map and (sl_cluster_map.get("above_clusters") or sl_cluster_map.get("below_clusters"))),
         },
     }

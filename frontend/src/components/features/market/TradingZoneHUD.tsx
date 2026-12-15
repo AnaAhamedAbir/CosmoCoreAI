@@ -4,7 +4,9 @@ import { Bell, GripVertical, Lock, RotateCcw, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
+import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
 import { TradingZoneLiveForceMeter } from './TradingZoneLiveForceMeter';
+import { TradingZoneSlMagnetBar } from './TradingZoneSlMagnetBar';
 
 export interface TradingZoneBotSyncPayload {
     targetPrice: number;
@@ -27,6 +29,8 @@ interface TradingZoneHUDProps {
     showLiveForce?: boolean;
     showPreBreakout?: boolean;
     liveForceSnapshot?: LiveOrderFlowForceSnapshot | null;
+    showSlClusters?: boolean;
+    slClusterMap?: StopLossClusterMap | null;
     trendFinderHudActive?: boolean;
     isProUser?: boolean;
     alertsEnabled: boolean;
@@ -62,6 +66,8 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     showLiveForce = false,
     showPreBreakout = true,
     liveForceSnapshot = null,
+    showSlClusters = false,
+    slClusterMap = null,
     trendFinderHudActive = false,
     isProUser = true,
     alertsEnabled,
@@ -426,6 +432,16 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                         />
                     )}
 
+                    {/* Real-Time Estimated Stop-Loss Cluster Magnet Bar & Recent Sweeps */}
+                    {isProUser && showSlClusters && (
+                        <TradingZoneSlMagnetBar
+                            slClusterMap={slClusterMap}
+                            isProUser={isProUser}
+                            formatPrice={formatPrice}
+                            onSnapPrice={onSnapPrice}
+                        />
+                    )}
+
                     {/* Key Zone & Trigger Levels with R:R & SL (click any row to snap price into Manual Trade) */}
                     <div className="flex flex-col gap-0.5 font-mono text-[9px] bg-slate-50 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/10 rounded-lg p-1.5">
                         <button
@@ -578,6 +594,21 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     }`}
                                 >
                                     {data.orderFlowFusion.liveForceLabel}
+                                </span>
+                            )}
+                            {data.orderFlowFusion?.latestSlSweepLabel && (
+                                <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                        data.orderFlowFusion.latestSlSweepLabel.includes('TRAP') ||
+                                        data.orderFlowFusion.latestSlSweepLabel.includes('STOP-HUNT')
+                                            ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
+                                            : data.orderFlowFusion.latestSlSweepLabel.includes('SQUEEZE') ||
+                                                data.orderFlowFusion.latestSlSweepLabel.includes('FUEL')
+                                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
+                                    }`}
+                                >
+                                    {data.orderFlowFusion.latestSlSweepLabel}
                                 </span>
                             )}
                         </div>

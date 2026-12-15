@@ -47,6 +47,7 @@ import { TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
 import { TradingZoneRenderer } from '@/components/features/market/TradingZoneRenderer';
 import { TradingZoneHUD, TradingZoneBotSyncPayload } from '@/components/features/market/TradingZoneHUD';
 import { LiveOrderFlowForceRenderer } from '@/components/features/market/LiveOrderFlowForceRenderer';
+import { StopLossClusterRenderer } from '@/components/features/market/StopLossClusterRenderer';
 import { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
 import type { LiveZoneContextInput } from '@/utils/liveOrderFlowForce';
 import { SessionsRenderer } from '@/components/features/market/SessionsRenderer';
@@ -97,6 +98,7 @@ import { parseIntervalToMs, formatDisplayPrice, startStaggeredInterval, ChartDra
 import { useChartStructureIndicators } from './hooks/useChartStructureIndicators';
 import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicators';
 import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
+import { useStopLossClusters } from './hooks/useStopLossClusters';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
@@ -337,9 +339,17 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     useIcebergEvents(symbol);
     const mlSetup = useMLSetupEvents(symbol);
     const showGodMode = Boolean(indicatorSettings.showLiquidationHeatmap);
+    const needsGodModeFeed =
+        showGodMode ||
+        Boolean(
+            isProUser &&
+            symbol.includes(':') &&
+            indicatorSettings.showTradingZone &&
+            (indicatorSettings.tradingZoneShowSlClusters !== false || indicatorSettings.tradingZoneLiqFusion !== false)
+        );
     const godModeData = useGodModeData(
         symbol,
-        showGodMode,
+        needsGodModeFeed,
         exchange,
         indicatorSettings.liquidationPoolHorizon || '24h'
     );
@@ -447,6 +457,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const tzPreBreakoutEnabled = Boolean(
         tzLiveForceEnabled && indicatorSettings.tradingZoneShowPreBreakout !== false
     );
+    const tzSlClustersEnabled = Boolean(
+        isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneShowSlClusters !== false
+    );
     const { liveForceRef, liveForceSnapshot } = useLiveOrderFlowForce({
         enabled: tzLiveForceEnabled,
         symbol,
@@ -457,6 +470,35 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         zoneContextRef: tzZoneContextRef,
         liveCandleRef: lastCandleRef,
         onCanvasUpdate: handleLiveForceCanvasUpdate,
+    });
+    const tzActiveZoneOnlyRef = useRef<{ top: number; bottom: number; equilibrium?: number; poc?: number } | null>(null);
+    tzActiveZoneOnlyRef.current =
+        activeTzForCtx?.activeZone && activeTzForCtx.activeZone.top > activeTzForCtx.activeZone.bottom
+            ? {
+                top: activeTzForCtx.activeZone.top,
+                bottom: activeTzForCtx.activeZone.bottom,
+                equilibrium: activeTzForCtx.activeZone.equilibrium,
+                poc: activeTzForCtx.activeZone.poc,
+            }
+            : null;
+    const tzLiqPoolsRef = useRef<any[] | null>(null);
+    tzLiqPoolsRef.current = Array.isArray(godModeData?.liquidation_pools) ? godModeData.liquidation_pools : null;
+    const slClustersRedrawRef = useRef<(() => void) | null>(null);
+    const handleSlClustersCanvasUpdate = useCallback(() => {
+        slClustersRedrawRef.current?.();
+    }, []);
+    const { slClustersRef, slClusterMap } = useStopLossClusters({
+        enabled: tzSlClustersEnabled,
+        symbol,
+        exchange,
+        candlesRef: allCandlesRef,
+        liveCandleRef: lastCandleRef,
+        currentPriceRef: currentPriceLiveRef,
+        atrRef: tzAtrRef,
+        activeZoneRef: tzActiveZoneOnlyRef,
+        liquidationPoolsRef: tzLiqPoolsRef,
+        liveForceRef,
+        onCanvasUpdate: handleSlClustersCanvasUpdate,
     });
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
     const [tooltipPos, setTooltipPos] = useState<{ x: number, y: number } | null>(null);
@@ -2411,6 +2453,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         cvdDataRef,
         cvdMetaRef,
         liveForceRef,
+        slClustersRef,
         setFiboData,
         setIchimokuData,
         setTrendFinderData,
@@ -2968,6 +3011,19 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             registerRedrawRef={liveForceRedrawRef}
                         />
                     )}
+                    {tzSlClustersEnabled && (
+                        <StopLossClusterRenderer
+                            chart={chartRef.current}
+                            series={candlestickSeriesRef.current}
+                            visible={tzSlClustersEnabled}
+                            candlesRef={allCandlesRef}
+                            slClustersRef={slClustersRef}
+                            isDark={isDark}
+                            isThermalGuard={isThermalGuard}
+                            formatPrice={formatDisplayPrice}
+                            registerRedrawRef={slClustersRedrawRef}
+                        />
+                    )}
                     {showFootprint && (
                         <FootprintRenderer
                             chart={chartRef.current}
@@ -3306,6 +3362,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showLiveForce={tzLiveForceEnabled}
                             showPreBreakout={tzPreBreakoutEnabled}
                             liveForceSnapshot={liveForceSnapshot}
+                            showSlClusters={tzSlClustersEnabled}
+                            slClusterMap={slClusterMap}
                             trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}
                             alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}

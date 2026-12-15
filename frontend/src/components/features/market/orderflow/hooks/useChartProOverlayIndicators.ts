@@ -13,6 +13,7 @@ import { evaluateMtfTrendConfluence, getDefaultMtfTimeframe, playTrendSignalSoun
 import { calculateTradingZonePro, evaluateMtfTradingZoneFromResult, type TradingZoneMtfConfluence, type TradingZoneResult } from '@/utils/tradingZonePro';
 import { applyTradingZoneOrderFlowFusion } from '@/utils/tradingZoneOrderFlowFusion';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
+import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
 import { intervalToSec, sanitizeAndSortCandles } from '@/utils/candleTime';
 import { formatDisplayPrice, startStaggeredInterval } from '../orderFlowHelpers';
 
@@ -59,6 +60,7 @@ export interface UseChartProOverlayIndicatorsParams {
     cvdDataRef: React.MutableRefObject<any[]>;
     cvdMetaRef: React.MutableRefObject<any>;
     liveForceRef?: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
+    slClustersRef?: React.MutableRefObject<StopLossClusterMap | null>;
     setFiboData: React.Dispatch<React.SetStateAction<FibonacciData | null>>;
     setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuProResult | null>>;
     setTrendFinderData: React.Dispatch<React.SetStateAction<TrendFinderResult | null>>;
@@ -110,6 +112,7 @@ export function useChartProOverlayIndicators({
     cvdDataRef,
     cvdMetaRef,
     liveForceRef,
+    slClustersRef,
     setFiboData,
     setIchimokuData,
     setTrendFinderData,
@@ -701,6 +704,7 @@ export function useChartProOverlayIndicators({
         const tzUseCvd = isProUser && indicatorSettings.tradingZoneCvdFusion !== false;
         const tzUseLiq = isProUser && indicatorSettings.tradingZoneLiqFusion !== false;
         const tzUseLiveForce = isProUser && indicatorSettings.tradingZoneLiveForceArrow !== false;
+        const tzUseSlClusters = isProUser && indicatorSettings.tradingZoneShowSlClusters !== false;
 
         const ctxKey = `${exchange}:${symbol.toUpperCase()}:${interval}`;
         const coreParamKey = `${tzLookback}:${tzSensitivity}:${tzAtrMult}:${tzConfirmOnClose ? 1 : 0}`;
@@ -927,8 +931,12 @@ export function useChartProOverlayIndicators({
             const lfSig = liveForceSnap && liveForceSnap.sourceStatus !== 'OFFLINE'
                 ? `${liveForceSnap.sourceStatus}:${liveForceSnap.regime}:${Math.round(liveForceSnap.netScore / 5)}`
                 : '0';
+            const slClusterSnap = tzUseSlClusters ? (slClustersRef?.current ?? null) : null;
+            const slSig = slClusterSnap
+                ? `${slClusterSnap.magnetDirection}:${slClusterSnap.latestSweep?.id || ''}:${Math.round(slClusterSnap.totalAboveUsd / 10000)}:${Math.round(slClusterSnap.totalBelowUsd / 10000)}`
+                : '0';
             const ofSig = isProUser
-                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdPrev.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmDiv}:${gmBias}:${gmPhase}|${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${Math.round(gmPoolsUsdSum / 1000)}:${gmShortPx.toPrecision(5)}:${gmLongPx.toPrecision(5)}:${gmShortTot}:${gmLongTot}|${tzUseLiveForce ? 1 : 0}:${lfSig}`
+                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdPrev.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmDiv}:${gmBias}:${gmPhase}|${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${Math.round(gmPoolsUsdSum / 1000)}:${gmShortPx.toPrecision(5)}:${gmLongPx.toPrecision(5)}:${gmShortTot}:${gmLongTot}|${tzUseLiveForce ? 1 : 0}:${lfSig}|${tzUseSlClusters ? 1 : 0}:${slSig}`
                 : '';
             // Refresh on candle version change, opportunistic Order-Flow change, or throttled L2 interval
             if (
@@ -951,7 +959,7 @@ export function useChartProOverlayIndicators({
                 confirmOnClose: tzConfirmOnClose,
                 orderbook: tzUseL2 ? liveOrderbookRef.current : null,
             });
-            const result = isProUser && (tzUseCvd || tzUseLiq || tzUseLiveForce)
+            const result = isProUser && (tzUseCvd || tzUseLiq || tzUseLiveForce || tzUseSlClusters)
                 ? applyTradingZoneOrderFlowFusion(baseResult, {
                     cvdData: tzUseCvd ? cvdDataRef.current : null,
                     cvdMeta: tzUseCvd ? cvdMetaRef.current : null,
@@ -960,6 +968,8 @@ export function useChartProOverlayIndicators({
                     enableLiq: tzUseLiq,
                     enableLiveForce: tzUseLiveForce,
                     liveForce: liveForceSnap,
+                    enableSlClusters: tzUseSlClusters,
+                    slClusterMap: slClusterSnap,
                     candles,
                     timeframe: interval,
                 })
@@ -994,7 +1004,7 @@ export function useChartProOverlayIndicators({
                     result.breakoutTargets.tp1.toPrecision(7),
                     result.breakdownTargets.tp1.toPrecision(7),
                     result.l2Confluence.active ? `${result.l2Confluence.bidWallUsd}:${result.l2Confluence.askWallUsd}:${result.l2Confluence.imbalancePct}` : '0',
-                    of?.active ? `${of.cvdStatus}:${of.cvdLabel}:${of.liqFlag}:${of.liqLabel}:${of.aboveLiqUsd}:${of.belowLiqUsd}:${of.liveForceActive ? 1 : 0}:${of.liveForceFlag || ''}:${of.liveForceLabel || ''}` : '0',
+                    of?.active ? `${of.cvdStatus}:${of.cvdLabel}:${of.liqFlag}:${of.liqLabel}:${of.aboveLiqUsd}:${of.belowLiqUsd}:${of.liveForceActive ? 1 : 0}:${of.liveForceFlag || ''}:${of.liveForceLabel || ''}:${of.slClustersActive ? 1 : 0}:${of.slMagnetDirection || ''}:${of.latestSlSweepLabel || ''}` : '0',
                     result.events.length,
                     result.latestEvent ? `${result.latestEvent.time}:${result.latestEvent.kind}:${result.latestEvent.confidence}` : '',
                     result.historicalZones.length,
@@ -1093,6 +1103,7 @@ export function useChartProOverlayIndicators({
         indicatorSettings.tradingZoneCvdFusion,
         indicatorSettings.tradingZoneLiqFusion,
         indicatorSettings.tradingZoneLiveForceArrow,
+        indicatorSettings.tradingZoneShowSlClusters,
         candlesReadyTick,
         symbol,
         exchange,

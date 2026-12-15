@@ -11,6 +11,7 @@
 import type { CVDDataPoint, CVDMeta } from '@/components/features/market/CVDChart';
 import type { GodModeState } from '@/hooks/useGodModeData';
 import type { LiveOrderFlowForceSnapshot } from './liveOrderFlowForce';
+import type { StopLossClusterMap } from './stopLossClusterModel';
 import type { TradingZoneResult } from './tradingZonePro';
 
 export type CvdFlowStatus =
@@ -48,6 +49,11 @@ export interface OrderFlowFusionSummary {
     psychologyLabel?: string;
     preBreakoutLabel?: string;
     breakoutUpProb?: number;
+    slClustersActive?: boolean;
+    slMagnetDirection?: 'ABOVE' | 'BELOW' | 'BALANCED';
+    slMagnetLabel?: string;
+    slScoreAdj?: number;
+    latestSlSweepLabel?: string | null;
 }
 
 export type TradingZoneOrderFlowFusionMeta = OrderFlowFusionSummary;
@@ -60,6 +66,8 @@ export interface TradingZoneOrderFlowInputs {
     enableLiq?: boolean;
     enableLiveForce?: boolean;
     liveForce?: LiveOrderFlowForceSnapshot | null;
+    enableSlClusters?: boolean;
+    slClusterMap?: StopLossClusterMap | null;
     candles?: Array<{ time: number; close: number }> | null;
     timeframe?: string;
 }
@@ -148,13 +156,15 @@ export function applyTradingZoneOrderFlowFusion(
     const cvdAllowed = inputs.enableCvd !== false;
     const liqAllowed = inputs.enableLiq !== false;
     const liveForceAllowed = inputs.enableLiveForce !== false;
-    if (!cvdAllowed && !liqAllowed && !liveForceAllowed) return base;
+    const slAllowed = inputs.enableSlClusters !== false;
+    if (!cvdAllowed && !liqAllowed && !liveForceAllowed && !slAllowed) return base;
 
     const cvdSeries = Array.isArray(inputs.cvdData) ? inputs.cvdData : [];
     const cvdMeta = inputs.cvdMeta || null;
     const rawGm = inputs.godModeData || null;
     const gm = isGodModePriceConsistent(rawGm, base.currentPrice) ? rawGm : null;
     const liveForce = inputs.liveForce || null;
+    const slClusterMap = inputs.slClusterMap || null;
 
     const isBullBreak =
         base.state === 'BREAKOUT_CONFIRMED' ||
@@ -523,12 +533,73 @@ export function applyTradingZoneOrderFlowFusion(
         }
     }
 
-    if (!cvdActive && !liqActive && !liveForceActive) {
+    // 4. Hybrid Estimated Stop-Loss Clusters & Sweep Detection Fusion (strictly gated by enableSlClusters)
+    let slClustersActive = false;
+    let slMagnetDirection: 'ABOVE' | 'BELOW' | 'BALANCED' = 'BALANCED';
+    let slMagnetLabel = '';
+    let slScoreAdj = 0;
+    let slBiasAdj = 0;
+    let latestSlSweepLabel: string | null = null;
+
+    if (
+        slAllowed &&
+        slClusterMap &&
+        (slClusterMap.totalAboveUsd > 0 || slClusterMap.totalBelowUsd > 0 || Boolean(slClusterMap.latestSweep))
+    ) {
+        slClustersActive = true;
+        slMagnetDirection = slClusterMap.magnetDirection;
+        slMagnetLabel = slClusterMap.magnetLabel;
+        latestSlSweepLabel = slClusterMap.latestSweep ? slClusterMap.latestSweep.label : null;
+
+        const isBullState = base.state === 'BREAKOUT_CONFIRMED' || base.state === 'TESTING_UPPER';
+        const isBearState = base.state === 'BREAKDOWN_CONFIRMED' || base.state === 'TESTING_LOWER';
+        const maxFuelDist = Math.max(base.atr * 2.5, base.currentPrice * 0.004);
+
+        if (isBullState) {
+            if (
+                slClusterMap.magnetDirection === 'ABOVE' &&
+                slClusterMap.nearestAbove &&
+                slClusterMap.nearestAbove.price - base.currentPrice <= maxFuelDist
+            ) {
+                slScoreAdj += 5;
+                slBiasAdj += 4;
+                slMagnetLabel = 'Est. Short SL Fuel';
+            }
+            if (
+                slClusterMap.latestSweep?.side === 'short_sl' &&
+                slClusterMap.latestSweep.classification === 'STOP_HUNT_TRAP'
+            ) {
+                slScoreAdj -= 8;
+                slBiasAdj -= 4;
+                latestSlSweepLabel = '⚠ Stop-Hunt Trap';
+            }
+        } else if (isBearState) {
+            if (
+                slClusterMap.magnetDirection === 'BELOW' &&
+                slClusterMap.nearestBelow &&
+                base.currentPrice - slClusterMap.nearestBelow.price <= maxFuelDist
+            ) {
+                slScoreAdj += 5;
+                slBiasAdj -= 4;
+                slMagnetLabel = 'Est. Long SL Fuel';
+            }
+            if (
+                slClusterMap.latestSweep?.side === 'long_sl' &&
+                slClusterMap.latestSweep.classification === 'STOP_HUNT_TRAP'
+            ) {
+                slScoreAdj -= 8;
+                slBiasAdj += 4;
+                latestSlSweepLabel = '⚠ Stop-Hunt Trap';
+            }
+        }
+    }
+
+    if (!cvdActive && !liqActive && !liveForceActive && !slClustersActive) {
         return base;
     }
 
-    const totalScoreAdj = cvdScoreAdj + liqScoreAdj + liveForceScoreAdj;
-    const nextBiasPct = Math.round(clamp(base.biasPct + cvdBiasAdj + liqBiasAdj + liveForceBiasAdj, 5, 95));
+    const totalScoreAdj = cvdScoreAdj + liqScoreAdj + liveForceScoreAdj + slScoreAdj;
+    const nextBiasPct = Math.round(clamp(base.biasPct + cvdBiasAdj + liqBiasAdj + liveForceBiasAdj + slBiasAdj, 5, 95));
     const nextBiasDir: 'bullish' | 'bearish' | 'neutral' =
         nextBiasPct >= 56 ? 'bullish' : nextBiasPct <= 44 ? 'bearish' : 'neutral';
 
@@ -582,6 +653,11 @@ export function applyTradingZoneOrderFlowFusion(
             psychologyLabel,
             preBreakoutLabel,
             breakoutUpProb,
+            slClustersActive,
+            slMagnetDirection,
+            slMagnetLabel,
+            slScoreAdj,
+            latestSlSweepLabel,
         },
     };
 }

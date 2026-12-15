@@ -745,6 +745,7 @@ async def get_auto_trading_zone(
     include_historical: bool = Query(False, description="Include up to 3 prior broken zones"),
     confirm_on_close: bool = Query(True, description="Evaluate confirmed breakout/fakeout state on closed bars"),
     enable_live_force: bool = Query(True, description="Include Real-Time Limit + Aggressive Flow Force boost (Pro)"),
+    enable_sl_clusters: bool = Query(True, description="Include Hybrid Estimated Stop-Loss Clusters (Pro)"),
     current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
     """Get Auto Trading Zone, Volatility Squeeze, Breakout/Breakdown Corridors & Fakeout Trap intelligence."""
@@ -761,13 +762,14 @@ async def get_auto_trading_zone(
         eff_lookback = lookback if pro_unlocked else min(120, lookback)
         eff_ob = bool(include_orderbook) if pro_unlocked else False
         eff_live_force = bool(enable_live_force) if pro_unlocked else False
+        eff_sl_clusters = bool(enable_sl_clusters) if pro_unlocked else False
         raw_mtf = str(mtf_timeframe).strip() if (pro_unlocked and mtf_timeframe) else None
         eff_mtf = (raw_mtf if raw_mtf == "1M" else raw_mtf.lower()) if raw_mtf else None
 
         entitlement_notice = None
-        if not pro_unlocked and (include_orderbook or enable_live_force or (mtf_timeframe and str(mtf_timeframe).strip().lower() != "none") or lookback > 120):
+        if not pro_unlocked and (include_orderbook or enable_live_force or enable_sl_clusters or (mtf_timeframe and str(mtf_timeframe).strip().lower() != "none") or lookback > 120):
             entitlement_notice = (
-                "Pro plan required for L2 Orderbook Wall Boost, Live Flow Force, MTF Zone Confluence, extended lookback & Bot Sync."
+                "Pro plan required for L2 Orderbook Wall Boost, Live Flow Force, Est. SL Clusters, MTF Zone Confluence, extended lookback & Bot Sync."
             )
 
         norm_sym = str(symbol or "").strip().upper()
@@ -775,7 +777,7 @@ async def get_auto_trading_zone(
         cache_key = (
             f"adv_trading_zone:{internal_ex}:{norm_sym}:{clean_tf}:{eff_lookback}:"
             f"{clean_sens}:{atr_multiplier:.4f}:{eff_mtf or 'none'}:"
-            f"{int(eff_ob)}:{int(include_historical)}:{int(confirm_on_close)}:{int(eff_live_force)}:{int(pro_unlocked)}"
+            f"{int(eff_ob)}:{int(include_historical)}:{int(confirm_on_close)}:{int(eff_live_force)}:{int(eff_sl_clusters)}:{int(pro_unlocked)}"
         )
         redis = redis_manager.get_redis()
         if redis:
@@ -799,6 +801,7 @@ async def get_auto_trading_zone(
             include_historical=include_historical,
             confirm_on_close=confirm_on_close,
             enable_live_force=eff_live_force,
+            enable_sl_clusters=eff_sl_clusters,
         )
         meta = dict(result.get("meta") or {})
         meta["plan_tier"] = plan_tier

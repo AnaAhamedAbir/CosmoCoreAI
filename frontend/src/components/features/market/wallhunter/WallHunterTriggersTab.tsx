@@ -1226,6 +1226,38 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                                 <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneUseLiveForce !== false && form.tradingZoneEarlyIgnition ? 'translate-x-3' : 'translate-x-0'}`}></div>
                                             </div>
                                         </div>
+                                        <div
+                                            className={`col-span-2 flex items-center justify-between p-1.5 rounded-lg transition-colors ${
+                                                !isProUser
+                                                    ? 'bg-white/[0.03] border border-amber-500/25 opacity-70 cursor-not-allowed'
+                                                    : (form.tradingZoneUseSlClusters !== false && form.tradingZoneAntiStopHuntSl !== false)
+                                                        ? 'bg-indigo-500/15 border border-indigo-400/40 cursor-pointer'
+                                                        : 'bg-white/5 border border-white/10 cursor-pointer'
+                                            }`}
+                                            onClick={() => {
+                                                if (!isProUser) {
+                                                    toast.error('Est. SL Clusters & Anti-Stop-Hunt SL requires a Pro or Enterprise plan.');
+                                                    return;
+                                                }
+                                                const nextVal = !(form.tradingZoneUseSlClusters !== false && form.tradingZoneAntiStopHuntSl !== false);
+                                                handleFormChange('tradingZoneUseSlClusters', nextVal);
+                                                handleFormChange('tradingZoneAntiStopHuntSl', nextVal);
+                                            }}
+                                        >
+                                            <div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="text-[9.5px] font-black text-indigo-300 uppercase">🛡️ Est. SL Clusters &amp; Anti-Stop-Hunt SL</span>
+                                                    <span className={`inline-flex items-center gap-0.5 text-[8px] px-1 py-0.25 rounded font-bold border ${isProUser ? 'bg-indigo-500/15 text-indigo-300 border-indigo-400/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                                                        {!isProUser && <Lock className="w-2 h-2" />}
+                                                        PRO
+                                                    </span>
+                                                </div>
+                                                <span className="text-[8.5px] text-gray-400 block">Detects Est. SL magnets &amp; buffers bot SL safely past retail stop-hunt pockets</span>
+                                            </div>
+                                            <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${isProUser && form.tradingZoneUseSlClusters !== false && form.tradingZoneAntiStopHuntSl !== false ? 'bg-indigo-500' : 'bg-gray-700'}`}>
+                                                <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneUseSlClusters !== false && form.tradingZoneAntiStopHuntSl !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
                             </div>

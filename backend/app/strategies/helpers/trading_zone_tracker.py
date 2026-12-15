@@ -68,6 +68,8 @@ class TradingZoneTracker:
         confirm_on_close: bool = True,
         use_live_force: bool = True,
         enable_early_ignition: bool = False,
+        use_sl_clusters: bool = True,
+        anti_stop_hunt_sl: bool = True,
         cooldown_seconds: int = 120,
     ):
         self.timeframe = timeframe
@@ -79,6 +81,8 @@ class TradingZoneTracker:
         self.confirm_on_close = bool(confirm_on_close)
         self.use_live_force = bool(use_live_force)
         self.enable_early_ignition = bool(enable_early_ignition)
+        self.use_sl_clusters = bool(use_sl_clusters)
+        self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
         self.cooldown_seconds = max(0, int(cooldown_seconds or 0))
 
         self._lock = threading.RLock()
@@ -112,6 +116,8 @@ class TradingZoneTracker:
         confirm_on_close: Optional[bool] = None,
         use_live_force: Optional[bool] = None,
         enable_early_ignition: Optional[bool] = None,
+        use_sl_clusters: Optional[bool] = None,
+        anti_stop_hunt_sl: Optional[bool] = None,
         reset: bool = False,
     ) -> None:
         """Thread-safe hot-reload of tracker parameters with epoch guard against in-flight updates."""
@@ -134,6 +140,10 @@ class TradingZoneTracker:
                 self.use_live_force = bool(use_live_force)
             if enable_early_ignition is not None:
                 self.enable_early_ignition = bool(enable_early_ignition)
+            if use_sl_clusters is not None:
+                self.use_sl_clusters = bool(use_sl_clusters)
+            if anti_stop_hunt_sl is not None:
+                self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
             if reset:
                 self._config_epoch += 1
                 self.latest_result = None
@@ -169,6 +179,7 @@ class TradingZoneTracker:
         klines: List[Dict[str, Any]],
         orderbook: Optional[Dict[str, Any]] = None,
         live_force: Optional[Dict[str, Any]] = None,
+        sl_cluster_map: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Recompute active Trading Zone, Breakout/Breakdown corridors & state."""
         with self._lock:
@@ -178,6 +189,8 @@ class TradingZoneTracker:
             atr_mult = self.atr_multiplier
             confirm_close = self.confirm_on_close
             use_lf = self.use_live_force
+            use_sl = self.use_sl_clusters
+            anti_hunt = self.anti_stop_hunt_sl
 
         res = compute_trading_zone(
             klines=klines,
@@ -188,7 +201,10 @@ class TradingZoneTracker:
             orderbook=orderbook,
             confirm_on_close=confirm_close,
             live_force=live_force if use_lf else None,
+            sl_cluster_map=sl_cluster_map if use_sl else None,
         )
+        if res is not None and not use_sl and anti_hunt and isinstance(sl_cluster_map, dict):
+            res["sl_clusters"] = sl_cluster_map
         with self._lock:
             # Discard stale in-flight compute if config/timeframe was hot-reloaded mid-flight
             if epoch != self._config_epoch:
@@ -206,6 +222,7 @@ class TradingZoneTracker:
         klines: Optional[List[Dict[str, Any]]] = None,
         orderbook: Optional[Dict[str, Any]] = None,
         live_force: Optional[Dict[str, Any]] = None,
+        sl_cluster_map: Optional[Dict[str, Any]] = None,
         now_ts: Optional[float] = None,
         allowed_sides: Optional[Iterable[str]] = None,
         auto_commit: bool = True,
@@ -217,7 +234,7 @@ class TradingZoneTracker:
         `auto_commit=False` and call `commit_signal(...)` only after a position is confirmed open.
         """
         if klines is not None:
-            res = self.update(klines, orderbook=orderbook, live_force=live_force)
+            res = self.update(klines, orderbook=orderbook, live_force=live_force, sl_cluster_map=sl_cluster_map)
         else:
             with self._lock:
                 res = self.latest_result
@@ -475,6 +492,29 @@ class TradingZoneTracker:
                             logger.info(f"[TradingZoneTracker] {blocked_reason}")
                             return None
 
+                # Smart Anti-Stop-Hunt SL Buffer & Est. SL Cluster telemetry
+                sl_map = res.get("sl_clusters") if isinstance(res.get("sl_clusters"), dict) else None
+                raw_sl_val = float(signal["stop_loss"])
+                signal["raw_stop_loss"] = raw_sl_val
+                signal["sl_buffered"] = False
+                signal["sl_buffer_reason"] = ""
+                if sl_map is not None:
+                    signal["sl_magnet_direction"] = str(sl_map.get("magnet_direction", "BALANCED"))
+                    signal["sl_imbalance_ratio"] = float(sl_map.get("imbalance_ratio", 1.0) or 1.0)
+                    if self.anti_stop_hunt_sl:
+                        from app.services.stop_loss_cluster_service import compute_anti_stop_hunt_sl
+                        safe_sl, was_buffered, buf_reason = compute_anti_stop_hunt_sl(
+                            side=signal["action"],
+                            entry_price=px,
+                            raw_sl=raw_sl_val,
+                            atr=atr,
+                            sl_cluster_map=sl_map,
+                        )
+                        if was_buffered:
+                            signal["stop_loss"] = safe_sl
+                            signal["sl_buffered"] = True
+                            signal["sl_buffer_reason"] = buf_reason
+
                 if auto_commit:
                     self._last_signal_key = signal["signal_key"]
                     self._last_signal_ts = now
@@ -491,8 +531,13 @@ class TradingZoneTracker:
                     if "psychology_state" in signal
                     else ""
                 )
+                sl_tag = (
+                    f" | AntiHuntSL={raw_sl_val:.6g}->{signal['stop_loss']:.6g} ({signal['sl_buffer_reason']})"
+                    if signal["sl_buffered"]
+                    else ""
+                )
                 logger.info(
                     f"[TradingZoneTracker] {signal['signal_type']} ({tf}) "
-                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({signal['confidence']}%){lf_tag}{psych_tag}"
+                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({signal['confidence']}%){lf_tag}{psych_tag}{sl_tag}"
                 )
             return signal

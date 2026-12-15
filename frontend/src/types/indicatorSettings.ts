@@ -347,6 +347,7 @@ export interface IndicatorSettings {
     tradingZoneLiqFusion?: boolean;
     tradingZoneLiveForceArrow?: boolean;
     tradingZoneShowPreBreakout?: boolean;
+    tradingZoneShowSlClusters?: boolean;
     tradingZoneShowHud?: boolean;
     tradingZoneEnableAlerts?: boolean;
     tradingZoneVisualStyle?: 'minimal' | 'clean' | 'pro';

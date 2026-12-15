@@ -538,6 +538,27 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                         </label>
                                         <label
                                             className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                isProUser
+                                                    ? 'Pro plan: Dual-side Estimated Stop-Loss Cluster bands (Short SL above / Long SL below), live +$XXk tape build-up & instant SL Swept markers'
+                                                    : 'Upgrade to Pro to unlock Estimated Stop-Loss Clusters (Est. SL)'
+                                            }
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneShowSlClusters !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneShowSlClusters: settings.tradingZoneShowSlClusters === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Est. Stop-Loss Clusters</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300">EST. SL</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
                                             title={isProUser ? 'Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection' : 'Upgrade to Pro to unlock MTF Zone Confluence'}
                                         >
                                             <input
@@ -556,14 +577,14 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
 
                                     {isProUser && settings.tradingZoneLiqFusion !== false && !settings.showLiquidationHeatmap && (
                                         <div className="text-[9px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 leading-snug">
-                                            Liq Pool Magnet activates when <strong>Liquidation Heatmap</strong> is enabled.
+                                            Liq Pool Magnet &amp; ΔOI SL Fusion auto-connect on Futures pairs (enable <strong>Liquidation Heatmap</strong> for visual overlay).
                                         </div>
                                     )}
 
                                     {!isProUser && (
                                         <div className="text-[9px] text-slate-500 dark:text-gray-400 bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded px-2 py-1 flex items-center gap-1">
                                             <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-500" />
-                                            <span>Pro plan unlocks Live Flow Arrow, L2 Wall Boost, CVD Fusion, Liq Pool Magnet &amp; MTF Confluence.</span>
+                                            <span>Pro plan unlocks Live Flow Arrow, Est. SL Clusters, L2 Wall Boost, CVD Fusion, Liq Pool Magnet &amp; MTF Confluence.</span>
                                         </div>
                                     )}
 

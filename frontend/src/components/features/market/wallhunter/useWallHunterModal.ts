@@ -326,6 +326,8 @@ export function useWallHunterModal({
         tradingZoneConfirmOnClose: true,
         tradingZoneUseLiveForce: true,
         tradingZoneEarlyIgnition: false,
+        tradingZoneUseSlClusters: true,
+        tradingZoneAntiStopHuntSl: true,
 
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
@@ -619,6 +621,8 @@ export function useWallHunterModal({
                             tradingZoneConfirmOnClose: c.trading_zone_confirm_on_close !== undefined ? Boolean(c.trading_zone_confirm_on_close) : true,
                             tradingZoneUseLiveForce: c.trading_zone_use_live_force !== undefined ? Boolean(c.trading_zone_use_live_force) : true,
                             tradingZoneEarlyIgnition: c.trading_zone_early_ignition !== undefined ? Boolean(c.trading_zone_early_ignition) : false,
+                            tradingZoneUseSlClusters: c.trading_zone_use_sl_clusters !== undefined ? Boolean(c.trading_zone_use_sl_clusters) : true,
+                            tradingZoneAntiStopHuntSl: c.trading_zone_anti_stop_hunt_sl !== undefined ? Boolean(c.trading_zone_anti_stop_hunt_sl) : true,
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
@@ -885,6 +889,7 @@ export function useWallHunterModal({
                         const indSnap = useBotStore.getState().indicatorSettings as any;
                         const chartConfirmOnClose = indSnap?.tradingZoneConfirmOnClose !== false;
                         const chartLiveForce = indSnap?.tradingZoneLiveForceArrow !== false;
+                        const chartSlClusters = indSnap?.tradingZoneShowSlClusters !== false;
                         setForm(prev => ({
                             ...prev,
                             enableTradingZone: true,
@@ -896,6 +901,8 @@ export function useWallHunterModal({
                             tradingZoneEnableFakeout: pendingTzSync.enableFakeout !== false,
                             tradingZoneConfirmOnClose: chartConfirmOnClose,
                             tradingZoneUseLiveForce: chartLiveForce,
+                            tradingZoneUseSlClusters: chartSlClusters,
+                            tradingZoneAntiStopHuntSl: chartSlClusters,
                             positionDirection: symbol.includes(':') ? pendingTzSync.bias : prev.positionDirection,
                         }));
                         if (symbol.includes(':')) {
@@ -1085,6 +1092,7 @@ export function useWallHunterModal({
         const indSnapLive = useBotStore.getState().indicatorSettings as any;
         const chartConfirmOnClose = indSnapLive?.tradingZoneConfirmOnClose !== false;
         const chartLiveForce = indSnapLive?.tradingZoneLiveForceArrow !== false;
+        const chartSlClusters = indSnapLive?.tradingZoneShowSlClusters !== false;
         setForm(prev => ({
             ...prev,
             enableTradingZone: true,
@@ -1096,6 +1104,8 @@ export function useWallHunterModal({
             tradingZoneEnableFakeout: pendingTzSyncLive.enableFakeout !== false,
             tradingZoneConfirmOnClose: chartConfirmOnClose,
             tradingZoneUseLiveForce: chartLiveForce,
+            tradingZoneUseSlClusters: chartSlClusters,
+            tradingZoneAntiStopHuntSl: chartSlClusters,
             positionDirection: symbol.includes(':') ? pendingTzSyncLive.bias : prev.positionDirection,
         }));
         if (symbol.includes(':')) {
@@ -1732,6 +1742,8 @@ export function useWallHunterModal({
                     trading_zone_confirm_on_close: form.tradingZoneConfirmOnClose !== false,
                     trading_zone_use_live_force: isProUser ? form.tradingZoneUseLiveForce !== false : false,
                     trading_zone_early_ignition: isProUser && form.tradingZoneUseLiveForce !== false ? Boolean(form.tradingZoneEarlyIgnition) : false,
+                    trading_zone_use_sl_clusters: isProUser ? form.tradingZoneUseSlClusters !== false : false,
+                    trading_zone_anti_stop_hunt_sl: isProUser ? form.tradingZoneAntiStopHuntSl !== false : false,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,

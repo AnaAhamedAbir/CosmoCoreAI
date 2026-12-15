@@ -115,20 +115,37 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         bgColor: string,
         borderColor: string,
         textColor: string,
-        font: string = '700 9.5px Inter, system-ui, sans-serif'
+        font: string = '700 9px Inter, system-ui, sans-serif',
+        isDark: boolean = true
     ) {
         ctx.save();
         ctx.font = font;
         const tw = ctx.measureText(text).width;
-        const padX = 6;
-        const h = 16;
+        const padX = 7;
+        const h = 17;
         const w = Math.ceil(tw + padX * 2);
-        this._drawRoundedRect(ctx, x, y - h / 2, w, h, 4);
+        const top = y - h / 2;
+
+        // Light translucent glass fill so candles behind stay clearly visible
+        this._drawRoundedRect(ctx, x, top, w, h, 5.5);
         ctx.fillStyle = bgColor;
         ctx.fill();
+
+        // Subtle top glass sheen highlight
+        ctx.save();
+        this._drawRoundedRect(ctx, x, top, w, h, 5.5);
+        ctx.clip();
+        ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.35)';
+        ctx.fillRect(x, top, w, h * 0.45);
+        ctx.restore();
+
         ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 0.9;
         ctx.stroke();
+
+        // Crisp readable text with subtle backdrop halo over candles
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.85)' : 'rgba(255, 255, 255, 0.85)';
+        ctx.shadowBlur = 3;
         ctx.fillStyle = textColor;
         ctx.textBaseline = 'middle';
         ctx.fillText(text, x + padX, y + 0.5);
@@ -187,25 +204,55 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         borderColor: string,
         textColor: string,
         font: string,
-        alpha: number = 1
+        alpha: number = 1,
+        isDark: boolean = true
     ) {
         ctx.save();
         if (alpha < 1) ctx.globalAlpha = alpha;
-        ctx.font = font;
-        const padX = 7;
-        const h = 16;
-        this._drawRoundedRect(ctx, x, y - h / 2, w, h, 4);
+        const padLeft = 9;
+        const padRight = 7;
+        const h = 18;
+        const top = y - h / 2;
+        const r = 6;
+
+        // Translucent frosted glass capsule (candles remain clearly visible underneath)
+        this._drawRoundedRect(ctx, x, top, w, h, r);
         ctx.fillStyle = bgColor;
         ctx.fill();
+
+        // Top gloss sheen + sleek left color accent bar
+        ctx.save();
+        this._drawRoundedRect(ctx, x, top, w, h, r);
+        ctx.clip();
+        ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.35)';
+        ctx.fillRect(x, top, w, h * 0.44);
+        ctx.fillStyle = borderColor;
+        ctx.fillRect(x, top, 2.6, h);
+        ctx.restore();
+
+        // Crisp hairline rim border
+        this._drawRoundedRect(ctx, x, top, w, h, r);
         ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 0.9;
         ctx.stroke();
-        ctx.fillStyle = textColor;
+
+        // Subtle text shadow keeps title & price razor-sharp even over bright candles
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.88)' : 'rgba(255, 255, 255, 0.90)';
+        ctx.shadowBlur = 3;
         ctx.textBaseline = 'middle';
+
+        // Left: sleek human-friendly label
+        ctx.font = '700 8.5px Inter, system-ui, sans-serif';
+        ctx.fillStyle = textColor;
         ctx.textAlign = 'left';
-        ctx.fillText(title, x + padX, y + 0.5);
+        ctx.fillText(title, x + padLeft, y + 0.3);
+
+        // Right: high-contrast tabular price
+        ctx.font = font;
+        ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
         ctx.textAlign = 'right';
-        ctx.fillText(priceText, x + w - padX, y + 0.5);
+        ctx.fillText(priceText, x + w - padRight, y + 0.3);
+
         ctx.restore();
     }
 
@@ -484,8 +531,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 priority: 2,
                 title: '◆ POC',
                 priceText: formatPrice(az.poc),
-                bg: isDark ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.95)',
-                border: isDark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.60)',
+                bg: isDark ? 'rgba(15, 23, 42, 0.50)' : 'rgba(255, 255, 255, 0.68)',
+                border: isDark ? 'rgba(250, 204, 21, 0.65)' : 'rgba(202, 138, 4, 0.65)',
                 fg: isDark ? '#fde047' : '#a16207',
                 lineColor: isDark ? 'rgba(250, 204, 21, 0.55)' : 'rgba(202, 138, 4, 0.60)',
             });
@@ -502,10 +549,11 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 xStart + 6,
                 headerPillY,
                 zoneTitle,
-                isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
+                isDark ? 'rgba(15, 23, 42, 0.48)' : 'rgba(255, 255, 255, 0.66)',
                 zoneBorder,
-                isDark ? '#c7d2fe' : '#3730a3',
-                '700 8.5px Inter, system-ui, sans-serif'
+                isDark ? '#e0e7ff' : '#3730a3',
+                '700 8.5px Inter, system-ui, sans-serif',
+                isDark
             );
             headerPillRight = xStart + 6 + pw;
         }
@@ -559,8 +607,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     priority: 1,
                     title: '▲ BREAKOUT',
                     priceText: formatPrice(data.breakoutZone.triggerPrice),
-                    bg: isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)',
-                    border: isDark ? 'rgba(52, 211, 153, 0.75)' : 'rgba(5, 150, 105, 0.65)',
+                    bg: isDark ? 'rgba(6, 52, 40, 0.52)' : 'rgba(236, 253, 245, 0.72)',
+                    border: isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(5, 150, 105, 0.68)',
                     fg: isDark ? '#6ee7b7' : '#047857',
                     lineColor: isDark ? 'rgba(52, 211, 153, 0.72)' : 'rgba(5, 150, 105, 0.65)',
                 });
@@ -615,8 +663,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     priority: 1,
                     title: '▼ BREAKDOWN',
                     priceText: formatPrice(data.breakdownZone.triggerPrice),
-                    bg: isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)',
-                    border: isDark ? 'rgba(251, 113, 133, 0.75)' : 'rgba(225, 29, 72, 0.65)',
+                    bg: isDark ? 'rgba(76, 12, 32, 0.52)' : 'rgba(255, 241, 242, 0.72)',
+                    border: isDark ? 'rgba(251, 113, 133, 0.78)' : 'rgba(225, 29, 72, 0.68)',
                     fg: isDark ? '#fda4af' : '#be123c',
                     lineColor: isDark ? 'rgba(251, 113, 133, 0.72)' : 'rgba(225, 29, 72, 0.65)',
                 });
@@ -664,10 +712,11 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     htfPillX,
                     htfPillY,
                     `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${htfTag}`,
-                    isDark ? 'rgba(120, 53, 15, 0.88)' : 'rgba(254, 243, 199, 0.95)',
-                    isDark ? 'rgba(251, 191, 36, 0.70)' : 'rgba(217, 119, 6, 0.65)',
+                    isDark ? 'rgba(66, 32, 6, 0.54)' : 'rgba(254, 243, 199, 0.72)',
+                    isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.65)',
                     isDark ? '#fde68a' : '#92400e',
-                    '700 8px Inter, system-ui, sans-serif'
+                    '700 8px Inter, system-ui, sans-serif',
+                    isDark
                 );
             }
         }
@@ -703,12 +752,14 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     title: label,
                     priceText: formatPrice(price),
                     bg: emphasized
-                        ? (isDark ? 'rgba(10, 14, 23, 0.90)' : 'rgba(255, 255, 255, 0.95)')
-                        : (isDark ? 'rgba(10, 14, 23, 0.72)' : 'rgba(255, 255, 255, 0.82)'),
+                        ? (isDark
+                            ? (side === 'bull' ? 'rgba(6, 40, 32, 0.48)' : 'rgba(56, 10, 24, 0.48)')
+                            : (side === 'bull' ? 'rgba(236, 253, 245, 0.68)' : 'rgba(255, 241, 242, 0.68)'))
+                        : (isDark ? 'rgba(10, 14, 23, 0.36)' : 'rgba(255, 255, 255, 0.54)'),
                     border: stroke,
                     fg: side === 'bull'
-                        ? (isDark ? (emphasized ? '#6ee7b7' : 'rgba(110, 231, 183, 0.78)') : (emphasized ? '#047857' : 'rgba(4, 120, 87, 0.75)'))
-                        : (isDark ? (emphasized ? '#fda4af' : 'rgba(253, 164, 175, 0.78)') : (emphasized ? '#be123c' : 'rgba(190, 18, 60, 0.75)')),
+                        ? (isDark ? (emphasized ? '#6ee7b7' : 'rgba(110, 231, 183, 0.82)') : (emphasized ? '#047857' : 'rgba(4, 120, 87, 0.78)'))
+                        : (isDark ? (emphasized ? '#fda4af' : 'rgba(253, 164, 175, 0.82)') : (emphasized ? '#be123c' : 'rgba(190, 18, 60, 0.78)')),
                     lineColor: stroke,
                 });
             };
@@ -743,10 +794,10 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 }
             }
 
-            addTargetToLeftRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
-            addTargetToLeftRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
-            addTargetToLeftRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
-            addTargetToLeftRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
+            addTargetToLeftRail(data.breakoutTargets.tp1, `TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
+            addTargetToLeftRail(data.breakoutTargets.tp2, `TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
+            addTargetToLeftRail(data.breakdownTargets.tp1, `TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
+            addTargetToLeftRail(data.breakdownTargets.tp2, `TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
         }
 
         // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
@@ -813,11 +864,109 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 priority: 3,
                 title: `⚠ ${latestVisibleTrap.label}`,
                 priceText: formatPrice(latestVisibleTrap.price),
-                bg: isDark ? 'rgba(107, 33, 168, 0.90)' : 'rgba(243, 232, 255, 0.96)',
+                bg: isDark ? 'rgba(59, 15, 96, 0.54)' : 'rgba(243, 232, 255, 0.72)',
                 border: isDark ? 'rgba(192, 132, 252, 0.80)' : 'rgba(147, 51, 234, 0.65)',
                 fg: isDark ? '#f3e8ff' : '#6b21a8',
                 lineColor: isDark ? 'rgba(192, 132, 252, 0.72)' : 'rgba(147, 51, 234, 0.65)',
             });
+        }
+
+        // 6B. Footprint X-Ray Breakout/Breakdown Mini-Tag (lightly translucent frosted glass pill, BMP-safe)
+        const fpVerdict = data.orderFlowFusion?.fpActive ? data.orderFlowFusion.fpVerdict : undefined;
+        if (fpVerdict && fpVerdict !== 'FP_NEUTRAL') {
+            let fpAnchorX: number | null = null;
+            let fpAnchorY: number | null = null;
+            let fpIsUp = true;
+
+            if (data.events.length > 0) {
+                for (let i = data.events.length - 1; i >= 0; i--) {
+                    const ev = data.events[i];
+                    // Only attach the live Footprint X-Ray pill to a fresh breakout/breakdown/trap bar (<= 2 bars old)
+                    if (data.calculatedAtBar - ev.barIndex > 2) break;
+                    const isTrapEv = ev.kind === 'FAKEOUT_BULL_TRAP' || ev.kind === 'FAKEOUT_BEAR_TRAP';
+                    if (isTrapEv && !showFakeouts) continue;
+                    if (
+                        ev.kind !== 'BREAKOUT' &&
+                        ev.kind !== 'BREAKDOWN' &&
+                        !isTrapEv
+                    ) continue;
+                    const ex = timeScale.timeToCoordinate(ev.time as any);
+                    const ey = series.priceToCoordinate(ev.price);
+                    if (ex !== null && ey !== null && ex >= 6 && ex <= width - 6 && ey >= 6 && ey <= height - 6) {
+                        fpAnchorX = ex;
+                        fpAnchorY = ey;
+                        fpIsUp = ev.kind === 'BREAKOUT' || ev.kind === 'FAKEOUT_BULL_TRAP';
+                        break;
+                    }
+                }
+            }
+
+            if (
+                (fpAnchorX === null || fpAnchorY === null) &&
+                (
+                    isBreakout ||
+                    isBreakdown ||
+                    data.state === 'TESTING_UPPER' ||
+                    data.state === 'TESTING_LOWER' ||
+                    data.state === 'FAKEOUT_BULL_TRAP' ||
+                    data.state === 'FAKEOUT_BEAR_TRAP'
+                )
+            ) {
+                const liveY = series.priceToCoordinate(data.currentPrice);
+                const bullCtx =
+                    isBreakout || data.state === 'TESTING_UPPER' || data.state === 'FAKEOUT_BULL_TRAP';
+                const fallbackY = liveY ?? (bullCtx ? (yBrkTrigger ?? yZoneTop) : (yBkdTrigger ?? yZoneBot));
+                if (fallbackY !== null) {
+                    fpAnchorX = clampY(xLive, 12, Math.max(12, width - 12));
+                    fpAnchorY = fallbackY;
+                    fpIsUp = bullCtx;
+                }
+            }
+
+            if (fpAnchorX !== null && fpAnchorY !== null) {
+                const fpFont = '700 8.5px Inter, system-ui, sans-serif';
+                const fpTagText =
+                    data.orderFlowFusion?.fpShortCanvasLabel ||
+                    (fpVerdict === 'FP_TRAP_BULL' || fpVerdict === 'FP_TRAP_BEAR'
+                        ? '⚠ TRAPPED POC'
+                        : fpVerdict === 'FP_WEAK'
+                            ? '◇ FP WEAK'
+                            : '◆ FP VERIFIED');
+
+                let fpBg: string;
+                let fpBorder: string;
+                let fpFg: string;
+                if (fpVerdict === 'FP_VERIFIED_BULL') {
+                    fpBg = isDark ? 'rgba(6, 52, 40, 0.50)' : 'rgba(236, 253, 245, 0.70)';
+                    fpBorder = isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(5, 150, 105, 0.72)';
+                    fpFg = isDark ? '#6ee7b7' : '#047857';
+                } else if (fpVerdict === 'FP_VERIFIED_BEAR') {
+                    fpBg = isDark ? 'rgba(76, 12, 32, 0.50)' : 'rgba(255, 241, 242, 0.70)';
+                    fpBorder = isDark ? 'rgba(251, 113, 133, 0.82)' : 'rgba(225, 29, 72, 0.72)';
+                    fpFg = isDark ? '#fda4af' : '#be123c';
+                } else if (fpVerdict === 'FP_TRAP_BULL' || fpVerdict === 'FP_TRAP_BEAR') {
+                    fpBg = isDark ? 'rgba(59, 15, 96, 0.52)' : 'rgba(243, 232, 255, 0.70)';
+                    fpBorder = isDark ? 'rgba(192, 132, 252, 0.88)' : 'rgba(147, 51, 234, 0.72)';
+                    fpFg = isDark ? '#f3e8ff' : '#6b21a8';
+                } else {
+                    fpBg = isDark ? 'rgba(66, 32, 6, 0.50)' : 'rgba(254, 243, 199, 0.70)';
+                    fpBorder = isDark ? 'rgba(251, 191, 36, 0.80)' : 'rgba(217, 119, 6, 0.68)';
+                    fpFg = isDark ? '#fde68a' : '#92400e';
+                }
+
+                ctx.save();
+                ctx.font = fpFont;
+                const fpPillW = Math.ceil(ctx.measureText(fpTagText).width + 14);
+                ctx.restore();
+
+                const fpPillX = clampY(
+                    Math.round(fpAnchorX - fpPillW / 2),
+                    8,
+                    Math.max(8, width - fpPillW - 8)
+                );
+                const fpPillY = clampY(fpIsUp ? fpAnchorY - 22 : fpAnchorY + 22, 14, Math.max(14, height - 14));
+                this._drawPill(ctx, fpPillX, fpPillY, fpTagText, fpBg, fpBorder, fpFg, fpFont, isDark);
+            }
         }
 
         // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles when avoidable)
@@ -938,7 +1087,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.border,
                     item.fg,
                     railFont,
-                    pillAlpha
+                    pillAlpha,
+                    isDark
                 );
             }
         }
@@ -947,7 +1097,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         if (leftTargetRailItems.length > 0) {
             const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
             ctx.font = railFont;
-            const minGap = 19;
+            const minGap = 21;
             const topBound = Math.min(Math.max(12, topOffset + 8), Math.max(12, height - 24));
             const botBound = Math.max(topBound + minGap, height - 12);
             const maxSlots = Math.max(1, Math.floor((botBound - topBound) / minGap) + 1);
@@ -961,14 +1111,14 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
             let maxColW = 114;
             for (const item of visibleTargets) {
-                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
+                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 20;
                 if (w > maxColW) maxColW = w;
             }
             const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
             const outsideLeftX = xStart - colWidth - 10;
             const dockedOutsideLeft = outsideLeftX >= 6;
             const targetColX = dockedOutsideLeft ? outsideLeftX : Math.max(8, xStart + 6);
-            const targetPillAlpha = dockedOutsideLeft ? 1 : 0.84;
+            const targetPillAlpha = dockedOutsideLeft ? 0.96 : 0.88;
 
             visibleTargets.sort((a, b) => a.rawY - b.rawY);
             for (let i = 0; i < visibleTargets.length; i++) {
@@ -1024,7 +1174,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.border,
                     item.fg,
                     railFont,
-                    targetPillAlpha
+                    targetPillAlpha,
+                    isDark
                 );
             }
         }

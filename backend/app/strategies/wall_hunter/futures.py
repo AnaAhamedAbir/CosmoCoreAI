@@ -302,6 +302,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         self.trading_zone_early_ignition = bool(self.config.get("trading_zone_early_ignition", False))
         self.trading_zone_use_sl_clusters = bool(self.config.get("trading_zone_use_sl_clusters", True))
         self.trading_zone_anti_stop_hunt_sl = bool(self.config.get("trading_zone_anti_stop_hunt_sl", True))
+        self.trading_zone_footprint_confirm = bool(self.config.get("trading_zone_footprint_confirm", True))
         self.trading_zone_tracker = TradingZoneTracker(
             timeframe=self.trading_zone_timeframe,
             lookback=self.trading_zone_lookback,
@@ -314,6 +315,7 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             enable_early_ignition=self.trading_zone_early_ignition,
             use_sl_clusters=self.trading_zone_use_sl_clusters,
             anti_stop_hunt_sl=self.trading_zone_anti_stop_hunt_sl,
+            use_footprint_confirm=self.trading_zone_footprint_confirm,
         ) if self.enable_trading_zone else None
         self.trading_zone_listener = TradingZoneStandaloneListener(self)
         self._trading_zone_task = None
@@ -881,11 +883,12 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 tz_flow_str = "ON" if getattr(self, 'trading_zone_use_live_force', True) else "OFF"
                 tz_ign_str = "ON" if getattr(self, 'trading_zone_early_ignition', False) else "OFF"
                 tz_slc_str = "ON" if getattr(self, 'trading_zone_anti_stop_hunt_sl', True) else "OFF"
+                tz_fp_str = "ON" if getattr(self, 'trading_zone_footprint_confirm', True) else "OFF"
                 ut_summary_str += (
                     f"Auto Trading Zone: ACTIVE (TF: {getattr(self, 'trading_zone_timeframe', '15m')} | "
                     f"LB: {getattr(self, 'trading_zone_lookback', 80)} | Sens: {getattr(self, 'trading_zone_sensitivity', 'balanced')} | "
                     f"ATRx: {getattr(self, 'trading_zone_atr_multiplier', 0.45)} | MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | "
-                    f"Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str} | EarlyIgn: {tz_ign_str} | AntiHuntSL: {tz_slc_str})\n"
+                    f"Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str} | EarlyIgn: {tz_ign_str} | AntiHuntSL: {tz_slc_str} | FPXRay: {tz_fp_str})\n"
                 )
             valid_sessions = [s for s in getattr(self, 'trading_sessions', []) if s and s != "None"]
             session_str = f"\U0001f552 Trading Sessions: {', '.join(valid_sessions)}\n" if valid_sessions else ""
@@ -1390,6 +1393,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                                     tz_flow_tag += f" | Psych: {tz_sig['psychology_state']} | Pre-BRK: {prob_val}%"
                                 if tz_sig.get("sl_buffered"):
                                     tz_flow_tag += f" | 🛡️ Anti-Stop-Hunt SL: {tz_sig.get('raw_stop_loss', 0):.6g} -> {tz_sig.get('stop_loss', 0):.6g} ({tz_sig.get('sl_buffer_reason', '')})"
+                                if tz_sig.get("fp_verdict"):
+                                    tz_flow_tag += f" | FP: {tz_sig['fp_verdict']} (Δ {tz_sig.get('fp_delta_finish_pct', 0)}%)"
                                 if self.enable_proxy_wall:
                                     try:
                                         native_book = await self.public_exchange.fetch_order_book(self.symbol, limit=5)

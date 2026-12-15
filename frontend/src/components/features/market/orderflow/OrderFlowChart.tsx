@@ -99,6 +99,7 @@ import { useChartStructureIndicators } from './hooks/useChartStructureIndicators
 import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicators';
 import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
 import { useStopLossClusters } from './hooks/useStopLossClusters';
+import { useFootprintBreakoutConfirm } from './hooks/useFootprintBreakoutConfirm';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
@@ -460,6 +461,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const tzSlClustersEnabled = Boolean(
         isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneShowSlClusters !== false
     );
+    const tzFootprintConfirmEnabled = Boolean(
+        isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneFootprintConfirm !== false
+    );
     const { liveForceRef, liveForceSnapshot } = useLiveOrderFlowForce({
         enabled: tzLiveForceEnabled,
         symbol,
@@ -499,6 +503,15 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         liquidationPoolsRef: tzLiqPoolsRef,
         liveForceRef,
         onCanvasUpdate: handleSlClustersCanvasUpdate,
+    });
+    const { footprintVerdictRef, footprintVerdict } = useFootprintBreakoutConfirm({
+        enabled: tzFootprintConfirmEnabled,
+        symbol,
+        exchange,
+        interval,
+        existingFootprintEnabled: showFootprint,
+        existingFootprintDataRef: footprintDataRef,
+        tradingZoneRef: latestTradingZoneResultRef,
     });
     const [tooltipData, setTooltipData] = useState<TooltipCandleData | null>(null);
     const [tooltipPos, setTooltipPos] = useState<{ x: number, y: number } | null>(null);
@@ -2454,6 +2467,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         cvdMetaRef,
         liveForceRef,
         slClustersRef,
+        footprintVerdictRef,
         setFiboData,
         setIchimokuData,
         setTrendFinderData,
@@ -3364,6 +3378,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             liveForceSnapshot={liveForceSnapshot}
                             showSlClusters={tzSlClustersEnabled}
                             slClusterMap={slClusterMap}
+                            showFootprintConfirm={tzFootprintConfirmEnabled}
+                            footprintVerdict={footprintVerdict}
                             trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}
                             alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}

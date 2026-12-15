@@ -220,6 +220,7 @@ class StrategyConfig(BaseModel):
     trading_zone_early_ignition: Optional[bool] = False
     trading_zone_use_sl_clusters: Optional[bool] = True
     trading_zone_anti_stop_hunt_sl: Optional[bool] = True
+    trading_zone_footprint_confirm: Optional[bool] = True
     
     # --- Auto-Fibo Extensions TP ---
     enable_auto_fibo_tp: Optional[bool] = True

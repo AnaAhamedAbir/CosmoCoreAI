@@ -5,8 +5,10 @@ import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
 import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
+import type { FootprintBreakoutVerdict } from '@/utils/footprintBreakoutEngine';
 import { TradingZoneLiveForceMeter } from './TradingZoneLiveForceMeter';
 import { TradingZoneSlMagnetBar } from './TradingZoneSlMagnetBar';
+import { TradingZoneFootprintStrip } from './TradingZoneFootprintStrip';
 
 export interface TradingZoneBotSyncPayload {
     targetPrice: number;
@@ -31,6 +33,8 @@ interface TradingZoneHUDProps {
     liveForceSnapshot?: LiveOrderFlowForceSnapshot | null;
     showSlClusters?: boolean;
     slClusterMap?: StopLossClusterMap | null;
+    showFootprintConfirm?: boolean;
+    footprintVerdict?: FootprintBreakoutVerdict | null;
     trendFinderHudActive?: boolean;
     isProUser?: boolean;
     alertsEnabled: boolean;
@@ -68,6 +72,8 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     liveForceSnapshot = null,
     showSlClusters = false,
     slClusterMap = null,
+    showFootprintConfirm = false,
+    footprintVerdict = null,
     trendFinderHudActive = false,
     isProUser = true,
     alertsEnabled,
@@ -442,6 +448,16 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                         />
                     )}
 
+                    {/* Real-Time 3-Bar Footprint X-Ray Breakout Confirmation Strip */}
+                    {isProUser && showFootprintConfirm && (
+                        <TradingZoneFootprintStrip
+                            verdict={footprintVerdict}
+                            isProUser={isProUser}
+                            formatPrice={formatPrice}
+                            onSnapPrice={onSnapPrice}
+                        />
+                    )}
+
                     {/* Key Zone & Trigger Levels with R:R & SL (click any row to snap price into Manual Trade) */}
                     <div className="flex flex-col gap-0.5 font-mono text-[9px] bg-slate-50 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/10 rounded-lg p-1.5">
                         <button
@@ -611,6 +627,25 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     {data.orderFlowFusion.latestSlSweepLabel}
                                 </span>
                             )}
+                            {data.orderFlowFusion?.fpActive &&
+                                data.orderFlowFusion.fpLabel &&
+                                data.orderFlowFusion.fpVerdict &&
+                                data.orderFlowFusion.fpVerdict !== 'FP_NEUTRAL' && (
+                                    <span
+                                        className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                            data.orderFlowFusion.fpVerdict === 'FP_TRAP_BULL' ||
+                                            data.orderFlowFusion.fpVerdict === 'FP_TRAP_BEAR'
+                                                ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
+                                                : data.orderFlowFusion.fpVerdict === 'FP_VERIFIED_BULL'
+                                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                                    : data.orderFlowFusion.fpVerdict === 'FP_VERIFIED_BEAR'
+                                                        ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
+                                        }`}
+                                    >
+                                        {data.orderFlowFusion.fpLabel}
+                                    </span>
+                                )}
                         </div>
                     )}
 

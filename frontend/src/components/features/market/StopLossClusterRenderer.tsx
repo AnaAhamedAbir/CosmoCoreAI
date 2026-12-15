@@ -100,10 +100,10 @@ function getSweepPalette(classification: SweptStopLossEvent['classification']): 
             secondaryRgb: '244, 114, 182', // neon magenta-pink spark accent
             coreHex: '#fdf4ff',
             fgHex: '#f3e8ff',
-            bgDark: 'rgba(30, 11, 52, 0.92)',
-            bgLight: 'rgba(250, 245, 255, 0.96)',
-            emblemBgDark: 'rgba(168, 85, 247, 0.28)',
-            emblemBgLight: 'rgba(147, 51, 234, 0.16)',
+            bgDark: 'rgba(30, 11, 52, 0.56)',
+            bgLight: 'rgba(250, 245, 255, 0.72)',
+            emblemBgDark: 'rgba(168, 85, 247, 0.24)',
+            emblemBgLight: 'rgba(147, 51, 234, 0.14)',
         };
     }
     if (classification === 'SQUEEZE_FUEL') {
@@ -112,10 +112,10 @@ function getSweepPalette(classification: SweptStopLossEvent['classification']): 
             secondaryRgb: '34, 211, 238',  // electric cyan spark accent
             coreHex: '#ecfdf5',
             fgHex: '#a7f3d0',
-            bgDark: 'rgba(4, 34, 28, 0.92)',
-            bgLight: 'rgba(236, 253, 245, 0.96)',
-            emblemBgDark: 'rgba(16, 185, 129, 0.28)',
-            emblemBgLight: 'rgba(5, 150, 105, 0.16)',
+            bgDark: 'rgba(4, 34, 28, 0.56)',
+            bgLight: 'rgba(236, 253, 245, 0.72)',
+            emblemBgDark: 'rgba(16, 185, 129, 0.24)',
+            emblemBgLight: 'rgba(5, 150, 105, 0.14)',
         };
     }
     return {
@@ -123,10 +123,10 @@ function getSweepPalette(classification: SweptStopLossEvent['classification']): 
         secondaryRgb: '251, 146, 60',  // ember orange spark accent
         coreHex: '#fffbeb',
         fgHex: '#fde68a',
-        bgDark: 'rgba(45, 23, 6, 0.92)',
-        bgLight: 'rgba(255, 251, 235, 0.96)',
-        emblemBgDark: 'rgba(245, 158, 11, 0.28)',
-        emblemBgLight: 'rgba(217, 119, 6, 0.16)',
+        bgDark: 'rgba(45, 23, 6, 0.56)',
+        bgLight: 'rgba(255, 251, 235, 0.72)',
+        emblemBgDark: 'rgba(245, 158, 11, 0.24)',
+        emblemBgLight: 'rgba(217, 119, 6, 0.14)',
     };
 }
 
@@ -633,14 +633,14 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     ? (isDark ? '#fb7185' : '#e11d48')
                     : (isDark ? '#22d3ee' : '#0891b2');
 
-                // Frosted glossy glass fill gradient
+                // Frosted see-through glass fill gradient (candles stay clearly visible behind)
                 const glassGrad = ctx.createLinearGradient(px, py, px, py + pillH);
                 if (isDark) {
-                    glassGrad.addColorStop(0, isShortSl ? 'rgba(34, 12, 22, 0.86)' : 'rgba(8, 26, 38, 0.86)');
-                    glassGrad.addColorStop(1, isShortSl ? 'rgba(18, 6, 14, 0.92)' : 'rgba(5, 16, 26, 0.92)');
+                    glassGrad.addColorStop(0, isShortSl ? 'rgba(34, 12, 22, 0.46)' : 'rgba(8, 26, 38, 0.46)');
+                    glassGrad.addColorStop(1, isShortSl ? 'rgba(18, 6, 14, 0.56)' : 'rgba(5, 16, 26, 0.56)');
                 } else {
-                    glassGrad.addColorStop(0, isShortSl ? 'rgba(255, 245, 246, 0.95)' : 'rgba(240, 253, 255, 0.95)');
-                    glassGrad.addColorStop(1, isShortSl ? 'rgba(255, 228, 232, 0.92)' : 'rgba(220, 249, 254, 0.92)');
+                    glassGrad.addColorStop(0, isShortSl ? 'rgba(255, 245, 246, 0.72)' : 'rgba(240, 253, 255, 0.72)');
+                    glassGrad.addColorStop(1, isShortSl ? 'rgba(255, 228, 232, 0.64)' : 'rgba(220, 249, 254, 0.64)');
                 }
 
                 ctx.save();
@@ -685,25 +685,29 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 ctx.fillRect(px + 2.5, py + pillH - 1.8, meterW, 1.8);
                 ctx.restore();
 
-                // Crisp Vector Crosshair Icon + Label
+                // Crisp Vector Crosshair Icon + Label with subtle text halo over translucent pill
                 this._drawTargetIcon(ctx, px + 11.5, yCenter - 0.3, iconCol);
 
+                ctx.save();
+                ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
+                ctx.shadowBlur = 3;
                 ctx.font = pillFont;
                 ctx.fillStyle = pillFg;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(mainText, px + 20, yCenter);
+                ctx.restore();
 
-                // Frosted Live Build-Up Chip (`+$120k ↑`) with glowing live pulse dot
+                // Frosted See-Through Live Build-Up Chip (`+$120k ↑`) with glowing live pulse dot
                 if (buildW > 0) {
                     const bx = px + mainW + 4;
                     const bGrad = ctx.createLinearGradient(bx, py, bx, py + pillH);
                     if (isDark) {
-                        bGrad.addColorStop(0, isShortSl ? 'rgba(66, 28, 8, 0.88)' : 'rgba(6, 46, 36, 0.88)');
-                        bGrad.addColorStop(1, isShortSl ? 'rgba(38, 16, 4, 0.94)' : 'rgba(4, 28, 22, 0.94)');
+                        bGrad.addColorStop(0, isShortSl ? 'rgba(66, 28, 8, 0.50)' : 'rgba(6, 46, 36, 0.50)');
+                        bGrad.addColorStop(1, isShortSl ? 'rgba(38, 16, 4, 0.58)' : 'rgba(4, 28, 22, 0.58)');
                     } else {
-                        bGrad.addColorStop(0, isShortSl ? 'rgba(255, 251, 235, 0.96)' : 'rgba(236, 253, 245, 0.96)');
-                        bGrad.addColorStop(1, isShortSl ? 'rgba(254, 243, 199, 0.94)' : 'rgba(209, 250, 229, 0.94)');
+                        bGrad.addColorStop(0, isShortSl ? 'rgba(255, 251, 235, 0.72)' : 'rgba(236, 253, 245, 0.72)');
+                        bGrad.addColorStop(1, isShortSl ? 'rgba(254, 243, 199, 0.66)' : 'rgba(209, 250, 229, 0.66)');
                     }
                     const bBorder = isShortSl
                         ? (isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.60)')
@@ -863,7 +867,10 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                             : '#b45309';
                 this._drawSweepEmblemIcon(ctx, emX + emblemBox / 2, emY + emblemBox / 2, sw.classification, iconColor);
 
-                // Label text
+                // Label text with crisp halo over translucent glass pill
+                ctx.save();
+                ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.88)';
+                ctx.shadowBlur = 3;
                 ctx.font = sweepFont;
                 ctx.fillStyle = isDark
                     ? palette.fgHex
@@ -875,6 +882,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(labelText, emX + emblemBox + 6, sy + 0.5);
+                ctx.restore();
 
                 // Diagonal light shimmer sweeping across the pill (0..1600ms, repeats once at 1600..3200ms)
                 if (!isThermalGuard && ageMs < SHIMMER_DURATION_MS) {

@@ -146,7 +146,27 @@ class TradingZoneStandaloneListener:
                         except Exception as sl_err:
                             logger.debug(f"[TradingZone] SL clusters fetch skipped for {active_symbol}: {sl_err}")
 
-                    await asyncio.to_thread(self.tracker.update, klines, ob_snapshot, live_force, sl_cluster_map)
+                    fp_candles = None
+                    if getattr(self.tracker, "use_footprint_confirm", True):
+                        try:
+                            from app.services.footprint_breakout_service import footprint_breakout_service
+                            fp_candles = await footprint_breakout_service.fetch_real_candles(
+                                exchange_id=self.exchange_id,
+                                symbol=active_symbol,
+                                timeframe=self.tracker.timeframe,
+                            )
+                        except Exception as fp_err:
+                            logger.debug(f"[TradingZone] Footprint X-Ray fetch skipped for {active_symbol}: {fp_err}")
+
+                    await asyncio.to_thread(
+                        self.tracker.update,
+                        klines,
+                        ob_snapshot,
+                        live_force,
+                        sl_cluster_map,
+                        None,
+                        fp_candles,
+                    )
                     self.last_candle_time = latest_time
 
                 poll_sec = _POLL_INTERVAL_MAP.get(str(self.tracker.timeframe or "15m").lower(), 15.0)

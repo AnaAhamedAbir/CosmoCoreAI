@@ -567,6 +567,7 @@ def compute_trading_zone(
     confirm_on_close: bool = True,
     live_force: Optional[Dict[str, Any]] = None,
     sl_cluster_map: Optional[Dict[str, Any]] = None,
+    fp_verdict: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Deterministic institutional Auto Trading Zone & Breakout/Breakdown engine.
@@ -1130,6 +1131,9 @@ def compute_trading_zone(
     if sl_cluster_map and isinstance(sl_cluster_map, dict):
         from app.services.stop_loss_cluster_service import apply_sl_clusters_to_trading_zone
         result = apply_sl_clusters_to_trading_zone(result, sl_cluster_map)
+    if fp_verdict and isinstance(fp_verdict, dict) and fp_verdict.get("is_real_cluster"):
+        from app.services.footprint_breakout_service import apply_footprint_verdict_to_trading_zone
+        result = apply_footprint_verdict_to_trading_zone(result, fp_verdict)
     return result
 
 
@@ -1227,6 +1231,7 @@ async def detect_trading_zone_with_meta(
     confirm_on_close: bool = True,
     enable_live_force: bool = True,
     enable_sl_clusters: bool = True,
+    enable_footprint_confirm: bool = True,
 ) -> Dict[str, Any]:
     """
     Async orchestrator fetching OHLCV (+ optional HTF OHLCV & L2 Orderbook) and
@@ -1371,6 +1376,27 @@ async def detect_trading_zone_with_meta(
         except Exception as sl_err:
             logger.warning(f"[TradingZone] SL cluster fetch failed for {exchange_id}:{norm_sym}: {sl_err}")
 
+    fp_verdict = None
+    if enable_footprint_confirm and zone_data:
+        try:
+            from app.services.footprint_breakout_service import (
+                footprint_breakout_service,
+                apply_footprint_verdict_to_trading_zone,
+            )
+
+            fp_verdict = await footprint_breakout_service.compute_for_symbol(
+                exchange_id=exchange_id,
+                symbol=norm_sym,
+                timeframe=tf_key,
+                zone_state=str(zone_data.get("state") or "CONSOLIDATING"),
+                active_zone=zone_data.get("active_zone"),
+                evaluated_bar_time=zone_data.get("evaluated_bar_time"),
+            )
+            if fp_verdict and fp_verdict.get("is_real_cluster"):
+                zone_data = apply_footprint_verdict_to_trading_zone(zone_data, fp_verdict)
+        except Exception as fp_err:
+            logger.warning(f"[TradingZone] Footprint X-Ray confirm failed for {exchange_id}:{norm_sym}: {fp_err}")
+
     return {
         "data": zone_data,
         "mtf": mtf_data,
@@ -1386,5 +1412,6 @@ async def detect_trading_zone_with_meta(
             "orderbook_used": bool(orderbook and (orderbook.get("bids") or orderbook.get("asks"))),
             "live_force_used": bool(live_force and live_force.get("source_status") != "OFFLINE"),
             "sl_clusters_used": bool(sl_cluster_map and (sl_cluster_map.get("above_clusters") or sl_cluster_map.get("below_clusters"))),
+            "footprint_confirm_used": bool(fp_verdict and fp_verdict.get("is_real_cluster")),
         },
     }

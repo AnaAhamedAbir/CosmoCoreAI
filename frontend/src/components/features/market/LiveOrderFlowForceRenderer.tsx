@@ -157,7 +157,7 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             : isSell
                 ? `rgba(244, 63, 94, ${(0.38 + intensity * 0.48).toFixed(2)})`
                 : (isDark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(100, 116, 139, 0.35)');
-        const bgColor = isDark ? 'rgba(9, 12, 20, 0.88)' : 'rgba(255, 255, 255, 0.94)';
+        const bgColor = isDark ? 'rgba(9, 12, 20, 0.52)' : 'rgba(255, 255, 255, 0.70)';
         const emblemBg = isBuy
             ? (isDark ? 'rgba(16, 185, 129, 0.18)' : 'rgba(16, 185, 129, 0.14)')
             : isSell
@@ -321,8 +321,11 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
 
         this._drawChevronVector(ctx, emX + emblemSize / 2, emY + emblemSize / 2, snap.arrowGlyph, accentBright);
 
-        // Primary label & micro AGG/LMT breakdown
+        // Primary label & micro AGG/LMT breakdown (crisp text halo over translucent glass pill)
         const textX = emX + emblemSize + gap;
+        ctx.save();
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
+        ctx.shadowBlur = 3;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = primaryFont;
@@ -330,8 +333,9 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         ctx.fillText(primaryText, textX, pillTop + 10.5);
 
         ctx.font = subFont;
-        ctx.fillStyle = isDark ? 'rgba(203, 213, 225, 0.78)' : 'rgba(71, 85, 105, 0.85)';
+        ctx.fillStyle = isDark ? 'rgba(226, 232, 240, 0.88)' : 'rgba(51, 65, 85, 0.92)';
         ctx.fillText(subText, textX, pillTop + 21);
+        ctx.restore();
 
         // Live source dot on top-right corner of main pill
         const dotColor =
@@ -357,10 +361,10 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             const isBuyAbs = snap.regime === 'ABSORPTION_BULL';
             const isSellAbs = snap.regime === 'ABSORPTION_BEAR';
             const dualBg = isBuyAbs
-                ? (isDark ? 'rgba(8, 51, 68, 0.92)' : 'rgba(236, 254, 255, 0.96)')
+                ? (isDark ? 'rgba(8, 51, 68, 0.52)' : 'rgba(236, 254, 255, 0.72)')
                 : isSellAbs
-                    ? (isDark ? 'rgba(120, 53, 15, 0.92)' : 'rgba(255, 251, 235, 0.96)')
-                    : (isDark ? 'rgba(113, 63, 18, 0.90)' : 'rgba(254, 249, 195, 0.96)');
+                    ? (isDark ? 'rgba(120, 53, 15, 0.52)' : 'rgba(255, 251, 235, 0.72)')
+                    : (isDark ? 'rgba(113, 63, 18, 0.50)' : 'rgba(254, 249, 195, 0.72)');
             const dualBorder = isBuyAbs
                 ? (isDark ? 'rgba(34, 211, 238, 0.80)' : 'rgba(6, 182, 212, 0.70)')
                 : isSellAbs
@@ -395,12 +399,12 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             const pY = nextRowY;
 
             const pBg = psychTone === 'bull'
-                ? (isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)')
+                ? (isDark ? 'rgba(6, 78, 59, 0.52)' : 'rgba(236, 253, 245, 0.72)')
                 : psychTone === 'bear'
-                    ? (isDark ? 'rgba(136, 19, 55, 0.92)' : 'rgba(255, 241, 242, 0.96)')
+                    ? (isDark ? 'rgba(136, 19, 55, 0.52)' : 'rgba(255, 241, 242, 0.72)')
                     : psychTone === 'warn'
-                        ? (isDark ? 'rgba(120, 53, 15, 0.92)' : 'rgba(255, 251, 235, 0.96)')
-                        : (isDark ? 'rgba(30, 41, 59, 0.90)' : 'rgba(241, 245, 249, 0.96)');
+                        ? (isDark ? 'rgba(120, 53, 15, 0.52)' : 'rgba(255, 251, 235, 0.72)')
+                        : (isDark ? 'rgba(30, 41, 59, 0.50)' : 'rgba(241, 245, 249, 0.72)');
             const pBorder = psychTone === 'bull'
                 ? (isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(5, 150, 105, 0.72)')
                 : psychTone === 'bear'

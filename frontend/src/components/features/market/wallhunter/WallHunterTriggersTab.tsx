@@ -1258,6 +1258,36 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                                 <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneUseSlClusters !== false && form.tradingZoneAntiStopHuntSl !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
                                             </div>
                                         </div>
+                                        <div
+                                            className={`col-span-2 flex items-center justify-between p-1.5 rounded-lg transition-colors ${
+                                                !isProUser
+                                                    ? 'bg-white/[0.03] border border-amber-500/25 opacity-70 cursor-not-allowed'
+                                                    : form.tradingZoneFootprintConfirm !== false
+                                                        ? 'bg-cyan-500/15 border border-cyan-400/40 cursor-pointer'
+                                                        : 'bg-white/5 border border-white/10 cursor-pointer'
+                                            }`}
+                                            onClick={() => {
+                                                if (!isProUser) {
+                                                    toast.error('Footprint X-Ray Confirm & Trap Veto requires a Pro or Enterprise plan.');
+                                                    return;
+                                                }
+                                                handleFormChange('tradingZoneFootprintConfirm', !(form.tradingZoneFootprintConfirm !== false));
+                                            }}
+                                        >
+                                            <div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="text-[9.5px] font-black text-cyan-300 uppercase">◆ Footprint X-Ray Confirm &amp; Trap Veto</span>
+                                                    <span className={`inline-flex items-center gap-0.5 text-[8px] px-1 py-0.25 rounded font-bold border ${isProUser ? 'bg-cyan-500/15 text-cyan-300 border-cyan-400/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                                                        {!isProUser && <Lock className="w-2 h-2" />}
+                                                        FP · PRO
+                                                    </span>
+                                                </div>
+                                                <span className="text-[8.5px] text-gray-400 block">Real tick-cluster 300% Stacked Imbalance boost &amp; Trapped POC / Delta Bleed veto</span>
+                                            </div>
+                                            <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${isProUser && form.tradingZoneFootprintConfirm !== false ? 'bg-cyan-500' : 'bg-gray-700'}`}>
+                                                <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneFootprintConfirm !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
                             </div>

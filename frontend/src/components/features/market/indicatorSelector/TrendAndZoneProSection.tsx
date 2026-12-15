@@ -559,6 +559,27 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                         </label>
                                         <label
                                             className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                isProUser
+                                                    ? 'Pro plan: Live 3-bar tick-cluster Footprint X-Ray (300% Stacked Imbalance, Trapped POC & Delta Bleed Trap Veto) — works even with Footprint overlay OFF'
+                                                    : 'Upgrade to Pro to unlock Footprint X-Ray Confirm'
+                                            }
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneFootprintConfirm !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneFootprintConfirm: settings.tradingZoneFootprintConfirm === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Footprint X-Ray Confirm</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-violet-500/15 text-violet-600 dark:text-violet-300">FP</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
                                             title={isProUser ? 'Pro plan: Higher-timeframe zone alignment & ceiling/floor block detection' : 'Upgrade to Pro to unlock MTF Zone Confluence'}
                                         >
                                             <input
@@ -584,7 +605,7 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                     {!isProUser && (
                                         <div className="text-[9px] text-slate-500 dark:text-gray-400 bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded px-2 py-1 flex items-center gap-1">
                                             <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-500" />
-                                            <span>Pro plan unlocks Live Flow Arrow, Est. SL Clusters, L2 Wall Boost, CVD Fusion, Liq Pool Magnet &amp; MTF Confluence.</span>
+                                            <span>Pro plan unlocks Live Flow Arrow, Est. SL Clusters, Footprint X-Ray, L2 Wall Boost, CVD Fusion, Liq Pool Magnet &amp; MTF Confluence.</span>
                                         </div>
                                     )}
 

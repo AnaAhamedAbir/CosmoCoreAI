@@ -10,6 +10,7 @@
 
 import type { CVDDataPoint, CVDMeta } from '@/components/features/market/CVDChart';
 import type { GodModeState } from '@/hooks/useGodModeData';
+import type { FootprintBreakoutVerdict, FootprintBreakoutVerdictKind } from './footprintBreakoutEngine';
 import type { LiveOrderFlowForceSnapshot } from './liveOrderFlowForce';
 import type { StopLossClusterMap } from './stopLossClusterModel';
 import type { TradingZoneResult } from './tradingZonePro';
@@ -54,6 +55,15 @@ export interface OrderFlowFusionSummary {
     slMagnetLabel?: string;
     slScoreAdj?: number;
     latestSlSweepLabel?: string | null;
+    fpActive?: boolean;
+    fpVerdict?: FootprintBreakoutVerdictKind;
+    fpLabel?: string;
+    fpShortCanvasLabel?: string;
+    fpScoreAdj?: number;
+    fpVetoBreakout?: boolean;
+    fpVetoBreakdown?: boolean;
+    fpRetestAnchor?: number | null;
+    fpVerdictDetail?: FootprintBreakoutVerdict | null;
 }
 
 export type TradingZoneOrderFlowFusionMeta = OrderFlowFusionSummary;
@@ -68,6 +78,8 @@ export interface TradingZoneOrderFlowInputs {
     liveForce?: LiveOrderFlowForceSnapshot | null;
     enableSlClusters?: boolean;
     slClusterMap?: StopLossClusterMap | null;
+    enableFootprintConfirm?: boolean;
+    footprintVerdict?: FootprintBreakoutVerdict | null;
     candles?: Array<{ time: number; close: number }> | null;
     timeframe?: string;
 }
@@ -157,7 +169,8 @@ export function applyTradingZoneOrderFlowFusion(
     const liqAllowed = inputs.enableLiq !== false;
     const liveForceAllowed = inputs.enableLiveForce !== false;
     const slAllowed = inputs.enableSlClusters !== false;
-    if (!cvdAllowed && !liqAllowed && !liveForceAllowed && !slAllowed) return base;
+    const fpAllowed = inputs.enableFootprintConfirm !== false;
+    if (!cvdAllowed && !liqAllowed && !liveForceAllowed && !slAllowed && !fpAllowed) return base;
 
     const cvdSeries = Array.isArray(inputs.cvdData) ? inputs.cvdData : [];
     const cvdMeta = inputs.cvdMeta || null;
@@ -165,6 +178,7 @@ export function applyTradingZoneOrderFlowFusion(
     const gm = isGodModePriceConsistent(rawGm, base.currentPrice) ? rawGm : null;
     const liveForce = inputs.liveForce || null;
     const slClusterMap = inputs.slClusterMap || null;
+    const footprintVerdict = inputs.footprintVerdict || null;
 
     const isBullBreak =
         base.state === 'BREAKOUT_CONFIRMED' ||
@@ -594,12 +608,39 @@ export function applyTradingZoneOrderFlowFusion(
         }
     }
 
-    if (!cvdActive && !liqActive && !liveForceActive && !slClustersActive) {
+    // 5. Footprint X-Ray Breakout Confirmation & Trap Veto (strictly gated by enableFootprintConfirm & isRealCluster)
+    let fpActive = false;
+    let fpVerdict: FootprintBreakoutVerdictKind | undefined = undefined;
+    let fpLabel: string | undefined = undefined;
+    let fpShortCanvasLabel: string | undefined = undefined;
+    let fpScoreAdj = 0;
+    let fpBiasAdj = 0;
+    let fpVetoBreakout = false;
+    let fpVetoBreakdown = false;
+    let fpRetestAnchor: number | null = null;
+    let fpVerdictDetail: FootprintBreakoutVerdict | null = null;
+
+    if (fpAllowed && footprintVerdict && footprintVerdict.isRealCluster) {
+        fpActive = true;
+        fpVerdict = footprintVerdict.verdict;
+        fpLabel = footprintVerdict.badgeLabel;
+        fpShortCanvasLabel = footprintVerdict.shortCanvasLabel;
+        fpScoreAdj = Number.isFinite(footprintVerdict.scoreAdj) ? footprintVerdict.scoreAdj : 0;
+        fpBiasAdj = Number.isFinite(footprintVerdict.biasAdj) ? footprintVerdict.biasAdj : 0;
+        fpVetoBreakout = Boolean(footprintVerdict.vetoBreakout);
+        fpVetoBreakdown = Boolean(footprintVerdict.vetoBreakdown);
+        fpRetestAnchor = footprintVerdict.retestAnchorPrice ?? null;
+        fpVerdictDetail = footprintVerdict;
+    }
+
+    if (!cvdActive && !liqActive && !liveForceActive && !slClustersActive && !fpActive) {
         return base;
     }
 
-    const totalScoreAdj = cvdScoreAdj + liqScoreAdj + liveForceScoreAdj + slScoreAdj;
-    const nextBiasPct = Math.round(clamp(base.biasPct + cvdBiasAdj + liqBiasAdj + liveForceBiasAdj + slBiasAdj, 5, 95));
+    const totalScoreAdj = cvdScoreAdj + liqScoreAdj + liveForceScoreAdj + slScoreAdj + fpScoreAdj;
+    const nextBiasPct = Math.round(
+        clamp(base.biasPct + cvdBiasAdj + liqBiasAdj + liveForceBiasAdj + slBiasAdj + fpBiasAdj, 5, 95)
+    );
     const nextBiasDir: 'bullish' | 'bearish' | 'neutral' =
         nextBiasPct >= 56 ? 'bullish' : nextBiasPct <= 44 ? 'bearish' : 'neutral';
 
@@ -658,6 +699,15 @@ export function applyTradingZoneOrderFlowFusion(
             slMagnetLabel,
             slScoreAdj,
             latestSlSweepLabel,
+            fpActive,
+            fpVerdict,
+            fpLabel,
+            fpShortCanvasLabel,
+            fpScoreAdj,
+            fpVetoBreakout,
+            fpVetoBreakdown,
+            fpRetestAnchor,
+            fpVerdictDetail,
         },
     };
 }

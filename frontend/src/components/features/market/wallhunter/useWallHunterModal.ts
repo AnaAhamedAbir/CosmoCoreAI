@@ -328,6 +328,7 @@ export function useWallHunterModal({
         tradingZoneEarlyIgnition: false,
         tradingZoneUseSlClusters: true,
         tradingZoneAntiStopHuntSl: true,
+        tradingZoneFootprintConfirm: true,
 
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
@@ -623,6 +624,7 @@ export function useWallHunterModal({
                             tradingZoneEarlyIgnition: c.trading_zone_early_ignition !== undefined ? Boolean(c.trading_zone_early_ignition) : false,
                             tradingZoneUseSlClusters: c.trading_zone_use_sl_clusters !== undefined ? Boolean(c.trading_zone_use_sl_clusters) : true,
                             tradingZoneAntiStopHuntSl: c.trading_zone_anti_stop_hunt_sl !== undefined ? Boolean(c.trading_zone_anti_stop_hunt_sl) : true,
+                            tradingZoneFootprintConfirm: c.trading_zone_footprint_confirm !== undefined ? Boolean(c.trading_zone_footprint_confirm) : true,
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
@@ -890,6 +892,7 @@ export function useWallHunterModal({
                         const chartConfirmOnClose = indSnap?.tradingZoneConfirmOnClose !== false;
                         const chartLiveForce = indSnap?.tradingZoneLiveForceArrow !== false;
                         const chartSlClusters = indSnap?.tradingZoneShowSlClusters !== false;
+                        const chartFpConfirm = indSnap?.tradingZoneFootprintConfirm !== false;
                         setForm(prev => ({
                             ...prev,
                             enableTradingZone: true,
@@ -903,6 +906,7 @@ export function useWallHunterModal({
                             tradingZoneUseLiveForce: chartLiveForce,
                             tradingZoneUseSlClusters: chartSlClusters,
                             tradingZoneAntiStopHuntSl: chartSlClusters,
+                            tradingZoneFootprintConfirm: chartFpConfirm,
                             positionDirection: symbol.includes(':') ? pendingTzSync.bias : prev.positionDirection,
                         }));
                         if (symbol.includes(':')) {
@@ -1093,6 +1097,7 @@ export function useWallHunterModal({
         const chartConfirmOnClose = indSnapLive?.tradingZoneConfirmOnClose !== false;
         const chartLiveForce = indSnapLive?.tradingZoneLiveForceArrow !== false;
         const chartSlClusters = indSnapLive?.tradingZoneShowSlClusters !== false;
+        const chartFpConfirm = indSnapLive?.tradingZoneFootprintConfirm !== false;
         setForm(prev => ({
             ...prev,
             enableTradingZone: true,
@@ -1106,6 +1111,7 @@ export function useWallHunterModal({
             tradingZoneUseLiveForce: chartLiveForce,
             tradingZoneUseSlClusters: chartSlClusters,
             tradingZoneAntiStopHuntSl: chartSlClusters,
+            tradingZoneFootprintConfirm: chartFpConfirm,
             positionDirection: symbol.includes(':') ? pendingTzSyncLive.bias : prev.positionDirection,
         }));
         if (symbol.includes(':')) {
@@ -1744,6 +1750,7 @@ export function useWallHunterModal({
                     trading_zone_early_ignition: isProUser && form.tradingZoneUseLiveForce !== false ? Boolean(form.tradingZoneEarlyIgnition) : false,
                     trading_zone_use_sl_clusters: isProUser ? form.tradingZoneUseSlClusters !== false : false,
                     trading_zone_anti_stop_hunt_sl: isProUser ? form.tradingZoneAntiStopHuntSl !== false : false,
+                    trading_zone_footprint_confirm: isProUser ? form.tradingZoneFootprintConfirm !== false : false,
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,

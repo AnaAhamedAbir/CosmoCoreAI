@@ -70,6 +70,7 @@ class TradingZoneTracker:
         enable_early_ignition: bool = False,
         use_sl_clusters: bool = True,
         anti_stop_hunt_sl: bool = True,
+        use_footprint_confirm: bool = True,
         cooldown_seconds: int = 120,
     ):
         self.timeframe = timeframe
@@ -83,6 +84,7 @@ class TradingZoneTracker:
         self.enable_early_ignition = bool(enable_early_ignition)
         self.use_sl_clusters = bool(use_sl_clusters)
         self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
+        self.use_footprint_confirm = bool(use_footprint_confirm)
         self.cooldown_seconds = max(0, int(cooldown_seconds or 0))
 
         self._lock = threading.RLock()
@@ -118,6 +120,7 @@ class TradingZoneTracker:
         enable_early_ignition: Optional[bool] = None,
         use_sl_clusters: Optional[bool] = None,
         anti_stop_hunt_sl: Optional[bool] = None,
+        use_footprint_confirm: Optional[bool] = None,
         reset: bool = False,
     ) -> None:
         """Thread-safe hot-reload of tracker parameters with epoch guard against in-flight updates."""
@@ -144,6 +147,8 @@ class TradingZoneTracker:
                 self.use_sl_clusters = bool(use_sl_clusters)
             if anti_stop_hunt_sl is not None:
                 self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
+            if use_footprint_confirm is not None:
+                self.use_footprint_confirm = bool(use_footprint_confirm)
             if reset:
                 self._config_epoch += 1
                 self.latest_result = None
@@ -180,6 +185,8 @@ class TradingZoneTracker:
         orderbook: Optional[Dict[str, Any]] = None,
         live_force: Optional[Dict[str, Any]] = None,
         sl_cluster_map: Optional[Dict[str, Any]] = None,
+        fp_verdict: Optional[Dict[str, Any]] = None,
+        fp_candles: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Recompute active Trading Zone, Breakout/Breakdown corridors & state."""
         with self._lock:
@@ -191,6 +198,7 @@ class TradingZoneTracker:
             use_lf = self.use_live_force
             use_sl = self.use_sl_clusters
             anti_hunt = self.anti_stop_hunt_sl
+            use_fp = self.use_footprint_confirm
 
         res = compute_trading_zone(
             klines=klines,
@@ -202,7 +210,24 @@ class TradingZoneTracker:
             confirm_on_close=confirm_close,
             live_force=live_force if use_lf else None,
             sl_cluster_map=sl_cluster_map if use_sl else None,
+            fp_verdict=fp_verdict if use_fp else None,
         )
+        if res is not None and use_fp and fp_verdict is None and fp_candles:
+            try:
+                from app.services.footprint_breakout_service import (
+                    evaluate_footprint_breakout,
+                    apply_footprint_verdict_to_trading_zone,
+                )
+                computed_fp = evaluate_footprint_breakout(
+                    footprint_candles=fp_candles,
+                    zone_state=str(res.get("state") or "CONSOLIDATING"),
+                    active_zone=res.get("active_zone"),
+                    evaluated_bar_time=res.get("evaluated_bar_time"),
+                )
+                if computed_fp and computed_fp.get("is_real_cluster"):
+                    res = apply_footprint_verdict_to_trading_zone(res, computed_fp)
+            except Exception as fp_err:
+                logger.debug(f"[TradingZoneTracker] Footprint X-Ray eval skipped: {fp_err}")
         if res is not None and not use_sl and anti_hunt and isinstance(sl_cluster_map, dict):
             res["sl_clusters"] = sl_cluster_map
         with self._lock:
@@ -223,6 +248,7 @@ class TradingZoneTracker:
         orderbook: Optional[Dict[str, Any]] = None,
         live_force: Optional[Dict[str, Any]] = None,
         sl_cluster_map: Optional[Dict[str, Any]] = None,
+        fp_verdict: Optional[Dict[str, Any]] = None,
         now_ts: Optional[float] = None,
         allowed_sides: Optional[Iterable[str]] = None,
         auto_commit: bool = True,
@@ -230,11 +256,18 @@ class TradingZoneTracker:
         """
         Evaluate whether a fresh, tradeable Breakout / Breakdown / Fakeout Reversal signal
         has triggered. Returns None when consolidating, below min_confidence, disallowed side,
-        stale event, same-bar duplicate, blocked by Live Flow Force, or on cooldown. Set
-        `auto_commit=False` and call `commit_signal(...)` only after a position is confirmed open.
+        stale event, same-bar duplicate, blocked by Live Flow Force or Footprint X-Ray Trap Veto,
+        or on cooldown. Set `auto_commit=False` and call `commit_signal(...)` only after a position
+        is confirmed open.
         """
         if klines is not None:
-            res = self.update(klines, orderbook=orderbook, live_force=live_force, sl_cluster_map=sl_cluster_map)
+            res = self.update(
+                klines,
+                orderbook=orderbook,
+                live_force=live_force,
+                sl_cluster_map=sl_cluster_map,
+                fp_verdict=fp_verdict,
+            )
         else:
             with self._lock:
                 res = self.latest_result
@@ -492,6 +525,41 @@ class TradingZoneTracker:
                             logger.info(f"[TradingZoneTracker] {blocked_reason}")
                             return None
 
+                # Footprint X-Ray Breakout Confirmation & Trap Veto
+                fp_v = (
+                    fp_verdict
+                    if (isinstance(fp_verdict, dict) and fp_verdict.get("is_real_cluster"))
+                    else (
+                        res.get("footprint_confirm")
+                        if isinstance(res.get("footprint_confirm"), dict)
+                        and res.get("footprint_confirm", {}).get("is_real_cluster")
+                        else None
+                    )
+                )
+                if self.use_footprint_confirm and fp_v is not None:
+                    sig_type = signal["signal_type"]
+                    fp_reasons_list = list(fp_v.get("reasons") or [])
+                    fp_reasons_str = ", ".join(fp_reasons_list) or str(fp_v.get("verdict", "FP_TRAP"))
+                    if sig_type in ("BREAKOUT_LONG", "EARLY_IGNITION_LONG") and fp_v.get("veto_breakout") is True:
+                        logger.info(
+                            f"[TradingZoneTracker] Blocked BUY breakout by Footprint X-Ray Trap Veto: "
+                            f"{fp_v.get('verdict')} ({fp_reasons_str}, ΔFinish={fp_v.get('delta_finish_pct', 0)}%)"
+                        )
+                        return None
+                    if sig_type in ("BREAKDOWN_SHORT", "EARLY_IGNITION_SHORT") and fp_v.get("veto_breakdown") is True:
+                        logger.info(
+                            f"[TradingZoneTracker] Blocked SELL breakdown by Footprint X-Ray Trap Veto: "
+                            f"{fp_v.get('verdict')} ({fp_reasons_str}, ΔFinish={fp_v.get('delta_finish_pct', 0)}%)"
+                        )
+                        return None
+                    signal["fp_verdict"] = str(fp_v.get("verdict", "FP_NEUTRAL"))
+                    signal["fp_delta_finish_pct"] = int(fp_v.get("delta_finish_pct", 0) or 0)
+                    signal["fp_stacked_buy"] = int(fp_v.get("stacked_buy_count", 0) or 0)
+                    signal["fp_stacked_sell"] = int(fp_v.get("stacked_sell_count", 0) or 0)
+                    signal["fp_poc_position"] = str(fp_v.get("poc_position", "mid"))
+                    signal["fp_retest_anchor"] = fp_v.get("retest_anchor_price")
+                    signal["fp_reasons"] = fp_reasons_list
+
                 # Smart Anti-Stop-Hunt SL Buffer & Est. SL Cluster telemetry
                 sl_map = res.get("sl_clusters") if isinstance(res.get("sl_clusters"), dict) else None
                 raw_sl_val = float(signal["stop_loss"])
@@ -536,8 +604,13 @@ class TradingZoneTracker:
                     if signal["sl_buffered"]
                     else ""
                 )
+                fp_tag = (
+                    f" | FP={signal['fp_verdict']}(Δ{signal['fp_delta_finish_pct']}%)"
+                    if "fp_verdict" in signal
+                    else ""
+                )
                 logger.info(
                     f"[TradingZoneTracker] {signal['signal_type']} ({tf}) "
-                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({signal['confidence']}%){lf_tag}{psych_tag}{sl_tag}"
+                    f"@ {px:.6g} | SL={signal['stop_loss']:.6g} TP1={signal['tp1']:.6g} ({signal['confidence']}%){lf_tag}{psych_tag}{fp_tag}{sl_tag}"
                 )
             return signal

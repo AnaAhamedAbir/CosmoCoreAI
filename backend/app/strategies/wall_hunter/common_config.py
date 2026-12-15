@@ -838,6 +838,10 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         self.trading_zone_anti_stop_hunt_sl = bool(new_config.get("trading_zone_anti_stop_hunt_sl", True))
         updates.append(f"Trading Zone Anti-Stop-Hunt SL: {'ON' if self.trading_zone_anti_stop_hunt_sl else 'OFF'}")
 
+    if "trading_zone_footprint_confirm" in new_config and bool(new_config["trading_zone_footprint_confirm"]) != getattr(self, "trading_zone_footprint_confirm", True):
+        self.trading_zone_footprint_confirm = bool(new_config.get("trading_zone_footprint_confirm", True))
+        updates.append(f"Trading Zone Footprint X-Ray Confirm: {'ON' if self.trading_zone_footprint_confirm else 'OFF'}")
+
     def _start_tz_listener_serialized(bot_obj, prev_task):
         listener = getattr(bot_obj, "trading_zone_listener", None)
         if not listener:
@@ -875,6 +879,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
                     use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
                     anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
+                    use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
                 )
             else:
                 self.trading_zone_tracker.update_config(
@@ -889,6 +894,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
                     use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
                     anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
+                    use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
                     reset=True,
                 )
             old_task = getattr(self, "_trading_zone_task", None)
@@ -917,6 +923,7 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
             enable_early_ignition=getattr(self, "trading_zone_early_ignition", False),
             use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
             anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
+            use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
             reset=tz_reset_needed,
         )
         if getattr(self, "enable_trading_zone", False):

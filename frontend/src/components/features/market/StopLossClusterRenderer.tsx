@@ -47,6 +47,89 @@ function clamp(v: number, lo: number, hi: number): number {
     return Math.min(hi, Math.max(lo, v));
 }
 
+function easeOutCubic(t: number): number {
+    const inv = 1 - clamp(t, 0, 1);
+    return 1 - inv * inv * inv;
+}
+
+function easeOutQuint(t: number): number {
+    const inv = 1 - clamp(t, 0, 1);
+    return 1 - inv * inv * inv * inv * inv;
+}
+
+/** Deterministic string hash for repeatable per-sweep firework sparks (zero per-frame GC). */
+function hashSeed(str: string): number {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h || 1337;
+}
+
+function pseudoRand(seed: number, idx: number): number {
+    let x = (seed ^ Math.imul(idx + 1, 0x9e3779b1)) >>> 0;
+    x ^= x >>> 16;
+    x = Math.imul(x, 0x85ebca6b) >>> 0;
+    x ^= x >>> 13;
+    x = Math.imul(x, 0xc2b2ae35) >>> 0;
+    x ^= x >>> 16;
+    return (x >>> 0) / 4294967296;
+}
+
+const BLAST_DURATION_MS = 2300;
+const SHIMMER_DURATION_MS = 3200;
+const PULSE_DURATION_MS = 12_000;
+const SWEEP_TTL_MS = 120_000;
+
+interface SweepPalette {
+    primaryRgb: string;
+    secondaryRgb: string;
+    coreHex: string;
+    fgHex: string;
+    bgDark: string;
+    bgLight: string;
+    emblemBgDark: string;
+    emblemBgLight: string;
+}
+
+function getSweepPalette(classification: SweptStopLossEvent['classification']): SweepPalette {
+    if (classification === 'STOP_HUNT_TRAP') {
+        return {
+            primaryRgb: '192, 132, 252',   // neon violet
+            secondaryRgb: '244, 114, 182', // neon magenta-pink spark accent
+            coreHex: '#fdf4ff',
+            fgHex: '#f3e8ff',
+            bgDark: 'rgba(30, 11, 52, 0.92)',
+            bgLight: 'rgba(250, 245, 255, 0.96)',
+            emblemBgDark: 'rgba(168, 85, 247, 0.28)',
+            emblemBgLight: 'rgba(147, 51, 234, 0.16)',
+        };
+    }
+    if (classification === 'SQUEEZE_FUEL') {
+        return {
+            primaryRgb: '52, 211, 153',    // neon emerald
+            secondaryRgb: '34, 211, 238',  // electric cyan spark accent
+            coreHex: '#ecfdf5',
+            fgHex: '#a7f3d0',
+            bgDark: 'rgba(4, 34, 28, 0.92)',
+            bgLight: 'rgba(236, 253, 245, 0.96)',
+            emblemBgDark: 'rgba(16, 185, 129, 0.28)',
+            emblemBgLight: 'rgba(5, 150, 105, 0.16)',
+        };
+    }
+    return {
+        primaryRgb: '251, 191, 36',    // electric gold
+        secondaryRgb: '251, 146, 60',  // ember orange spark accent
+        coreHex: '#fffbeb',
+        fgHex: '#fde68a',
+        bgDark: 'rgba(45, 23, 6, 0.92)',
+        bgLight: 'rgba(255, 251, 235, 0.96)',
+        emblemBgDark: 'rgba(245, 158, 11, 0.28)',
+        emblemBgLight: 'rgba(217, 119, 6, 0.16)',
+    };
+}
+
 class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
     private _primitive: StopLossClusterPrimitive;
 
@@ -82,8 +165,260 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
         ctx.closePath();
     }
 
+    /** Crisp vector crosshair icon for Est. SL cluster pills (no emoji tofu boxes). */
+    private _drawTargetIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(cx - 5.2, cy);
+        ctx.lineTo(cx - 2.6, cy);
+        ctx.moveTo(cx + 2.6, cy);
+        ctx.lineTo(cx + 5.2, cy);
+        ctx.moveTo(cx, cy - 5.2);
+        ctx.lineTo(cx, cy - 2.6);
+        ctx.moveTo(cx, cy + 2.6);
+        ctx.lineTo(cx, cy + 5.2);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    /** Crisp vector icon inside Sweep / Stop-Hunt / Squeeze pill emblem. */
+    private _drawSweepEmblemIcon(
+        ctx: CanvasRenderingContext2D,
+        cx: number,
+        cy: number,
+        classification: SweptStopLossEvent['classification'],
+        color: string
+    ) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        if (classification === 'STOP_HUNT_TRAP') {
+            // Sharp warning diamond + exclamation core
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 4.8);
+            ctx.lineTo(cx + 4.8, cy);
+            ctx.lineTo(cx, cy + 4.8);
+            ctx.lineTo(cx - 4.8, cy);
+            ctx.closePath();
+            ctx.stroke();
+
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 2.1);
+            ctx.lineTo(cx, cy + 0.5);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(cx, cy + 2.2, 0.75, 0, Math.PI * 2);
+            ctx.fill();
+        } else if (classification === 'SQUEEZE_FUEL') {
+            // Double neon thrust chevrons
+            ctx.lineWidth = 1.45;
+            ctx.beginPath();
+            ctx.moveTo(cx - 3.2, cy + 0.6);
+            ctx.lineTo(cx, cy - 2.8);
+            ctx.lineTo(cx + 3.2, cy + 0.6);
+            ctx.moveTo(cx - 3.2, cy + 3.4);
+            ctx.lineTo(cx, cy);
+            ctx.lineTo(cx + 3.2, cy + 3.4);
+            ctx.stroke();
+        } else {
+            // 4-point electric starburst
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 4.6);
+            ctx.lineTo(cx + 1.4, cy - 1.4);
+            ctx.lineTo(cx + 4.6, cy);
+            ctx.lineTo(cx + 1.4, cy + 1.4);
+            ctx.lineTo(cx, cy + 4.6);
+            ctx.lineTo(cx - 1.4, cy + 1.4);
+            ctx.lineTo(cx - 4.6, cy);
+            ctx.lineTo(cx - 1.4, cy - 1.4);
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    /**
+     * Live 60fps Firework / Shockwave Blast animation at the stop-hunt impact point `(ix, iy)`.
+     * Pure deterministic math from `(seed, ageMs)` — zero per-frame allocations.
+     */
+    private _drawBlastFirework(
+        ctx: CanvasRenderingContext2D,
+        ix: number,
+        iy: number,
+        sw: SweptStopLossEvent,
+        ageMs: number,
+        palette: SweepPalette,
+        isThermalGuard: boolean
+    ) {
+        if (ageMs < 0 || ageMs > BLAST_DURATION_MS) return;
+
+        const seed = hashSeed(sw.id);
+        const usdScale = clamp(Math.log10(Math.max(sw.estimatedUsd || 50_000, 10_000)) / 6.5, 0.72, 1.35);
+
+        ctx.save();
+
+        // 1. Core Impact Flash + Rotating 4-Point Supernova Star (0..520ms)
+        if (ageMs <= 540) {
+            const ft = ageMs / 540;
+            const flashAlpha = Math.pow(1 - ft, 1.6);
+            const coreRadius = (16 + easeOutCubic(ft) * 26) * usdScale;
+            const coreGrad = ctx.createRadialGradient(ix, iy, 0, ix, iy, coreRadius);
+            coreGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.92 * flashAlpha).toFixed(3)})`);
+            coreGrad.addColorStop(0.32, `rgba(${palette.primaryRgb}, ${(0.72 * flashAlpha).toFixed(3)})`);
+            coreGrad.addColorStop(0.7, `rgba(${palette.secondaryRgb}, ${(0.28 * flashAlpha).toFixed(3)})`);
+            coreGrad.addColorStop(1, `rgba(${palette.primaryRgb}, 0)`);
+            ctx.fillStyle = coreGrad;
+            ctx.beginPath();
+            ctx.arc(ix, iy, coreRadius, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Crisp 4-point star flare
+            if (!isThermalGuard) {
+                const flareLen = (14 + easeOutCubic(ft) * 20) * usdScale;
+                const rot = ft * 0.45;
+                ctx.save();
+                ctx.translate(ix, iy);
+                ctx.rotate(rot);
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * flashAlpha).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.moveTo(0, -flareLen);
+                ctx.quadraticCurveTo(1.8, -1.8, flareLen, 0);
+                ctx.quadraticCurveTo(1.8, 1.8, 0, flareLen);
+                ctx.quadraticCurveTo(-1.8, 1.8, -flareLen, 0);
+                ctx.quadraticCurveTo(-1.8, -1.8, 0, -flareLen);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // 2. Concentric Neon Shockwave Ripple Rings (0..1850ms)
+        const ringCount = isThermalGuard ? 1 : 2;
+        for (let rIdx = 0; rIdx < ringCount; rIdx++) {
+            const delay = rIdx * 190;
+            const dur = rIdx === 0 ? 1550 : 1400;
+            const localAge = ageMs - delay;
+            if (localAge <= 0 || localAge >= dur) continue;
+            const rt = localAge / dur;
+            const radius = (4 + easeOutCubic(rt) * (rIdx === 0 ? 58 : 44)) * usdScale;
+            const alpha = Math.pow(1 - rt, 1.45) * (rIdx === 0 ? 0.85 : 0.62);
+
+            ctx.beginPath();
+            ctx.arc(ix, iy, radius, 0, Math.PI * 2);
+            ctx.strokeStyle =
+                rIdx === 0
+                    ? `rgba(${palette.primaryRgb}, ${alpha.toFixed(3)})`
+                    : `rgba(${palette.secondaryRgb}, ${alpha.toFixed(3)})`;
+            ctx.lineWidth = Math.max(0.8, (2.6 - rt * 1.9) * (rIdx === 0 ? 1 : 0.8));
+            ctx.stroke();
+        }
+
+        // 3. Firework Spark Particles with Comet Streak Trails (0..2150ms)
+        const sparkCount = isThermalGuard ? 10 : 24;
+        const sparkDur = 2150;
+        if (ageMs < sparkDur) {
+            for (let p = 0; p < sparkCount; p++) {
+                const startDelay = pseudoRand(seed, p * 7) * 120;
+                const pAge = ageMs - startDelay;
+                const pLife = sparkDur * (0.58 + pseudoRand(seed, p * 7 + 1) * 0.42);
+                if (pAge <= 0 || pAge >= pLife) continue;
+
+                const pt = pAge / pLife;
+                const baseAngle = (p / sparkCount) * Math.PI * 2 + (pseudoRand(seed, p * 7 + 2) - 0.5) * 0.34;
+                const maxDist = (28 + pseudoRand(seed, p * 7 + 3) * 66) * usdScale;
+                const gravity = (8 + pseudoRand(seed, p * 7 + 4) * 14) * pt * pt;
+
+                const distNow = easeOutQuint(pt) * maxDist;
+                const px = ix + Math.cos(baseAngle) * distNow;
+                const py = iy + Math.sin(baseAngle) * distNow + gravity;
+
+                // Twinkle modulation near tail of spark life
+                const twinkle = 0.72 + 0.28 * Math.sin(pt * 24 + p * 1.9);
+                const fade = Math.pow(1 - pt, 1.35) * twinkle;
+                const isAltColor = p % 3 === 1;
+                const isHotWhite = p % 4 === 0 && pt < 0.45;
+                const rgb = isAltColor ? palette.secondaryRgb : palette.primaryRgb;
+
+                // Comet streak trail
+                if (!isThermalGuard) {
+                    const ptPrev = Math.max(0, pt - 0.085);
+                    const distPrev = easeOutQuint(ptPrev) * maxDist;
+                    const gravPrev = (8 + pseudoRand(seed, p * 7 + 4) * 14) * ptPrev * ptPrev;
+                    const tx = ix + Math.cos(baseAngle) * distPrev;
+                    const ty = iy + Math.sin(baseAngle) * distPrev + gravPrev;
+
+                    ctx.beginPath();
+                    ctx.moveTo(tx, ty);
+                    ctx.lineTo(px, py);
+                    ctx.strokeStyle = `rgba(${rgb}, ${(fade * 0.72).toFixed(3)})`;
+                    ctx.lineWidth = Math.max(0.75, (1.85 - pt * 1.1));
+                    ctx.lineCap = 'round';
+                    ctx.stroke();
+                }
+
+                // Glowing spark head
+                const headR = (1.1 + (1 - pt) * 1.55) * (isHotWhite ? 1.15 : 1);
+                if (!isThermalGuard && fade > 0.2) {
+                    ctx.fillStyle = `rgba(${rgb}, ${(fade * 0.35).toFixed(3)})`;
+                    ctx.beginPath();
+                    ctx.arc(px, py, headR * 2.4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.fillStyle = isHotWhite
+                    ? `rgba(255, 255, 255, ${Math.min(1, fade * 1.1).toFixed(3)})`
+                    : `rgba(${rgb}, ${Math.min(1, fade * 1.05).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(px, py, headR, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // 4. Secondary Micro-Crackle Twinkle Glints (550..2000ms, desktop only)
+        if (!isThermalGuard && ageMs >= 520 && ageMs <= 2050) {
+            const crackleCount = 6;
+            for (let c = 0; c < crackleCount; c++) {
+                const cStart = 520 + pseudoRand(seed, 500 + c * 5) * 420;
+                const cDur = 520 + pseudoRand(seed, 500 + c * 5 + 1) * 320;
+                const cAge = ageMs - cStart;
+                if (cAge <= 0 || cAge >= cDur) continue;
+                const ct = cAge / cDur;
+                const cAlpha = Math.sin(ct * Math.PI) * 0.9;
+                const angle = pseudoRand(seed, 500 + c * 5 + 2) * Math.PI * 2;
+                const rad = (24 + pseudoRand(seed, 500 + c * 5 + 3) * 44) * usdScale;
+                const gx = ix + Math.cos(angle) * rad;
+                const gy = iy + Math.sin(angle) * rad;
+                const arm = 3.2 * Math.sin(ct * Math.PI) + 1.2;
+
+                ctx.strokeStyle = `rgba(255, 255, 255, ${cAlpha.toFixed(3)})`;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(gx - arm, gy);
+                ctx.lineTo(gx + arm, gy);
+                ctx.moveTo(gx, gy - arm);
+                ctx.lineTo(gx, gy + arm);
+                ctx.stroke();
+            }
+        }
+
+        ctx.restore();
+    }
+
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, slClustersRef, isDark, isThermalGuard } = this._primitive;
+        const { chart, series, visible, candlesRef, slClustersRef, isDark, isThermalGuard } = this._primitive;
         if (!chart || !series || !visible || !slClustersRef) return;
 
         const map = slClustersRef.current;
@@ -96,18 +431,38 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
         const sweeps: SweptStopLossEvent[] = Array.isArray(map.recentSweeps) ? map.recentSweeps : [];
         if (allClusters.length === 0 && sweeps.length === 0) return;
 
+        // Resolve live candle X coordinate for anchoring firework blasts right at the impact candle
+        let liveCandleX = Math.max(40, width - 160);
+        const candles = candlesRef?.current;
+        if (Array.isArray(candles) && candles.length > 0) {
+            const lastBar = candles[candles.length - 1];
+            const barTime = lastBar?.time;
+            if (barTime !== undefined && barTime !== null) {
+                try {
+                    const cx = chart.timeScale().timeToCoordinate(barTime as any);
+                    if (cx !== null && Number.isFinite(cx)) {
+                        liveCandleX = clamp(cx, 32, Math.max(32, width - 32));
+                    }
+                } catch {
+                    // fallback to default liveCandleX
+                }
+            }
+        }
+
         // Keep pills neatly offset left of the TradingZone target rail on wide viewports
         const pillRightEdge = width >= 620 ? width - 148 : width - 10;
         const usedPillYs: number[] = [];
-        const hasPillConflict = (y: number, minGap = 18): boolean =>
+        const hasPillConflict = (y: number, minGap = 20): boolean =>
             usedPillYs.some((uy) => Math.abs(uy - y) < minGap);
 
         const pillFont = '700 8.5px Inter, system-ui, sans-serif';
+        const sweepFont = '800 8.5px Inter, system-ui, sans-serif';
         const buildupFont = '800 8px ui-monospace, SFMono-Regular, monospace';
 
         ctx.save();
 
-        // 1. Draw Dual-Side Est. SL Cluster Heat-Bands & Pills
+        // 1. Draw Dual-Side Premium Volumetric Est. SL Nebula Bands & Frosted Glass Pills
+        const clusterNowMs = Date.now();
         for (let i = 0; i < allClusters.length; i++) {
             const c = allClusters[i];
             if (!c || !Number.isFinite(c.price)) continue;
@@ -117,189 +472,411 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
 
             const yTopRaw = series.priceToCoordinate(c.bandTop);
             const yBotRaw = series.priceToCoordinate(c.bandBottom);
-            const bandTop = yTopRaw !== null ? clamp(yTopRaw, 0, height) : clamp(yCenter - 4, 0, height);
-            const bandBot = yBotRaw !== null ? clamp(yBotRaw, 0, height) : clamp(yCenter + 4, 0, height);
-            const bandH = Math.max(5, Math.min(26, Math.abs(bandBot - bandTop)));
+            const bandTop = yTopRaw !== null ? clamp(yTopRaw, 0, height) : clamp(yCenter - 6, 0, height);
+            const bandBot = yBotRaw !== null ? clamp(yBotRaw, 0, height) : clamp(yCenter + 6, 0, height);
+            const bandH = Math.max(9, Math.min(30, Math.abs(bandBot - bandTop)));
             const bandY = Math.round(yCenter - bandH / 2);
 
-            const normInt = clamp((c.intensity || 25) / 100, 0.15, 1);
-            const maxBandW = Math.min(270, width * 0.48);
-            const bandW = clamp(72 + normInt * (maxBandW - 72), 68, maxBandW);
+            const normInt = clamp((c.intensity || 25) / 100, 0.18, 1);
+            const hasLiveBuildup = (c.liveBuildupUsd || 0) >= 1000;
+            const maxBandW = Math.min(290, width * 0.50);
+            const bandW = clamp(82 + normInt * (maxBandW - 82), 78, maxBandW);
             const bandX1 = Math.max(4, width - 4 - bandW);
             const bandX2 = width - 4;
+            const bw = bandX2 - bandX1;
 
             const isShortSl = c.side === 'short_sl';
+            const priRgb = isShortSl ? '244, 63, 94' : '34, 211, 238';     // rose vs electric cyan
+            const secRgb = isShortSl ? '251, 146, 60' : '16, 185, 129';    // amber-coral vs neon emerald
+            const lightPriRgb = isShortSl ? '225, 29, 72' : '8, 145, 178';
 
-            // Horizontal heat-band fill (coral/rose above price, cyan/emerald below price)
             if (isThermalGuard) {
-                ctx.fillStyle = isShortSl
-                    ? (isDark ? `rgba(251, 113, 133, ${(0.08 + normInt * 0.12).toFixed(2)})` : `rgba(225, 29, 72, ${(0.06 + normInt * 0.10).toFixed(2)})`)
-                    : (isDark ? `rgba(34, 211, 238, ${(0.08 + normInt * 0.12).toFixed(2)})` : `rgba(6, 182, 212, ${(0.06 + normInt * 0.10).toFixed(2)})`);
+                // Lightweight clean gradient for thermal guard
+                const tGrad = ctx.createLinearGradient(bandX1, 0, bandX2, 0);
+                tGrad.addColorStop(0, `rgba(${isDark ? priRgb : lightPriRgb}, 0)`);
+                tGrad.addColorStop(1, `rgba(${isDark ? priRgb : lightPriRgb}, ${(0.09 + normInt * 0.11).toFixed(2)})`);
+                ctx.fillStyle = tGrad;
+                this._drawRoundedRect(ctx, bandX1, bandY, bw, bandH, 4);
+                ctx.fill();
             } else {
-                const grad = ctx.createLinearGradient(bandX1, 0, bandX2, 0);
-                if (isShortSl) {
-                    grad.addColorStop(0, 'rgba(251, 113, 133, 0)');
-                    grad.addColorStop(0.45, isDark ? `rgba(245, 158, 11, ${(0.06 + normInt * 0.08).toFixed(2)})` : `rgba(217, 119, 6, ${(0.05 + normInt * 0.07).toFixed(2)})`);
-                    grad.addColorStop(1, isDark ? `rgba(244, 63, 94, ${(0.14 + normInt * 0.18).toFixed(2)})` : `rgba(225, 29, 72, ${(0.11 + normInt * 0.14).toFixed(2)})`);
-                } else {
-                    grad.addColorStop(0, 'rgba(34, 211, 238, 0)');
-                    grad.addColorStop(0.45, isDark ? `rgba(16, 185, 129, ${(0.06 + normInt * 0.08).toFixed(2)})` : `rgba(5, 150, 105, ${(0.05 + normInt * 0.07).toFixed(2)})`);
-                    grad.addColorStop(1, isDark ? `rgba(34, 211, 238, ${(0.14 + normInt * 0.18).toFixed(2)})` : `rgba(8, 145, 178, ${(0.11 + normInt * 0.14).toFixed(2)})`);
-                }
-                ctx.fillStyle = grad;
-            }
-            ctx.fillRect(bandX1, bandY, bandX2 - bandX1, bandH);
+                // A. Soft Volumetric Outer Nebula Halo (vertical Gaussian fade — no hard box edges)
+                const haloH = bandH + 10;
+                const haloY = Math.round(yCenter - haloH / 2);
+                ctx.save();
+                const hGrad = ctx.createLinearGradient(bandX1, 0, bandX2, 0);
+                hGrad.addColorStop(0, `rgba(${priRgb}, 0)`);
+                hGrad.addColorStop(0.35, `rgba(${secRgb}, ${(0.04 + normInt * 0.05).toFixed(3)})`);
+                hGrad.addColorStop(0.78, `rgba(${priRgb}, ${(0.10 + normInt * 0.11).toFixed(3)})`);
+                hGrad.addColorStop(1, `rgba(${priRgb}, ${(0.16 + normInt * 0.14).toFixed(3)})`);
 
-            // Crisp dashed center stop-loss pocket line
+                // Clip with soft vertical vignette by layering outer soft cloud + tighter plasma core
+                ctx.fillStyle = hGrad;
+                this._drawRoundedRect(ctx, bandX1, haloY, bw, haloH, haloH / 2);
+                ctx.globalAlpha = isDark ? 0.55 : 0.42;
+                ctx.fill();
+
+                // B. Inner Concentrated Plasma Band
+                const coreH = Math.max(4, Math.round(bandH * 0.58));
+                const coreY = Math.round(yCenter - coreH / 2);
+                const coreGrad = ctx.createLinearGradient(bandX1 + bw * 0.15, 0, bandX2, 0);
+                coreGrad.addColorStop(0, `rgba(${secRgb}, 0)`);
+                coreGrad.addColorStop(0.50, `rgba(${secRgb}, ${(0.08 + normInt * 0.08).toFixed(3)})`);
+                coreGrad.addColorStop(1, `rgba(${priRgb}, ${(0.18 + normInt * 0.18).toFixed(3)})`);
+                ctx.globalAlpha = 1;
+                ctx.fillStyle = coreGrad;
+                this._drawRoundedRect(ctx, bandX1 + bw * 0.15, coreY, bw * 0.85, coreH, coreH / 2);
+                ctx.fill();
+
+                // C. Subtle Holographic Diagonal Micro-Texture inside core pocket
+                ctx.save();
+                this._drawRoundedRect(ctx, bandX1 + bw * 0.22, bandY + 1, bw * 0.78, bandH - 2, 4);
+                ctx.clip();
+                ctx.strokeStyle = `rgba(${priRgb}, ${(isDark ? 0.10 + normInt * 0.08 : 0.08 + normInt * 0.06).toFixed(3)})`;
+                ctx.lineWidth = 0.8;
+                ctx.beginPath();
+                const step = 9;
+                for (let hx = bandX1 + bw * 0.22 - bandH; hx < bandX2 + bandH; hx += step) {
+                    ctx.moveTo(hx, bandY + bandH);
+                    ctx.lineTo(hx + bandH, bandY);
+                }
+                ctx.stroke();
+
+                // D. Travelling Live Build-Up Energy Shimmer when `+$XXk` is actively accumulating
+                if (hasLiveBuildup) {
+                    const phase = ((clusterNowMs + i * 700) % 2800) / 2800;
+                    const pulseX = bandX1 + bw * 0.15 + phase * (bw * 0.90);
+                    const pGrad = ctx.createLinearGradient(pulseX - 24, 0, pulseX + 24, 0);
+                    pGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+                    pGrad.addColorStop(0.5, `rgba(${secRgb}, ${isDark ? '0.26' : '0.20'})`);
+                    pGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                    ctx.fillStyle = pGrad;
+                    ctx.fillRect(bandX1, bandY, bw, bandH);
+                }
+                ctx.restore();
+
+                // E. Top & Bottom Hairline Edge Sheen (fading right-to-left)
+                const edgeGrad = ctx.createLinearGradient(bandX1 + bw * 0.2, 0, bandX2, 0);
+                edgeGrad.addColorStop(0, `rgba(${priRgb}, 0)`);
+                edgeGrad.addColorStop(1, `rgba(${priRgb}, ${(0.28 + normInt * 0.25).toFixed(2)})`);
+                ctx.strokeStyle = edgeGrad;
+                ctx.lineWidth = 0.75;
+                ctx.beginPath();
+                ctx.moveTo(bandX1 + bw * 0.2, bandY + 0.5);
+                ctx.lineTo(bandX2 - 2, bandY + 0.5);
+                ctx.moveTo(bandX1 + bw * 0.2, bandY + bandH - 0.5);
+                ctx.lineTo(bandX2 - 2, bandY + bandH - 0.5);
+                ctx.stroke();
+
+                // F. Right-Edge Neon Liquidity Anchor Cap
+                const capGrad = ctx.createLinearGradient(0, bandY, 0, bandY + bandH);
+                capGrad.addColorStop(0, `rgba(${secRgb}, 0.25)`);
+                capGrad.addColorStop(0.5, `rgba(${priRgb}, ${(0.75 + normInt * 0.25).toFixed(2)})`);
+                capGrad.addColorStop(1, `rgba(${secRgb}, 0.25)`);
+                ctx.fillStyle = capGrad;
+                this._drawRoundedRect(ctx, bandX2 - 2.5, bandY + 1, 2.5, Math.max(3, bandH - 2), 1.25);
+                ctx.fill();
+
+                ctx.restore();
+            }
+
+            // Crisp Gradient Center Spine Line (smoothly brightening toward price scale)
             ctx.save();
-            ctx.setLineDash([4, 3]);
-            ctx.strokeStyle = isShortSl
-                ? (isDark ? `rgba(251, 113, 133, ${(0.42 + normInt * 0.42).toFixed(2)})` : `rgba(225, 29, 72, ${(0.40 + normInt * 0.40).toFixed(2)})`)
-                : (isDark ? `rgba(34, 211, 238, ${(0.42 + normInt * 0.42).toFixed(2)})` : `rgba(8, 145, 178, ${(0.40 + normInt * 0.40).toFixed(2)})`);
+            const spineGrad = ctx.createLinearGradient(bandX1 + 6, 0, bandX2, 0);
+            spineGrad.addColorStop(0, `rgba(${isDark ? priRgb : lightPriRgb}, 0)`);
+            spineGrad.addColorStop(0.35, `rgba(${isDark ? secRgb : lightPriRgb}, ${(0.32 + normInt * 0.25).toFixed(2)})`);
+            spineGrad.addColorStop(1, `rgba(${isDark ? priRgb : lightPriRgb}, ${(0.58 + normInt * 0.34).toFixed(2)})`);
+            ctx.setLineDash([5, 3]);
+            ctx.strokeStyle = spineGrad;
             ctx.lineWidth = normInt >= 0.7 ? 1.35 : 1;
             ctx.beginPath();
             ctx.moveTo(bandX1 + 6, yCenter);
-            ctx.lineTo(bandX2, yCenter);
+            ctx.lineTo(bandX2 - 3, yCenter);
             ctx.stroke();
             ctx.restore();
 
-            // Compact Est. SL label pill + optional live build-up chip (`+$120k ↑`)
-            if (!hasPillConflict(yCenter, 18)) {
+            // Frosted Glassmorphic Est. SL Pill with Vector Target Emblem & Micro-Intensity Bar
+            if (!hasPillConflict(yCenter, 21)) {
                 usedPillYs.push(yCenter);
 
-                const mainText = `🎯 ${c.label}`;
+                const mainText = c.label;
                 const buildupText = c.buildupLabel || '';
 
                 ctx.font = pillFont;
-                const mainW = Math.ceil(ctx.measureText(mainText).width + 12);
+                const iconSlotW = 16;
+                const mainW = Math.ceil(iconSlotW + ctx.measureText(mainText).width + 13);
                 let buildW = 0;
                 if (buildupText) {
                     ctx.font = buildupFont;
-                    buildW = Math.ceil(ctx.measureText(buildupText).width + 10);
+                    buildW = Math.ceil(ctx.measureText(buildupText).width + 15);
                 }
                 const totalPillW = mainW + (buildW > 0 ? 4 + buildW : 0);
-                const pillH = 16;
+                const pillH = 19;
                 const px = clamp(pillRightEdge - totalPillW, 8, Math.max(8, width - totalPillW - 8));
                 const py = Math.round(yCenter - pillH / 2);
 
-                const pillBg = isShortSl
-                    ? (isDark ? 'rgba(69, 10, 26, 0.88)' : 'rgba(255, 241, 242, 0.94)')
-                    : (isDark ? 'rgba(8, 47, 73, 0.88)' : 'rgba(236, 254, 255, 0.94)');
-                const pillBorder = isShortSl
-                    ? (isDark ? 'rgba(251, 113, 133, 0.68)' : 'rgba(225, 29, 72, 0.55)')
-                    : (isDark ? 'rgba(34, 211, 238, 0.68)' : 'rgba(8, 145, 178, 0.55)');
                 const pillFg = isShortSl
-                    ? (isDark ? '#fda4af' : '#be123c')
-                    : (isDark ? '#67e8f9' : '#0e7490');
+                    ? (isDark ? '#ffe4e6' : '#9f1239')
+                    : (isDark ? '#cffafe' : '#155e75');
+                const iconCol = isShortSl
+                    ? (isDark ? '#fb7185' : '#e11d48')
+                    : (isDark ? '#22d3ee' : '#0891b2');
 
-                this._drawRoundedRect(ctx, px, py, mainW, pillH, 4);
-                ctx.fillStyle = pillBg;
+                // Frosted glossy glass fill gradient
+                const glassGrad = ctx.createLinearGradient(px, py, px, py + pillH);
+                if (isDark) {
+                    glassGrad.addColorStop(0, isShortSl ? 'rgba(34, 12, 22, 0.86)' : 'rgba(8, 26, 38, 0.86)');
+                    glassGrad.addColorStop(1, isShortSl ? 'rgba(18, 6, 14, 0.92)' : 'rgba(5, 16, 26, 0.92)');
+                } else {
+                    glassGrad.addColorStop(0, isShortSl ? 'rgba(255, 245, 246, 0.95)' : 'rgba(240, 253, 255, 0.95)');
+                    glassGrad.addColorStop(1, isShortSl ? 'rgba(255, 228, 232, 0.92)' : 'rgba(220, 249, 254, 0.92)');
+                }
+
+                ctx.save();
+                if (!isThermalGuard && normInt >= 0.65) {
+                    ctx.shadowColor = `rgba(${priRgb}, 0.28)`;
+                    ctx.shadowBlur = 8;
+                }
+                this._drawRoundedRect(ctx, px, py, mainW, pillH, 5);
+                ctx.fillStyle = glassGrad;
                 ctx.fill();
-                ctx.strokeStyle = pillBorder;
+                ctx.shadowBlur = 0;
+
+                // Subtle neon rim border
+                const borderGrad = ctx.createLinearGradient(px, py, px + mainW, py + pillH);
+                borderGrad.addColorStop(0, `rgba(${priRgb}, ${isDark ? '0.72' : '0.58'})`);
+                borderGrad.addColorStop(1, `rgba(${secRgb}, ${isDark ? '0.42' : '0.38'})`);
+                ctx.strokeStyle = borderGrad;
                 ctx.lineWidth = 1;
                 ctx.stroke();
+
+                // Left vertical neon accent rail + bottom micro-intensity bar (clipped cleanly)
+                ctx.save();
+                this._drawRoundedRect(ctx, px, py, mainW, pillH, 5);
+                ctx.clip();
+                ctx.fillStyle = `rgba(${priRgb}, 0.92)`;
+                ctx.fillRect(px, py, 2.5, pillH);
+
+                // Bottom micro-intensity fill bar proportional to cluster heat
+                const meterW = Math.max(8, Math.round((mainW - 3) * normInt));
+                const meterGrad = ctx.createLinearGradient(px + 3, 0, px + 3 + meterW, 0);
+                meterGrad.addColorStop(0, `rgba(${priRgb}, 0.85)`);
+                meterGrad.addColorStop(1, `rgba(${secRgb}, 0.35)`);
+                ctx.fillStyle = meterGrad;
+                ctx.fillRect(px + 2.5, py + pillH - 1.8, meterW, 1.8);
+                ctx.restore();
+
+                // Crisp Vector Crosshair Icon + Label
+                this._drawTargetIcon(ctx, px + 11.5, yCenter - 0.3, iconCol);
 
                 ctx.font = pillFont;
                 ctx.fillStyle = pillFg;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(mainText, px + 6, yCenter + 0.5);
+                ctx.fillText(mainText, px + 20, yCenter);
 
+                // Frosted Live Build-Up Chip (`+$120k ↑`) with glowing live pulse dot
                 if (buildW > 0) {
                     const bx = px + mainW + 4;
-                    const bBg = isShortSl
-                        ? (isDark ? 'rgba(120, 53, 15, 0.90)' : 'rgba(254, 243, 199, 0.95)')
-                        : (isDark ? 'rgba(6, 78, 59, 0.90)' : 'rgba(209, 250, 229, 0.95)');
+                    const bGrad = ctx.createLinearGradient(bx, py, bx, py + pillH);
+                    if (isDark) {
+                        bGrad.addColorStop(0, isShortSl ? 'rgba(66, 28, 8, 0.88)' : 'rgba(6, 46, 36, 0.88)');
+                        bGrad.addColorStop(1, isShortSl ? 'rgba(38, 16, 4, 0.94)' : 'rgba(4, 28, 22, 0.94)');
+                    } else {
+                        bGrad.addColorStop(0, isShortSl ? 'rgba(255, 251, 235, 0.96)' : 'rgba(236, 253, 245, 0.96)');
+                        bGrad.addColorStop(1, isShortSl ? 'rgba(254, 243, 199, 0.94)' : 'rgba(209, 250, 229, 0.94)');
+                    }
                     const bBorder = isShortSl
-                        ? (isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.62)')
-                        : (isDark ? 'rgba(52, 211, 153, 0.72)' : 'rgba(5, 150, 105, 0.62)');
+                        ? (isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.60)')
+                        : (isDark ? 'rgba(52, 211, 153, 0.72)' : 'rgba(5, 150, 105, 0.60)');
                     const bFg = isShortSl
                         ? (isDark ? '#fde68a' : '#b45309')
                         : (isDark ? '#6ee7b7' : '#047857');
+                    const dotCol = isShortSl ? '#fbbf24' : '#34d399';
 
-                    this._drawRoundedRect(ctx, bx, py, buildW, pillH, 4);
-                    ctx.fillStyle = bBg;
+                    this._drawRoundedRect(ctx, bx, py, buildW, pillH, 5);
+                    ctx.fillStyle = bGrad;
                     ctx.fill();
                     ctx.strokeStyle = bBorder;
                     ctx.lineWidth = 1;
                     ctx.stroke();
 
+                    // Live pulsing dot
+                    ctx.fillStyle = dotCol;
+                    ctx.beginPath();
+                    ctx.arc(bx + 6, yCenter, 2.1, 0, Math.PI * 2);
+                    ctx.fill();
+
                     ctx.font = buildupFont;
                     ctx.fillStyle = bFg;
-                    ctx.fillText(buildupText, bx + 5, yCenter + 0.5);
+                    ctx.fillText(buildupText, bx + 11, yCenter);
                 }
+
+                ctx.restore();
             }
         }
 
-        // 2. Draw Recent Live Stop-Loss Sweeps (`💥 SL SWEPT` / `🪤 STOP-HUNT` / `🚀 SQUEEZE`)
+        // 2. Draw Live Animated Stop-Hunt / Squeeze Blast Fireworks & Shimmering Glassmorphic Pills
         const nowMs = Date.now();
         let drawnSweeps = 0;
         for (let i = sweeps.length - 1; i >= 0 && drawnSweeps < 2; i--) {
             const sw = sweeps[i];
             if (!sw || !Number.isFinite(sw.price)) continue;
-            if (nowMs - sw.sweptAtMs > 120_000) continue;
+            const ageMs = nowMs - sw.sweptAtMs;
+            if (ageMs < 0 || ageMs > SWEEP_TTL_MS) continue;
 
             const sy = series.priceToCoordinate(sw.price);
-            if (sy === null || sy < 14 || sy > height - 14) continue;
+            if (sy === null || sy < 16 || sy > height - 16) continue;
 
+            const palette = getSweepPalette(sw.classification);
             const isTrap = sw.classification === 'STOP_HUNT_TRAP';
             const isSqueeze = sw.classification === 'SQUEEZE_FUEL';
-            const lineStroke = isTrap
-                ? (isDark ? 'rgba(192, 132, 252, 0.78)' : 'rgba(147, 51, 234, 0.72)')
-                : isSqueeze
-                    ? (isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(5, 150, 105, 0.72)')
-                    : (isDark ? 'rgba(251, 191, 36, 0.75)' : 'rgba(217, 119, 6, 0.70)');
 
-            const lineStartX = Math.max(8, width - Math.min(260, width * 0.45));
+            // Graceful fade-out over the final 15 seconds of the 120s window
+            const ttlFade = ageMs > SWEEP_TTL_MS - 15_000
+                ? clamp((SWEEP_TTL_MS - ageMs) / 15_000, 0, 1)
+                : 1;
+            const freshBoost = ageMs < PULSE_DURATION_MS
+                ? 0.5 + 0.5 * Math.sin((ageMs / 420) * Math.PI)
+                : 0;
+
             ctx.save();
-            ctx.setLineDash([2, 3]);
-            ctx.strokeStyle = lineStroke;
-            ctx.lineWidth = 1.25;
+            ctx.globalAlpha = ttlFade;
+
+            // A. Glowing Laser Filament from impact candle to right edge
+            const laserStartX = Math.min(liveCandleX, Math.max(8, width - Math.min(280, width * 0.50)));
+            const laserEndX = width - 6;
+            const laserGrad = ctx.createLinearGradient(laserStartX, 0, laserEndX, 0);
+            const beamAlpha = ageMs < 2500 ? 0.88 : 0.52 + freshBoost * 0.18;
+            laserGrad.addColorStop(0, `rgba(${palette.primaryRgb}, 0)`);
+            laserGrad.addColorStop(0.25, `rgba(${palette.primaryRgb}, ${beamAlpha.toFixed(3)})`);
+            laserGrad.addColorStop(0.85, `rgba(${palette.secondaryRgb}, ${(beamAlpha * 0.85).toFixed(3)})`);
+            laserGrad.addColorStop(1, `rgba(${palette.primaryRgb}, 0.15)`);
+
+            ctx.save();
+            if (ageMs >= 2500) {
+                ctx.setLineDash([4, 3]);
+            }
+            ctx.strokeStyle = laserGrad;
+            ctx.lineWidth = ageMs < 2000 ? 2.0 : 1.25;
             ctx.beginPath();
-            ctx.moveTo(lineStartX, sy);
-            ctx.lineTo(width - 6, sy);
+            ctx.moveTo(laserStartX, sy);
+            ctx.lineTo(laserEndX, sy);
             ctx.stroke();
             ctx.restore();
 
-            if (!hasPillConflict(sy, 18)) {
+            // B. Firework Particle Burst + Shockwave Rings right at impact `(liveCandleX, sy)`
+            if (ageMs <= BLAST_DURATION_MS) {
+                this._drawBlastFirework(ctx, liveCandleX, sy, sw, ageMs, palette, isThermalGuard);
+            } else if (ageMs <= PULSE_DURATION_MS) {
+                // Subtle glowing impact beacon dot on the swept level for 12s after blast
+                const beaconR = 2.6 + freshBoost * 1.4;
+                ctx.fillStyle = `rgba(${palette.primaryRgb}, ${(0.25 + freshBoost * 0.22).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(liveCandleX, sy, beaconR * 2.2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = palette.coreHex;
+                ctx.beginPath();
+                ctx.arc(liveCandleX, sy, 2.0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // C. Shimmering Glassmorphic Pill with Custom Crisp Vector Emblem (Zero Tofu Boxes!)
+            if (!hasPillConflict(sy, 22)) {
                 usedPillYs.push(sy);
                 const sideWord = sw.side === 'short_sl' ? 'SHORT SL' : 'LONG SL';
                 const usdStr = formatCompactUsd(sw.estimatedUsd);
-                const tag = isTrap
-                    ? `🪤 STOP-HUNT · Est. ${sideWord} ${usdStr}`
+                const labelText = isTrap
+                    ? `STOP-HUNT · ${sideWord} ${usdStr}`
                     : isSqueeze
-                        ? `🚀 SQUEEZE · Est. ${sideWord} ${usdStr}`
-                        : `💥 ${sideWord} SWEPT · ${usdStr}`;
+                        ? `SQUEEZE · ${sideWord} ${usdStr}`
+                        : `${sideWord} SWEPT · ${usdStr}`;
 
-                ctx.font = pillFont;
-                const tw = Math.min(width - 24, Math.ceil(ctx.measureText(tag).width + 14));
-                const sx = clamp(pillRightEdge - tw, 8, Math.max(8, width - tw - 8));
-                const py = Math.round(sy - 8);
+                ctx.font = sweepFont;
+                const emblemBox = 15;
+                const textW = ctx.measureText(labelText).width;
+                const pillW = Math.min(width - 20, Math.ceil(6 + emblemBox + 6 + textW + 9));
+                const pillH = 21;
+                const sx = clamp(pillRightEdge - pillW, 8, Math.max(8, width - pillW - 8));
+                const py = Math.round(sy - pillH / 2);
 
-                const sBg = isTrap
-                    ? (isDark ? 'rgba(88, 28, 135, 0.92)' : 'rgba(243, 232, 255, 0.96)')
-                    : isSqueeze
-                        ? (isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(236, 253, 245, 0.96)')
-                        : (isDark ? 'rgba(120, 53, 15, 0.92)' : 'rgba(254, 243, 199, 0.96)');
-                const sFg = isTrap
-                    ? (isDark ? '#e9d5ff' : '#6b21a8')
-                    : isSqueeze
-                        ? (isDark ? '#6ee7b7' : '#047857')
-                        : (isDark ? '#fde68a' : '#92400e');
+                // Pop-in scale bounce during first 280ms
+                const popScale = ageMs < 280 ? 0.86 + 0.14 * easeOutCubic(ageMs / 280) : 1;
+                ctx.save();
+                if (popScale !== 1) {
+                    const cx = sx + pillW / 2;
+                    ctx.translate(cx, sy);
+                    ctx.scale(popScale, popScale);
+                    ctx.translate(-cx, -sy);
+                }
 
-                this._drawRoundedRect(ctx, sx, py, tw, 16, 4);
-                ctx.fillStyle = sBg;
+                // Soft neon outer aura glow on fresh sweeps
+                if (!isThermalGuard && ageMs < PULSE_DURATION_MS) {
+                    ctx.shadowColor = `rgba(${palette.primaryRgb}, ${(0.45 + freshBoost * 0.35).toFixed(2)})`;
+                    ctx.shadowBlur = ageMs < 2400 ? 14 : 7 + freshBoost * 4;
+                }
+
+                this._drawRoundedRect(ctx, sx, py, pillW, pillH, 6);
+                ctx.fillStyle = isDark ? palette.bgDark : palette.bgLight;
                 ctx.fill();
-                ctx.strokeStyle = lineStroke;
-                ctx.lineWidth = 1.1;
+
+                ctx.shadowBlur = 0;
+                ctx.strokeStyle = `rgba(${palette.primaryRgb}, ${(0.72 + freshBoost * 0.25).toFixed(2)})`;
+                ctx.lineWidth = ageMs < 2400 ? 1.45 : 1.15;
                 ctx.stroke();
 
-                ctx.fillStyle = sFg;
+                // Left accent bar glow + emblem squircle
+                const emX = sx + 4;
+                const emY = py + 3;
+                this._drawRoundedRect(ctx, emX, emY, emblemBox, emblemBox, 4);
+                ctx.fillStyle = isDark ? palette.emblemBgDark : palette.emblemBgLight;
+                ctx.fill();
+                ctx.strokeStyle = `rgba(${palette.primaryRgb}, 0.55)`;
+                ctx.lineWidth = 0.85;
+                ctx.stroke();
+
+                const iconColor = isDark
+                    ? palette.coreHex
+                    : isTrap
+                        ? '#7e22ce'
+                        : isSqueeze
+                            ? '#047857'
+                            : '#b45309';
+                this._drawSweepEmblemIcon(ctx, emX + emblemBox / 2, emY + emblemBox / 2, sw.classification, iconColor);
+
+                // Label text
+                ctx.font = sweepFont;
+                ctx.fillStyle = isDark
+                    ? palette.fgHex
+                    : isTrap
+                        ? '#581c87'
+                        : isSqueeze
+                            ? '#065f46'
+                            : '#92400e';
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(tag, sx + 7, sy + 0.5);
+                ctx.fillText(labelText, emX + emblemBox + 6, sy + 0.5);
+
+                // Diagonal light shimmer sweeping across the pill (0..1600ms, repeats once at 1600..3200ms)
+                if (!isThermalGuard && ageMs < SHIMMER_DURATION_MS) {
+                    const shimCycle = (ageMs % 1600) / 1600;
+                    const shimX = sx - 24 + shimCycle * (pillW + 48);
+                    ctx.save();
+                    this._drawRoundedRect(ctx, sx, py, pillW, pillH, 6);
+                    ctx.clip();
+                    const shimGrad = ctx.createLinearGradient(shimX - 18, py, shimX + 18, py + pillH);
+                    shimGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+                    shimGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.28)');
+                    shimGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                    ctx.fillStyle = shimGrad;
+                    ctx.fillRect(sx, py, pillW, pillH);
+                    ctx.restore();
+                }
+
+                ctx.restore();
                 drawnSweeps++;
             }
+
+            ctx.restore();
         }
 
         ctx.restore();
@@ -314,7 +891,7 @@ class StopLossClusterPaneView implements IPrimitivePaneView {
     }
 
     zOrder(): 'top' | 'bottom' | 'normal' {
-        return 'normal';
+        return 'top';
     }
 
     renderer(): IPrimitivePaneRenderer {
@@ -355,7 +932,7 @@ class StopLossClusterPrimitive implements ISeriesPrimitive {
         return [this._paneView];
     }
 
-    updateAllViews() {
+    requestUpdate() {
         this._requestUpdate?.();
     }
 }
@@ -372,48 +949,129 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
     registerRedrawRef,
 }) => {
     const primitiveRef = useRef<StopLossClusterPrimitive | null>(null);
+    const rafIdRef = useRef<number | null>(null);
+    const lastPulseFrameRef = useRef<number>(0);
 
     useEffect(() => {
         if (!chart || !series || isChartDisposed(chart)) return;
 
         const primitive = new StopLossClusterPrimitive();
-        primitiveRef.current = primitive;
-
-        try {
-            series.attachPrimitive(primitive);
-        } catch (err) {
-            console.warn('StopLossClusterRenderer attachPrimitive skipped:', err);
-        }
-
-        if (registerRedrawRef) {
-            registerRedrawRef.current = () => {
-                primitiveRef.current?.updateAllViews();
-            };
-        }
-
-        return () => {
-            if (registerRedrawRef) {
-                registerRedrawRef.current = null;
-            }
-            if (primitiveRef.current) {
-                safeDetachPrimitive(chart, series, primitiveRef.current);
-                primitiveRef.current = null;
-            }
-        };
-    }, [chart, series, registerRedrawRef]);
-
-    useEffect(() => {
-        const primitive = primitiveRef.current;
-        if (!primitive) return;
-
+        primitive.chart = chart;
+        primitive.series = series;
         primitive.visible = visible;
         primitive.candlesRef = candlesRef;
         primitive.slClustersRef = slClustersRef;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
         primitive.formatPrice = formatPrice;
-        primitive.updateAllViews();
-    }, [chart, series, visible, candlesRef, slClustersRef, isDark, isThermalGuard, formatPrice]);
+        primitiveRef.current = primitive;
+
+        try {
+            series.attachPrimitive(primitive);
+        } catch {
+            return;
+        }
+
+        const stopRaf = () => {
+            if (rafIdRef.current !== null) {
+                cancelAnimationFrame(rafIdRef.current);
+                rafIdRef.current = null;
+            }
+        };
+
+        const hasActiveBuildup = (map: StopLossClusterMap | null | undefined, thermal: boolean): boolean => {
+            if (thermal || !map) return false;
+            return (map.liveBuildupAboveUsd || 0) >= 1000 || (map.liveBuildupBelowUsd || 0) >= 1000;
+        };
+
+        const runAnimationLoop = (frameNow: number) => {
+            rafIdRef.current = null;
+            const prim = primitiveRef.current;
+            if (!prim || !prim.visible || !prim.slClustersRef) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+
+            const curMap = prim.slClustersRef.current;
+            const sweeps = Array.isArray(curMap?.recentSweeps) ? curMap!.recentSweeps : [];
+
+            const nowMs = Date.now();
+            let hasActiveBlast = false;
+            let hasActivePulse = false;
+            for (let i = sweeps.length - 1; i >= 0; i--) {
+                const age = nowMs - sweeps[i].sweptAtMs;
+                if (age >= 0 && age <= SHIMMER_DURATION_MS) {
+                    hasActiveBlast = true;
+                    break;
+                }
+                if (age > SHIMMER_DURATION_MS && age <= PULSE_DURATION_MS) {
+                    hasActivePulse = true;
+                }
+            }
+            const hasShimmer = hasActiveBuildup(curMap, prim.isThermalGuard);
+
+            if (!hasActiveBlast && !hasActivePulse && !hasShimmer) return;
+
+            // 60fps during firework blast & shimmer; ~18fps during live-buildup nebula shimmer / gentle glow pulse
+            const minFrameGap = hasActiveBlast
+                ? (prim.isThermalGuard ? 33 : 0)
+                : hasActivePulse
+                    ? (prim.isThermalGuard ? 120 : 55)
+                    : 55;
+
+            if (minFrameGap === 0 || frameNow - lastPulseFrameRef.current >= minFrameGap) {
+                lastPulseFrameRef.current = frameNow;
+                prim.requestUpdate();
+            }
+
+            rafIdRef.current = requestAnimationFrame(runAnimationLoop);
+        };
+
+        const ensureAnimationLoop = () => {
+            if (rafIdRef.current !== null) return;
+            const curMap = slClustersRef.current;
+            if (!curMap) return;
+            const sweeps = Array.isArray(curMap.recentSweeps) ? curMap.recentSweeps : [];
+            const nowMs = Date.now();
+            const needsSweepAnim = sweeps.some((s) => {
+                const age = nowMs - s.sweptAtMs;
+                return age >= 0 && age <= PULSE_DURATION_MS;
+            });
+            const needsShimmer = hasActiveBuildup(curMap, Boolean(primitiveRef.current?.isThermalGuard));
+            if (needsSweepAnim || needsShimmer) {
+                rafIdRef.current = requestAnimationFrame(runAnimationLoop);
+            }
+        };
+
+        if (registerRedrawRef) {
+            registerRedrawRef.current = () => {
+                primitiveRef.current?.requestUpdate();
+                ensureAnimationLoop();
+            };
+        }
+
+        primitive.requestUpdate();
+        ensureAnimationLoop();
+
+        return () => {
+            stopRaf();
+            if (registerRedrawRef) {
+                registerRedrawRef.current = null;
+            }
+            safeDetachPrimitive(chart, series, primitive);
+            primitiveRef.current = null;
+        };
+    }, [chart, series]);
+
+    useEffect(() => {
+        const primitive = primitiveRef.current;
+        if (!primitive) return;
+        primitive.visible = visible;
+        primitive.candlesRef = candlesRef;
+        primitive.slClustersRef = slClustersRef;
+        primitive.isDark = isDark;
+        primitive.isThermalGuard = isThermalGuard;
+        primitive.formatPrice = formatPrice;
+        primitive.requestUpdate();
+    }, [visible, candlesRef, slClustersRef, isDark, isThermalGuard, formatPrice]);
 
     return null;
 });

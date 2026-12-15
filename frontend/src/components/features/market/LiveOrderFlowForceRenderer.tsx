@@ -204,12 +204,22 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                 }
             } else if (psych.psychologyState !== 'BALANCED') {
                 psychTone = psych.psychologyTone;
+                const safeGlyph =
+                    psych.psychologyState === 'IGNITION_BULL'
+                        ? '▲'
+                        : psych.psychologyState === 'IGNITION_BEAR'
+                            ? '▼'
+                            : psych.psychologyState === 'TRAPPED_SELLERS' || psych.psychologyState === 'TRAPPED_BUYERS'
+                                ? '⚠'
+                                : psych.psychologyState === 'ABSORBING_BULL' || psych.psychologyState === 'ABSORBING_BEAR'
+                                    ? '◈'
+                                    : '◇';
                 if (psych.preBreakoutDirection === 'up') {
-                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · BRK ${psych.breakoutUpProb}%`;
+                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · BRK ${psych.breakoutUpProb}%`;
                 } else if (psych.preBreakoutDirection === 'down') {
-                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · BKD ${psych.breakdownDownProb}%`;
+                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · BKD ${psych.breakdownDownProb}%`;
                 } else {
-                    psychBadgeText = `${psych.psychologyGlyph} ${psych.psychologyLabel} · ${psych.breakoutUpProb}%`;
+                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · ${psych.breakoutUpProb}%`;
                 }
             } else if (psych.preBreakoutDirection !== 'neutral') {
                 psychBadgeText = psych.preBreakoutLabel;

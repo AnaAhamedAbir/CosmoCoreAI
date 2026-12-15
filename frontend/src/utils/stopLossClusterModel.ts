@@ -30,6 +30,8 @@ export interface StopLossClusterLevel {
     sources: StopLossClusterSource[];
     label: string;
     buildupLabel?: string;
+    tier?: 'tactical' | 'macro';
+    isApproaching?: boolean;
     isSwept?: boolean;
     sweptAtMs?: number;
 }
@@ -364,28 +366,8 @@ export function createStopLossClusterEngine(): StopLossClusterEngine {
             decayAndPruneBuildup(now);
             recentSweeps = recentSweeps.filter((ev) => now - ev.sweptAtMs <= SWEEP_RETENTION_MS);
 
-            // Prune live buildup bins breached by currentPrice
-            for (const [key, bin] of buildupBins.entries()) {
-                const breached =
-                    (bin.side === 'short_sl' && currentPrice >= bin.price) ||
-                    (bin.side === 'long_sl' && currentPrice <= bin.price);
-                if (breached) {
-                    if (bin.usd >= minSweepUsd) {
-                        recordSweepIfNew(
-                            bin.side,
-                            bin.price,
-                            bin.usd,
-                            currentPrice,
-                            binSize,
-                            params.liveForce,
-                            now
-                        );
-                    }
-                    buildupBins.delete(key);
-                }
-            }
-
-            // Detect sweeps on previously active structural/hybrid clusters
+            // Detect sweeps on previously visible clusters FIRST so the blast displays the EXACT
+            // full hybrid USD the user was watching on the chart pill (not just the live buildup slice)
             for (let i = 0; i < prevAboveClusters.length; i++) {
                 const c = prevAboveClusters[i];
                 if (currentPrice >= c.price && c.estimatedUsd >= minSweepUsd) {
@@ -412,6 +394,30 @@ export function createStopLossClusterEngine(): StopLossClusterEngine {
                         params.liveForce,
                         now
                     );
+                }
+            }
+
+            // Prune live buildup bins breached by currentPrice; deduplication keeps the full
+            // hybrid sweep above and only adds unranked mega-spikes (>= 2.5x minSweepUsd)
+            for (const [key, bin] of buildupBins.entries()) {
+                const breached =
+                    (bin.side === 'short_sl' && currentPrice >= bin.price) ||
+                    (bin.side === 'long_sl' && currentPrice <= bin.price);
+                if (breached) {
+                    const prevList = bin.side === 'short_sl' ? prevAboveClusters : prevBelowClusters;
+                    const wasVisible = prevList.some((c) => Math.abs(c.price - bin.price) <= binSize * 1.6);
+                    if ((wasVisible && bin.usd >= minSweepUsd) || bin.usd >= minSweepUsd * 2.5) {
+                        recordSweepIfNew(
+                            bin.side,
+                            bin.price,
+                            bin.usd,
+                            currentPrice,
+                            binSize,
+                            params.liveForce,
+                            now
+                        );
+                    }
+                    buildupBins.delete(key);
                 }
             }
 
@@ -553,7 +559,49 @@ export function createStopLossClusterEngine(): StopLossClusterEngine {
                 }
             }
 
-            // 3. Rank top 4 significant clusters per side, then sort nearest first
+            // 3. Dual-Tier Selection (SaaS Pro Visibility):
+            //    - Up to 3 NEAREST actionable tactical clusters inside the active chart viewport (`<= 3.5*ATR` or `1.5%`)
+            //      so nearby live buildup / zone pockets are ALWAYS visible BEFORE price hunts them.
+            //    - Plus up to 2 largest MACRO / ΔOI liquidity magnet clusters further out.
+            const nearRadiusPx = Math.max(effAtr * 3.5, currentPrice * 0.015);
+            const approachingRadiusPx = Math.max(effAtr * 0.45, currentPrice * 0.0018);
+
+            const selectTieredClusters = (rawList: MergedBin[]): Array<{ bin: MergedBin; tier: 'tactical' | 'macro' }> => {
+                const nearBins: MergedBin[] = [];
+                const farBins: MergedBin[] = [];
+                for (let i = 0; i < rawList.length; i++) {
+                    const b = rawList[i];
+                    const px = b.weightedPriceSum / Math.max(b.totalUsd, 1e-12);
+                    if (Math.abs(px - currentPrice) <= nearRadiusPx) {
+                        nearBins.push(b);
+                    } else {
+                        farBins.push(b);
+                    }
+                }
+
+                // Rank near-price tactical pockets by proximity-weighted liquidity + live build-up priority
+                const tacticalScore = (b: MergedBin): number => {
+                    const px = b.weightedPriceSum / Math.max(b.totalUsd, 1e-12);
+                    const distAtr = Math.abs(px - currentPrice) / Math.max(effAtr, 1e-12);
+                    const liveBoost = b.liveBuildupUsd >= 1000 ? 1.35 : 1.0;
+                    const zoneBoost = b.sources.has('zone') ? 1.2 : 1.0;
+                    return (b.totalUsd * liveBoost * zoneBoost) / (1 + distAtr * 0.75);
+                };
+
+                nearBins.sort((a, b) => tacticalScore(b) - tacticalScore(a));
+                const pickedTactical = nearBins.slice(0, 3);
+                const leftoverNear = nearBins.slice(3);
+
+                const macroPool = [...farBins, ...leftoverNear];
+                macroPool.sort((a, b) => b.totalUsd - a.totalUsd);
+                const pickedMacro = macroPool.slice(0, 2);
+
+                return [
+                    ...pickedTactical.map((bin) => ({ bin, tier: 'tactical' as const })),
+                    ...pickedMacro.map((bin) => ({ bin, tier: 'macro' as const })),
+                ];
+            };
+
             const rawAbove: MergedBin[] = [];
             const rawBelow: MergedBin[] = [];
             for (const b of merged.values()) {
@@ -561,20 +609,33 @@ export function createStopLossClusterEngine(): StopLossClusterEngine {
                 else rawBelow.push(b);
             }
 
-            rawAbove.sort((a, b) => b.totalUsd - a.totalUsd);
-            rawBelow.sort((a, b) => b.totalUsd - a.totalUsd);
+            const topAbove = selectTieredClusters(rawAbove);
+            const topBelow = selectTieredClusters(rawBelow);
 
-            const topAbove = rawAbove.slice(0, 4);
-            const topBelow = rawBelow.slice(0, 4);
+            // Normalize intensity per tier so near-price tactical pockets remain crisp even when huge 24h pools exist
+            let maxTacticalUsd = 1;
+            let maxMacroUsd = 1;
+            for (const item of [...topAbove, ...topBelow]) {
+                if (item.tier === 'tactical') {
+                    if (item.bin.totalUsd > maxTacticalUsd) maxTacticalUsd = item.bin.totalUsd;
+                } else if (item.bin.totalUsd > maxMacroUsd) {
+                    maxMacroUsd = item.bin.totalUsd;
+                }
+            }
 
-            let maxClusterUsd = 1;
-            for (const b of topAbove) if (b.totalUsd > maxClusterUsd) maxClusterUsd = b.totalUsd;
-            for (const b of topBelow) if (b.totalUsd > maxClusterUsd) maxClusterUsd = b.totalUsd;
-
-            const toClusterLevel = (b: MergedBin): StopLossClusterLevel => {
+            const toClusterLevel = (item: { bin: MergedBin; tier: 'tactical' | 'macro' }): StopLossClusterLevel => {
+                const { bin: b, tier } = item;
                 const price = b.weightedPriceSum / Math.max(b.totalUsd, 1e-12);
-                const distPct = (Math.abs(price - currentPrice) / currentPrice) * 100;
-                const intensity = Math.round(clamp(15 + (b.totalUsd / maxClusterUsd) * 85, 15, 100));
+                const distPx = Math.abs(price - currentPrice);
+                const distPct = (distPx / currentPrice) * 100;
+                const tierMax = tier === 'tactical' ? maxTacticalUsd : maxMacroUsd;
+                const intensity = Math.round(
+                    clamp(
+                        (tier === 'tactical' ? 32 : 20) + (b.totalUsd / Math.max(tierMax, 1)) * (tier === 'tactical' ? 68 : 80),
+                        20,
+                        100
+                    )
+                );
                 const sourceList = Array.from(b.sources);
                 if (sourceList.length > 1) {
                     sourceList.push('hybrid');
@@ -595,6 +656,8 @@ export function createStopLossClusterEngine(): StopLossClusterEngine {
                     sources: sourceList,
                     label: `${sideTitle} · ${formatCompactUsd(estUsd)}`,
                     buildupLabel: liveUsd >= 1000 ? `+${formatCompactUsd(liveUsd)} ↑` : undefined,
+                    tier,
+                    isApproaching: distPx <= approachingRadiusPx,
                 };
             };
 

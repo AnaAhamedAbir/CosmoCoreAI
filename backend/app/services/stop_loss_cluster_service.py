@@ -395,27 +395,63 @@ def compute_stop_loss_clusters(
     recent_sweeps.sort(key=lambda s: float(s.get("swept_at_ms", 0.0)), reverse=True)
     recent_sweeps = recent_sweeps[:6]
 
-    # Select top 4 clusters per side by USD, then sort nearest-first
+    # Dual-tier selection (100% parity with stopLossClusterModel.ts):
+    # - Up to 3 nearest actionable tactical clusters (<= 3.5*ATR or 1.5%) so nearby live pockets are always tracked
+    # - Plus up to 2 largest macro / ΔOI liquidity magnet clusters further out
+    near_radius_px = max(eff_atr * 3.5, px_cur * 0.015)
+    approaching_radius_px = max(eff_atr * 0.45, px_cur * 0.0018)
+
+    def _select_tiered(raw_list: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], str]]:
+        near_bins: List[Dict[str, Any]] = []
+        far_bins: List[Dict[str, Any]] = []
+        for b in raw_list:
+            if abs(b["price"] - px_cur) <= near_radius_px:
+                near_bins.append(b)
+            else:
+                far_bins.append(b)
+
+        def _tactical_score(b: Dict[str, Any]) -> float:
+            dist_atr = abs(b["price"] - px_cur) / max(eff_atr, 1e-12)
+            live_boost = 1.35 if b["live_buildup_usd"] >= 1000.0 else 1.0
+            zone_boost = 1.2 if "zone" in b["sources"] else 1.0
+            return (b["estimated_usd"] * live_boost * zone_boost) / (1.0 + dist_atr * 0.75)
+
+        near_bins.sort(key=_tactical_score, reverse=True)
+        picked_tactical = near_bins[:3]
+        macro_pool = far_bins + near_bins[3:]
+        macro_pool.sort(key=lambda b: b["estimated_usd"], reverse=True)
+        picked_macro = macro_pool[:2]
+
+        combined = [(b, "tactical") for b in picked_tactical] + [(b, "macro") for b in picked_macro]
+        combined.sort(key=lambda item: abs(item[0]["price"] - px_cur))
+        return combined
+
     raw_above = [b for b in bins_acc.values() if b["side"] == "short_sl"]
     raw_below = [b for b in bins_acc.values() if b["side"] == "long_sl"]
 
-    top_above = sorted(raw_above, key=lambda b: b["estimated_usd"], reverse=True)[:4]
-    top_below = sorted(raw_below, key=lambda b: b["estimated_usd"], reverse=True)[:4]
-    top_above.sort(key=lambda b: abs(b["price"] - px_cur))
-    top_below.sort(key=lambda b: abs(b["price"] - px_cur))
+    top_above = _select_tiered(raw_above)
+    top_below = _select_tiered(raw_below)
 
-    max_usd = max(
-        [b["estimated_usd"] for b in top_above] + [b["estimated_usd"] for b in top_below] + [1.0]
+    max_tactical_usd = max(
+        [b["estimated_usd"] for b, t in top_above + top_below if t == "tactical"] + [1.0]
+    )
+    max_macro_usd = max(
+        [b["estimated_usd"] for b, t in top_above + top_below if t == "macro"] + [1.0]
     )
 
-    def _finalize(b: Dict[str, Any]) -> Dict[str, Any]:
+    def _finalize(item: Tuple[Dict[str, Any], str]) -> Dict[str, Any]:
+        b, tier = item
         usd = b["estimated_usd"]
         live_usd = b["live_buildup_usd"]
         src_list = sorted(b["sources"])
         if len(src_list) > 1 and "hybrid" not in src_list:
             src_list.append("hybrid")
-        intensity = int(round(_clamp((usd / max_usd) * 85.0 + 15.0, 15.0, 100.0)))
-        dist_pct = round((abs(b["price"] - px_cur) / px_cur) * 100.0, 2)
+        tier_max = max_tactical_usd if tier == "tactical" else max_macro_usd
+        base_int = 32.0 if tier == "tactical" else 20.0
+        span_int = 68.0 if tier == "tactical" else 80.0
+        intensity = int(round(_clamp((usd / max(tier_max, 1.0)) * span_int + base_int, 20.0, 100.0)))
+        dist_px = abs(b["price"] - px_cur)
+        dist_pct = round((dist_px / px_cur) * 100.0, 2)
         side_lbl = "SHORT SL" if b["side"] == "short_sl" else "LONG SL"
         return {
             "id": b["id"],
@@ -430,11 +466,13 @@ def compute_stop_loss_clusters(
             "sources": src_list,
             "label": f"Est. {side_lbl} · {_fmt_usd(usd)}",
             "buildup_label": f"+{_fmt_usd(live_usd)} ↑" if live_usd >= 1000.0 else None,
+            "tier": tier,
+            "is_approaching": dist_px <= approaching_radius_px,
             "is_swept": False,
         }
 
-    above_clusters = [_finalize(b) for b in top_above]
-    below_clusters = [_finalize(b) for b in top_below]
+    above_clusters = [_finalize(item) for item in top_above]
+    below_clusters = [_finalize(item) for item in top_below]
 
     total_above_usd = round(sum(c["estimated_usd"] for c in above_clusters), 2)
     total_below_usd = round(sum(c["estimated_usd"] for c in below_clusters), 2)

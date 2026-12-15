@@ -477,10 +477,14 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             const bandH = Math.max(9, Math.min(30, Math.abs(bandBot - bandTop)));
             const bandY = Math.round(yCenter - bandH / 2);
 
-            const normInt = clamp((c.intensity || 25) / 100, 0.18, 1);
+            const normInt = clamp((c.intensity || 25) / 100, 0.22, 1);
             const hasLiveBuildup = (c.liveBuildupUsd || 0) >= 1000;
+            const isApproaching = Boolean(c.isApproaching);
+            const approachPulse = isApproaching
+                ? 0.5 + 0.5 * Math.sin((clusterNowMs / 280) * Math.PI)
+                : 0;
             const maxBandW = Math.min(290, width * 0.50);
-            const bandW = clamp(82 + normInt * (maxBandW - 82), 78, maxBandW);
+            const bandW = clamp(88 + normInt * (maxBandW - 88) + (isApproaching ? 18 : 0), 84, maxBandW);
             const bandX1 = Math.max(4, width - 4 - bandW);
             const bandX2 = width - 4;
             const bw = bandX2 - bandX1;
@@ -541,13 +545,19 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 }
                 ctx.stroke();
 
-                // D. Travelling Live Build-Up Energy Shimmer when `+$XXk` is actively accumulating
-                if (hasLiveBuildup) {
-                    const phase = ((clusterNowMs + i * 700) % 2800) / 2800;
+                // D. Travelling Live Build-Up / Approaching Energy Shimmer
+                if (hasLiveBuildup || isApproaching) {
+                    const cycleMs = isApproaching ? 1300 : 2800;
+                    const phase = ((clusterNowMs + i * 700) % cycleMs) / cycleMs;
                     const pulseX = bandX1 + bw * 0.15 + phase * (bw * 0.90);
-                    const pGrad = ctx.createLinearGradient(pulseX - 24, 0, pulseX + 24, 0);
+                    const pGrad = ctx.createLinearGradient(pulseX - 28, 0, pulseX + 28, 0);
                     pGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-                    pGrad.addColorStop(0.5, `rgba(${secRgb}, ${isDark ? '0.26' : '0.20'})`);
+                    pGrad.addColorStop(
+                        0.5,
+                        isApproaching
+                            ? `rgba(255, 255, 255, ${(isDark ? 0.30 + approachPulse * 0.18 : 0.22).toFixed(2)})`
+                            : `rgba(${secRgb}, ${isDark ? '0.26' : '0.20'})`
+                    );
                     pGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
                     ctx.fillStyle = pGrad;
                     ctx.fillRect(bandX1, bandY, bw, bandH);
@@ -599,7 +609,9 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 usedPillYs.push(yCenter);
 
                 const mainText = c.label;
-                const buildupText = c.buildupLabel || '';
+                const buildupText = isApproaching
+                    ? (c.buildupLabel ? `⚡ ${c.buildupLabel}` : '⚡ IN RANGE')
+                    : (c.buildupLabel || '');
 
                 ctx.font = pillFont;
                 const iconSlotW = 16;
@@ -632,21 +644,29 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 }
 
                 ctx.save();
-                if (!isThermalGuard && normInt >= 0.65) {
-                    ctx.shadowColor = `rgba(${priRgb}, 0.28)`;
-                    ctx.shadowBlur = 8;
+                if (!isThermalGuard && (normInt >= 0.65 || isApproaching)) {
+                    ctx.shadowColor = isApproaching
+                        ? `rgba(${priRgb}, ${(0.45 + approachPulse * 0.35).toFixed(2)})`
+                        : `rgba(${priRgb}, 0.28)`;
+                    ctx.shadowBlur = isApproaching ? 12 + approachPulse * 5 : 8;
                 }
                 this._drawRoundedRect(ctx, px, py, mainW, pillH, 5);
                 ctx.fillStyle = glassGrad;
                 ctx.fill();
                 ctx.shadowBlur = 0;
 
-                // Subtle neon rim border
+                // Subtle neon rim border (brightens & thickens when live price enters hunt range)
                 const borderGrad = ctx.createLinearGradient(px, py, px + mainW, py + pillH);
-                borderGrad.addColorStop(0, `rgba(${priRgb}, ${isDark ? '0.72' : '0.58'})`);
-                borderGrad.addColorStop(1, `rgba(${secRgb}, ${isDark ? '0.42' : '0.38'})`);
+                borderGrad.addColorStop(
+                    0,
+                    `rgba(${priRgb}, ${(isApproaching ? 0.90 + approachPulse * 0.10 : isDark ? 0.72 : 0.58).toFixed(2)})`
+                );
+                borderGrad.addColorStop(
+                    1,
+                    `rgba(${secRgb}, ${(isApproaching ? 0.78 : isDark ? 0.42 : 0.38).toFixed(2)})`
+                );
                 ctx.strokeStyle = borderGrad;
-                ctx.lineWidth = 1;
+                ctx.lineWidth = isApproaching ? 1.45 : 1;
                 ctx.stroke();
 
                 // Left vertical neon accent rail + bottom micro-intensity bar (clipped cleanly)
@@ -981,7 +1001,11 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
 
         const hasActiveBuildup = (map: StopLossClusterMap | null | undefined, thermal: boolean): boolean => {
             if (thermal || !map) return false;
-            return (map.liveBuildupAboveUsd || 0) >= 1000 || (map.liveBuildupBelowUsd || 0) >= 1000;
+            if ((map.liveBuildupAboveUsd || 0) >= 1000 || (map.liveBuildupBelowUsd || 0) >= 1000) return true;
+            const anyApproaching =
+                (map.aboveClusters || []).some((c) => c.isApproaching) ||
+                (map.belowClusters || []).some((c) => c.isApproaching);
+            return anyApproaching;
         };
 
         const runAnimationLoop = (frameNow: number) => {

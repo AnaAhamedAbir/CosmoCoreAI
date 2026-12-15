@@ -672,9 +672,10 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // 5. Projected Measured Move Targets (TP1 / TP2 with R:R badges + Pro target projection ladder)
+        // 5. Projected Measured Move Targets (TP1 / TP2 with R:R badges + Pro target projection ladder) — Left Side of Zone
+        const leftTargetRailItems: typeof railItems = [];
         if (showTargets && !isMinimal) {
-            const addTargetToRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean, priority: number) => {
+            const addTargetToLeftRail = (price: number, label: string, side: 'bull' | 'bear', emphasized: boolean, priority: number) => {
                 const y = series.priceToCoordinate(price);
                 if (y === null || y < 8 || y > height - 8) return;
                 const alpha = emphasized ? 0.85 : 0.45;
@@ -683,18 +684,19 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         ? (isDark ? `rgba(52, 211, 153, ${alpha})` : `rgba(5, 150, 105, ${alpha})`)
                         : (isDark ? `rgba(251, 113, 133, ${alpha})` : `rgba(225, 29, 72, ${alpha})`);
 
-                const targetLineStartX = xRight + 135 > width - 6 ? xStart : Math.max(xStart, xLive - 6);
+                // Subtle dashed projection guide anchored to the left edge of the zone
+                const targetLineEndX = Math.min(xRight, xStart + Math.max(36, Math.round((xRight - xStart) * 0.35)));
                 ctx.save();
                 ctx.setLineDash([2, 3]);
                 ctx.strokeStyle = stroke;
                 ctx.lineWidth = emphasized ? 1.15 : 0.9;
                 ctx.beginPath();
-                ctx.moveTo(targetLineStartX, y);
-                ctx.lineTo(xRight, y);
+                ctx.moveTo(xStart, y);
+                ctx.lineTo(targetLineEndX, y);
                 ctx.stroke();
                 ctx.restore();
 
-                railItems.push({
+                leftTargetRailItems.push({
                     rawY: y,
                     drawY: y,
                     priority,
@@ -718,8 +720,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const emphasizeBull = explicitBull || (!explicitBear && data.biasDirection !== 'bearish');
             const emphasizeBear = explicitBear || (!explicitBull && data.biasDirection !== 'bullish');
 
-            // Subtle measured-move projection ladder bar along right edge in Pro visual mode
+            // Subtle measured-move projection ladder bar along LEFT edge of the zone in Pro visual mode
             if (isProVisual && !isThermalGuard) {
+                const ribW = Math.min(14, Math.max(6, xRight - xStart));
                 const yBrkTp1 = series.priceToCoordinate(data.breakoutTargets.tp1);
                 if (emphasizeBull && yBrkTrigger !== null && yBrkTp1 !== null && yBrkTrigger > yBrkTp1 + 4) {
                     const ribH = yBrkTrigger - yBrkTp1;
@@ -727,7 +730,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     g.addColorStop(0, isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(5, 150, 105, 0.12)');
                     g.addColorStop(1, isDark ? 'rgba(16, 185, 129, 0.02)' : 'rgba(5, 150, 105, 0.02)');
                     ctx.fillStyle = g;
-                    ctx.fillRect(Math.max(xStart, xRight - 14), yBrkTp1, 14, ribH);
+                    ctx.fillRect(xStart, yBrkTp1, ribW, ribH);
                 }
                 const yBkdTp1 = series.priceToCoordinate(data.breakdownTargets.tp1);
                 if (emphasizeBear && yBkdTrigger !== null && yBkdTp1 !== null && yBkdTp1 > yBkdTrigger + 4) {
@@ -736,14 +739,14 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     g.addColorStop(0, isDark ? 'rgba(244, 63, 94, 0.16)' : 'rgba(225, 29, 72, 0.12)');
                     g.addColorStop(1, isDark ? 'rgba(244, 63, 94, 0.02)' : 'rgba(225, 29, 72, 0.02)');
                     ctx.fillStyle = g;
-                    ctx.fillRect(Math.max(xStart, xRight - 14), yBkdTrigger, 14, ribH);
+                    ctx.fillRect(xStart, yBkdTrigger, ribW, ribH);
                 }
             }
 
-            addTargetToRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
-            addTargetToRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
-            addTargetToRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
-            addTargetToRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
+            addTargetToLeftRail(data.breakoutTargets.tp1, `BRK TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
+            addTargetToLeftRail(data.breakoutTargets.tp2, `BRK TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
+            addTargetToLeftRail(data.breakdownTargets.tp1, `BKD TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
+            addTargetToLeftRail(data.breakdownTargets.tp2, `BKD TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
         }
 
         // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
@@ -843,7 +846,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const rightDockX = xRight + 10;
             const canDockRight = rightDockX + colWidth <= width - 6;
             const leftDockX = xStart - colWidth - 10;
-            const canDockLeft = !canDockRight && leftDockX >= 6;
+            // Reserve left-outside slot for TP1/TP2 targets when targets are visible
+            const canDockLeft = !canDockRight && leftTargetRailItems.length === 0 && leftDockX >= 6;
 
             // Choose cleanest rail side: right margin -> left outside box -> translucent right-edge fallback
             const railPlacement: 'right' | 'left' | 'overlay' = canDockRight
@@ -935,6 +939,92 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.fg,
                     railFont,
                     pillAlpha
+                );
+            }
+        }
+
+        // 7B. Dedicated Left-Side TP1 / TP2 Target Rail (always anchored to the LEFT side of the zone)
+        if (leftTargetRailItems.length > 0) {
+            const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
+            ctx.font = railFont;
+            const minGap = 19;
+            const topBound = Math.min(Math.max(12, topOffset + 8), Math.max(12, height - 24));
+            const botBound = Math.max(topBound + minGap, height - 12);
+            const maxSlots = Math.max(1, Math.floor((botBound - topBound) / minGap) + 1);
+
+            let visibleTargets = leftTargetRailItems;
+            if (visibleTargets.length > maxSlots) {
+                visibleTargets = [...visibleTargets]
+                    .sort((a, b) => a.priority - b.priority || a.rawY - b.rawY)
+                    .slice(0, maxSlots);
+            }
+
+            let maxColW = 114;
+            for (const item of visibleTargets) {
+                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
+                if (w > maxColW) maxColW = w;
+            }
+            const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
+            const outsideLeftX = xStart - colWidth - 10;
+            const dockedOutsideLeft = outsideLeftX >= 6;
+            const targetColX = dockedOutsideLeft ? outsideLeftX : Math.max(8, xStart + 6);
+            const targetPillAlpha = dockedOutsideLeft ? 1 : 0.84;
+
+            visibleTargets.sort((a, b) => a.rawY - b.rawY);
+            for (let i = 0; i < visibleTargets.length; i++) {
+                visibleTargets[i].drawY = clampY(visibleTargets[i].rawY, topBound, botBound);
+                if (i > 0 && visibleTargets[i].drawY - visibleTargets[i - 1].drawY < minGap) {
+                    visibleTargets[i].drawY = visibleTargets[i - 1].drawY + minGap;
+                }
+            }
+            if (visibleTargets[visibleTargets.length - 1].drawY > botBound) {
+                visibleTargets[visibleTargets.length - 1].drawY = botBound;
+                for (let i = visibleTargets.length - 2; i >= 0; i--) {
+                    if (visibleTargets[i + 1].drawY - visibleTargets[i].drawY < minGap) {
+                        visibleTargets[i].drawY = visibleTargets[i + 1].drawY - minGap;
+                    }
+                }
+            }
+            if (visibleTargets[0].drawY < topBound) {
+                const shift = topBound - visibleTargets[0].drawY;
+                for (let i = 0; i < visibleTargets.length; i++) {
+                    visibleTargets[i].drawY = Math.min(botBound, visibleTargets[i].drawY + shift);
+                }
+            }
+
+            for (const item of visibleTargets) {
+                if (dockedOutsideLeft) {
+                    const pillRightEdge = targetColX + colWidth;
+                    const elbowX = xStart - Math.max(4, Math.floor((xStart - pillRightEdge) * 0.45));
+                    ctx.save();
+                    ctx.setLineDash([2, 2]);
+                    ctx.strokeStyle = item.lineColor;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(xStart, item.rawY);
+                    if (Math.abs(item.drawY - item.rawY) <= 1) {
+                        ctx.lineTo(pillRightEdge, item.drawY);
+                    } else {
+                        ctx.lineTo(elbowX, item.rawY);
+                        ctx.lineTo(elbowX, item.drawY);
+                        ctx.lineTo(pillRightEdge, item.drawY);
+                    }
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
+                this._drawAlignedRailPill(
+                    ctx,
+                    targetColX,
+                    item.drawY,
+                    colWidth,
+                    item.title,
+                    item.priceText,
+                    item.bg,
+                    item.border,
+                    item.fg,
+                    railFont,
+                    targetPillAlpha
                 );
             }
         }

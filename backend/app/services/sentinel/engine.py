@@ -234,7 +234,11 @@ class SentinelEngine:
         return out
 
     async def _ws_broadcast_loop(self) -> None:
+        from app.services.full_backup_service import is_restore_in_progress
         while self._running:
+            if is_restore_in_progress():
+                await asyncio.sleep(2.0)
+                continue
             try:
                 if self._ws_clients:
                     health = self.health_snapshot()
@@ -262,9 +266,13 @@ class SentinelEngine:
     # ── 1. Ticker Alert Evaluation Loop ───────────────────────────────────────
 
     async def _ticker_eval_loop(self) -> None:
+        from app.services.full_backup_service import is_restore_in_progress
         # Brief initial delay so market feed seeds REST tickers first
         await asyncio.sleep(2.0)
         while self._running:
+            if is_restore_in_progress():
+                await asyncio.sleep(2.0)
+                continue
             try:
                 fired_jobs = await asyncio.to_thread(self._evaluate_ticker_alerts_sync)
                 for job in fired_jobs:
@@ -369,8 +377,12 @@ class SentinelEngine:
     # ── 2. Indicator Alert Evaluation Loop (Closed Candles) ───────────────────
 
     async def _indicator_eval_loop(self) -> None:
+        from app.services.full_backup_service import is_restore_in_progress
         await asyncio.sleep(5.0)
         while self._running:
+            if is_restore_in_progress():
+                await asyncio.sleep(2.0)
+                continue
             try:
                 active_specs = await asyncio.to_thread(self._load_active_indicator_specs)
                 if active_specs:

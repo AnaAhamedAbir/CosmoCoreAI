@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,12 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB (matches nginx client_max_body_si
 MAX_SQL_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GB zip-bomb guard
 MAX_UPLOADS_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MB uploads guard
 SAFETY_BACKUP_PATH = Path(tempfile.gettempdir()) / "cosmo_pre_restore_safety.sql.gz"
+_RESTORE_IN_PROGRESS = threading.Event()
+
+
+def is_restore_in_progress() -> bool:
+    """Return True while a live database restore is executing in this backend process."""
+    return _RESTORE_IN_PROGRESS.is_set()
 
 _PG_DUMP_WARNING_PREFIXES = (
     "pg_dump: warning:",
@@ -843,7 +850,8 @@ def restore_full_backup_file(
         except Exception as exc:
             logger.warning(f"[FullRestore] Could not create pre-restore safety snapshot: {exc}")
 
-        # 2. Signal friendly banner to active clients
+        # 2. Pause in-process background DB loops & signal friendly banner to active clients
+        _RESTORE_IN_PROGRESS.set()
         _set_restore_banner(True, "Full database restore in progress — active sessions will resume shortly...")
 
         # 3. Release SQLAlchemy connections & terminate competing sessions so DROP TABLE cannot hang
@@ -950,5 +958,6 @@ def restore_full_backup_file(
             "warnings": warnings,
         }
     finally:
+        _RESTORE_IN_PROGRESS.clear()
         _set_restore_banner(False)
         shutil.rmtree(work_dir, ignore_errors=True)

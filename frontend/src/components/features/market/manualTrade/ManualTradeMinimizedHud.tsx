@@ -878,7 +878,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             </span>
 
             {notionalPreview > 0 && (
-              <span className="hud-cta-chip hidden min-[390px]:inline text-[10px] font-mono tabular-nums text-white/90 font-semibold shrink-0 px-1 py-[1px] rounded bg-black/20">
+              <span className="hud-cta-chip hidden sm:inline text-[10px] font-mono tabular-nums text-white/90 font-semibold shrink-0 px-1 py-[1px] rounded bg-black/20">
                 ${notionalPreview >= 1000 ? `${(notionalPreview / 1000).toFixed(1)}k` : notionalPreview.toFixed(0)}
               </span>
             )}

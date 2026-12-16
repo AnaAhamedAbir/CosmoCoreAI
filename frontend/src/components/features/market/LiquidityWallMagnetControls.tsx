@@ -1,5 +1,5 @@
 import React from 'react';
-import { Magnet, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
+import { Anchor, Crosshair, Layers, Magnet, Pin, RefreshCw, ShieldCheck, X, Zap } from 'lucide-react';
 import {
   OrderbookWall,
   WallTargetsSummary,
@@ -52,11 +52,11 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
       data-no-drag="true"
       onMouseDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
-      className="flex flex-col gap-1 px-2 py-1 rounded-lg bg-amber-950/20 border border-amber-400/35 shadow-[0_0_12px_rgba(245,158,11,0.12)]"
+      className="flex flex-col gap-1.5 px-2.5 py-2 rounded-xl bg-[#050810]/90 border border-amber-400/25"
     >
       <div className="flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1 text-[9px] font-mono font-black uppercase tracking-wider text-amber-300 min-w-0">
-          <Magnet className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+        <div className="flex items-center gap-1.5 text-[9.5px] font-mono tabular-nums font-bold uppercase tracking-wider text-amber-300 min-w-0">
+          <Magnet className="w-3 h-3 text-amber-400 shrink-0" />
           <span className="truncate">WALL MAGNET (+{frontRunTicks}t)</span>
           {activePinnedPrice > 0 && (
             <button
@@ -66,19 +66,25 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
                 onClearPinnedPrice();
               }}
               onPointerDown={(e) => e.stopPropagation()}
-              className="px-1 py-0.2 rounded bg-cyan-500/20 hover:bg-rose-500/30 border border-cyan-400/40 hover:border-rose-400/50 text-cyan-200 hover:text-rose-200 text-[8.5px] font-mono font-bold cursor-pointer transition-all shrink-0"
+              className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md bg-white/[0.07] hover:bg-rose-500/25 border border-white/[0.15] hover:border-rose-400/45 text-slate-200 hover:text-rose-200 text-[9px] font-mono tabular-nums font-semibold cursor-pointer transition-colors shrink-0 leading-none"
               title={
                 orderType === 'SmartPeg'
                   ? 'Clear SmartPeg Wall Anchor Cap'
                   : 'Reset Limit Price back to Auto Best Limit (BBO)'
               }
             >
-              {orderType === 'SmartPeg' ? '⚓' : '📌'} ${formatDisplayPrice(activePinnedPrice)} ✕
+              {orderType === 'SmartPeg' ? (
+                <Anchor className="w-2.5 h-2.5 shrink-0" />
+              ) : (
+                <Pin className="w-2.5 h-2.5 shrink-0" />
+              )}
+              <span>${formatDisplayPrice(activePinnedPrice)}</span>
+              <X className="w-2.5 h-2.5 shrink-0" />
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           {orderType === 'SmartPeg' && (
             <button
               type="button"
@@ -87,20 +93,31 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
                 onCyclePegStrategy();
               }}
               onPointerDown={(e) => e.stopPropagation()}
-              className={`px-1.5 py-0.2 rounded text-[8.5px] font-mono font-extrabold uppercase border cursor-pointer transition-all ${
+              className={`inline-flex items-center gap-1 px-1.5 py-[3px] rounded-md text-[9px] font-mono font-bold uppercase border cursor-pointer transition-colors leading-none ${
                 smartPegStrategy === 'wall_aware'
-                  ? 'bg-orange-500/25 border-orange-400/60 text-orange-200'
+                  ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
                   : smartPegStrategy === 'inside_spread'
-                    ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
-                    : 'bg-white/5 border-white/15 text-gray-300'
+                    ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                    : 'bg-white/[0.05] border-white/[0.12] text-slate-200'
               }`}
               title="Click to cycle SmartPeg Strategy: Top BBO -> Inside-Spread -> Wall-Aware"
             >
-              {smartPegStrategy === 'wall_aware'
-                ? `🧱 WALL${smartPegAntiSpoof ? ' + SPOOF GUARD' : ''}`
-                : smartPegStrategy === 'inside_spread'
-                  ? '🎯 INSIDE-SPREAD'
-                  : '⚡ TOP BBO'}
+              {smartPegStrategy === 'wall_aware' ? (
+                <>
+                  <Layers className="w-2.5 h-2.5 shrink-0" />
+                  <span>WALL{smartPegAntiSpoof ? ' + GUARD' : ''}</span>
+                </>
+              ) : smartPegStrategy === 'inside_spread' ? (
+                <>
+                  <Crosshair className="w-2.5 h-2.5 shrink-0" />
+                  <span>INSIDE</span>
+                </>
+              ) : (
+                <>
+                  <Zap className="w-2.5 h-2.5 shrink-0" />
+                  <span>TOP BBO</span>
+                </>
+              )}
             </button>
           )}
           <button
@@ -110,7 +127,7 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
               onRefreshWalls();
             }}
             onPointerDown={(e) => e.stopPropagation()}
-            className="p-0.5 rounded bg-white/5 hover:bg-amber-500/20 border border-white/10 text-gray-400 hover:text-amber-300 transition-colors cursor-pointer"
+            className="p-1 rounded-md bg-white/[0.04] hover:bg-amber-500/20 border border-white/[0.09] text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
             title="Scan Live L2 Orderbook Walls"
           >
             <RefreshCw className={`w-2.5 h-2.5 ${isFetchingWalls ? 'animate-spin text-amber-400' : ''}`} />
@@ -118,7 +135,7 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           disabled={!nearestBuyWall || !buyFrontRunPrice}
@@ -129,10 +146,10 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
             }
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className={`px-1.5 py-1 rounded border text-[9.5px] font-mono flex items-center justify-between gap-1 transition-all ${
+          className={`px-2 py-1.5 rounded-lg border text-[10px] font-mono tabular-nums flex items-center justify-between gap-1 transition-all ${
             nearestBuyWall && buyFrontRunPrice
-              ? 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-500/40 text-emerald-200 cursor-pointer active:scale-95'
-              : 'bg-white/[0.02] border-white/5 text-gray-500 cursor-not-allowed'
+              ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-200 cursor-pointer active:scale-[0.98]'
+              : 'bg-white/[0.02] border-white/[0.06] text-slate-500 cursor-not-allowed'
           }`}
           title={
             nearestBuyWall && buyFrontRunPrice
@@ -140,11 +157,14 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
               : 'No nearby Buy Support Wall detected yet'
           }
         >
-          <span className="truncate font-bold">
-            🟢 {buyFrontRunPrice ? `$${formatDisplayPrice(buyFrontRunPrice)}` : 'No Buy Wall'}
+          <span className="inline-flex items-center gap-1.5 truncate font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+            <span className="truncate">
+              {buyFrontRunPrice ? `$${formatDisplayPrice(buyFrontRunPrice)}` : 'No Buy Wall'}
+            </span>
           </span>
           {nearestBuyWall?.size ? (
-            <span className="text-[8.5px] px-1 rounded bg-emerald-950/80 text-emerald-300 shrink-0 font-bold">
+            <span className="text-[9px] px-1.5 py-[2px] rounded bg-emerald-950/75 text-emerald-300 shrink-0 font-bold leading-none">
               {formatWallSizeCompact(nearestBuyWall.size)}
             </span>
           ) : null}
@@ -160,10 +180,10 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
             }
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className={`px-1.5 py-1 rounded border text-[9.5px] font-mono flex items-center justify-between gap-1 transition-all ${
+          className={`px-2 py-1.5 rounded-lg border text-[10px] font-mono tabular-nums flex items-center justify-between gap-1 transition-all ${
             nearestSellWall && sellFrontRunPrice
-              ? 'bg-rose-500/15 hover:bg-rose-500/30 border-rose-500/40 text-rose-200 cursor-pointer active:scale-95'
-              : 'bg-white/[0.02] border-white/5 text-gray-500 cursor-not-allowed'
+              ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-200 cursor-pointer active:scale-[0.98]'
+              : 'bg-white/[0.02] border-white/[0.06] text-slate-500 cursor-not-allowed'
           }`}
           title={
             nearestSellWall && sellFrontRunPrice
@@ -171,11 +191,14 @@ export const HudWallMagnetBar: React.FC<HudWallMagnetBarProps> = ({
               : 'No nearby Sell Resistance Wall detected yet'
           }
         >
-          <span className="truncate font-bold">
-            🔴 {sellFrontRunPrice ? `$${formatDisplayPrice(sellFrontRunPrice)}` : 'No Sell Wall'}
+          <span className="inline-flex items-center gap-1.5 truncate font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
+            <span className="truncate">
+              {sellFrontRunPrice ? `$${formatDisplayPrice(sellFrontRunPrice)}` : 'No Sell Wall'}
+            </span>
           </span>
           {nearestSellWall?.size ? (
-            <span className="text-[8.5px] px-1 rounded bg-rose-950/80 text-rose-300 shrink-0 font-bold">
+            <span className="text-[9px] px-1.5 py-[2px] rounded bg-rose-950/75 text-rose-300 shrink-0 font-bold leading-none">
               {formatWallSizeCompact(nearestSellWall.size)}
             </span>
           ) : null}

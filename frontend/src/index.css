@@ -1343,6 +1343,8 @@ html.light .cosmo-theme-modal [class*="bg-slate-8"],
 html.light .cosmo-theme-modal [class*="bg-gray-9"],
 html.light .cosmo-theme-modal [class*="bg-gray-8"],
 html.light .cosmo-theme-modal [class*="bg-blue-95"],
+html.light .cosmo-theme-modal [class*="bg-indigo-95"],
+html.light .cosmo-theme-modal [class*="bg-amber-95"],
 html.light .cosmo-theme-modal [class*="bg-emerald-95"],
 html.light .cosmo-theme-modal [class*="bg-rose-95"],
 html.light .cosmo-theme-modal [class*="bg-white/"],
@@ -1393,6 +1395,7 @@ html.light .cosmo-theme-modal [class*="text-yellow-4"] {
 html.light .cosmo-theme-modal [class*="text-cyan-2"],
 html.light .cosmo-theme-modal [class*="text-cyan-3"],
 html.light .cosmo-theme-modal [class*="text-cyan-4"],
+html.light .cosmo-theme-modal [class*="text-sky-2"],
 html.light .cosmo-theme-modal [class*="text-sky-3"],
 html.light .cosmo-theme-modal [class*="text-sky-4"] {
   color: #0369a1 !important;
@@ -1405,6 +1408,8 @@ html.light .cosmo-theme-modal [class*="text-teal-4"] {
 }
 
 html.light .cosmo-theme-modal [class*="text-blue-2"],
+html.light .cosmo-theme-modal [class*="text-indigo-1"],
+html.light .cosmo-theme-modal [class*="text-indigo-2"],
 html.light .cosmo-theme-modal [class*="text-indigo-3"],
 html.light .cosmo-theme-modal [class*="text-indigo-4"],
 html.light .cosmo-theme-modal [class*="text-violet-3"],
@@ -1503,6 +1508,7 @@ html.light .cosmo-theme-modal button[class*="bg-emerald-6"]:not([class*="/1"]):n
 html.light .cosmo-theme-modal button[class*="bg-emerald-5"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
 html.light .cosmo-theme-modal button[class*="bg-green-6"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
 html.light .cosmo-theme-modal button[class*="bg-red-6"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
+html.light .cosmo-theme-modal button[class*="bg-rose-6"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
 html.light .cosmo-theme-modal button[class*="bg-blue-6"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
 html.light .cosmo-theme-modal button[class*="bg-orange-5"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) *,
 html.light .cosmo-theme-modal button[class*="bg-brand-primary"]:not([class*="/1"]):not([class*="/2"]):not([class*="/3"]) * {
@@ -1520,6 +1526,19 @@ html.light .cosmo-theme-modal button[class~="text-slate-950"] *,
 html.light .cosmo-theme-modal [class~="text-slate-950"],
 html.light .cosmo-theme-modal [class~="text-slate-950"] * {
   color: #020617 !important;
+}
+
+/* Precision HUD micro-surfaces in Light mode (slider track, tick dots, translucent CTA badges) */
+html.light .cosmo-theme-modal .hud-slider-track {
+  background-color: #cbd5e1 !important;
+}
+html.light .cosmo-theme-modal .hud-slider-dot-idle {
+  background-color: #ffffff !important;
+  border-color: #94a3b8 !important;
+}
+html.light .cosmo-theme-modal .hud-cta-chip {
+  background-color: rgba(0, 0, 0, 0.2) !important;
+  color: #ffffff !important;
 }
 
 /* Clean light scrollbar inside adaptive modals */

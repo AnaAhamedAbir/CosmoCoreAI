@@ -1,5 +1,5 @@
 import React from 'react';
-import { Scale, ShieldAlert, TrendingUp, Flame, Clock } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Scale, ShieldAlert, TrendingUp, Flame, Clock } from 'lucide-react';
 import { RiskSizingResult, TradePnlPreview } from '../../../utils/riskAndPnlCalculator';
 import {
   formatFeeRatePct,
@@ -32,8 +32,8 @@ export const RiskSizingSubBar: React.FC<RiskSizingSubBarProps> = ({
   const unit = sizeMode === 'risk_usd' ? '$' : '%';
 
   return (
-    <div className={`${compact ? 'space-y-1 pt-0.5' : 'space-y-1.5 pt-1 border-t border-cyan-500/15'}`}>
-      <div className="flex items-center justify-between gap-1 flex-wrap">
+    <div className={`${compact ? 'space-y-1.5 pt-0.5' : 'space-y-1.5 pt-1 border-t border-white/[0.08]'}`}>
+      <div className="flex items-center justify-between gap-1.5 flex-wrap">
         <div className="flex items-center gap-1 flex-wrap">
           {presets.map((val) => {
             const active = riskInput === val;
@@ -46,10 +46,10 @@ export const RiskSizingSubBar: React.FC<RiskSizingSubBarProps> = ({
                   onSelectRiskPreset(val);
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
-                className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                className={`px-1.5 py-1 rounded-md font-mono tabular-nums text-[10px] font-semibold border transition-all cursor-pointer active:scale-95 leading-none ${
                   active
-                    ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200 shadow-[0_0_8px_rgba(16,185,129,0.3)]'
-                    : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/10 text-gray-400 hover:text-white'
+                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                    : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/[0.08] text-slate-400 hover:text-slate-100'
                 }`}
               >
                 {sizeMode === 'risk_usd' ? `$${val}` : `${val}${unit}`}
@@ -58,29 +58,32 @@ export const RiskSizingSubBar: React.FC<RiskSizingSubBarProps> = ({
           })}
         </div>
         {riskCalc.targetSlPrice && riskCalc.slDistancePct > 0 && (
-          <span className="text-[9.5px] font-mono text-gray-400">
-            SL @ <strong className="text-rose-300">${formatDisplayPrice(riskCalc.targetSlPrice)}</strong> ({riskCalc.slDistancePct.toFixed(2)}%)
+          <span className="text-[9.5px] font-mono tabular-nums text-slate-400">
+            SL <strong className="text-rose-300">${formatDisplayPrice(riskCalc.targetSlPrice)}</strong> ({riskCalc.slDistancePct.toFixed(2)}%)
           </span>
         )}
       </div>
 
       {riskCalc.baseAmount > 0 && (
-        <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-emerald-950/25 border border-emerald-500/25 text-[10px] font-mono">
-          <span className="text-emerald-300">
-            Risk <strong>${riskCalc.riskUsd.toFixed(2)}</strong> ➔ Qty:{' '}
-            <strong className="text-white">
-              {riskCalc.baseAmount < 1 ? riskCalc.baseAmount.toFixed(5) : riskCalc.baseAmount.toFixed(2)} {baseCurrency}
-            </strong>
+        <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-emerald-950/25 border border-emerald-500/25 text-[10px] font-mono tabular-nums">
+          <span className="inline-flex items-center gap-1 text-emerald-300">
+            <span>Risk <strong>${riskCalc.riskUsd.toFixed(2)}</strong></span>
+            <ArrowRight className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+            <span>
+              <strong className="text-slate-100">
+                {riskCalc.baseAmount < 1 ? riskCalc.baseAmount.toFixed(5) : riskCalc.baseAmount.toFixed(2)} {baseCurrency}
+              </strong>
+            </span>
           </span>
-          <span className="text-cyan-300 font-bold">
+          <span className="text-slate-200 font-semibold">
             ≈ ${riskCalc.quoteNotional.toFixed(2)} {quoteCurrency}
           </span>
         </div>
       )}
 
       {riskCalc.warning && (
-        <div className="px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[9.5px] font-mono flex items-center gap-1">
-          <span>⚠️</span>
+        <div className="px-2 py-1 rounded-lg bg-amber-950/35 border border-amber-500/35 text-amber-200 text-[9.5px] font-mono flex items-center gap-1.5">
+          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
           <span>{riskCalc.warning}</span>
         </div>
       )}

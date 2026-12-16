@@ -20,12 +20,29 @@ const MotionButton = motion.button as any;
 
 const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
   const ctx = useManualTradeModal(props);
+  const [isHudGhostMode, setIsHudGhostMode] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cosmo_manual_hud_ghost_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHudGhostMode = React.useCallback(() => {
+    setIsHudGhostMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('cosmo_manual_hud_ghost_mode_v1', next ? '1' : '0');
+      } catch { }
+      return next;
+    });
+  }, []);
   const {
     activeBrackets,
     activeDragLine,
     activePair,
     activeSymbol,
     activeTerminalTab,
+    aiRejectNotice,
     apiKeys,
     availablePairs,
     balanceData,
@@ -50,6 +67,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
     handleStartDrag,
     handleStopSmartChase,
     handleStopSmartPeg,
+    hudDrawer,
     hudPos,
     isAutoLimit,
     isClosingPosition,
@@ -57,6 +75,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
     isFutures,
     isIceberg,
     isInverseFutures,
+    isLatencyWarning,
     isLoadingBalance,
     isLoadingFees,
     isLoadingPosition,
@@ -264,20 +283,27 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                 contain: 'layout paint style',
                 backfaceVisibility: 'hidden',
               }}
-              className={`cosmo-theme-modal fixed rounded-xl ${isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-cyan'
+              className={`cosmo-theme-modal fixed ${isMinimized ? 'rounded-2xl' : 'rounded-xl'} ${
+                isMinimized || isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-cyan'
                 } ${isMinimized
-                  ? isThermalGuardActive
-                    ? 'w-[468px] max-w-[calc(100vw-12px)] bg-[#0B0E14]/95 border-cyan-500/45 shadow-[0_10px_28px_rgba(0,0,0,0.9)]'
-                    : 'w-[468px] max-w-[calc(100vw-12px)] bg-[#070b14] bg-gradient-to-b from-[#0b1120]/95 via-[#070b14]/[0.98] to-[#05070d]/[0.98] border-cyan-500/40 shadow-[0_10px_32px_rgba(0,0,0,0.85),0_0_20px_rgba(6,182,212,0.18),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-xl'
+                  ? `${isHudGhostMode && hudDrawer === 'none' && !isLatencyWarning && !aiRejectNotice && !activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging' || b?.anti_wick_state === 'holding_dwell' || b?.anti_wick_state === 'holding_candle') ? 'opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200' : ''} ${isThermalGuardActive
+                    ? 'w-[448px] max-w-[calc(100vw-12px)] bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+                    : 'w-[448px] max-w-[calc(100vw-12px)] bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'}`
                   : isThermalGuardActive
                     ? 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#080c16] border-cyan-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                     : 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#070b14] bg-gradient-to-b from-[#0b1120]/95 via-[#070b14]/[0.98] to-[#05070d]/[0.98] border-cyan-500/40 shadow-[0_14px_40px_rgba(0,0,0,0.85),0_0_24px_rgba(6,182,212,0.18),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-2xl'
                 } border z-[99999] overflow-hidden select-none`}
             >
-              <FloatingModalCyberFX color="cyan" isThermalGuard={isThermalGuardActive} />
+              {!isMinimized && (
+                <FloatingModalCyberFX color="cyan" isThermalGuard={isThermalGuardActive} />
+              )}
 
               {isMinimized ? (
-                <ManualTradeMinimizedHud ctx={ctx} />
+                <ManualTradeMinimizedHud
+                  ctx={ctx}
+                  isGhostMode={isHudGhostMode}
+                  onToggleGhostMode={toggleHudGhostMode}
+                />
               ) : (() => {
                 const activePeg = activeBrackets.find(b => b.status === 'pegging');
                 const activeChase = activeBrackets.find(b => b.status === 'chasing');

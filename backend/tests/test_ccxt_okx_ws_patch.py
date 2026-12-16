@@ -1,10 +1,11 @@
+import asyncio
 import unittest
 from unittest.mock import MagicMock
 
 import ccxt.pro as ccxtpro
 from ccxt.base.errors import ExchangeError
 
-from app.core.ccxt_patches import apply_ccxt_patches
+from app.core.ccxt_patches import _patch_ws_client_receive_loop, apply_ccxt_patches
 
 
 class TestCcxtOkxWsPatch(unittest.TestCase):
@@ -77,6 +78,107 @@ class TestCcxtOkxWsPatch(unittest.TestCase):
         apply_ccxt_patches()
         self.assertIs(ccxtpro.okx.describe, describe_before)
         self.assertIs(ccxtpro.okx.handle_error_message, handler_before)
+
+    def test_ws_client_receive_loop_handles_cancelled_task(self):
+        # Simulate ccxt<=4.5.56 Client.receive_loop that calls resolved.exception()
+        # without checking resolved.cancelled() first.
+        class LegacyWsClient:
+            def __init__(self, loop):
+                self.asyncio_loop = loop
+                self.handled = []
+                self.rejected = []
+                self.tasks = []
+
+            async def receive(self):
+                await asyncio.sleep(10)
+                return "msg"
+
+            def receive_loop(self):
+                task = self.asyncio_loop.create_task(self.receive())
+                self.tasks.append(task)
+
+                def after_interrupt(resolved):
+                    exc = resolved.exception()
+                    if exc is None:
+                        self.handled.append(resolved.result())
+                    else:
+                        self.rejected.append(exc)
+
+                task.add_done_callback(after_interrupt)
+
+        _patch_ws_client_receive_loop(LegacyWsClient)
+
+        async def run():
+            loop = asyncio.get_running_loop()
+            loop_exceptions = []
+            loop.set_exception_handler(lambda _l, ctx: loop_exceptions.append(ctx))
+
+            client = LegacyWsClient(loop)
+            client.receive_loop()
+            # Ensure receive was restored cleanly on instance
+            self.assertNotIn("receive", client.__dict__)
+            self.assertIs(client.asyncio_loop, loop)
+
+            client.tasks[0].cancel()
+            try:
+                await client.tasks[0]
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(0)
+            return loop_exceptions, client
+
+        loop_exceptions, client = asyncio.run(run())
+        self.assertEqual(loop_exceptions, [])
+        self.assertEqual(client.handled, [])
+        self.assertEqual(client.rejected, [])
+
+    def test_ws_client_receive_loop_still_passes_real_errors_and_messages(self):
+        class LegacyWsClient:
+            def __init__(self, loop):
+                self.asyncio_loop = loop
+                self.handled = []
+                self.rejected = []
+                self.tasks = []
+                self.mode = "ok"
+
+            async def receive(self):
+                if self.mode == "err":
+                    raise RuntimeError("boom")
+                return "hello"
+
+            def receive_loop(self):
+                task = self.asyncio_loop.create_task(self.receive())
+                self.tasks.append(task)
+
+                def after_interrupt(resolved):
+                    exc = resolved.exception()
+                    if exc is None:
+                        self.handled.append(resolved.result())
+                    else:
+                        self.rejected.append(str(exc))
+
+                task.add_done_callback(after_interrupt)
+
+        _patch_ws_client_receive_loop(LegacyWsClient)
+
+        async def run():
+            loop = asyncio.get_running_loop()
+            client = LegacyWsClient(loop)
+            client.receive_loop()
+            await asyncio.sleep(0)
+            client.mode = "err"
+            client.receive_loop()
+            for t in client.tasks:
+                try:
+                    await t
+                except RuntimeError:
+                    pass
+            await asyncio.sleep(0)
+            return client
+
+        client = asyncio.run(run())
+        self.assertEqual(client.handled, ["hello"])
+        self.assertEqual(client.rejected, ["boom"])
 
 
 if __name__ == "__main__":

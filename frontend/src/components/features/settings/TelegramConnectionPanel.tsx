@@ -30,19 +30,24 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
     const [isLoadingLink, setIsLoadingLink] = useState(false);
     const [isDisconnectModalOpen, setIsDisconnectModalOpen] = useState(false);
 
+    const refreshConnectLink = async () => {
+        setIsLoadingLink(true);
+        try {
+            const data = await notificationService.getTelegramConnectLink();
+            setConnectLink(data.link);
+        } catch (err: any) {
+            console.error("Failed to load connect link", err);
+            if (err.response?.status === 400) {
+                setMode('advanced');
+            }
+        } finally {
+            setIsLoadingLink(false);
+        }
+    };
+
     useEffect(() => {
         if (mode === 'quick' && !connectLink) {
-            setIsLoadingLink(true);
-            notificationService.getTelegramConnectLink()
-                .then(data => setConnectLink(data.link))
-                .catch(err => {
-                    console.error("Failed to load connect link", err);
-                    // Fallback to advanced if the server isn't configured for master bot
-                    if (err.response?.status === 400) {
-                        setMode('advanced');
-                    }
-                })
-                .finally(() => setIsLoadingLink(false));
+            void refreshConnectLink();
         }
     }, [mode, connectLink]);
 
@@ -69,8 +74,11 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
             onChange({
                 telegram_chat_id: '',
                 telegram_bot_token: '',
+                use_master_bot: false,
+                is_enabled: false,
             });
             setIsDisconnectModalOpen(false);
+            setConnectLink(null);
             showToast('Telegram disconnected successfully!', 'success');
         } catch (e: any) {
             showToast(`Failed to disconnect: ${e.response?.data?.detail || e.message}`, 'error');
@@ -170,7 +178,14 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                                     rel="noopener noreferrer"
                                     className={`inline-flex items-center justify-center px-5 py-2.5 bg-[#2AABEE] hover:bg-[#229ED9] text-white rounded-xl font-medium transition-colors shadow-sm ${isLoadingLink ? 'opacity-50 cursor-not-allowed' : ''}`}
                                     onClick={(e) => {
-                                        if (isLoadingLink || !connectLink) e.preventDefault();
+                                        if (isLoadingLink || !connectLink) {
+                                            e.preventDefault();
+                                            return;
+                                        }
+                                        // Token is single-use: rotate a fresh link after opening Telegram
+                                        window.setTimeout(() => {
+                                            setConnectLink(null);
+                                        }, 1500);
                                     }}
                                 >
                                     {isLoadingLink ? 'Loading...' : 'Connect Telegram'}
@@ -195,7 +210,13 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                                         rel="noopener noreferrer"
                                         className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-slate-300 rounded-md text-xs font-medium transition-colors ${isLoadingLink ? 'opacity-50 cursor-not-allowed' : ''}`}
                                         onClick={(e) => {
-                                            if (isLoadingLink || !connectLink) e.preventDefault();
+                                            if (isLoadingLink || !connectLink) {
+                                                e.preventDefault();
+                                                return;
+                                            }
+                                            window.setTimeout(() => {
+                                                setConnectLink(null);
+                                            }, 1500);
                                         }}
                                         title="Reconnect with another Telegram account"
                                     >

@@ -96,15 +96,16 @@ const ProfileTab: React.FC = () => {
 
         setSaveStatus('saving');
         try {
-            let nextName = userProfile.fullName;
-            if (nameChanged) {
-                const updated = await updateMyProfile({ full_name: trimmedName });
-                nextName = updated?.full_name || trimmedName;
-            }
+            const payload: { full_name?: string; timezone?: string; currency?: string } = {};
+            if (nameChanged) payload.full_name = trimmedName;
+            if (timezone !== userProfile.timezone) payload.timezone = timezone;
+            if (currency !== userProfile.currency) payload.currency = currency;
+
+            const updated = await updateMyProfile(payload);
             updateUserProfile({
-                fullName: nextName,
-                timezone,
-                currency,
+                fullName: updated?.full_name || trimmedName,
+                timezone: updated?.timezone || timezone,
+                currency: updated?.currency || currency,
             });
             setSaveStatus('saved');
             showToast('Profile & desk preferences saved!', 'success');

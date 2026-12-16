@@ -26,8 +26,16 @@ services:
       - NUMBA_NUM_THREADS=1
       - MALLOC_ARENA_MAX=2
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/api/v1/system/ping >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
     env_file:
       - .env
 
@@ -45,8 +53,12 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -75,8 +87,12 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -103,8 +119,12 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - redis
-      - db
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -126,8 +146,12 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -145,6 +169,11 @@ services:
       - ./redis.conf:/usr/local/etc/redis/redis.conf
     expose:
       - "6379"  # Internal only — NOT exposed to the public internet
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping 2>&1 | grep -Eq 'PONG|NOAUTH'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
   # 4. Frontend Service
   frontend:
@@ -159,7 +188,8 @@ services:
     ports:
       - "2026:2026"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
       - VITE_BACKEND_URL=http://localhost:8000
       - INTERNAL_BACKEND_URL=http://backend:8000
@@ -177,6 +207,12 @@ services:
       - "5432"
     volumes:
       - postgres_data:/home/postgres/pgdata/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-cosmouser} -d $${POSTGRES_DB:-cosmoquant_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   # 6. Optional SaaS Scale Services (activate with: docker compose --profile scale up -d)
   clickhouse:
@@ -205,9 +241,14 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - db
-      - redis
-      - clickhouse
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      clickhouse:
+        condition: service_started
     env_file:
       - .env
     environment:

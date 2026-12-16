@@ -1196,15 +1196,16 @@ def run_session_monitor_task():
     """
     Periodic Task: Check for trading session starts every minute.
     """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
         from app.services.session_monitor import SessionMonitorService
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
         loop.run_until_complete(SessionMonitorService.check_and_notify_sessions())
-        loop.close()
         return "Session check completed"
     except Exception as e:
         return f"Session check failed: {str(e)}"
+    finally:
+        loop.close()
 
 
 @celery_app.task
@@ -1258,16 +1259,23 @@ def broadcast_container_logs():
         if not is_docker_daemon_configured():
             return "Broadcast skipped (Docker daemon not mounted/configured)"
 
-        from app.db.session import SessionLocal
+        from app.models import User
         from app.models.notification import NotificationSettings
 
-        # Pre-check in sync context whether anyone wants live logs
+        # Pre-check in sync context whether any platform superuser wants live container logs
         # (avoids SQLAlchemy MissingGreenlet when querying inside async)
         db = _new_db()
         try:
-            active_setting = db.query(NotificationSettings).filter(
-                NotificationSettings.broadcast_live_logs == True
-            ).first()
+            active_setting = (
+                db.query(NotificationSettings)
+                .join(User, User.id == NotificationSettings.user_id)
+                .filter(
+                    User.is_superuser == True,
+                    User.is_active == True,
+                    NotificationSettings.broadcast_live_logs == True,
+                )
+                .first()
+            )
         finally:
             db.close()
 

@@ -99,11 +99,11 @@ class NotificationService:
 
             if not snap:
                 logger.info(f"Notification settings not found for user {user_id}")
-                return
+                return False
 
             if not snap["is_enabled"]:
                 logger.info(f"Notifications disabled for user {user_id}")
-                return
+                return False
 
             if alert_type:
                 row_obj = snap.get("row")
@@ -115,7 +115,7 @@ class NotificationService:
                     allowed = True
                 if not allowed:
                     logger.info(f"Notification alert_type '{alert_type}' is disabled for user {user_id}")
-                    return
+                    return False
 
             if snap["use_master_bot"]:
                 from app.core.config import settings as app_settings
@@ -127,7 +127,7 @@ class NotificationService:
 
             if not bot_token or not chat_id:
                 logger.warning(f"Incomplete Telegram credentials for user {user_id}")
-                return
+                return False
 
             bot = _make_bot(bot_token)
             
@@ -141,13 +141,13 @@ class NotificationService:
                 try:
                     await bot.send_message(chat_id=chat_id, text=message, parse_mode=parse_mode)
                     logger.info(f"Notification sent to user {user_id}")
-                    break 
+                    return True
                 except telegram.error.BadRequest as br:
                     if parse_mode:
                         logger.warning(f"Telegram parse_mode '{parse_mode}' error ({br}), retrying as plain text...")
                         await bot.send_message(chat_id=chat_id, text=message, parse_mode=None)
                         logger.info(f"Notification sent to user {user_id} (fallback plain text)")
-                        break
+                        return True
                     raise
                 except telegram.error.TimedOut:
                     if retries > 0:
@@ -165,10 +165,14 @@ class NotificationService:
                 f"[TelegramNotify] Timed out sending to user {user_id} — "
                 "check network connectivity to api.telegram.org"
             )
+            return False
         except telegram.error.NetworkError as e:
             logger.warning(f"[TelegramNotify] Network error for user {user_id}: {e}")
+            return False
         except Exception as e:
             logger.error(f"[TelegramNotify] Unexpected error for user {user_id}: {e}")
+            return False
+        return False
 
     @staticmethod
     async def send_voice(
@@ -350,20 +354,28 @@ class NotificationService:
     @staticmethod
     async def broadcast_admin_alert(db: Session, message: str, parse_mode: str = None):
         """
-        Sends a system-level broadcast alert to all users with active Telegram notifications.
-        Useful for background tasks (Auto-Archiver, System Errors).
+        Sends a system-level broadcast alert strictly to SUPERUSER accounts with active Telegram notifications.
+        Multi-tenant SaaS safe: never leaks admin/system alerts to regular customers.
         """
         try:
             from sqlalchemy import or_
-            active_users = db.query(NotificationSettings).filter(
-                NotificationSettings.is_enabled == True,
-                NotificationSettings.telegram_chat_id != None,
-                NotificationSettings.telegram_chat_id != "",
-                or_(
-                    NotificationSettings.telegram_bot_token != None,
-                    NotificationSettings.use_master_bot == True
+            from app.models import User
+            active_users = (
+                db.query(NotificationSettings)
+                .join(User, User.id == NotificationSettings.user_id)
+                .filter(
+                    User.is_superuser == True,
+                    User.is_active == True,
+                    NotificationSettings.is_enabled == True,
+                    NotificationSettings.telegram_chat_id != None,
+                    NotificationSettings.telegram_chat_id != "",
+                    or_(
+                        NotificationSettings.telegram_bot_token != None,
+                        NotificationSettings.use_master_bot == True,
+                    ),
                 )
-            ).all()
+                .all()
+            )
 
             for settings in active_users:
                 try:

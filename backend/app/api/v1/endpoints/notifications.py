@@ -1,3 +1,4 @@
+import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
@@ -5,8 +6,12 @@ from app.schemas.notification import NotificationSettingsCreate, NotificationSet
 from app.models.notification import NotificationSettings
 from app.models import User
 from app.services.notification import NotificationService
+from app.utils import get_redis_client
 
 router = APIRouter()
+
+TELEGRAM_CONNECT_TOKEN_PREFIX = "tg:connect_token:"
+TELEGRAM_CONNECT_TOKEN_TTL_SECONDS = 900  # 15 minutes, single-use
 
 @router.get("/settings", response_model=NotificationSettingsResponse)
 def get_notification_settings(
@@ -37,6 +42,11 @@ def update_notification_settings(
     for field in ("telegram_chat_id", "telegram_bot_token"):
         if field in update_data and (update_data[field] == "" or update_data[field] is None):
             update_data[field] = None
+
+    # Multi-tenant SaaS isolation: only platform superusers may subscribe to infrastructure logs/errors
+    if not getattr(current_user, "is_superuser", False):
+        update_data["alert_server_errors"] = False
+        update_data["broadcast_live_logs"] = False
 
     if not settings:
         settings = NotificationSettings(user_id=current_user.id, **update_data)
@@ -89,10 +99,26 @@ def get_telegram_connect_link(
     # Remove @ if it exists
     if bot_username.startswith("@"):
         bot_username = bot_username[1:]
-        
-    payload = f"user_{current_user.id}"
+
+    # Generate a cryptographically random, single-use, time-limited token in Redis
+    # (prevents predictable /start user_<id> Telegram account hijacking in multi-tenant SaaS)
+    token = secrets.token_urlsafe(24)
+    try:
+        redis_client = get_redis_client()
+        redis_client.setex(
+            f"{TELEGRAM_CONNECT_TOKEN_PREFIX}{token}",
+            TELEGRAM_CONNECT_TOKEN_TTL_SECONDS,
+            str(current_user.id),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not initialize Telegram connection token: {exc}",
+        )
+
+    payload = f"link_{token}"
     link = f"https://t.me/{bot_username}?start={payload}"
-    return {"link": link}
+    return {"link": link, "expires_in_seconds": TELEGRAM_CONNECT_TOKEN_TTL_SECONDS}
 
 @router.post("/disconnect", response_model=NotificationSettingsResponse)
 def disconnect_telegram(
@@ -103,6 +129,8 @@ def disconnect_telegram(
     if settings:
         settings.telegram_chat_id = None
         settings.telegram_bot_token = None
+        settings.use_master_bot = False
+        settings.is_enabled = False
         db.commit()
         db.refresh(settings)
         NotificationService.invalidate_user_cache(current_user.id)

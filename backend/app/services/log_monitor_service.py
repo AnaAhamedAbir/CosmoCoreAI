@@ -588,27 +588,43 @@ def format_alert_message(
 # ============================================================
 
 def _get_log_monitor_users():
-    """Sync helper: fetch notification settings from DB (must be called outside async context)."""
+    """Sync helper: fetch SUPERUSER-ONLY notification settings from DB (multi-tenant SaaS safe)."""
     from sqlalchemy import or_
     from app.db.session import SessionLocal
+    from app.models import User
     from app.models.notification import NotificationSettings
 
     db = SessionLocal()
     try:
-        # Include BOTH custom-bot users (telegram_bot_token set) AND Master Bot users (use_master_bot=True)
-        active_users = db.query(NotificationSettings).filter(
-            NotificationSettings.is_enabled == True,
-            NotificationSettings.alert_server_errors == True,
-            NotificationSettings.telegram_chat_id != None,
-            or_(
-                NotificationSettings.telegram_bot_token != None,
-                NotificationSettings.use_master_bot == True,
-            ),
-        ).all()
+        # Strict SaaS isolation: NEVER send internal container stack traces to regular tenants.
+        active_users = (
+            db.query(NotificationSettings)
+            .join(User, User.id == NotificationSettings.user_id)
+            .filter(
+                User.is_superuser == True,
+                User.is_active == True,
+                NotificationSettings.is_enabled == True,
+                NotificationSettings.alert_server_errors == True,
+                NotificationSettings.telegram_chat_id != None,
+                NotificationSettings.telegram_chat_id != "",
+                or_(
+                    NotificationSettings.telegram_bot_token != None,
+                    NotificationSettings.use_master_bot == True,
+                ),
+            )
+            .all()
+        )
 
-        wants_broadcast = db.query(NotificationSettings).filter(
-            NotificationSettings.broadcast_live_logs == True
-        ).first()
+        wants_broadcast = (
+            db.query(NotificationSettings)
+            .join(User, User.id == NotificationSettings.user_id)
+            .filter(
+                User.is_superuser == True,
+                User.is_active == True,
+                NotificationSettings.broadcast_live_logs == True,
+            )
+            .first()
+        )
 
         return active_users, wants_broadcast
     finally:

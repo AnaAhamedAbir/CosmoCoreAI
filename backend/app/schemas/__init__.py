@@ -24,6 +24,8 @@ class UserResponse(BaseModel):
     allowed_ips: Optional[List[str]] = []
     is_ip_whitelist_enabled: Optional[bool] = False
     avatar_url: Optional[str] = None
+    timezone: str = "UTC"
+    currency: str = "USD"
 
     class Config:
         from_attributes = True
@@ -35,6 +37,8 @@ class UserSecurityUpdate(BaseModel):
 
 class UserProfileUpdate(BaseModel):
     full_name: Optional[str] = None
+    timezone: Optional[str] = None
+    currency: Optional[str] = None
 
 class UserLogin(BaseModel):
     email: EmailStr

@@ -112,13 +112,23 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (userData) {
                 const twoFaActive = Boolean(userData.is_2fa_enabled);
                 const storedPrefs = readStoredUserPrefs();
+                const resolvedTimezone = userData.timezone || storedPrefs.timezone || 'UTC';
+                const resolvedCurrency = userData.currency || storedPrefs.currency || 'USD';
+                try {
+                    localStorage.setItem(
+                        USER_PREFS_STORAGE_KEY,
+                        JSON.stringify({ timezone: resolvedTimezone, currency: resolvedCurrency })
+                    );
+                } catch {
+                    // ignore storage write error
+                }
                 set2faEnabled(twoFaActive);
                 setUserProfile({
                     fullName: userData.full_name || 'Trader',
                     email: userData.email,
                     username: userData.email.split('@')[0],
-                    timezone: storedPrefs.timezone,
-                    currency: storedPrefs.currency,
+                    timezone: resolvedTimezone,
+                    currency: resolvedCurrency,
                     is_pro: Boolean(userData.is_pro),
                     plan_tier: userData.plan_tier || (userData.is_pro ? 'pro' : 'free'),
                     is_superuser: Boolean(userData.is_superuser),

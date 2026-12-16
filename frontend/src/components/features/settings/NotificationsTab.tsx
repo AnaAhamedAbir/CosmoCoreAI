@@ -35,18 +35,21 @@ interface NotificationsTabProps {
     setNotificationSettings: React.Dispatch<React.SetStateAction<NotificationSettings>>;
 }
 
-const formatUtcSessionTime = (utcHour: number, timezone: string): string => {
+const formatUtcSessionWindow = (startUtcHour: number, endUtcHour: number, timezone: string): string => {
     try {
-        const ref = new Date(Date.UTC(2026, 0, 15, utcHour, 0, 0));
-        const formatted = new Intl.DateTimeFormat('en-US', {
+        const now = new Date();
+        const fmt = new Intl.DateTimeFormat('en-US', {
             hour: '2-digit',
             minute: '2-digit',
             hourCycle: 'h23',
             timeZone: timezone || 'UTC',
-        }).format(ref);
-        return `${formatted} (${timezone === 'Asia/Dhaka' ? 'BDT' : timezone})`;
+        });
+        const startRef = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), startUtcHour, 0, 0));
+        const endRef = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), endUtcHour, 0, 0));
+        const tzLabel = timezone === 'Asia/Dhaka' ? 'BDT' : timezone || 'UTC';
+        return `${fmt.format(startRef)}–${fmt.format(endRef)} (${tzLabel})`;
     } catch {
-        return `${String(utcHour).padStart(2, '0')}:00 UTC`;
+        return `${String(startUtcHour).padStart(2, '0')}:00–${String(endUtcHour).padStart(2, '0')}:00 UTC`;
     }
 };
 
@@ -187,10 +190,10 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({
     };
 
     const sessionWindows = [
-        { key: 'notify_sydney' as const, label: 'Sydney', code: 'AU', utcHour: 22 },
-        { key: 'notify_tokyo' as const, label: 'Tokyo', code: 'JP', utcHour: 0 },
-        { key: 'notify_london' as const, label: 'London', code: 'UK', utcHour: 8 },
-        { key: 'notify_new_york' as const, label: 'New York', code: 'US', utcHour: 13 },
+        { key: 'notify_sydney' as const, label: 'Sydney', code: 'AU', startUtcHour: 22, endUtcHour: 7 },
+        { key: 'notify_tokyo' as const, label: 'Tokyo', code: 'JP', startUtcHour: 0, endUtcHour: 9 },
+        { key: 'notify_london' as const, label: 'London', code: 'UK', startUtcHour: 8, endUtcHour: 17 },
+        { key: 'notify_new_york' as const, label: 'New York', code: 'US', startUtcHour: 13, endUtcHour: 22 },
     ];
 
     const alertCategories = [
@@ -241,20 +244,24 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({
             ],
         },
         {
-            heading: 'System & Bot Telemetry',
+            heading: userProfile.is_superuser ? 'System & Bot Telemetry' : 'Bot Telemetry',
             items: [
-                {
-                    key: 'alert_server_errors' as const,
-                    label: 'Server Error Alerts',
-                    desc: 'Critical system & container warnings',
-                    icon: <Wrench className="w-4 h-4 text-rose-500" />,
-                },
-                {
-                    key: 'broadcast_live_logs' as const,
-                    label: 'Live Bot Logs',
-                    desc: 'Stream runtime execution logs',
-                    icon: <Radio className="w-4 h-4 text-cyan-500" />,
-                },
+                ...(userProfile.is_superuser
+                    ? [
+                          {
+                              key: 'alert_server_errors' as const,
+                              label: 'Server Error Alerts',
+                              desc: 'Critical platform & container warnings (Admin)',
+                              icon: <Wrench className="w-4 h-4 text-rose-500" />,
+                          },
+                          {
+                              key: 'broadcast_live_logs' as const,
+                              label: 'Live Container Logs',
+                              desc: 'Stream runtime infrastructure logs (Admin)',
+                              icon: <Radio className="w-4 h-4 text-cyan-500" />,
+                          },
+                      ]
+                    : []),
                 {
                     key: 'alert_active_config_dump' as const,
                     label: 'Startup Config Dump',
@@ -333,7 +340,7 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            {sessionWindows.map(({ key, label, code, utcHour }) => {
+                            {sessionWindows.map(({ key, label, code, startUtcHour, endUtcHour }) => {
                                 const enabled = Boolean(notificationSettings[key]);
                                 return (
                                     <div
@@ -354,7 +361,7 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({
                                                 </span>
                                             </div>
                                             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1 truncate">
-                                                {formatUtcSessionTime(utcHour, userProfile.timezone)}
+                                                {formatUtcSessionWindow(startUtcHour, endUtcHour, userProfile.timezone)}
                                             </div>
                                         </div>
 

@@ -35,6 +35,8 @@ class User(Base):
     
     # Profile
     avatar_url = Column(String, nullable=True)
+    timezone = Column(String(64), default="UTC", nullable=False, server_default="UTC")
+    currency = Column(String(16), default="USD", nullable=False, server_default="USD")
 
     # Relationships
     api_keys = relationship("ApiKey", back_populates="owner")

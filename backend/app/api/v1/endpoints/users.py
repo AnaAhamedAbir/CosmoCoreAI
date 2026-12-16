@@ -267,18 +267,42 @@ def read_users_me(current_user: models.User = Depends(deps.get_current_user)):
     return current_user
 
 
+_ALLOWED_DISPLAY_CURRENCIES = {"USD", "USDT", "BDT", "EUR", "GBP"}
+
+
 @router.put("/me", response_model=schemas.UserResponse)
 def update_users_me(
     profile_update: schemas.UserProfileUpdate,
     current_user: models.User = Depends(deps.get_current_user),
     db: Session = Depends(deps.get_db),
 ):
-    """Persist editable profile fields for the authenticated user."""
+    """Persist editable profile and localization fields for the authenticated user."""
     if profile_update.full_name is not None:
         cleaned = profile_update.full_name.strip()
         if not cleaned:
             raise HTTPException(status_code=400, detail="Full name cannot be empty")
         current_user.full_name = cleaned
+
+    if profile_update.timezone is not None:
+        tz_clean = profile_update.timezone.strip()
+        if not tz_clean or len(tz_clean) > 64:
+            raise HTTPException(status_code=400, detail="Invalid timezone")
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(tz_clean)
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            raise HTTPException(status_code=400, detail=f"Unsupported timezone: {tz_clean}")
+        current_user.timezone = tz_clean
+
+    if profile_update.currency is not None:
+        cur_clean = profile_update.currency.strip().upper()
+        if cur_clean not in _ALLOWED_DISPLAY_CURRENCIES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported currency: {cur_clean}. Allowed: {', '.join(sorted(_ALLOWED_DISPLAY_CURRENCIES))}",
+            )
+        current_user.currency = cur_clean
+
     db.commit()
     db.refresh(current_user)
     return current_user
@@ -298,13 +322,48 @@ def update_user_security(
     current_user: models.User = Depends(deps.get_current_user),
     db: Session = Depends(deps.get_db)
 ):
-    # Only update fields that are provided
+    import ipaddress
+    from app.core.middleware import invalidate_user_acl_cache
+
+    next_ips = list(current_user.allowed_ips or [])
     if security_update.allowed_ips is not None:
-        current_user.allowed_ips = security_update.allowed_ips
-    
-    if security_update.is_ip_whitelist_enabled is not None:
-        current_user.is_ip_whitelist_enabled = security_update.is_ip_whitelist_enabled
-        
+        normalized_ips = []
+        seen = set()
+        for raw_ip in security_update.allowed_ips:
+            entry = str(raw_ip or "").strip()
+            if not entry:
+                continue
+            try:
+                if "/" in entry:
+                    canonical = str(ipaddress.ip_network(entry, strict=False))
+                else:
+                    canonical = str(ipaddress.ip_address(entry))
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid IP address or CIDR block: {entry}",
+                )
+            if canonical not in seen:
+                seen.add(canonical)
+                normalized_ips.append(canonical)
+        next_ips = normalized_ips
+
+    next_enabled = (
+        security_update.is_ip_whitelist_enabled
+        if security_update.is_ip_whitelist_enabled is not None
+        else bool(current_user.is_ip_whitelist_enabled)
+    )
+
+    if next_enabled and len(next_ips) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Add at least one valid IP address or CIDR block before enabling IP Whitelist.",
+        )
+
+    current_user.allowed_ips = next_ips
+    current_user.is_ip_whitelist_enabled = next_enabled
+
     db.commit()
     db.refresh(current_user)
+    invalidate_user_acl_cache(current_user.email)
     return current_user

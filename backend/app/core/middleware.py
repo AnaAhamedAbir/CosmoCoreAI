@@ -1,7 +1,8 @@
 import asyncio
+import ipaddress
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Iterable, Optional, Tuple
 
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
@@ -38,6 +39,34 @@ _USER_ACL_CACHE_MAX = 1024
 def invalidate_user_acl_cache(email: Optional[str]) -> None:
     if email:
         _user_acl_cache.pop(email.strip().lower(), None)
+
+
+def is_ip_allowed(client_ip: str, allowed_entries: Iterable[str]) -> bool:
+    """Return True if client_ip matches any exact IPv4/IPv6 address or CIDR block in allowed_entries."""
+    cleaned_client = (client_ip or "").strip()
+    if not cleaned_client:
+        return False
+    try:
+        client_addr = ipaddress.ip_address(cleaned_client)
+    except ValueError:
+        return cleaned_client in allowed_entries
+
+    for raw_entry in allowed_entries:
+        entry = (raw_entry or "").strip()
+        if not entry:
+            continue
+        if entry == cleaned_client:
+            return True
+        try:
+            if "/" in entry:
+                if client_addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            else:
+                if client_addr == ipaddress.ip_address(entry):
+                    return True
+        except ValueError:
+            continue
+    return False
 
 
 def is_maintenance_exempt_path(path: str) -> bool:
@@ -180,7 +209,7 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
                         acl = await _get_user_acl(email)
                         if acl is not None:
                             ip_whitelist_enabled, allowed_ips, is_superuser, is_active_user = acl
-                            if ip_whitelist_enabled and client_ip not in allowed_ips:
+                            if ip_whitelist_enabled and not is_ip_allowed(client_ip, allowed_ips):
                                 logger.warning(f"BLOCKED IP {client_ip} for user {email}")
                                 return JSONResponse(
                                     status_code=status.HTTP_403_FORBIDDEN,

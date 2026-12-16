@@ -49,6 +49,10 @@ _beat_schedule = {
         "task": "run_forex_bots_task",
         "schedule": 60.0,
     },
+    "check-trading-sessions-every-minute": {
+        "task": "app.tasks.run_session_monitor_task",
+        "schedule": 60.0,
+    },
 }
 
 if _ENABLE_DOCKER_LOG_MONITOR:

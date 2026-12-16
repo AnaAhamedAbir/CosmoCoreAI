@@ -100,7 +100,7 @@ export const uploadUserAvatar = async (file: File) => {
   return response.data;
 };
 
-export const updateMyProfile = async (data: { full_name?: string }) => {
+export const updateMyProfile = async (data: { full_name?: string; timezone?: string; currency?: string }) => {
   const response = await apiClient.put('/users/me', data);
   return response.data;
 };

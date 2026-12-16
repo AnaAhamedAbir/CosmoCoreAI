@@ -12,6 +12,10 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.notification import NotificationSettings
 from app.models import User
+from app.services.notification import NotificationService
+from app.utils import get_redis_client
+
+TELEGRAM_CONNECT_TOKEN_PREFIX = "tg:connect_token:"
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
@@ -45,44 +49,80 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    payload = args[0]
-    
-    if not payload.startswith("user_"):
-        await update.message.reply_text("Invalid connection link. Please try again from the dashboard.")
+    payload = args[0].strip()
+
+    if not payload.startswith("link_"):
+        await update.message.reply_text(
+            "Invalid or expired connection link. Please generate a fresh link from Settings -> Notifications in the dashboard."
+        )
         return
-        
+
+    token = payload[len("link_"):].strip()
+    if not token or len(token) < 16:
+        await update.message.reply_text("Invalid connection token. Please try again from the dashboard.")
+        return
+
+    # Atomically consume single-use connect token from Redis
     try:
-        user_id = int(payload.replace("user_", ""))
-    except ValueError:
-        await update.message.reply_text("Invalid user ID in connection link.")
+        redis_client = get_redis_client()
+        redis_key = f"{TELEGRAM_CONNECT_TOKEN_PREFIX}{token}"
+        raw_uid = None
+        if hasattr(redis_client, "getdel"):
+            raw_uid = redis_client.getdel(redis_key)
+        else:
+            raw_uid = redis_client.get(redis_key)
+            if raw_uid is not None:
+                redis_client.delete(redis_key)
+    except Exception as e:
+        logger.error(f"Redis error validating Telegram connect token: {e}")
+        await update.message.reply_text("Connection service temporarily unavailable. Please try again shortly.")
         return
-        
+
+    if not raw_uid:
+        await update.message.reply_text(
+            "⏳ This connection link has expired or was already used.\n"
+            "Please click 'Connect Telegram' again in your dashboard to generate a fresh link."
+        )
+        return
+
+    try:
+        if isinstance(raw_uid, bytes):
+            raw_uid = raw_uid.decode("utf-8", errors="ignore")
+        user_id = int(str(raw_uid).strip())
+    except ValueError:
+        await update.message.reply_text("Invalid connection token payload.")
+        return
+
     # Process the connection in the database
     db = SessionLocal()
     try:
-        # Verify user exists
-        user = db.query(User).filter(User.id == user_id).first()
+        # Verify user exists and is active
+        user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
         if not user:
-            await update.message.reply_text("User account not found.")
+            await update.message.reply_text("User account not found or inactive.")
             return
-            
+
         notification_settings = db.query(NotificationSettings).filter(NotificationSettings.user_id == user_id).first()
-        
+
         if not notification_settings:
+            is_super = bool(getattr(user, "is_superuser", False))
             notification_settings = NotificationSettings(
                 user_id=user_id,
                 telegram_chat_id=str(chat_id),
                 is_enabled=True,
-                use_master_bot=True
+                use_master_bot=True,
+                alert_server_errors=is_super,
+                broadcast_live_logs=is_super,
             )
             db.add(notification_settings)
         else:
             notification_settings.telegram_chat_id = str(chat_id)
             notification_settings.is_enabled = True
             notification_settings.use_master_bot = True
-            
+
         db.commit()
-        
+        NotificationService.invalidate_user_cache(user_id)
+
         await update.message.reply_text(
             f"✅ Successfully connected to CosmoQuantAI!\n\n"
             f"User: {user.full_name or user.email}\n"
@@ -116,7 +156,10 @@ async def disconnect(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
         notification_settings.telegram_chat_id = None
         notification_settings.telegram_bot_token = None
+        notification_settings.use_master_bot = False
+        notification_settings.is_enabled = False
         db.commit()
+        NotificationService.invalidate_user_cache(notification_settings.user_id)
 
         await update.message.reply_text(
             f"🔌 Successfully disconnected from CosmoQuantAI ({user_name})!\n\n"

@@ -878,6 +878,7 @@ export const MobileLandingPage: React.FC<MobileLandingPageProps> = ({
                         >
                             <LandingWallHunterChart
                                 tvSymbol={activeTvSymbol}
+                                onChangeSymbol={onChangeTvSymbol}
                                 onSignUp={onSignUp}
                                 compact
                                 heightClassName="aspect-[9/10] max-h-[320px]"

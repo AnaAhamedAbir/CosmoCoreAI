@@ -212,6 +212,7 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
                         >
                             <LandingWallHunterChart
                                 tvSymbol={activeTvSymbol}
+                                onChangeSymbol={onChangeTvSymbol}
                                 onSignUp={onSignUp}
                                 heightClassName="h-[410px] md:h-[450px]"
                             />

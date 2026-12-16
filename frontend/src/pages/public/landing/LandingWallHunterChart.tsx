@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     CandlestickSeries,
     ColorType,
@@ -9,9 +9,23 @@ import {
     LineStyle,
     UTCTimestamp,
 } from 'lightweight-charts';
-import { ArrowRight, Layers, Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+    ArrowRight,
+    Check,
+    ChevronDown,
+    Layers,
+    Lock,
+    Maximize2,
+    Minus,
+    Plus,
+    Search,
+    ShieldCheck,
+    Sparkles,
+    X,
+} from 'lucide-react';
 import { safeRemoveChart } from '@/utils/chartLifecycle';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
+import { MARKET_SUMMARY_ASSETS, MARKET_SUMMARY_TABS, MarketCategory, MarketSummaryAsset } from './landingData';
 
 type PublicTimeframe = '1h' | '4h';
 
@@ -121,7 +135,6 @@ const formatPrice = (price: number, decimals: number): string => {
     });
 };
 
-// Deterministic institutional-grade preview candles (used for Forex/Indices & offline graceful fallback)
 const generateDeterministicCandles = (
     symbolKey: string,
     tf: PublicTimeframe,
@@ -144,7 +157,6 @@ const generateDeterministicCandles = (
 
     const closes: number[] = [];
     let p = cfg.base;
-    // Walk backward from target anchor price so the latest candle matches our Market Summary cleanly
     for (let i = 0; i < count; i++) {
         closes.push(p);
         const drift = (nextRand() - 0.505) * cfg.vol;
@@ -160,7 +172,9 @@ const generateDeterministicCandles = (
         const wickDn = Math.abs(nextRand()) * cfg.vol * 0.65 * close;
         const high = Math.max(open, close) + wickUp;
         const low = Math.min(open, close) - wickDn;
-        const volume = Math.round((450 + nextRand() * 1900) * (1 + Math.abs(close - open) / (close * cfg.vol + 1e-6)));
+        const volume = Math.round(
+            (450 + nextRand() * 1900) * (1 + Math.abs(close - open) / (close * cfg.vol + 1e-6))
+        );
         candles.push({
             time: (nowAligned - (count - 1 - i) * stepSec) as UTCTimestamp,
             open: Number(open.toFixed(cfg.decimals)),
@@ -173,8 +187,43 @@ const generateDeterministicCandles = (
     return candles;
 };
 
+const fetchBinanceKlinesWithFallback = async (
+    symbol: string,
+    timeframe: PublicTimeframe,
+    signal: AbortSignal
+): Promise<PreviewCandle[] | null> => {
+    const endpoints = [
+        `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${timeframe}&limit=110`,
+        `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${timeframe}&limit=110`,
+    ];
+
+    for (const url of endpoints) {
+        try {
+            const res = await fetch(url, { signal });
+            if (!res.ok) continue;
+            const raw = await res.json();
+            if (!Array.isArray(raw) || raw.length < 10) continue;
+            const parsed: PreviewCandle[] = raw
+                .map((k: any) => ({
+                    time: Math.floor(Number(k[0]) / 1000) as UTCTimestamp,
+                    open: Number(k[1]),
+                    high: Number(k[2]),
+                    low: Number(k[3]),
+                    close: Number(k[4]),
+                    volume: Number(k[5]),
+                }))
+                .filter((c) => Number.isFinite(c.close) && c.time > 0);
+            if (parsed.length >= 10) return parsed;
+        } catch {
+            if (signal.aborted) return null;
+        }
+    }
+    return null;
+};
+
 interface LandingWallHunterChartProps {
     tvSymbol: string;
+    onChangeSymbol?: (tvSymbol: string) => void;
     onSignUp: () => void;
     compact?: boolean;
     heightClassName?: string;
@@ -182,6 +231,7 @@ interface LandingWallHunterChartProps {
 
 export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
     tvSymbol,
+    onChangeSymbol,
     onSignUp,
     compact = false,
     heightClassName,
@@ -198,77 +248,79 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
     );
     const [lockedPrompt, setLockedPrompt] = useState<LockedFeatureInfo | null>(null);
     const [hoverOhlc, setHoverOhlc] = useState<PreviewCandle | null>(null);
-    const [isNearViewport, setIsNearViewport] = useState<boolean>(!thermalGuard);
+    const [isHoveringChart, setIsHoveringChart] = useState<boolean>(false);
+    const [isVisible, setIsVisible] = useState<boolean>(!thermalGuard);
+    const [hasMountedOnce, setHasMountedOnce] = useState<boolean>(!thermalGuard);
+    const [isSymbolMenuOpen, setIsSymbolMenuOpen] = useState<boolean>(false);
+    const [symbolQuery, setSymbolQuery] = useState<string>('');
 
     const hostSectionRef = useRef<HTMLDivElement>(null);
+    const symbolMenuRef = useRef<HTMLDivElement>(null);
     const chartContainerRef = useRef<HTMLDivElement>(null);
     const chartApiRef = useRef<IChartApi | null>(null);
     const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
     const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
     const askLineRef = useRef<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']> | null>(null);
     const bidLineRef = useRef<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']> | null>(null);
+    const latestCandleRef = useRef<PreviewCandle | null>(null);
+    const isHoveringRef = useRef<boolean>(false);
 
-    // Defer canvas init + REST fetch on mobile/tablet until user scrolls within 320px
     useEffect(() => {
-        if (!thermalGuard || isNearViewport || typeof IntersectionObserver === 'undefined') {
-            setIsNearViewport(true);
+        isHoveringRef.current = isHoveringChart;
+    }, [isHoveringChart]);
+
+    // Track visibility cleanly: mount lazily on mobile/tablet, pause live ticks when scrolled offscreen
+    useEffect(() => {
+        const el = hostSectionRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') {
+            setIsVisible(true);
+            setHasMountedOnce(true);
             return;
         }
-        const el = hostSectionRef.current;
-        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.top < window.innerHeight + 320 && rect.bottom > -120) {
+            setIsVisible(true);
+            setHasMountedOnce(true);
+        }
         const obs = new IntersectionObserver(
             ([entry]) => {
+                setIsVisible(entry.isIntersecting);
                 if (entry.isIntersecting) {
-                    setIsNearViewport(true);
-                    obs.disconnect();
+                    setHasMountedOnce(true);
                 }
             },
-            { rootMargin: '320px' }
+            { rootMargin: '280px' }
         );
         obs.observe(el);
         return () => obs.disconnect();
-    }, [thermalGuard, isNearViewport]);
+    }, []);
 
-    // Fetch public Binance klines for Crypto pairs (read-only snapshot, zero auth, zero WS thermal storm)
+    // Fetch public Binance klines for Crypto pairs (with data-api.binance.vision mirror fallback)
     useEffect(() => {
         const fallback = generateDeterministicCandles(symbol, timeframe);
         setCandles(fallback);
-        setHoverOhlc(fallback[fallback.length - 1] || null);
+        const lastFallback = fallback[fallback.length - 1] || null;
+        latestCandleRef.current = lastFallback;
+        setHoverOhlc(lastFallback);
         setFeedSource('preview');
 
-        if (!isNearViewport || exchange !== 'BINANCE') {
+        if (!hasMountedOnce || exchange !== 'BINANCE') {
             return;
         }
 
         let cancelled = false;
         const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+        const timeoutId = window.setTimeout(() => controller.abort(), 5000);
 
-        fetch(
-            `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${timeframe}&limit=110`,
-            { signal: controller.signal }
-        )
-            .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP error'))))
-            .then((raw: any[]) => {
-                if (cancelled || !Array.isArray(raw) || raw.length < 10) return;
-                const parsed: PreviewCandle[] = raw
-                    .map((k) => ({
-                        time: Math.floor(Number(k[0]) / 1000) as UTCTimestamp,
-                        open: Number(k[1]),
-                        high: Number(k[2]),
-                        low: Number(k[3]),
-                        close: Number(k[4]),
-                        volume: Number(k[5]),
-                    }))
-                    .filter((c) => Number.isFinite(c.close) && c.time > 0);
-                if (!cancelled && parsed.length >= 10) {
+        fetchBinanceKlinesWithFallback(symbol, timeframe, controller.signal)
+            .then((parsed) => {
+                if (!cancelled && parsed && parsed.length >= 10) {
                     setCandles(parsed);
-                    setHoverOhlc(parsed[parsed.length - 1]);
+                    const last = parsed[parsed.length - 1];
+                    latestCandleRef.current = last;
+                    if (!isHoveringRef.current) setHoverOhlc(last);
                     setFeedSource('live');
                 }
-            })
-            .catch(() => {
-                // Keep clean deterministic institutional preview if Binance is blocked/offline
             })
             .finally(() => {
                 window.clearTimeout(timeoutId);
@@ -279,27 +331,231 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             controller.abort();
             window.clearTimeout(timeoutId);
         };
-    }, [exchange, symbol, timeframe, isNearViewport]);
+    }, [exchange, symbol, timeframe, hasMountedOnce]);
 
-    // Escape key dismisses Pro Unlock modal overlay
+    // Real-time throttled live candle stream (Binance public WS for Crypto, gentle live preview ticks for FX/Indices)
     useEffect(() => {
-        if (!lockedPrompt) return;
+        if (!hasMountedOnce || !isVisible) return;
+
+        let isDisposed = false;
+        let ws: WebSocket | null = null;
+        let simTimer: number | null = null;
+        let reconnectTimer: number | null = null;
+        let lastFlushAt = 0;
+        const minFlushMs = thermalGuard ? 800 : 250;
+
+        const applyLiveCandle = (bar: PreviewCandle) => {
+            if (isDisposed) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            const currentLatest = latestCandleRef.current;
+            if (currentLatest && Number(bar.time) < Number(currentLatest.time)) return;
+            const now = Date.now();
+            if (now - lastFlushAt < minFlushMs) return;
+            lastFlushAt = now;
+
+            latestCandleRef.current = bar;
+            try {
+                candleSeriesRef.current?.update({
+                    time: bar.time,
+                    open: bar.open,
+                    high: bar.high,
+                    low: bar.low,
+                    close: bar.close,
+                });
+                volumeSeriesRef.current?.update({
+                    time: bar.time,
+                    value: bar.volume,
+                    color: bar.close >= bar.open ? 'rgba(8, 153, 129, 0.28)' : 'rgba(242, 54, 69, 0.28)',
+                });
+            } catch {
+                // Ignore if chart is mid-transition
+            }
+            if (!isHoveringRef.current) {
+                setHoverOhlc(bar);
+            }
+        };
+
+        const startPreviewTickFallback = () => {
+            if (isDisposed || simTimer !== null) return;
+            const cfg = SYMBOL_SEED_CONFIG[symbol] || { base: 100, vol: 0.008, decimals };
+            const stepMs = thermalGuard ? 1800 : 1100;
+            simTimer = window.setInterval(() => {
+                if (isDisposed || (typeof document !== 'undefined' && document.hidden)) return;
+                const prev = latestCandleRef.current;
+                if (!prev) return;
+                const delta = (Math.random() - 0.498) * prev.close * cfg.vol * 0.08;
+                const nextClose = Number(Math.max(prev.close * 0.5, prev.close + delta).toFixed(decimals));
+                const nextBar: PreviewCandle = {
+                    time: prev.time,
+                    open: prev.open,
+                    high: Math.max(prev.high, nextClose),
+                    low: Math.min(prev.low, nextClose),
+                    close: nextClose,
+                    volume: Math.round(prev.volume + Math.random() * 18),
+                };
+                applyLiveCandle(nextBar);
+            }, stepMs);
+        };
+
+        if (exchange === 'BINANCE') {
+            const wsUrls = [
+                `wss://data-stream.binance.vision/ws/${symbol.toLowerCase()}@kline_${timeframe}`,
+                `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`,
+            ];
+            let urlIdx = 0;
+
+            const connectWs = () => {
+                if (isDisposed || urlIdx >= wsUrls.length) {
+                    startPreviewTickFallback();
+                    return;
+                }
+                try {
+                    const socket = new WebSocket(wsUrls[urlIdx]);
+                    ws = socket;
+
+                    socket.onopen = () => {
+                        if (!isDisposed) setFeedSource('live');
+                    };
+
+                    socket.onmessage = (event) => {
+                        if (isDisposed) return;
+                        try {
+                            const payload = JSON.parse(event.data);
+                            const k = payload?.k;
+                            if (!k) return;
+                            const nextBar: PreviewCandle = {
+                                time: Math.floor(Number(k.t) / 1000) as UTCTimestamp,
+                                open: Number(k.o),
+                                high: Number(k.h),
+                                low: Number(k.l),
+                                close: Number(k.c),
+                                volume: Number(k.v),
+                            };
+                            if (Number.isFinite(nextBar.close) && nextBar.time > 0) {
+                                applyLiveCandle(nextBar);
+                            }
+                        } catch {
+                            // Ignore malformed frame
+                        }
+                    };
+
+                    socket.onerror = () => {
+                        try {
+                            socket.close();
+                        } catch {
+                            // ignore
+                        }
+                    };
+
+                    socket.onclose = () => {
+                        if (isDisposed) return;
+                        urlIdx += 1;
+                        if (urlIdx < wsUrls.length) {
+                            reconnectTimer = window.setTimeout(connectWs, 400);
+                        } else {
+                            startPreviewTickFallback();
+                        }
+                    };
+                } catch {
+                    urlIdx += 1;
+                    connectWs();
+                }
+            };
+
+            connectWs();
+        } else {
+            startPreviewTickFallback();
+        }
+
+        return () => {
+            isDisposed = true;
+            if (simTimer !== null) window.clearInterval(simTimer);
+            if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+            if (ws) {
+                try {
+                    ws.onopen = null;
+                    ws.onmessage = null;
+                    ws.onerror = null;
+                    ws.onclose = null;
+                    ws.close();
+                } catch {
+                    // ignore
+                }
+            }
+        };
+    }, [exchange, symbol, timeframe, decimals, hasMountedOnce, isVisible, thermalGuard]);
+
+    // Escape key & outside click dismiss Pro Unlock overlay or Symbol Selector menu
+    useEffect(() => {
+        if (!lockedPrompt && !isSymbolMenuOpen) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setLockedPrompt(null);
+            if (e.key === 'Escape') {
+                setLockedPrompt(null);
+                setIsSymbolMenuOpen(false);
+            }
+        };
+        const onDocClick = (e: MouseEvent) => {
+            if (isSymbolMenuOpen && symbolMenuRef.current && !symbolMenuRef.current.contains(e.target as Node)) {
+                setIsSymbolMenuOpen(false);
+            }
         };
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [lockedPrompt]);
+        document.addEventListener('mousedown', onDocClick);
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            document.removeEventListener('mousedown', onDocClick);
+        };
+    }, [lockedPrompt, isSymbolMenuOpen]);
 
-    // Mount lightweight-charts v5 once near viewport and resize cleanly with ResizeObserver
+    const filteredSymbolGroups = useMemo(() => {
+        const q = symbolQuery.trim().toLowerCase();
+        return MARKET_SUMMARY_TABS.map((tab) => {
+            const list: MarketSummaryAsset[] = MARKET_SUMMARY_ASSETS[tab.id as MarketCategory].filter((a) => {
+                if (!q) return true;
+                return (
+                    a.symbol.toLowerCase().includes(q) ||
+                    a.displayPair.toLowerCase().includes(q) ||
+                    a.name.toLowerCase().includes(q)
+                );
+            });
+            return { ...tab, assets: list };
+        }).filter((g) => g.assets.length > 0);
+    }, [symbolQuery]);
+
+    const activeAssetMeta = useMemo(() => {
+        const all = [
+            ...MARKET_SUMMARY_ASSETS.crypto,
+            ...MARKET_SUMMARY_ASSETS.forex,
+            ...MARKET_SUMMARY_ASSETS.indices,
+        ];
+        return all.find((a) => a.tvSymbol.toUpperCase() === tvSymbol.toUpperCase());
+    }, [tvSymbol]);
+
+    const openAllPairsUnlock = (searchedTerm?: string) => {
+        setIsSymbolMenuOpen(false);
+        const cleanTerm = searchedTerm?.trim().toUpperCase();
+        setLockedPrompt({
+            id: 'all-markets',
+            label: '500+ Pairs',
+            shortLabel: '500+ Pairs',
+            badge: 'Full Market Coverage',
+            title: cleanTerm
+                ? `Unlock ${cleanTerm} & 500+ Live Instruments`
+                : 'Unlock 500+ Crypto Perps, Forex & Indices',
+            description:
+                'Public landing preview includes 12 curated benchmark pairs. Launch a free CosmoQuantAI workspace to chart, scan walls, and run bots across 500+ live Binance, Bybit, OKX & Forex markets.',
+        });
+    };
+
+    // Mount lightweight-charts v5 with FULL touch pan + pinch zoom enabled on BOTH mobile and desktop
     useEffect(() => {
-        if (!isNearViewport) return;
+        if (!hasMountedOnce) return;
         const container = chartContainerRef.current;
         if (!container) return;
 
         const chart = createChart(container, {
             width: container.clientWidth || 340,
-            height: container.clientHeight || (compact ? 290 : 420),
+            height: container.clientHeight || (compact ? 300 : 420),
             layout: {
                 background: { type: ColorType.Solid, color: '#070B14' },
                 textColor: '#94a3b8',
@@ -327,24 +583,26 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             },
             rightPriceScale: {
                 borderColor: 'rgba(255, 255, 255, 0.08)',
-                scaleMargins: { top: 0.12, bottom: 0.22 },
+                scaleMargins: { top: 0.14, bottom: 0.22 },
             },
             timeScale: {
                 borderColor: 'rgba(255, 255, 255, 0.08)',
                 timeVisible: true,
                 secondsVisible: false,
-                rightOffset: compact ? 4 : 7,
+                rightOffset: compact ? 5 : 7,
+                minBarSpacing: 2,
             },
             handleScroll: {
-                mouseWheel: !compact,
+                mouseWheel: true,
                 pressedMouseMove: true,
                 horzTouchDrag: true,
-                vertTouchDrag: false,
+                vertTouchDrag: true,
             },
             handleScale: {
-                axisPressedMouseMove: true,
-                mouseWheel: !compact,
-                pinch: !compact,
+                axisPressedMouseMove: { time: true, price: true },
+                axisDoubleClickReset: { time: true, price: true },
+                mouseWheel: true,
+                pinch: true,
             },
         });
 
@@ -392,11 +650,11 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             chartApiRef.current = null;
             safeRemoveChart(chart);
         };
-    }, [compact, isNearViewport]);
+    }, [compact, hasMountedOnce]);
 
     // Subscribe crosshair OHLC readout cleanly
     useEffect(() => {
-        if (!isNearViewport) return;
+        if (!hasMountedOnce) return;
         const chart = chartApiRef.current;
         const candleSeries = candleSeriesRef.current;
         if (!chart || !candleSeries) return;
@@ -406,10 +664,17 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
 
         const handler = (param: any) => {
             if (!param?.time) {
-                setHoverOhlc(candles[candles.length - 1] || null);
+                setIsHoveringChart(false);
+                setHoverOhlc(latestCandleRef.current || candles[candles.length - 1] || null);
                 return;
             }
-            const found = candleMap.get(Number(param.time));
+            setIsHoveringChart(true);
+            const t = Number(param.time);
+            if (latestCandleRef.current && Number(latestCandleRef.current.time) === t) {
+                setHoverOhlc(latestCandleRef.current);
+                return;
+            }
+            const found = candleMap.get(t);
             if (found) setHoverOhlc(found);
         };
         chart.subscribeCrosshairMove(handler);
@@ -420,11 +685,11 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                 // ignore if chart already disposed
             }
         };
-    }, [candles, isNearViewport]);
+    }, [candles, hasMountedOnce]);
 
     // Push candle + volume data and WallHunter teaser Ask/Bid wall lines
     useEffect(() => {
-        if (!isNearViewport) return;
+        if (!hasMountedOnce) return;
         const candleSeries = candleSeriesRef.current;
         const volumeSeries = volumeSeriesRef.current;
         const chart = chartApiRef.current;
@@ -456,7 +721,6 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             }))
         );
 
-        // Clear prior preview wall lines safely
         if (askLineRef.current) {
             try {
                 candleSeries.removePriceLine(askLineRef.current);
@@ -499,7 +763,24 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
         }
 
         chart.timeScale().fitContent();
-    }, [candles, decimals, showPreviewWalls, compact, isNearViewport]);
+    }, [candles, decimals, showPreviewWalls, compact, hasMountedOnce]);
+
+    // One-tap zoom & reset controls (great for single-thumb mobile 9:16 + desktop convenience)
+    const handleZoom = useCallback((factor: number) => {
+        const chart = chartApiRef.current;
+        if (!chart) return;
+        const ts = chart.timeScale();
+        const range = ts.getVisibleLogicalRange();
+        if (!range) return;
+        const span = range.to - range.from;
+        const nextSpan = Math.max(12, Math.min(260, span * factor));
+        const anchorRight = range.to;
+        ts.setVisibleLogicalRange({ from: anchorRight - nextSpan, to: anchorRight });
+    }, []);
+
+    const handleFitContent = useCallback(() => {
+        chartApiRef.current?.timeScale().fitContent();
+    }, []);
 
     const latest = hoverOhlc || candles[candles.length - 1];
     const isBull = latest ? latest.close >= latest.open : true;
@@ -518,25 +799,169 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
     return (
         <div
             ref={hostSectionRef}
-            className={`rounded-2xl overflow-hidden border border-white/15 bg-[#0B101B]/95 ${
+            className={`rounded-2xl border border-white/15 bg-[#0B101B]/95 ${
                 thermalGuard ? 'shadow-md' : 'shadow-[0_20px_60px_rgba(0,0,0,0.6)]'
             }`}
         >
             {/* Top WallHunter Native Header Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 bg-[#0D1322] border-b border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 bg-[#0D1322] border-b border-white/10 rounded-t-2xl">
                 <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full bg-[#089981] shrink-0" />
-                    <span className="text-xs font-mono font-bold text-white truncate">
-                        WallHunter Engine — {symbol}
-                    </span>
+                    {/* Interactive Curated Symbol Dropdown */}
+                    <div ref={symbolMenuRef} className="relative">
+                        <button
+                            type="button"
+                            onClick={() => setIsSymbolMenuOpen((prev) => !prev)}
+                            aria-expanded={isSymbolMenuOpen}
+                            aria-label="Select chart asset pair"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/10 border border-white/15 hover:border-cyan-400/50 text-xs font-mono font-bold text-white transition-colors"
+                        >
+                            <span className="w-2 h-2 rounded-full bg-[#089981] shrink-0" />
+                            <span>{activeAssetMeta?.displayPair || symbol}</span>
+                            <ChevronDown
+                                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                                    isSymbolMenuOpen ? 'rotate-180 text-cyan-400' : ''
+                                }`}
+                            />
+                        </button>
+
+                        {isSymbolMenuOpen && (
+                            <div className="absolute left-0 mt-2 w-[272px] sm:w-[310px] rounded-2xl bg-[#0B101B] border border-white/15 shadow-2xl z-30 overflow-hidden">
+                                <div className="p-2.5 border-b border-white/10 bg-[#0D1322]">
+                                    <div className="relative">
+                                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        <input
+                                            type="text"
+                                            value={symbolQuery}
+                                            onChange={(e) => setSymbolQuery(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                    const first = filteredSymbolGroups[0]?.assets[0];
+                                                    if (first && onChangeSymbol) {
+                                                        onChangeSymbol(first.tvSymbol);
+                                                        setIsSymbolMenuOpen(false);
+                                                        setSymbolQuery('');
+                                                    } else if (symbolQuery.trim()) {
+                                                        openAllPairsUnlock(symbolQuery);
+                                                    }
+                                                }
+                                            }}
+                                            placeholder="Search 12 preview pairs or 500+..."
+                                            className="w-full bg-[#070B14] border border-white/10 focus:border-[#2962FF]/70 rounded-lg py-1.5 pl-8 pr-7 text-xs text-white placeholder-slate-500 outline-none"
+                                        />
+                                        {symbolQuery && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setSymbolQuery('')}
+                                                aria-label="Clear symbol search"
+                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                                            >
+                                                <X className="w-3 h-3" />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="max-h-[235px] overflow-y-auto divide-y divide-white/5">
+                                    {filteredSymbolGroups.length > 0 ? (
+                                        filteredSymbolGroups.map((group) => (
+                                            <div key={group.id} className="p-1.5">
+                                                <p className="px-2 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">
+                                                    {group.label}
+                                                </p>
+                                                {group.assets.map((asset) => {
+                                                    const isCurrent =
+                                                        asset.tvSymbol.toUpperCase() === tvSymbol.toUpperCase();
+                                                    const isUp = asset.changePct >= 0;
+                                                    return (
+                                                        <button
+                                                            key={asset.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                onChangeSymbol?.(asset.tvSymbol);
+                                                                setIsSymbolMenuOpen(false);
+                                                                setSymbolQuery('');
+                                                            }}
+                                                            className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors ${
+                                                                isCurrent
+                                                                    ? 'bg-[#2962FF]/20 text-white'
+                                                                    : 'hover:bg-white/5 text-slate-200'
+                                                            }`}
+                                                        >
+                                                            <div className="min-w-0">
+                                                                <p className="text-xs font-mono font-bold text-white flex items-center gap-1.5">
+                                                                    <span>{asset.displayPair}</span>
+                                                                    {isCurrent && (
+                                                                        <Check className="w-3 h-3 text-cyan-400 shrink-0" />
+                                                                    )}
+                                                                </p>
+                                                                <p className="text-[10px] text-slate-400 truncate">
+                                                                    {asset.name}
+                                                                </p>
+                                                            </div>
+                                                            <div className="text-right font-mono shrink-0">
+                                                                <p className="text-[11px] font-bold text-slate-100">
+                                                                    {asset.price}
+                                                                </p>
+                                                                <p
+                                                                    className={`text-[10px] font-bold ${
+                                                                        isUp ? 'text-[#089981]' : 'text-[#F23645]'
+                                                                    }`}
+                                                                >
+                                                                    {isUp ? '+' : ''}
+                                                                    {asset.changePct.toFixed(2)}%
+                                                                </p>
+                                                            </div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        ))
+                                    ) : (
+                                        <div className="p-4 text-center">
+                                            <p className="text-xs text-slate-300 font-semibold mb-1">
+                                                &ldquo;{symbolQuery.trim().toUpperCase()}&rdquo; is in the Full Terminal
+                                            </p>
+                                            <p className="text-[11px] text-slate-400 mb-3">
+                                                Public preview covers 12 benchmark pairs.
+                                            </p>
+                                            <button
+                                                type="button"
+                                                onClick={() => openAllPairsUnlock(symbolQuery)}
+                                                className="w-full py-2 rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-xs font-bold text-white inline-flex items-center justify-center gap-1.5"
+                                            >
+                                                <Lock className="w-3 h-3" />
+                                                <span>Unlock 500+ Pairs Free</span>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => openAllPairsUnlock()}
+                                    className="w-full px-3 py-2.5 bg-[#0D1322] hover:bg-[#131C31] border-t border-white/10 flex items-center justify-between text-left transition-colors"
+                                >
+                                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-amber-300">
+                                        <Lock className="w-3 h-3 shrink-0" />
+                                        <span>500+ Perps, FX &amp; Equities</span>
+                                    </span>
+                                    <span className="text-[11px] font-semibold text-cyan-300 inline-flex items-center gap-0.5">
+                                        Unlock <ArrowRight className="w-3 h-3" />
+                                    </span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Live Ticking Status Badge */}
                     <span
-                        className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
                             feedSource === 'live'
                                 ? 'bg-[#089981]/15 border-[#089981]/35 text-emerald-300'
-                                : 'bg-white/5 border-white/15 text-slate-300'
+                                : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-300'
                         }`}
                     >
-                        {feedSource === 'live' ? 'LIVE SPOT KLINES' : 'TEASER PREVIEW'}
+                        {feedSource === 'live' ? (compact ? 'LIVE' : 'LIVE STREAM') : 'LIVE PREVIEW'}
                     </span>
                 </div>
 
@@ -548,7 +973,7 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                             type="button"
                             onClick={() => handleLockedTimeframeClick(tf)}
                             title={`Unlock ${tf} scalping in Workspace`}
-                            className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/10 border border-white/10 text-slate-400 hover:text-amber-300 transition-colors"
+                            className="inline-flex items-center gap-0.5 px-1.5 sm:px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/10 border border-white/10 text-slate-400 hover:text-amber-300 transition-colors"
                         >
                             <Lock className="w-2.5 h-2.5 text-amber-400" />
                             <span>{tf}</span>
@@ -559,7 +984,7 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                             key={tf}
                             type="button"
                             onClick={() => setTimeframe(tf)}
-                            className={`px-2.5 py-1 rounded-md font-bold uppercase transition-colors ${
+                            className={`px-2 sm:px-2.5 py-1 rounded-md font-bold uppercase transition-colors ${
                                 timeframe === tf
                                     ? 'bg-[#2962FF] text-white'
                                     : 'bg-white/5 text-slate-300 hover:text-white'
@@ -572,7 +997,7 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             </div>
 
             {/* Teaser Indicator Toolbar: 1 Free Wall Toggle + Locked Institutional Pro Chips */}
-            <div className="flex items-center gap-1.5 px-3.5 py-2 bg-[#090E1A] border-b border-white/10 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 px-3 sm:px-3.5 py-2 bg-[#090E1A] border-b border-white/10 overflow-x-auto no-scrollbar">
                 <button
                     type="button"
                     onClick={() => setShowPreviewWalls((prev) => !prev)}
@@ -601,15 +1026,15 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                 ))}
             </div>
 
-            {/* Chart Stage + Compact OHLC HUD + Inline Pro Unlock Gate */}
+            {/* Chart Stage + Compact OHLC HUD + Touch Zoom/Pan Controls + Inline Pro Unlock Gate */}
             <div
-                className={`relative w-full bg-[#070B14] ${
+                className={`relative w-full bg-[#070B14] rounded-b-2xl overflow-hidden ${
                     heightClassName || (compact ? 'aspect-[9/10] max-h-[320px]' : 'h-[400px] md:h-[440px]')
                 }`}
             >
                 {/* Live Crosshair OHLC Strip (constrained away from right price scale on 360px phones) */}
                 {latest && (
-                    <div className="pointer-events-none absolute top-2.5 left-3 z-10 max-w-[calc(100%-5rem)] flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2.5 py-1 rounded-lg bg-[#070B14]/90 border border-white/10 font-mono text-[10px] sm:text-[11px]">
+                    <div className="pointer-events-none absolute top-2.5 left-2.5 sm:left-3 z-10 max-w-[calc(100%-5.25rem)] flex flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-0.5 px-2 py-1 rounded-lg bg-[#070B14]/90 border border-white/10 font-mono text-[10px] sm:text-[11px]">
                         <span className="font-bold text-white">{symbol}</span>
                         <span className="text-slate-400">
                             O <strong className="text-slate-200">{formatPrice(latest.open, decimals)}</strong>
@@ -629,16 +1054,51 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                     </div>
                 )}
 
-                {/* Native Lightweight Charts v5 Canvas Host */}
-                <div ref={chartContainerRef} className="w-full h-full" />
+                {/* Native Lightweight Charts v5 Canvas Host (touch-action: none enables full pinch zoom & 1-finger pan on mobile!) */}
+                <div
+                    ref={chartContainerRef}
+                    className="w-full h-full select-none"
+                    style={{ touchAction: 'none' }}
+                />
+
+                {/* Quick 1-Thumb Zoom / Fit Controls */}
+                <div className="absolute bottom-8 sm:bottom-10 left-2.5 sm:left-3 z-10 flex items-center gap-1 bg-[#0B101B]/90 border border-white/15 rounded-lg p-0.5">
+                    <button
+                        type="button"
+                        onClick={() => handleZoom(0.75)}
+                        aria-label="Zoom in chart"
+                        title="Zoom In"
+                        className="w-7 h-7 rounded-md hover:bg-white/10 active:bg-[#2962FF]/30 text-slate-200 flex items-center justify-center transition-colors"
+                    >
+                        <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleZoom(1.33)}
+                        aria-label="Zoom out chart"
+                        title="Zoom Out"
+                        className="w-7 h-7 rounded-md hover:bg-white/10 active:bg-[#2962FF]/30 text-slate-200 flex items-center justify-center transition-colors"
+                    >
+                        <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleFitContent}
+                        aria-label="Reset chart zoom"
+                        title="Fit Chart"
+                        className="w-7 h-7 rounded-md hover:bg-white/10 active:bg-[#2962FF]/30 text-slate-200 flex items-center justify-center transition-colors"
+                    >
+                        <Maximize2 className="w-3 h-3" />
+                    </button>
+                </div>
 
                 {/* Subtle Teaser Watermark Footer Badge */}
                 <div className="pointer-events-none absolute bottom-2 left-3 z-10 hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#070B14]/85 border border-white/10 text-[10px] font-mono text-slate-400">
                     <ShieldCheck className="w-3 h-3 text-[#089981]" />
-                    <span>Native CosmoQuant Lightweight Engine • Pro Overlays Locked in Public Preview</span>
+                    <span>Native CosmoQuant Lightweight Engine • Drag to Pan • Pinch/Scroll to Zoom</span>
                 </div>
 
-                {/* Inline Pro Feature Gate Overlay (Triggered when clicking any Locked Pro Chip or Scalping TF) */}
+                {/* Inline Pro Feature Gate Overlay */}
                 {lockedPrompt && (
                     <div
                         role="dialog"

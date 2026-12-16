@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     ArrowRight,
     Bot,
@@ -738,8 +738,21 @@ export const PlatformShowcaseSection: React.FC<PlatformShowcaseSectionProps> = (
 }) => {
     const ref = useScrollAnimation(0.02);
     const thermalGuard = isThermalGuardActive();
+    const tabBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+    const hasMountedRef = useRef(false);
     const activeModule = PLATFORM_MODULES.find((m) => m.id === activeModuleId) || PLATFORM_MODULES[0];
     const accent = ACCENT_STYLES[activeModule.accentColor];
+
+    useEffect(() => {
+        if (!hasMountedRef.current) {
+            hasMountedRef.current = true;
+            return;
+        }
+        const btn = tabBtnRefs.current[activeModuleId];
+        if (btn && typeof btn.scrollIntoView === 'function') {
+            btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+    }, [activeModuleId]);
 
     const renderPreview = (id: PlatformModuleId) => {
         switch (id) {
@@ -801,6 +814,9 @@ export const PlatformShowcaseSection: React.FC<PlatformShowcaseSectionProps> = (
                         return (
                             <button
                                 key={mod.id}
+                                ref={(el) => {
+                                    tabBtnRefs.current[mod.id] = el;
+                                }}
                                 type="button"
                                 onClick={() => onSelectModule(mod.id)}
                                 className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold border whitespace-nowrap shrink-0 transition-all duration-200 ${
@@ -820,9 +836,9 @@ export const PlatformShowcaseSection: React.FC<PlatformShowcaseSectionProps> = (
 
                 {/* Main Split Interactive Terminal Stage */}
                 <div
-                    className={`rounded-3xl border border-white/15 bg-[#0B101B]/90 ${
-                        thermalGuard ? '' : 'backdrop-blur-xl'
-                    } shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden`}
+                    className={`rounded-3xl border border-white/15 bg-[#0B101B]/95 ${
+                        thermalGuard ? 'shadow-lg' : 'backdrop-blur-xl shadow-[0_24px_80px_rgba(0,0,0,0.65)]'
+                    } overflow-hidden`}
                 >
                     <div className="h-[2px] bg-gradient-to-r from-[#2962FF] via-cyan-400 to-violet-500" />
                     <div className="grid grid-cols-1 lg:grid-cols-12">

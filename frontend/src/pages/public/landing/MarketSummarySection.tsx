@@ -44,6 +44,7 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
     const [activeCategory, setActiveCategory] = useState<MarketCategory>('crypto');
     const [chartStatus, setChartStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
     const [activeSignalIdx, setActiveSignalIdx] = useState(0);
+    const [isSectionVisible, setIsSectionVisible] = useState(!thermalGuard);
 
     // Sync category tab automatically whenever activeTvSymbol changes externally (e.g. Quick Jump or Scanner)
     useEffect(() => {
@@ -59,14 +60,31 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
 
     const categoryAssets: MarketSummaryAsset[] = MARKET_SUMMARY_ASSETS[activeCategory];
 
+    // Pause scanner highlight timer when offscreen on mobile/tablet to prevent background re-renders
     useEffect(() => {
-        const intervalMs = thermalGuard ? 5000 : 2800;
+        if (!thermalGuard || typeof IntersectionObserver === 'undefined') {
+            setIsSectionVisible(true);
+            return;
+        }
+        const el = ref.current;
+        if (!el) return;
+        const obs = new IntersectionObserver(
+            ([entry]) => setIsSectionVisible(entry.isIntersecting),
+            { rootMargin: '80px' }
+        );
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, [thermalGuard, ref]);
+
+    useEffect(() => {
+        if (thermalGuard && !isSectionVisible) return;
+        const intervalMs = thermalGuard ? 5500 : 2800;
         const timer = window.setInterval(() => {
-            if (thermalGuard && typeof document !== 'undefined' && document.hidden) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
             setActiveSignalIdx((prev) => (prev + 1) % WALLHUNTER_STREAM.length);
         }, intervalMs);
         return () => window.clearInterval(timer);
-    }, [thermalGuard]);
+    }, [thermalGuard, isSectionVisible]);
 
     useEffect(() => {
         let cancelled = false;
@@ -258,7 +276,7 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
                 {/* Main Live Chart Terminal + Side Institutional Telemetry */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                     {/* Live Interactive Superchart */}
-                    <div className="lg:col-span-8 rounded-2xl overflow-hidden border border-white/15 bg-[#0B101B]/95 shadow-[0_20px_60px_rgba(0,0,0,0.6)]">
+                    <div className={`lg:col-span-8 rounded-2xl overflow-hidden border border-white/15 bg-[#0B101B]/95 ${thermalGuard ? 'shadow-md' : 'shadow-[0_20px_60px_rgba(0,0,0,0.6)]'}`}>
                         <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#0D1322] border-b border-white/10">
                             <div className="flex items-center gap-2.5 min-w-0">
                                 <div className="flex gap-1.5 shrink-0">

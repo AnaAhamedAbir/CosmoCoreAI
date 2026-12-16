@@ -80,7 +80,7 @@ const PYTHON_KEYWORDS = new Set([
 
 const PYTHON_TOKEN_RE = /(#.*$)|('(?:\\.|[^'])*'|"(?:\\.|[^"])*")|\b([A-Za-z_]\w*)\b|\b(\d+(?:_\d+)*(?:\.\d+)?)\b/gm;
 
-const renderHighlightedPython = (code: string): React.ReactNode[] => {
+export const renderHighlightedPython = (code: string): React.ReactNode[] => {
     const nodes: React.ReactNode[] = [];
     let lastIdx = 0;
     let match: RegExpExecArray | null;
@@ -219,8 +219,8 @@ export const AIStrategySandbox: React.FC<{
                     <div className="lg:col-span-6 order-2 lg:order-1">
                         <div
                             className={`rounded-2xl border border-white/15 bg-[#0B101B]/95 ${
-                                thermalGuard ? '' : 'backdrop-blur-xl'
-                            } shadow-[0_24px_70px_rgba(0,0,0,0.6)] overflow-hidden`}
+                                thermalGuard ? 'shadow-lg' : 'backdrop-blur-xl shadow-[0_24px_70px_rgba(0,0,0,0.6)]'
+                            } overflow-hidden`}
                         >
                             <div className="bg-[#0D1322] px-4 py-3 flex items-center gap-3 border-b border-white/10">
                                 <div className="flex gap-1.5">

@@ -112,9 +112,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     <button
                         type="button"
                         onClick={onSignUp}
-                        className={`w-full sm:w-auto inline-flex items-center justify-center gap-2.5 rounded-full bg-white text-[#070B14] hover:bg-slate-100 font-bold tracking-tight transition-all duration-200 hover:scale-[1.02] shadow-[0_0_40px_rgba(41,98,255,0.28)] ${
-                            isPhoneMobileUI ? 'px-6 py-3 text-sm' : 'px-8 py-4 text-base'
-                        }`}
+                        className={`w-full sm:w-auto inline-flex items-center justify-center gap-2.5 rounded-full bg-white text-[#070B14] hover:bg-slate-100 font-bold tracking-tight transition-all duration-200 hover:scale-[1.02] ${
+                            thermalGuard ? 'shadow-md' : 'shadow-[0_0_40px_rgba(41,98,255,0.28)]'
+                        } ${isPhoneMobileUI ? 'px-6 py-3 text-sm' : 'px-8 py-4 text-base'}`}
                     >
                         <span>Start Free Workspace</span>
                         <ArrowRight className="w-4 h-4 shrink-0" />

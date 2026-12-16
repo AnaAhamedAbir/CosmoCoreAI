@@ -283,7 +283,7 @@ const PublicHeader: React.FC<{
                             </button>
 
                             {isPlatformMenuOpen && (
-                                <div className="absolute left-0 mt-3 w-[560px] rounded-2xl bg-[#0B101B]/95 backdrop-blur-xl border border-white/15 shadow-[0_24px_65px_rgba(0,0,0,0.85)] p-3 z-50">
+                                <div className={`absolute left-0 mt-3 w-[560px] rounded-2xl bg-[#0B101B]/95 ${thermalGuard ? 'shadow-xl' : 'backdrop-blur-xl shadow-[0_24px_65px_rgba(0,0,0,0.85)]'} border border-white/15 p-3 z-50`}>
                                     <div className="px-2.5 py-1.5 mb-2 flex items-center justify-between border-b border-white/10">
                                         <span className="text-[10px] font-mono font-bold uppercase tracking-[0.18em] text-cyan-400">
                                             8 Institutional Modules
@@ -437,7 +437,7 @@ const PublicHeader: React.FC<{
                     <button
                         type="button"
                         onClick={onSignUp}
-                        className={`font-semibold rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-white shadow-[0_0_24px_rgba(41,98,255,0.4)] transition-all whitespace-nowrap ${isPhoneMobileUI ? 'text-xs px-3.5 py-1.5' : 'text-sm px-5 py-2'}`}
+                        className={`font-semibold rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-white ${thermalGuard ? '' : 'shadow-[0_0_24px_rgba(41,98,255,0.4)]'} transition-all whitespace-nowrap ${isPhoneMobileUI ? 'text-xs px-3.5 py-1.5' : 'text-sm px-5 py-2'}`}
                     >
                         Get Started
                     </button>
@@ -590,7 +590,7 @@ const PublicFooter: React.FC<{
                             <PublicBrandLogo thermalGuard={thermalGuard} />
                         </div>
                         <p className="text-sm text-slate-400 leading-relaxed">
-                            Algorithmic trading SaaS uniting WallHunter liquidity telemetry, OrderFlow Heatmaps, AI Foundry, and automated cloud execution.
+                            Institutional-grade AI quant SaaS for retail traders — uniting WallHunter Bot, ML Trading Studio, Sentiment AI, Liquidation Maps, Backtester, Cloud Bots, and Manual API execution.
                         </p>
                         <div className="flex gap-2.5 mt-6">
                             <button

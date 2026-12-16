@@ -1,9 +1,10 @@
-# Production SaaS Override Stack
+# Production SaaS Override Stack (Zero-Touch Auto-HTTPS + Auto-DuckDNS + Auto-Renew)
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 #
 # Hardens service exposure by closing direct ports 8000 / 2026 on the host
 # and routing all HTTP/HTTPS & WebSocket traffic exclusively through Nginx.
+# Works for both DuckDNS and any custom paid domain via DOMAIN_NAME in .env.
 
 services:
   nginx:
@@ -12,16 +13,39 @@ services:
     restart: always
     security_opt:
       - no-new-privileges:true
+    entrypoint: ["/bin/sh", "/usr/local/bin/nginx_entrypoint.sh"]
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      - DOMAIN_NAME=${DOMAIN_NAME:-cosmoquantai.duckdns.org}
     volumes:
-      - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
-      - ./certbot/www:/var/www/certbot:ro
+      - ./nginx/nginx.prod.conf.template:/etc/nginx/nginx.prod.conf.template:ro
+      - ./scripts/nginx_entrypoint.sh:/usr/local/bin/nginx_entrypoint.sh:ro
+      - ./certbot/www:/var/www/certbot
       - ./certbot/conf:/etc/letsencrypt:ro
     depends_on:
       - frontend
       - backend
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: cosmoquant_certbot
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/bin/sh", "/usr/local/bin/certbot_runner.sh"]
+    environment:
+      - DOMAIN_NAME=${DOMAIN_NAME:-cosmoquantai.duckdns.org}
+      - SSL_EMAIL=${SSL_EMAIL:-abir.ahamed.01931645993@gmail.com}
+      - DUCKDNS_SUBDOMAINS=${DUCKDNS_SUBDOMAINS:-}
+      - DUCKDNS_TOKEN=${DUCKDNS_TOKEN:-}
+    volumes:
+      - ./scripts/certbot_runner.sh:/usr/local/bin/certbot_runner.sh:ro
+      - ./certbot/www:/var/www/certbot
+      - ./certbot/conf:/etc/letsencrypt
+    depends_on:
+      - nginx
 
   backend:
     ports: !reset []

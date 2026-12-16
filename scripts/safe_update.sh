@@ -103,9 +103,9 @@ for svc in celery_worker_default celery_beat celery_worker_heavy telegram_bot; d
   sleep 4
 done
 
-echo "5/5 Starting/reloading edge Nginx (if prod compose active) & clearing update banner..."
+echo "5/5 Starting/reloading edge Nginx & Auto-SSL Certbot (if prod compose active) & clearing update banner..."
 if [ "$USE_PROD" -eq 1 ] && [ -f docker-compose.prod.yml ]; then
-  docker compose $COMPOSE_FILES up -d --no-deps --force-recreate nginx || true
+  docker compose $COMPOSE_FILES up -d --no-deps --force-recreate nginx certbot || true
 fi
 NEW_VER=$(git rev-parse --short HEAD 2>/dev/null || date +%s)
 set_update_flag "false" "Update complete" "$NEW_VER"

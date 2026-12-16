@@ -8,14 +8,12 @@
 
 ## মাস্টার চেকলিস্ট (সঠিক ক্রম)
 
-- [ ] **ধাপ ০:** পুরানো VPS থেকে Full DB (`.sql`), `uploads` ও `.env` ব্যাকআপ নিয়ে পিসিতে ডাউনলোড
+- [ ] **ধাপ ০:** পুরানো VPS থেকে **Admin Panel → Download Full Backup (`.zip`)** ডাউনলোড
 - [ ] **ধাপ ১:** নতুন VPS-এ System Update, Firewall, Docker ও 4GB Swap সেটআপ
 - [ ] **ধাপ ২:** Private GitHub Repo Clone করা
-- [ ] **ধাপ ৩:** Nginx চালু করার আগেই ফ্রি Let's Encrypt SSL নেওয়া
-- [ ] **ধাপ ৪:** Production Docker Stack Build ও চালু করা
-- [ ] **ধাপ ৫:** পিসি থেকে ব্যাকআপ আপলোড করে Database, `.env` ও `uploads` Restore করা
-- [ ] **ধাপ ৬:** অটোমেটিক SSL Renewal Cron সেট করা
-- [ ] **ধাপ ৭:** ফাইনাল ভেরিফিকেশন ও Google Cloud Console চেকলিস্ট
+- [ ] **ধাপ ৩:** এক কমান্ডে Production Stack চালু করা (**Auto-DuckDNS + Auto-SSL + Auto-Renew** নিজেই হবে!)
+- [ ] **ধাপ ৪:** Admin Panel → **Restore Backup** দিয়ে `.zip` ফাইল আপলোড ও রিস্টোর
+- [ ] **ধাপ ৫:** (ভবিষ্যতে লাগলে) নতুন Custom Paid Domain সেটআপ ও Google Cloud Console চেকলিস্ট
 
 ---
 
@@ -115,50 +113,45 @@ mkdir -p ./certbot/www ./certbot/conf
 
 ---
 
-## ধাপ ৩: Nginx চালু করার আগেই ফ্রি Let's Encrypt SSL নেওয়া
+## ধাপ ৩: এক কমান্ডেই Production Stack + Auto-DuckDNS + Auto-SSL চালু করা
 
-আপনার [`nginx/nginx.prod.conf`](nginx/nginx.prod.conf)-এ আগেই `https://cosmoquantai.duckdns.org`-এর SSL কনফিগারেশন বসানো আছে। তাই Docker stack চালু করার আগে Port `80` ফাঁকা থাকা অবস্থাতেই `--standalone` মোডে প্রথম SSL সার্টিফিকেটটি নিতে হবে:
+এখন আর ম্যানুয়ালি `certbot` বা `crontab` চালানোর দরকার নেই! [`docker-compose.prod.yml`](docker-compose.prod.yml)-এর ভেতরেই **Zero-Touch Auto-HTTPS** (`nginx` + `certbot`) যুক্ত করা আছে:
+- `.env`-এ `DUCKDNS_TOKEN` দেওয়া থাকলে সার্ভার বদলালেও এটি নিজে থেকেই নতুন VPS IP-তে DuckDNS আপডেট করে নেবে।
+- সার্টিফিকেট না থাকলে `nginx` প্রথমে Port `80`-এ চ্যালেঞ্জ মোডে চালু হবে → `certbot` অটো ফ্রি Let's Encrypt SSL নেবে → ৩০ সেকেন্ডের মধ্যে `nginx` নিজেই পুরো HTTPS (`https://cosmoquantai.duckdns.org/`) চালু করে দেবে।
+- প্রতি ১২ ঘণ্টা পরপর ব্যাকগ্রাউন্ডেই অটোমেটিক SSL রিনিউ চেক হবে।
 
-```bash
-docker run --rm -p 80:80 \
-  -v "$(pwd)/certbot/www:/var/www/certbot" \
-  -v "$(pwd)/certbot/conf:/etc/letsencrypt" \
-  certbot/certbot certonly --standalone \
-  -d cosmoquantai.duckdns.org \
-  --email abir.ahamed.01931645993@gmail.com \
-  --agree-tos --no-eff-email
-```
-
-সফল হলে **`Successfully received certificate.`** দেখাবে এবং `./certbot/conf/live/cosmoquantai.duckdns.org/`-এ সার্টিফিকেট সেভ হবে।
-
----
-
-## ধাপ ৪: Production Stack Build ও চালু করা
-
-এবার এক কমান্ডেই Database (`cosmoquant_db`), Redis, Backend (অটো Alembic DB migration সহ), Workers, Telegram Bot, Frontend এবং HTTPS Nginx চালু হবে:
+শুধু এই **একটি কমান্ড** চালান:
 
 ```bash
+cd ~/CosmoCoreAI
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-সব সার্ভিস চালু হয়েছে কি না দেখুন:
+সব সার্ভিস চালু ও SSL রেডি হয়েছে কি না দেখতে:
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f certbot nginx
 ```
+*(লগে `[NginxAutoSSL] HTTPS is now LIVE at https://cosmoquantai.duckdns.org/` দেখালেই সাইট লাইভ! `Ctrl+C` দিয়ে লগ থেকে বের হতে পারবেন।)*
 
 ---
 
-## ধাপ ৫: ব্যাকআপ Upload ও সম্পূর্ণ Restore করা
+## ধাপ ৪: ব্যাকআপ Restore করা (Admin Panel 1-Click বা ম্যানুয়াল SSH)
 
-> **লক্ষ্য:** ধাপ ৪-এ `cosmoquant_db` চালু হয়ে যাওয়ার পর এবার আপনার পিসির ব্যাকআপ ফাইলগুলো নতুন VPS-এ তুলে রিস্টোর করব।
+### ৪.১ সবচেয়ে সহজ উপায়: Admin Panel 1-Click Restore (Recommended)
+1. ব্রাউজারে `https://cosmoquantai.duckdns.org/admin` খুলে Owner অ্যাকাউন্টে লগইন করুন।
+2. উপরে **`Restore Backup`** বাটনে ক্লিক করে আপনার `.zip` (বা `.sql`) ব্যাকআপ ফাইলটি আপলোড করুন।
+3. প্রিভিউয়ে ইউজার সংখ্যা ও **`Encryption Key Matched`** দেখে বক্সে `RESTORE` লিখে **`Confirm & Restore Now`** চাপুন।
 
-### ৫.১ পিসি থেকে ব্যাকআপ ফোল্ডার নতুন VPS-এ আপলোড করুন (Windows PowerShell)
+### ৪.২ বিকল্প উপায়: ম্যানুয়াল SSH Restore (যদি শুধু `.sql` ফাইল দিয়ে রিস্টোর করতে চান)
+
+#### ৪.২.১ পিসি থেকে ব্যাকআপ ফোল্ডার নতুন VPS-এ আপলোড করুন (Windows PowerShell)
 নিজের **Windows PowerShell** থেকে চালান (নতুন VPS IP আলাদা হলে বদলে দেবেন):
 ```powershell
 scp -r C:\Users\ahmed\Desktop\vps_backup root@185.205.246.136:/root/vps_backup
 ```
 
-### ৫.২ নতুন VPS-এ SSH করে Database, `.env` ও `uploads` Restore করুন
+#### ৪.২.২ নতুন VPS-এ SSH করে Database, `.env` ও `uploads` Restore করুন
 ```bash
 cd /root/CosmoCoreAI
 
@@ -179,7 +172,7 @@ tar -xzf /root/vps_backup/uploads_backup.tar.gz -C /root/CosmoCoreAI/
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-### ৫.৩ Restore ভেরিফিকেশন (সব ইউজার ফিরেছে কি না চেক)
+#### ৪.২.৩ Restore ভেরিফিকেশন (সব ইউজার ফিরেছে কি না চেক)
 ```bash
 # ১) সব কন্টেইনার Up (healthy) আছে কি না দেখুন
 docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
@@ -194,17 +187,32 @@ rm -rf /root/vps_backup
 
 ---
 
-## ধাপ ৬: অটোমেটিক SSL Renewal Cron সেট করা
+## ধাপ ৫: ভবিষ্যতে নতুন Custom Paid Domain (যেমন `cosmoquantai.com`) কিনলে যা করবেন
 
-প্রতি সপ্তাহে সোমবার রাত ৩টায় সার্টিফিকেট অটো-রিনিউ চেক করার জন্য নিচের কমান্ডটি চালান (রিনিউয়ের সময় মাত্র কয়েক সেকেন্ডের জন্য `nginx` থামিয়ে `--standalone` রিনিউ করে আবার চালু করবে):
+আপনার প্রজেক্ট এখন **১০০% ডোমেইন-অ্যাগনস্টিক** — DuckDNS ছেড়ে যেকোনো পেইড ডোমেইন (`cosmoquantai.com`) নিলে কোনো কোড বদলাতে হবে না:
 
-```bash
-(crontab -l 2>/dev/null; echo "0 3 * * 1 cd /root/CosmoCoreAI && docker compose -f docker-compose.yml -f docker-compose.prod.yml stop nginx && docker run --rm -p 80:80 -v /root/CosmoCoreAI/certbot/conf:/etc/letsencrypt certbot/certbot renew --quiet; docker compose -f docker-compose.yml -f docker-compose.prod.yml start nginx") | crontab -
-```
+1. **Domain Registrar (Namecheap / Cloudflare / GoDaddy)-এ DNS সেট করুন:**
+   - একটা **`A` Record** যোগ করুন: `Host = @`, `Value = আপনার VPS IP` (Cloudflare ব্যবহার করলে প্রথমবার SSL নেওয়ার সময় Proxy স্ট্যাটাস `DNS only` / Grey cloud রাখবেন)।
+2. **`.env` ফাইলে মাত্র ৪টি লাইন আপডেট করুন:**
+   ```env
+   DOMAIN_NAME=cosmoquantai.com
+   FRONTEND_URL=https://cosmoquantai.com
+   BACKEND_CORS_ORIGINS=["https://cosmoquantai.com","http://cosmoquantai.com","http://localhost:2026","http://127.0.0.1:2026"]
+   DUCKDNS_TOKEN=
+   ```
+   *(একইভাবে `backend/.env`-এ `FRONTEND_URL` ও `BACKEND_CORS_ORIGINS` আপডেট করবেন।)*
+3. **VPS-এ Nginx, Certbot ও Backend রিস্টার্ট করুন:**
+   ```bash
+   cd ~/CosmoCoreAI
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate nginx certbot backend
+   ```
+   ৩০ সেকেন্ডের মধ্যে নতুন ডোমেইনের জন্য অটো Let's Encrypt SSL চলে এসে `https://cosmoquantai.com/` লাইভ হয়ে যাবে!
+4. **Google Cloud Console (Google SSO-র জন্য):**
+   - **Authorized JavaScript origins**-এ আপনার নতুন ডোমেইন (`https://cosmoquantai.com`, শেষে `/` ছাড়া) যোগ করুন।
 
 ---
 
-## ধাপ ৭: Google Cloud Console চেকলিস্ট (আগে সেট করা থাকলে পুনরায় দরকার নেই)
+## Google Cloud Console চেকলিস্ট (বর্তমান ডোমেইনের জন্য)
 
 নতুন ডোমেইন বা OAuth Client পরিবর্তন না করলে এটা একবার সেট করাই যথেষ্ট:
 - **Authorized JavaScript origins** (শেষে `/` ছাড়া):

@@ -27,6 +27,7 @@ import {
   subscribeDraftBracketState,
 } from '@/utils/draftBracketBus';
 import { ChartBracketControlBar } from './ChartBracketControlBar';
+import type { OccupiedTradePillBox } from '@/utils/chartPillCollision';
 
 export interface DragPnlPreview {
   orderId: string;
@@ -97,6 +98,8 @@ interface TradePositionOverlayProps {
   candlesRef?: React.MutableRefObject<CandleLike[]>;
   makerFeeRate?: number;
   takerFeeRate?: number;
+  tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
+  onTradePillBoxesChange?: () => void;
 }
 
 type DraftDragKind = 'entry' | 'tp' | 'sl' | `tp_ladder:${string}`;
@@ -148,7 +151,12 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   candlesRef,
   makerFeeRate = 0.0002,
   takerFeeRate = 0.0004,
+  tradePillBoxesRef,
+  onTradePillBoxesChange,
 }) => {
+  const prevTradeBoxesSigRef = useRef<string>('');
+  const onTradePillBoxesChangeRef = useRef<(() => void) | undefined>(onTradePillBoxesChange);
+  onTradePillBoxesChangeRef.current = onTradePillBoxesChange;
   const entryLineRef = useRef<any>(null);
   const entryLineSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const draftLinesRef = useRef<Map<string, any>>(new Map());
@@ -1076,7 +1084,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       const maxY = Math.max(minY + 24, paneHeight - (compactNow ? 26 : 36));
       const minGapPx = compactNow ? 20 : 27;
 
-      const rows: { key: string; el: HTMLDivElement; y: number }[] = [];
+      const rows: { key: string; kind: OccupiedTradePillBox['kind']; el: HTMLDivElement; y: number }[] = [];
       const activeDrag = dragPreviewRef.current;
       const entryBracketDrag = entryBracketDragPreviewRef?.current ?? null;
       const livePxNow = livePriceRef.current > 0 ? livePriceRef.current : currentPrice;
@@ -1390,7 +1398,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
             rightPx: effectiveRightLaneOffsetPx,
           });
           entryEl.style.opacity = offPrefix ? '0.88' : '1';
-          rows.push({ key: '__entry__', el: entryEl, y: Math.max(minY, Math.min(maxY, rawY)) });
+          rows.push({ key: '__entry__', kind: 'entry', el: entryEl, y: Math.max(minY, Math.min(maxY, rawY)) });
         } else {
           entryEl.style.opacity = '0';
         }
@@ -1529,7 +1537,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           rightPx: effectiveRightLaneOffsetPx,
         });
         el.style.opacity = offPrefix ? '0.88' : '1';
-        rows.push({ key: spec.id, el, y: Math.max(minY, Math.min(maxY, rawY)) });
+        rows.push({ key: spec.id, kind: spec.kind, el, y: Math.max(minY, Math.min(maxY, rawY)) });
       }
 
       // 3. Draft Preview Pills
@@ -1551,7 +1559,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           rightPx: effectiveRightLaneOffsetPx,
         });
         el.style.opacity = '0.96';
-        rows.push({ key: d.key, el, y: Math.max(minY, Math.min(maxY, rawY)) });
+        rows.push({ key: d.key, kind: 'draft', el, y: Math.max(minY, Math.min(maxY, rawY)) });
       }
 
       // 4. Anti-collision vertical nudging (clears Liquidation label & viewport edges)
@@ -1592,9 +1600,36 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       }
 
       const pillHalfH = compactNow ? 9 : 12;
+      const rightInsetInCanvas = Math.max(0, effectiveRightLaneOffsetPx - Math.round(priceScaleWidth));
+      const publishedBoxes: OccupiedTradePillBox[] = [];
       for (const row of rows) {
         const clampedY = Math.max(minY, Math.min(maxY, row.y));
         row.el.style.transform = `translate3d(0, ${Math.round(clampedY - pillHalfH)}px, 0)`;
+        if (tradePillBoxesRef) {
+          const measuredW = row.el.offsetWidth || (compactNow ? 136 : 240);
+          const measuredH = row.el.offsetHeight || pillHalfH * 2;
+          const halfH = Math.max(pillHalfH, Math.ceil(measuredH / 2));
+          publishedBoxes.push({
+            key: row.key,
+            kind: row.kind,
+            rightInset: rightInsetInCanvas,
+            width: measuredW,
+            height: measuredH,
+            y1: clampedY - halfH,
+            y2: clampedY + halfH,
+            centerY: clampedY,
+          });
+        }
+      }
+      if (tradePillBoxesRef) {
+        tradePillBoxesRef.current = publishedBoxes;
+        const sig = publishedBoxes
+          .map((b) => `${b.key}:${b.rightInset}:${Math.round(b.width / 8)}:${Math.round(b.centerY / 2)}`)
+          .join('|');
+        if (sig !== prevTradeBoxesSigRef.current) {
+          prevTradeBoxesSigRef.current = sig;
+          onTradePillBoxesChangeRef.current?.();
+        }
       }
     };
   }, [
@@ -1614,6 +1649,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     currentPrice,
     effectiveMakerFee,
     effectiveTakerFee,
+    tradePillBoxesRef,
   ]);
 
   const scheduleSyncRef = useRef<() => void>(() => {});
@@ -1642,7 +1678,24 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   );
 
   useEffect(() => {
-    if (!hasAnyContent || !series || !chart) return;
+    return () => {
+      if (tradePillBoxesRef && prevTradeBoxesSigRef.current !== '') {
+        tradePillBoxesRef.current = [];
+        prevTradeBoxesSigRef.current = '';
+        onTradePillBoxesChangeRef.current?.();
+      }
+    };
+  }, [tradePillBoxesRef]);
+
+  useEffect(() => {
+    if (!hasAnyContent || !series || !chart) {
+      if (tradePillBoxesRef && prevTradeBoxesSigRef.current !== '') {
+        tradePillBoxesRef.current = [];
+        prevTradeBoxesSigRef.current = '';
+        onTradePillBoxesChangeRef.current?.();
+      }
+      return;
+    }
 
     const triggerSync = () => scheduleSyncRef.current();
     triggerSync();

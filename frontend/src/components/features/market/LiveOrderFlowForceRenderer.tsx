@@ -10,6 +10,10 @@ import type {
 import { CanvasRenderingTarget2D } from 'fancy-canvas';
 import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
+import {
+    resolveIndicatorPillPlacement,
+    type OccupiedTradePillBox,
+} from '@/utils/chartPillCollision';
 
 export interface LiveOrderFlowForceRendererProps {
     chart: IChartApi | null;
@@ -18,6 +22,7 @@ export interface LiveOrderFlowForceRendererProps {
     showPreBreakout?: boolean;
     candlesRef: React.MutableRefObject<any[]>;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
+    tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
     isDark?: boolean;
     isThermalGuard?: boolean;
     registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
@@ -116,7 +121,7 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
     }
 
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, showPreBreakout, candlesRef, liveForceRef, isDark, isThermalGuard } = this._primitive;
+        const { chart, series, visible, showPreBreakout, candlesRef, liveForceRef, tradePillBoxesRef, isDark, isThermalGuard } = this._primitive;
         if (!chart || !series || !visible || !candlesRef || !liveForceRef) return;
 
         const snap = liveForceRef.current;
@@ -259,22 +264,46 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             (hasDualBadge ? 4 + dualH : 0) +
             (hasPsychBadge ? 4 + psychH : 0);
 
-        // Place cleanly to the right of the live candle; fall back to left side if right edge is tight
+        // Place cleanly to the right of the live candle; flip left or nudge if colliding with active Manual Trade pills
         const preferRightX = candleX + 14;
-        const dockRight = preferRightX + stackMaxW <= width - 8;
-        const pillX = dockRight
+        const defaultDockRight = preferRightX + stackMaxW <= width - 8;
+        const desiredPillX = defaultDockRight
             ? preferRightX
-            : clamp(candleX - pillW - 14, 8, Math.max(8, width - pillW - 8));
-        const pillTop = clamp(
+            : clamp(candleX - stackMaxW - 14, 8, Math.max(8, width - stackMaxW - 8));
+        const desiredTop = clamp(
             Math.round(candleY - pillH / 2),
             10,
             Math.max(10, height - totalH - 10)
         );
+        const tradeBoxes = tradePillBoxesRef?.current ?? [];
+        const stackPlacement = resolveIndicatorPillPlacement({
+            desiredX: desiredPillX,
+            desiredCenterY: desiredTop + totalH / 2,
+            pillW: stackMaxW,
+            pillH: totalH,
+            canvasW: width,
+            canvasH: height,
+            tradeBoxes,
+            preferredDodge: 'flip',
+            anchorX: candleX,
+            flipGap: 14,
+            padX: 8,
+            padY: 4,
+            minX: 8,
+            maxX: Math.max(8, width - stackMaxW - 8),
+            minY: 10,
+            maxY: Math.max(10, height - 10),
+        });
+        const dockRight = stackPlacement.x >= candleX;
+        const pillX = dockRight
+            ? stackPlacement.x
+            : stackPlacement.x + (stackMaxW - pillW);
+        const pillTop = Math.round(stackPlacement.centerY - totalH / 2);
 
         // Subtle leader line connecting live candle close to badge
         const leaderStartX = dockRight ? candleX + 4 : candleX - 4;
         const leaderEndX = dockRight ? pillX - 1 : pillX + pillW + 1;
-        if (Math.abs(leaderEndX - leaderStartX) >= 4 && Math.abs(leaderEndX - leaderStartX) <= 44) {
+        if (Math.abs(leaderEndX - leaderStartX) >= 4 && Math.abs(leaderEndX - leaderStartX) <= 64) {
             ctx.save();
             ctx.setLineDash([2, 2]);
             ctx.strokeStyle = borderRgba;
@@ -355,7 +384,7 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             ctx.font = dualFont;
             const dualTextW = ctx.measureText(dualText).width;
             const dualW = Math.min(pillW, Math.ceil(dualTextW + 14));
-            const dualX = pillX;
+            const dualX = dockRight ? pillX : pillX + (pillW - dualW);
             const dualY = nextRowY;
 
             const isBuyAbs = snap.regime === 'ABSORPTION_BULL';
@@ -394,8 +423,8 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         if (hasPsychBadge) {
             ctx.font = psychFont;
             const pX = dockRight
-                ? clamp(pillX, 8, Math.max(8, width - psychW - 8))
-                : clamp(pillX + pillW - psychW, 8, Math.max(8, width - psychW - 8));
+                ? clamp(stackPlacement.x, 8, Math.max(8, width - psychW - 8))
+                : clamp(stackPlacement.x + (stackMaxW - psychW), 8, Math.max(8, width - psychW - 8));
             const pY = nextRowY;
 
             const pBg = psychTone === 'bull'
@@ -465,6 +494,7 @@ class LiveOrderFlowForcePrimitive implements ISeriesPrimitive {
     showPreBreakout: boolean = true;
     candlesRef: React.MutableRefObject<any[]> | null = null;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null> | null = null;
+    tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
     isDark: boolean = true;
     isThermalGuard: boolean = false;
 
@@ -503,6 +533,7 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
     showPreBreakout = true,
     candlesRef,
     liveForceRef,
+    tradePillBoxesRef,
     isDark = true,
     isThermalGuard = false,
     registerRedrawRef,
@@ -546,10 +577,11 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
         primitive.showPreBreakout = showPreBreakout;
         primitive.candlesRef = candlesRef;
         primitive.liveForceRef = liveForceRef;
+        primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
         primitive.updateAllViews();
-    }, [chart, series, visible, showPreBreakout, candlesRef, liveForceRef, isDark, isThermalGuard]);
+    }, [chart, series, visible, showPreBreakout, candlesRef, liveForceRef, tradePillBoxesRef, isDark, isThermalGuard]);
 
     return null;
 });

@@ -11,6 +11,11 @@ import { CanvasRenderingTarget2D } from 'fancy-canvas';
 import { useTheme } from '@/context/ThemeContext';
 import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
 import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import {
+    resolveIndicatorPillPlacement,
+    type OccupiedTradePillBox,
+    type PillScreenRect,
+} from '@/utils/chartPillCollision';
 
 export type TradingZoneVisualStyle = 'minimal' | 'clean' | 'pro';
 
@@ -28,6 +33,8 @@ interface TradingZoneRendererProps {
     isThermalGuard?: boolean;
     topOffset?: number;
     formatPrice?: (price: number) => string;
+    tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
+    registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 const defaultFormatPrice = (price: number): string => {
@@ -871,6 +878,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             });
         }
 
+        const tradeBoxes = this._primitive.tradePillBoxesRef?.current ?? [];
+        const placedZoneRects: PillScreenRect[] = [];
+
         // 6B. Footprint X-Ray Breakout/Breakdown Mini-Tag (lightly translucent frosted glass pill, BMP-safe)
         const fpVerdict = data.orderFlowFusion?.fpActive ? data.orderFlowFusion.fpVerdict : undefined;
         if (fpVerdict && fpVerdict !== 'FP_NEUTRAL') {
@@ -959,17 +969,40 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 const fpPillW = Math.ceil(ctx.measureText(fpTagText).width + 14);
                 ctx.restore();
 
-                const fpPillX = clampY(
+                const desiredFpX = clampY(
                     Math.round(fpAnchorX - fpPillW / 2),
                     8,
                     Math.max(8, width - fpPillW - 8)
                 );
-                const fpPillY = clampY(fpIsUp ? fpAnchorY - 22 : fpAnchorY + 22, 14, Math.max(14, height - 14));
+                const desiredFpY = clampY(fpIsUp ? fpAnchorY - 22 : fpAnchorY + 22, 14, Math.max(14, height - 14));
+                const fpPlaced =
+                    tradeBoxes.length > 0
+                        ? resolveIndicatorPillPlacement({
+                            desiredX: desiredFpX,
+                            desiredCenterY: desiredFpY,
+                            pillW: fpPillW,
+                            pillH: 18,
+                            canvasW: width,
+                            canvasH: height,
+                            tradeBoxes,
+                            otherRects: placedZoneRects,
+                            preferredDodge: 'left',
+                            padX: 6,
+                            padY: 3,
+                            minX: 8,
+                            maxX: Math.max(8, width - fpPillW - 8),
+                            minY: 14,
+                            maxY: Math.max(14, height - 14),
+                        })
+                        : null;
+                const fpPillX = fpPlaced ? fpPlaced.x : desiredFpX;
+                const fpPillY = fpPlaced ? fpPlaced.centerY : desiredFpY;
+                if (fpPlaced) placedZoneRects.push(fpPlaced.rect);
                 this._drawPill(ctx, fpPillX, fpPillY, fpTagText, fpBg, fpBorder, fpFg, fpFont, isDark);
             }
         }
 
-        // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles when avoidable)
+        // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles or active Manual Trade pills)
         if (railItems.length > 0) {
             const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
             ctx.font = railFont;
@@ -1037,27 +1070,55 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 }
             }
 
-            // Draw leader lines only when cleanly docked outside the box (right or left)
+            // Draw leader lines & pills (auto-dodging active Manual Trade Entry/SL/TP/Limit pills)
             for (const item of visibleRailItems) {
-                if (railPlacement === 'right') {
-                    const elbowX = xRight + Math.max(4, Math.floor((labelColX - xRight) * 0.45));
+                let drawX = labelColX;
+                let drawY = item.drawY;
+                let dodgedMode: 'none' | 'left' | 'flip' | 'vertical' = 'none';
+
+                if (tradeBoxes.length > 0) {
+                    const placed = resolveIndicatorPillPlacement({
+                        desiredX: labelColX,
+                        desiredCenterY: item.drawY,
+                        pillW: colWidth,
+                        pillH: 18,
+                        canvasW: width,
+                        canvasH: height,
+                        tradeBoxes,
+                        otherRects: placedZoneRects,
+                        preferredDodge: 'left',
+                        padX: 8,
+                        padY: 3,
+                        minX: 6,
+                        maxX: Math.max(6, width - colWidth - 6),
+                        minY: topBound,
+                        maxY: botBound,
+                    });
+                    drawX = placed.x;
+                    drawY = placed.centerY;
+                    dodgedMode = placed.dodged;
+                    placedZoneRects.push(placed.rect);
+                }
+
+                if (railPlacement === 'right' && dodgedMode === 'none') {
+                    const elbowX = xRight + Math.max(4, Math.floor((drawX - xRight) * 0.45));
                     ctx.save();
                     ctx.setLineDash([2, 2]);
                     ctx.strokeStyle = item.lineColor;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(xRight, item.rawY);
-                    if (Math.abs(item.drawY - item.rawY) <= 1) {
-                        ctx.lineTo(labelColX, item.drawY);
+                    if (Math.abs(drawY - item.rawY) <= 1) {
+                        ctx.lineTo(drawX, drawY);
                     } else {
                         ctx.lineTo(elbowX, item.rawY);
-                        ctx.lineTo(elbowX, item.drawY);
-                        ctx.lineTo(labelColX, item.drawY);
+                        ctx.lineTo(elbowX, drawY);
+                        ctx.lineTo(drawX, drawY);
                     }
                     ctx.stroke();
                     ctx.restore();
-                } else if (railPlacement === 'left') {
-                    const pillRightEdge = labelColX + colWidth;
+                } else if (railPlacement === 'left' && dodgedMode === 'none') {
+                    const pillRightEdge = drawX + colWidth;
                     const elbowX = xStart - Math.max(4, Math.floor((xStart - pillRightEdge) * 0.45));
                     ctx.save();
                     ctx.setLineDash([2, 2]);
@@ -1065,21 +1126,44 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(xStart, item.rawY);
-                    if (Math.abs(item.drawY - item.rawY) <= 1) {
-                        ctx.lineTo(pillRightEdge, item.drawY);
+                    if (Math.abs(drawY - item.rawY) <= 1) {
+                        ctx.lineTo(pillRightEdge, drawY);
                     } else {
                         ctx.lineTo(elbowX, item.rawY);
-                        ctx.lineTo(elbowX, item.drawY);
-                        ctx.lineTo(pillRightEdge, item.drawY);
+                        ctx.lineTo(elbowX, drawY);
+                        ctx.lineTo(pillRightEdge, drawY);
                     }
                     ctx.stroke();
                     ctx.restore();
+                } else if (dodgedMode !== 'none') {
+                    const pillRightEdge = drawX + colWidth;
+                    const connectFromX = pillRightEdge < xRight ? pillRightEdge + 2 : drawX - 2;
+                    const connectToX = xRight;
+                    if (Math.abs(connectToX - connectFromX) >= 4) {
+                        ctx.save();
+                        ctx.setLineDash([2, 2]);
+                        ctx.strokeStyle = item.lineColor;
+                        ctx.lineWidth = 1;
+                        ctx.globalAlpha = 0.65;
+                        ctx.beginPath();
+                        ctx.moveTo(connectFromX, drawY);
+                        if (Math.abs(drawY - item.rawY) <= 1.5) {
+                            ctx.lineTo(connectToX, item.rawY);
+                        } else {
+                            const midX = Math.round((connectFromX + connectToX) * 0.5);
+                            ctx.lineTo(midX, drawY);
+                            ctx.lineTo(midX, item.rawY);
+                            ctx.lineTo(connectToX, item.rawY);
+                        }
+                        ctx.stroke();
+                        ctx.restore();
+                    }
                 }
 
                 this._drawAlignedRailPill(
                     ctx,
-                    labelColX,
-                    item.drawY,
+                    drawX,
+                    drawY,
                     colWidth,
                     item.title,
                     item.priceText,
@@ -1143,8 +1227,33 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
 
             for (const item of visibleTargets) {
+                let drawX = targetColX;
+                let drawY = item.drawY;
+                if (tradeBoxes.length > 0) {
+                    const placed = resolveIndicatorPillPlacement({
+                        desiredX: targetColX,
+                        desiredCenterY: item.drawY,
+                        pillW: colWidth,
+                        pillH: 18,
+                        canvasW: width,
+                        canvasH: height,
+                        tradeBoxes,
+                        otherRects: placedZoneRects,
+                        preferredDodge: 'left',
+                        padX: 8,
+                        padY: 3,
+                        minX: 6,
+                        maxX: Math.max(6, width - colWidth - 6),
+                        minY: topBound,
+                        maxY: botBound,
+                    });
+                    drawX = placed.x;
+                    drawY = placed.centerY;
+                    placedZoneRects.push(placed.rect);
+                }
+
                 if (dockedOutsideLeft) {
-                    const pillRightEdge = targetColX + colWidth;
+                    const pillRightEdge = drawX + colWidth;
                     const elbowX = xStart - Math.max(4, Math.floor((xStart - pillRightEdge) * 0.45));
                     ctx.save();
                     ctx.setLineDash([2, 2]);
@@ -1152,12 +1261,12 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(xStart, item.rawY);
-                    if (Math.abs(item.drawY - item.rawY) <= 1) {
-                        ctx.lineTo(pillRightEdge, item.drawY);
+                    if (Math.abs(drawY - item.rawY) <= 1) {
+                        ctx.lineTo(pillRightEdge, drawY);
                     } else {
                         ctx.lineTo(elbowX, item.rawY);
-                        ctx.lineTo(elbowX, item.drawY);
-                        ctx.lineTo(pillRightEdge, item.drawY);
+                        ctx.lineTo(elbowX, drawY);
+                        ctx.lineTo(pillRightEdge, drawY);
                     }
                     ctx.stroke();
                     ctx.restore();
@@ -1165,8 +1274,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
                 this._drawAlignedRailPill(
                     ctx,
-                    targetColX,
-                    item.drawY,
+                    drawX,
+                    drawY,
                     colWidth,
                     item.title,
                     item.priceText,
@@ -1251,6 +1360,7 @@ class TradingZonePrimitive implements ISeriesPrimitive {
     topOffset: number = 8;
     isDark: boolean = true;
     formatPrice: (price: number) => string = defaultFormatPrice;
+    tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
 
     private _requestUpdate?: () => void;
     private _paneView: TradingZonePaneView;
@@ -1294,6 +1404,8 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
     isThermalGuard = false,
     topOffset = 8,
     formatPrice = defaultFormatPrice,
+    tradePillBoxesRef,
+    registerRedrawRef,
 }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
@@ -1311,13 +1423,22 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
             console.warn('TradingZoneRenderer attachPrimitive skipped:', err);
         }
 
+        if (registerRedrawRef) {
+            registerRedrawRef.current = () => {
+                primitiveRef.current?.updateAllViews();
+            };
+        }
+
         return () => {
+            if (registerRedrawRef) {
+                registerRedrawRef.current = null;
+            }
             if (primitiveRef.current) {
                 safeDetachPrimitive(chart, series, primitiveRef.current);
                 primitiveRef.current = null;
             }
         };
-    }, [chart, series]);
+    }, [chart, series, registerRedrawRef]);
 
     useEffect(() => {
         const primitive = primitiveRef.current;
@@ -1335,6 +1456,7 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         primitive.topOffset = topOffset;
         primitive.isDark = isDark;
         primitive.formatPrice = formatPrice;
+        primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
         primitive.updateAllViews();
     }, [
         chart,
@@ -1351,6 +1473,7 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         topOffset,
         isDark,
         formatPrice,
+        tradePillBoxesRef,
     ]);
 
     return null;

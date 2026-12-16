@@ -100,6 +100,7 @@ import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicato
 import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
 import { useStopLossClusters } from './hooks/useStopLossClusters';
 import { useFootprintBreakoutConfirm } from './hooks/useFootprintBreakoutConfirm';
+import type { OccupiedTradePillBox } from '@/utils/chartPillCollision';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
@@ -488,8 +489,15 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const tzLiqPoolsRef = useRef<any[] | null>(null);
     tzLiqPoolsRef.current = Array.isArray(godModeData?.liquidation_pools) ? godModeData.liquidation_pools : null;
     const slClustersRedrawRef = useRef<(() => void) | null>(null);
+    const tradingZoneRedrawRef = useRef<(() => void) | null>(null);
+    const tradePillBoxesRef = useRef<OccupiedTradePillBox[]>([]);
     const handleSlClustersCanvasUpdate = useCallback(() => {
         slClustersRedrawRef.current?.();
+    }, []);
+    const handleTradePillBoxesChange = useCallback(() => {
+        slClustersRedrawRef.current?.();
+        liveForceRedrawRef.current?.();
+        tradingZoneRedrawRef.current?.();
     }, []);
     const { slClustersRef, slClusterMap } = useStopLossClusters({
         enabled: tzSlClustersEnabled,
@@ -2730,6 +2738,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         entryBracketDragPreviewRef={entryBracketDragPreviewRef}
                         wallsRef={wallsLiveRef}
                         candlesRef={allCandlesRef}
+                        tradePillBoxesRef={tradePillBoxesRef}
+                        onTradePillBoxesChange={handleTradePillBoxesChange}
                     />
                     </div>
                 <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden" style={{ right: axisOffsets.right, bottom: 26 }}>
@@ -3010,6 +3020,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                                 (indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud === false ? 30 : 0)
                             }
                             formatPrice={formatDisplayPrice}
+                            tradePillBoxesRef={tradePillBoxesRef}
+                            registerRedrawRef={tradingZoneRedrawRef}
                         />
                     )}
                     {tzLiveForceEnabled && (
@@ -3020,6 +3032,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showPreBreakout={tzPreBreakoutEnabled}
                             candlesRef={allCandlesRef}
                             liveForceRef={liveForceRef}
+                            tradePillBoxesRef={tradePillBoxesRef}
                             isDark={isDark}
                             isThermalGuard={isThermalGuard}
                             registerRedrawRef={liveForceRedrawRef}
@@ -3032,6 +3045,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             visible={tzSlClustersEnabled}
                             candlesRef={allCandlesRef}
                             slClustersRef={slClustersRef}
+                            tradePillBoxesRef={tradePillBoxesRef}
                             isDark={isDark}
                             isThermalGuard={isThermalGuard}
                             formatPrice={formatDisplayPrice}

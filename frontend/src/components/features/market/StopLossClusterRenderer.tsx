@@ -14,6 +14,11 @@ import type {
     StopLossClusterMap,
     SweptStopLossEvent,
 } from '@/utils/stopLossClusterModel';
+import {
+    resolveIndicatorPillPlacement,
+    type OccupiedTradePillBox,
+    type PillScreenRect,
+} from '@/utils/chartPillCollision';
 
 export interface StopLossClusterRendererProps {
     chart: IChartApi | null;
@@ -21,6 +26,7 @@ export interface StopLossClusterRendererProps {
     visible: boolean;
     candlesRef: React.MutableRefObject<any[]>;
     slClustersRef: React.MutableRefObject<StopLossClusterMap | null>;
+    tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
     isDark?: boolean;
     isThermalGuard?: boolean;
     formatPrice?: (price: number) => string;
@@ -418,7 +424,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
     }
 
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, candlesRef, slClustersRef, isDark, isThermalGuard } = this._primitive;
+        const { chart, series, visible, candlesRef, slClustersRef, tradePillBoxesRef, isDark, isThermalGuard } = this._primitive;
         if (!chart || !series || !visible || !slClustersRef) return;
 
         const map = slClustersRef.current;
@@ -451,6 +457,8 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
 
         // Keep pills neatly offset left of the TradingZone target rail on wide viewports
         const pillRightEdge = width >= 620 ? width - 148 : width - 10;
+        const tradeBoxes = tradePillBoxesRef?.current ?? [];
+        const placedPillRects: PillScreenRect[] = [];
         const usedPillYs: number[] = [];
         const hasPillConflict = (y: number, minGap = 20): boolean =>
             usedPillYs.some((uy) => Math.abs(uy - y) < minGap);
@@ -606,8 +614,6 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
 
             // Frosted Glassmorphic Est. SL Pill with Vector Target Emblem & Micro-Intensity Bar
             if (!hasPillConflict(yCenter, 21)) {
-                usedPillYs.push(yCenter);
-
                 const mainText = c.label;
                 const buildupText = isApproaching
                     ? (c.buildupLabel ? `⚡ ${c.buildupLabel}` : '⚡ IN RANGE')
@@ -623,8 +629,52 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 }
                 const totalPillW = mainW + (buildW > 0 ? 4 + buildW : 0);
                 const pillH = 19;
-                const px = clamp(pillRightEdge - totalPillW, 8, Math.max(8, width - totalPillW - 8));
-                const py = Math.round(yCenter - pillH / 2);
+                const desiredPx = clamp(pillRightEdge - totalPillW, 8, Math.max(8, width - totalPillW - 8));
+                const placement = resolveIndicatorPillPlacement({
+                    desiredX: desiredPx,
+                    desiredCenterY: yCenter,
+                    pillW: totalPillW,
+                    pillH,
+                    canvasW: width,
+                    canvasH: height,
+                    tradeBoxes,
+                    otherRects: placedPillRects,
+                    preferredDodge: 'left',
+                    padX: 8,
+                    padY: 4,
+                    minX: 8,
+                    maxX: Math.max(8, width - totalPillW - 8),
+                    minY: 12,
+                    maxY: Math.max(12, height - 12),
+                });
+                const px = placement.x;
+                const pillCenterY = placement.centerY;
+                const py = Math.round(pillCenterY - pillH / 2);
+                usedPillYs.push(yCenter);
+                placedPillRects.push(placement.rect);
+
+                // Subtle dashed connector hairline when dodged left/vertically around an active Manual Trade pill
+                if (placement.dodged !== 'none') {
+                    const anchorEndX = Math.max(px + totalPillW + 8, bandX1 + 6);
+                    if (anchorEndX > px + totalPillW + 2) {
+                        ctx.save();
+                        ctx.setLineDash([3, 3]);
+                        ctx.strokeStyle = `rgba(${isDark ? priRgb : lightPriRgb}, 0.45)`;
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(px + totalPillW + 2, pillCenterY);
+                        if (Math.abs(pillCenterY - yCenter) <= 1.5) {
+                            ctx.lineTo(anchorEndX, yCenter);
+                        } else {
+                            const elbowX = Math.min(anchorEndX, px + totalPillW + 10);
+                            ctx.lineTo(elbowX, pillCenterY);
+                            ctx.lineTo(elbowX, yCenter);
+                            ctx.lineTo(anchorEndX, yCenter);
+                        }
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
 
                 const pillFg = isShortSl
                     ? (isDark ? '#ffe4e6' : '#9f1239')
@@ -686,7 +736,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 ctx.restore();
 
                 // Crisp Vector Crosshair Icon + Label with subtle text halo over translucent pill
-                this._drawTargetIcon(ctx, px + 11.5, yCenter - 0.3, iconCol);
+                this._drawTargetIcon(ctx, px + 11.5, pillCenterY - 0.3, iconCol);
 
                 ctx.save();
                 ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
@@ -695,7 +745,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 ctx.fillStyle = pillFg;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(mainText, px + 20, yCenter);
+                ctx.fillText(mainText, px + 20, pillCenterY);
                 ctx.restore();
 
                 // Frosted See-Through Live Build-Up Chip (`+$120k ↑`) with glowing live pulse dot
@@ -727,12 +777,12 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     // Live pulsing dot
                     ctx.fillStyle = dotCol;
                     ctx.beginPath();
-                    ctx.arc(bx + 6, yCenter, 2.1, 0, Math.PI * 2);
+                    ctx.arc(bx + 6, pillCenterY, 2.1, 0, Math.PI * 2);
                     ctx.fill();
 
                     ctx.font = buildupFont;
                     ctx.fillStyle = bFg;
-                    ctx.fillText(buildupText, bx + 11, yCenter);
+                    ctx.fillText(buildupText, bx + 11, pillCenterY);
                 }
 
                 ctx.restore();
@@ -806,7 +856,6 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
 
             // C. Shimmering Glassmorphic Pill with Custom Crisp Vector Emblem (Zero Tofu Boxes!)
             if (!hasPillConflict(sy, 22)) {
-                usedPillYs.push(sy);
                 const sideWord = sw.side === 'short_sl' ? 'SHORT SL' : 'LONG SL';
                 const usdStr = formatCompactUsd(sw.estimatedUsd);
                 const labelText = isTrap
@@ -820,17 +869,38 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                 const textW = ctx.measureText(labelText).width;
                 const pillW = Math.min(width - 20, Math.ceil(6 + emblemBox + 6 + textW + 9));
                 const pillH = 21;
-                const sx = clamp(pillRightEdge - pillW, 8, Math.max(8, width - pillW - 8));
-                const py = Math.round(sy - pillH / 2);
+                const desiredSx = clamp(pillRightEdge - pillW, 8, Math.max(8, width - pillW - 8));
+                const sweepPlacement = resolveIndicatorPillPlacement({
+                    desiredX: desiredSx,
+                    desiredCenterY: sy,
+                    pillW,
+                    pillH,
+                    canvasW: width,
+                    canvasH: height,
+                    tradeBoxes,
+                    otherRects: placedPillRects,
+                    preferredDodge: 'left',
+                    padX: 8,
+                    padY: 4,
+                    minX: 8,
+                    maxX: Math.max(8, width - pillW - 8),
+                    minY: 14,
+                    maxY: Math.max(14, height - 14),
+                });
+                const sx = sweepPlacement.x;
+                const sweepCy = sweepPlacement.centerY;
+                const py = Math.round(sweepCy - pillH / 2);
+                usedPillYs.push(sy);
+                placedPillRects.push(sweepPlacement.rect);
 
                 // Pop-in scale bounce during first 280ms
                 const popScale = ageMs < 280 ? 0.86 + 0.14 * easeOutCubic(ageMs / 280) : 1;
                 ctx.save();
                 if (popScale !== 1) {
                     const cx = sx + pillW / 2;
-                    ctx.translate(cx, sy);
+                    ctx.translate(cx, sweepCy);
                     ctx.scale(popScale, popScale);
-                    ctx.translate(-cx, -sy);
+                    ctx.translate(-cx, -sweepCy);
                 }
 
                 // Soft neon outer aura glow on fresh sweeps
@@ -881,7 +951,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                             : '#92400e';
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(labelText, emX + emblemBox + 6, sy + 0.5);
+                ctx.fillText(labelText, emX + emblemBox + 6, sweepCy + 0.5);
                 ctx.restore();
 
                 // Diagonal light shimmer sweeping across the pill (0..1600ms, repeats once at 1600..3200ms)
@@ -933,6 +1003,7 @@ class StopLossClusterPrimitive implements ISeriesPrimitive {
     visible: boolean = false;
     candlesRef: React.MutableRefObject<any[]> | null = null;
     slClustersRef: React.MutableRefObject<StopLossClusterMap | null> | null = null;
+    tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
     isDark: boolean = true;
     isThermalGuard: boolean = false;
     formatPrice: (price: number) => string = defaultFormatPrice;
@@ -971,6 +1042,7 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
     visible,
     candlesRef,
     slClustersRef,
+    tradePillBoxesRef,
     isDark = true,
     isThermalGuard = false,
     formatPrice = defaultFormatPrice,
@@ -989,6 +1061,7 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
         primitive.visible = visible;
         primitive.candlesRef = candlesRef;
         primitive.slClustersRef = slClustersRef;
+        primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
         primitive.formatPrice = formatPrice;
@@ -1099,11 +1172,12 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
         primitive.visible = visible;
         primitive.candlesRef = candlesRef;
         primitive.slClustersRef = slClustersRef;
+        primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
         primitive.formatPrice = formatPrice;
         primitive.requestUpdate();
-    }, [visible, candlesRef, slClustersRef, isDark, isThermalGuard, formatPrice]);
+    }, [visible, candlesRef, slClustersRef, tradePillBoxesRef, isDark, isThermalGuard, formatPrice]);
 
     return null;
 });

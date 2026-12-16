@@ -12,14 +12,14 @@ interface AdvancedMetricsDropdownProps {
 }
 
 const FEATURES: AdvancedMetricsFeatureItem[] = [
-    { key: 'showDeltaProfile', label: 'Delta Profile (Bid/Ask)', icon: '📊' },
-    { key: 'showFootprintImbalance', label: 'Footprint Imbalance', icon: '👣' },
-    { key: 'showTradeBubbles', label: 'Trade Bubbles (Blocks)', icon: '🫧' },
-    { key: 'showSpoofingDetection', label: 'Spoofing Detection', icon: '🚨' },
-    { key: 'showAnchoredVWAP', label: 'Anchored VWAP', icon: '⚓' },
-    { key: 'showOIBOscillator', label: 'OIB Oscillator', icon: '🌊' },
-    { key: 'showTPOProfile', label: 'TPO Market Profile', icon: '⏳' },
-    { key: 'showDeltaDivergence', label: 'Delta Divergence', icon: '⚠️' },
+    { key: 'showDeltaProfile', label: 'Delta Profile (Bid/Ask)', icon: 'Δ' },
+    { key: 'showFootprintImbalance', label: 'Footprint Imbalance', icon: '≡' },
+    { key: 'showTradeBubbles', label: 'Trade Bubbles (Blocks)', icon: '○' },
+    { key: 'showSpoofingDetection', label: 'Spoofing Detection', icon: '◈' },
+    { key: 'showAnchoredVWAP', label: 'Anchored VWAP', icon: '≈' },
+    { key: 'showOIBOscillator', label: 'OIB Oscillator', icon: '∿' },
+    { key: 'showTPOProfile', label: 'TPO Market Profile', icon: '▤' },
+    { key: 'showDeltaDivergence', label: 'Delta Divergence', icon: '⇅' },
 ];
 
 export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = ({
@@ -53,21 +53,21 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
             <button
                 type="button"
                 onClick={() => setIsOpen(!isOpen)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-mono font-bold transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                     activeCount > 0 || isOpen
-                        ? 'bg-purple-500/15 border-purple-500/45 text-purple-700 dark:text-purple-300'
-                        : 'bg-slate-100 dark:bg-[#0b101d] text-slate-700 dark:text-gray-300 border-slate-200 dark:border-white/10 hover:border-purple-400/40'
+                        ? 'bg-slate-900/5 dark:bg-white/[0.1] border-slate-300 dark:border-white/20 text-slate-900 dark:text-slate-100'
+                        : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/15 hover:text-slate-900 dark:hover:text-white'
                 }`}
             >
-                <Layers className="w-3.5 h-3.5 text-purple-500" />
+                <Layers className={`w-3.5 h-3.5 ${activeCount > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`} />
                 <span>OrderFlow Suite</span>
                 {activeCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded bg-purple-500 text-white text-[9.5px] font-black leading-none">
+                    <span className="px-1.5 py-[2px] rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-[9.5px] font-mono font-bold tabular-nums leading-none">
                         {activeCount}
                     </span>
                 )}
                 <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                 />
             </button>
 

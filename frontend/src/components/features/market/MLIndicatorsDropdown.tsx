@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Brain, Sparkles, Check, Activity, ShieldAlert } from 'lucide-react';
+import { Brain, Check, Activity, ShieldAlert, ChevronDown } from 'lucide-react';
 import apiClient from '../../../services/client';
 import { toast } from 'react-hot-toast';
 
@@ -62,57 +62,83 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({ acti
     return (
         <div className="relative" ref={dropdownRef}>
             <button
+                type="button"
                 onClick={() => setIsOpen(!isOpen)}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-sm font-medium transition-all ${activeModelId
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-[0_0_15px_rgba(79,70,229,0.4)]'
-                    : isOpen
-                        ? 'bg-indigo-500/10 border-indigo-500 text-indigo-500 dark:text-indigo-400'
-                        : 'bg-white dark:bg-black/20 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/5'
-                    }`}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                    activeModelId
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                        : isOpen
+                          ? 'bg-slate-900/5 dark:bg-white/[0.1] border-slate-300 dark:border-white/20 text-slate-900 dark:text-slate-100'
+                          : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/15 hover:text-slate-900 dark:hover:text-white'
+                }`}
             >
-                <Brain size={16} className={activeModelId ? 'animate-pulse' : ''} />
+                {activeModelId ? (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                ) : (
+                    <Brain className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                )}
                 <span className="max-w-[130px] truncate">{activeModelId && activeModelName ? activeModelName : 'ML Indicators'}</span>
-                <svg className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
+                <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                        activeModelId ? 'opacity-70' : 'text-slate-400'
+                    } ${isOpen ? 'rotate-180' : ''}`}
+                />
             </button>
 
             {isOpen && (
-                <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#0b0e14] border border-gray-200 dark:border-white/10 rounded-xl shadow-xl z-50 overflow-hidden">
-                    <div className="p-3 border-b border-gray-200 dark:border-white/10 bg-gradient-to-r from-indigo-500/10 to-transparent">
-                        <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-2">
-                            <Sparkles size={14} />
+                <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#090D16] border border-slate-200 dark:border-white/[0.11] rounded-xl shadow-[0_16px_40px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_20px_50px_-8px_rgba(0,0,0,0.85)] z-50 overflow-hidden">
+                    <div className="px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]">
+                        <h3 className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                            <Brain className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                             Live Predictive Models (SL/TP)
                         </h3>
                     </div>
-                    <div className="p-2 flex flex-col gap-1 max-h-[70vh] overflow-y-auto custom-scrollbar">
+                    <div className="p-1.5 flex flex-col gap-0.5 max-h-[70vh] overflow-y-auto custom-scrollbar">
                         {isLoading ? (
-                            <div className="p-4 text-sm text-gray-500 flex justify-center items-center">
-                                <Activity className="animate-spin w-4 h-4 mr-2" /> Loading models...
+                            <div className="p-4 text-xs font-mono text-slate-500 dark:text-slate-400 flex justify-center items-center">
+                                <Activity className="animate-spin w-3.5 h-3.5 mr-2" /> Loading models...
                             </div>
                         ) : models.length === 0 ? (
-                            <div className="p-4 text-xs text-gray-500 dark:text-gray-400 text-center">
+                            <div className="p-4 text-xs font-mono text-slate-500 dark:text-slate-400 text-center">
                                 No SL/TP models found in registry.
                             </div>
                         ) : (
-                            models.map((model) => (
-                                <button
-                                    key={model.id}
-                                    onClick={() => handleSelect(model.id)}
-                                    className={`flex flex-col text-left w-full p-2 hover:bg-gray-50 dark:hover:bg-white/5 rounded-lg transition-colors group ${activeModelId === model.id ? 'bg-indigo-500/10 dark:bg-indigo-500/20' : ''}`}
-                                >
-                                    <div className="flex items-center justify-between w-full">
-                                        <span className={`text-sm font-medium ${activeModelId === model.id ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-900 dark:text-gray-200'} flex items-center gap-2`}>
-                                            <ShieldAlert size={14} className={activeModelId === model.id ? 'text-indigo-500' : 'text-gray-400'} />
-                                            {model.name}
+                            models.map((model) => {
+                                const isSelected = activeModelId === model.id;
+                                return (
+                                    <button
+                                        type="button"
+                                        key={model.id}
+                                        onClick={() => handleSelect(model.id)}
+                                        className={`flex flex-col text-left w-full px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                                            isSelected
+                                                ? 'bg-slate-900/5 dark:bg-white/[0.08] border-slate-300 dark:border-white/[0.14]'
+                                                : 'border-transparent hover:bg-slate-50 dark:hover:bg-white/[0.04]'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between w-full gap-2">
+                                            <span
+                                                className={`text-xs font-mono font-semibold truncate flex items-center gap-2 ${
+                                                    isSelected
+                                                        ? 'text-slate-900 dark:text-white'
+                                                        : 'text-slate-700 dark:text-slate-200'
+                                                }`}
+                                            >
+                                                <ShieldAlert
+                                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                                        isSelected ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'
+                                                    }`}
+                                                />
+                                                <span className="truncate">{model.name}</span>
+                                            </span>
+                                            {isSelected && <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                                        </div>
+                                        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5 ml-5">
+                                            Type: {model.model_type}
                                         </span>
-                                        {activeModelId === model.id && <Check size={14} className="text-indigo-500" />}
-                                    </div>
-                                    <span className="text-[10px] text-gray-500 mt-1 ml-5">
-                                        Type: {model.model_type}
-                                    </span>
-                                </button>
-                            ))
+                                    </button>
+                                );
+                            })
                         )}
                     </div>
                 </div>

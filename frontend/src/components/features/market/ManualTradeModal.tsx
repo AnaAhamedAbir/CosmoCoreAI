@@ -1,8 +1,26 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, TrendingUp, TrendingDown, DollarSign, ChevronDown, RefreshCw, Square, ShieldAlert, Zap, Minus, GripVertical, Target, KeyRound } from 'lucide-react';
-import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
+import {
+  X,
+  TrendingUp,
+  TrendingDown,
+  DollarSign,
+  ChevronDown,
+  RefreshCw,
+  Square,
+  ShieldAlert,
+  Zap,
+  Minus,
+  GripVertical,
+  Target,
+  KeyRound,
+  Flame,
+  Cpu,
+  ClipboardList,
+  AlertTriangle,
+  Magnet,
+} from 'lucide-react';
 import { calculateDragLineDeltaUsd } from '@/utils/riskAndPnlCalculator';
 import { HudLivePositionPnlChip } from './HudQuantControls';
 import { BracketTpSlTabPanel } from './BracketTpSlTabPanel';
@@ -152,20 +170,22 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
               setIsOpen(true);
               setIsMinimized(true);
             }}
-            className={`absolute inset-0 w-full h-full rounded-full flex items-center justify-center border text-white ${isThermalGuardActive ? '' : 'backdrop-blur-md'} z-[999] transition-all focus:outline-none group ${activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging')
-              ? 'bg-gradient-to-r from-red-600 via-amber-600 to-amber-500 border-amber-400 animate-pulse shadow-md dark:shadow-[0_0_20px_rgba(245,158,11,0.7)]'
-              : `bg-brand-primary hover:bg-blue-600 border-slate-900/15 dark:border-blue-400/30 shadow-md ${buttonSize === 'sm' ? 'dark:shadow-[0_0_12px_rgba(59,130,246,0.4)]' : 'dark:shadow-[0_0_20px_rgba(59,130,246,0.4)]'}`
+            className={`absolute inset-0 w-full h-full ${buttonSize === 'sm' ? 'rounded-xl' : 'rounded-full'} flex items-center justify-center border ${isThermalGuardActive ? '' : 'backdrop-blur-md'} z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group ${activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging')
+              ? 'bg-amber-500 hover:bg-amber-400 border-amber-300/70 text-slate-950 animate-pulse shadow-sm'
+              : buttonSize === 'sm'
+                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500/60 text-white shadow-sm'
+                : 'bg-slate-900 hover:bg-slate-800 dark:bg-[#0d1424] dark:hover:bg-[#152036] border-slate-700/60 dark:border-white/15 text-white shadow-lg'
               }`}
             title={
               activeBrackets.some(b => b.status === 'pegging')
-                ? "⚡ Smart Peg Entry Active! Click to manage"
-                : (activeBrackets.some(b => b.status === 'chasing') ? "⚡ Smart Chase SL Chasing! Click to manage" : "Manual Trade")
+                ? "Smart Peg Entry Active — Click to manage"
+                : (activeBrackets.some(b => b.status === 'chasing') ? "Smart Chase SL Chasing — Click to manage" : "Manual Trade")
             }
           >
             {activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging') ? (
-              <Zap className={`${buttonSize === 'sm' ? 'w-5 h-5' : 'w-7 h-7'} text-amber-300 fill-amber-300 animate-bounce-subtle`} />
+              <Zap className={`${buttonSize === 'sm' ? 'w-4 h-4' : 'w-7 h-7'} text-slate-950 fill-slate-950 animate-bounce-subtle`} />
             ) : (
-              <DollarSign className={`${buttonSize === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform`} />
+              <DollarSign className={`${buttonSize === 'sm' ? 'w-4 h-4' : 'w-8 h-8'} transition-transform`} />
             )}
             {activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging') && (
               <span className="absolute -top-1 -right-1 flex h-3 w-3">
@@ -175,7 +195,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
             )}
             {!activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging') && openLimitOrders.length > 0 && (
               <span
-                className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[9px] font-black font-mono text-slate-950 items-center justify-center border border-white shadow-md animate-pulse"
+                className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold font-mono tabular-nums text-slate-950 items-center justify-center border border-white shadow-md"
                 title={`${openLimitOrders.length} Open Orders active`}
               >
                 {openLimitOrders.length}
@@ -191,19 +211,19 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
           const activePeg = activeBrackets.find(b => b.status === 'pegging');
           const activeChase = activeBrackets.find(b => b.status === 'chasing');
           return (
-            <div className={`cosmo-theme-modal fixed bottom-[104px] right-24 z-[99998] flex items-center gap-3 px-3.5 py-2 rounded-2xl ${isThermalGuardActive ? 'bg-white dark:bg-[#0B0E14]/95' : 'bg-white/95 dark:bg-[#0c0204]/95 backdrop-blur-xl'} border border-amber-500/70 shadow-[0_0_25px_rgba(245,158,11,0.35)] animate-fade-in select-none`}>
+            <div className={`cosmo-theme-modal fixed bottom-[104px] right-24 z-[99998] flex items-center gap-3 px-3.5 py-2 rounded-2xl ${isThermalGuardActive ? 'bg-[#090d16]/95 border-amber-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]' : 'bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-amber-500/45 shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'} border animate-fade-in select-none`}>
               <span className="relative flex h-2.5 w-2.5 shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
               </span>
               <div className="flex flex-col text-left">
-                <span className="text-[11px] font-black text-amber-200 uppercase tracking-wide flex items-center gap-1">
-                  <Zap className="w-3 h-3 text-amber-400 fill-amber-400" />
-                  {activePeg ? `Entry Pegging • ${activeSymbol} (${activePeg.side?.toUpperCase()})` : `SL Chasing • ${activeSymbol}`}
+                <span className="text-[11px] font-bold text-amber-200 uppercase tracking-wide flex items-center gap-1">
+                  <Zap className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                  <span>{activePeg ? `Entry Pegging · ${activeSymbol} (${activePeg.side?.toUpperCase()})` : `SL Chasing · ${activeSymbol}`}</span>
                 </span>
-                <span className="text-[10px] text-amber-300 font-mono">
+                <span className="text-[10px] text-amber-300/90 font-mono tabular-nums">
                   {activePeg
-                    ? `Attempt ${activePeg.current_attempt || 1}/${activePeg.max_attempts ? activePeg.max_attempts : '∞'} • Maker: ${activePeg.current_maker_price || 'Active'}`
+                    ? `Attempt ${activePeg.current_attempt || 1}/${activePeg.max_attempts ? activePeg.max_attempts : '∞'} · Maker: ${activePeg.current_maker_price || 'Active'}`
                     : `Attempt ${activeChase?.current_attempt || 1}/${activeChase?.max_attempts ? activeChase.max_attempts : '∞'}`
                   }
                 </span>
@@ -216,11 +236,11 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                     e.stopPropagation();
                     handleStopSmartPeg(activePeg);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-white font-black text-[11px] uppercase tracking-wider shadow-md transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-semibold font-mono text-[10.5px] uppercase tracking-wider shadow-md transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   title="Stop Smart Peg Entry Immediately"
                 >
-                  <Square className="w-3 h-3 fill-white" />
-                  {isStoppingPeg ? 'Stopping...' : 'Stop Peg'}
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>{isStoppingPeg ? 'Stopping...' : 'Stop Peg'}</span>
                 </button>
               ) : (
                 <button
@@ -230,11 +250,11 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                     e.stopPropagation();
                     handleStopSmartChase(activeChase);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-white font-black text-[11px] uppercase tracking-wider shadow-md transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-semibold font-mono text-[10.5px] uppercase tracking-wider shadow-md transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   title="Stop Smart Chase Immediately"
                 >
-                  <Square className="w-3 h-3 fill-white" />
-                  {isStoppingChase ? 'Stopping...' : 'Stop SL'}
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>{isStoppingChase ? 'Stopping...' : 'Stop SL'}</span>
                 </button>
               )}
               <button
@@ -243,7 +263,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                   setIsOpen(true);
                   setIsMinimized(false);
                 }}
-                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 hover:text-white text-[10px] font-bold uppercase transition-all cursor-pointer"
+                className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.09] text-slate-200 hover:text-white text-[10px] font-mono font-semibold uppercase transition-colors cursor-pointer"
               >
                 Open
               </button>
@@ -284,21 +304,15 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                 contain: 'layout paint style',
                 backfaceVisibility: 'hidden',
               }}
-              className={`cosmo-theme-modal fixed ${isMinimized ? 'rounded-2xl' : 'rounded-xl'} ${
-                isMinimized || isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-cyan'
-                } ${isMinimized
+              className={`cosmo-theme-modal fixed rounded-2xl animate-cosmo-modal-fast ${isMinimized
                   ? `${isHudGhostMode && !isHudConfirmPending && hudDrawer === 'none' && !isLatencyWarning && !aiRejectNotice && !activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging' || b?.anti_wick_state === 'holding_dwell' || b?.anti_wick_state === 'holding_candle') ? 'opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200' : ''} ${isThermalGuardActive
                     ? 'w-[456px] max-w-[calc(100vw-12px)] bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                     : 'w-[456px] max-w-[calc(100vw-12px)] bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'}`
                   : isThermalGuardActive
-                    ? 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#080c16] border-cyan-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
-                    : 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#070b14] bg-gradient-to-b from-[#0b1120]/95 via-[#070b14]/[0.98] to-[#05070d]/[0.98] border-cyan-500/40 shadow-[0_14px_40px_rgba(0,0,0,0.85),0_0_24px_rgba(6,182,212,0.18),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-2xl'
+                    ? 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+                    : 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
                 } border z-[99999] overflow-hidden select-none`}
             >
-              {!isMinimized && (
-                <FloatingModalCyberFX color="cyan" isThermalGuard={isThermalGuardActive} />
-              )}
-
               {isMinimized ? (
                 <ManualTradeMinimizedHud
                   ctx={ctx}
@@ -309,52 +323,67 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
               ) : (() => {
                 const activePeg = activeBrackets.find(b => b.status === 'pegging');
                 const activeChase = activeBrackets.find(b => b.status === 'chasing');
+                const antiWickHoldBr = activeBrackets.find(
+                  (b) => b?.anti_wick_state === 'holding_dwell' || b?.anti_wick_state === 'holding_candle'
+                );
                 const activeSoftwareSls = activeBrackets.filter(b => b.status === 'monitoring' && (b.type === 'smart_chase' || b.type === 'trailing_chase' || b.type === 'trailing' || b.auto_breakeven_enabled));
                 const hasActiveFuturesPos = Boolean(isFutures && positionData && positionData.amount > 0 && positionData.side !== 'none');
                 const ordersBadgeCount = openLimitOrders.length + activeSoftwareSls.length + (activePeg ? 1 : 0) + (activeChase ? 1 : 0) + (hasActiveFuturesPos ? 1 : 0);
+                const hasLiveExecutionState = Boolean(activePeg || activeChase || antiWickHoldBr);
+                const isBuyArmed = tradeSide === 'Buy';
+                const topHorizonGradient = hasLiveExecutionState
+                  ? 'from-transparent via-amber-400 to-transparent animate-pulse'
+                  : isBuyArmed
+                    ? 'from-transparent via-emerald-400/85 to-transparent'
+                    : 'from-transparent via-rose-400/85 to-transparent';
 
                 return (
                   <div key="full-terminal" className="animate-modal-simple-switch flex flex-col flex-1 min-h-0 overflow-hidden">
-                    {/* Top Neon Horizon Accent Line (matching Minimized Cyber-HUD) */}
-                    <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-400 to-emerald-400 opacity-85 shrink-0" />
+                    {/* Dynamic Semantic Top Hairline Accent (matching ManualTradeMinimizedHud) */}
+                    <div className={`h-[1.5px] w-full bg-gradient-to-r transition-colors duration-300 shrink-0 ${topHorizonGradient}`} />
 
                     {/* Unified SaaS Command Header (Draggable Handle) */}
                     <div
                       onMouseDown={handleStartDrag}
                       onTouchStart={handleStartDrag}
                       style={{ touchAction: 'none' }}
-                      className="flex items-center justify-between px-3 py-2 border-b border-cyan-500/20 bg-white/[0.03] cursor-grab active:cursor-grabbing select-none shrink-0 gap-2"
+                      className="flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] cursor-grab active:cursor-grabbing select-none shrink-0 gap-2"
                       title="Drag to move terminal"
                     >
                       <div className="flex items-center gap-1.5 pointer-events-none min-w-0 flex-1 overflow-hidden">
-                        <GripVertical className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)] animate-pulse shrink-0" />
+                        <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${hasLiveExecutionState ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
                         {availablePairs && availablePairs.length > 1 ? (
-                          <select
-                            value={activePair?.id || availablePairs[0]?.id || ''}
-                            onChange={(e) => {
-                              const selected = availablePairs.find(p => p.id === e.target.value);
-                              if (selected) handleSelectPair(selected);
-                            }}
+                          <div
+                            className="relative pointer-events-auto shrink-0"
                             onMouseDown={(e) => e.stopPropagation()}
                             onTouchStart={(e) => e.stopPropagation()}
                             onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => e.stopPropagation()}
-                            className="pointer-events-auto bg-[#0a101d] border border-cyan-500/35 hover:border-cyan-400 rounded-md py-0.5 pl-1.5 pr-5 text-white font-mono font-black text-[13px] tracking-tight max-w-[140px] truncate focus:outline-none cursor-pointer shrink-0"
-                            title="Switch active chart symbol"
                           >
-                            {availablePairs.map((p, idx) => {
-                              const duplicateCount = availablePairs.filter(item => item.symbol === p.symbol).length;
-                              const chartSuffix = p.isMain ? ' (Main)' : duplicateCount > 1 ? ` (#${idx + 1})` : '';
-                              return (
-                                <option key={p.id} value={p.id} className="bg-[#070b14] text-white">
-                                  {p.symbol}{chartSuffix}
-                                </option>
-                              );
-                            })}
-                          </select>
+                            <select
+                              value={activePair?.id || availablePairs[0]?.id || ''}
+                              onChange={(e) => {
+                                const selected = availablePairs.find(p => p.id === e.target.value);
+                                if (selected) handleSelectPair(selected);
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="appearance-none bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-md py-0.5 pl-2 pr-5 text-slate-100 font-mono font-bold text-[12.5px] tracking-tight max-w-[140px] truncate focus:outline-none focus:border-slate-400/50 cursor-pointer transition-colors"
+                              title="Switch active chart symbol"
+                            >
+                              {availablePairs.map((p, idx) => {
+                                const duplicateCount = availablePairs.filter(item => item.symbol === p.symbol).length;
+                                const chartSuffix = p.isMain ? ' (Main)' : duplicateCount > 1 ? ` (#${idx + 1})` : '';
+                                return (
+                                  <option key={p.id} value={p.id} className="bg-[#090d16] text-white">
+                                    {p.symbol}{chartSuffix}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            <ChevronDown className="w-2.5 h-2.5 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
+                          </div>
                         ) : (
-                          <span className="font-black text-white text-[14px] tracking-tight truncate max-w-[125px]">
+                          <span className="font-bold text-slate-100 text-[13.5px] tracking-tight truncate max-w-[125px]">
                             {activeSymbol}
                           </span>
                         )}
@@ -367,9 +396,9 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                               setShowFuturesPopover(prev => !prev);
                             }}
                             onPointerDown={(e) => e.stopPropagation()}
-                            className={`pointer-events-auto text-[9px] uppercase px-1.5 py-0.5 rounded font-mono font-black border leading-tight shrink-0 cursor-pointer transition-all flex items-center gap-1 ${showFuturesPopover
-                              ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-[0_0_8px_rgba(245,158,11,0.4)]'
-                              : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/45 text-amber-300'
+                            className={`pointer-events-auto text-[9.5px] uppercase px-1.5 py-[2px] rounded-md font-mono tabular-nums font-bold border leading-none shrink-0 cursor-pointer transition-colors flex items-center gap-1 ${showFuturesPopover
+                              ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-300'
                               }`}
                             title="Click to configure Margin Mode, Leverage & Reduce-Only"
                           >
@@ -377,31 +406,27 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                             <ChevronDown className={`w-2.5 h-2.5 transition-transform ${showFuturesPopover ? 'rotate-180' : ''}`} />
                           </button>
                         ) : (
-                          <span className="text-[9px] uppercase px-1.5 py-0.5 rounded font-mono font-black border leading-tight shrink-0 bg-cyan-500/20 border-cyan-400/40 text-cyan-300">
+                          <span className="text-[9.5px] uppercase px-1.5 py-[2px] rounded-md font-mono font-semibold border leading-none shrink-0 bg-white/[0.05] border-white/[0.1] text-slate-300">
                             SPOT
                           </span>
                         )}
 
                         {effectiveCurrentPrice > 0 && (
-                          <span className="text-emerald-400 font-mono text-[12px] font-extrabold tracking-tight shrink-0">
-                            ${formatDisplayPrice(effectiveCurrentPrice)}
+                          <span className="text-slate-100 font-mono tabular-nums text-[12px] font-semibold tracking-tight shrink-0">
+                            <span className="text-slate-500 font-normal">$</span>
+                            {formatDisplayPrice(effectiveCurrentPrice)}
                           </span>
                         )}
 
-                        {(() => {
-                          const holdBr = activeBrackets.find(
-                            (b) => b?.anti_wick_state === 'holding_dwell' || b?.anti_wick_state === 'holding_candle'
-                          );
-                          if (!holdBr) return null;
-                          return (
-                            <span
-                              className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/30 border border-amber-400/60 text-amber-200 font-mono font-black leading-tight animate-pulse shrink-0"
-                              title={holdBr.anti_wick_reason || 'Anti-Wick Stop Guard holding against wick'}
-                            >
-                              🕯️ {Number(holdBr.anti_wick_remaining_sec || 0).toFixed(1)}s
-                            </span>
-                          );
-                        })()}
+                        {antiWickHoldBr && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[9.5px] px-1.5 py-[2px] rounded-md bg-amber-500/20 border border-amber-400/45 text-amber-200 font-mono tabular-nums font-semibold leading-none animate-pulse shrink-0"
+                            title={antiWickHoldBr.anti_wick_reason || 'Anti-Wick Stop Guard holding against wick'}
+                          >
+                            <Flame className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                            <span>{Number(antiWickHoldBr.anti_wick_remaining_sec || 0).toFixed(1)}s</span>
+                          </span>
+                        )}
 
                         {hasActiveFuturesPos && positionData && (
                           <div className="pointer-events-auto shrink-0" onPointerDown={(e) => e.stopPropagation()}>
@@ -424,7 +449,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                               setActiveTerminalTab('orders');
                             }}
                             onPointerDown={(e) => e.stopPropagation()}
-                            className="text-[8.5px] px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-500/50 text-amber-300 font-mono font-black leading-tight cursor-pointer hover:bg-amber-500/35 shrink-0 pointer-events-auto"
+                            className="text-[9px] px-1.5 py-[2px] rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-mono tabular-nums font-semibold leading-none cursor-pointer transition-colors shrink-0 pointer-events-auto"
                             title="Jump to Orders & Force Execution"
                           >
                             {ordersBadgeCount} LIVE
@@ -440,7 +465,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                             fetchBalance(false, true);
                           }}
                           onPointerDown={(e) => e.stopPropagation()}
-                          className={`p-1 rounded-md bg-white/[0.04] hover:bg-white/10 border border-white/[0.08] text-gray-400 hover:text-cyan-300 transition-all cursor-pointer ${isRefreshing ? 'text-cyan-400' : ''}`}
+                          className={`p-1 rounded-md bg-transparent hover:bg-white/[0.06] border border-transparent text-slate-400 hover:text-slate-100 transition-colors cursor-pointer ${isRefreshing ? 'text-slate-200' : ''}`}
                           title="Refresh Balance, Orders & Position"
                         >
                           <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
@@ -452,8 +477,8 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                             setIsMinimized(true);
                           }}
                           onPointerDown={(e) => e.stopPropagation()}
-                          className="px-1.5 py-1 rounded-md bg-cyan-500/10 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 hover:text-white transition-all cursor-pointer flex items-center gap-1 font-mono text-[9.5px] font-black uppercase"
-                          title="Minimize to Compact Quick-Trade Cyber-HUD"
+                          className="px-1.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.09] text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1 font-mono text-[9.5px] font-semibold uppercase"
+                          title="Minimize to Compact Quick-Trade HUD"
                         >
                           <Minus className="w-3 h-3" />
                           <span>HUD</span>
@@ -467,7 +492,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                             onClose?.();
                           }}
                           onPointerDown={(e) => e.stopPropagation()}
-                          className="p-1 rounded-md bg-white/[0.04] hover:bg-rose-500/20 border border-white/[0.08] hover:border-rose-500/40 text-gray-400 hover:text-rose-300 transition-all cursor-pointer"
+                          className="p-1 rounded-md bg-transparent hover:bg-rose-500/20 border border-transparent hover:border-rose-500/35 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
                           title="Close"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -477,20 +502,20 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
 
                     {/* Quick Collapsible Futures Leverage & Margin Bar (Toggled from Header Badge) */}
                     {isFutures && showFuturesPopover && (
-                      <div className="px-3 py-2 bg-[#060b16] border-b border-amber-500/25 space-y-2 shrink-0 animate-fadeIn">
+                      <div className="px-3 py-2 bg-[#050810]/90 border-b border-white/[0.08] space-y-2 shrink-0 animate-fadeIn">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex bg-black/60 rounded-md p-0.5 border border-white/10">
+                          <div className="flex bg-black/50 rounded-lg p-0.5 border border-white/[0.08]">
                             <button
                               type="button"
                               onClick={() => setMarginMode('cross')}
-                              className={`px-2 py-0.5 rounded text-[10.5px] font-mono font-bold transition-colors cursor-pointer ${marginMode === 'cross' ? 'bg-cyan-500 text-slate-950' : 'text-gray-400 hover:text-white'}`}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition-colors cursor-pointer ${marginMode === 'cross' ? 'bg-slate-200 text-slate-950 shadow-sm' : 'text-slate-400 hover:text-slate-100'}`}
                             >
                               CROSS
                             </button>
                             <button
                               type="button"
                               onClick={() => setMarginMode('isolated')}
-                              className={`px-2 py-0.5 rounded text-[10.5px] font-mono font-bold transition-colors cursor-pointer ${marginMode === 'isolated' ? 'bg-cyan-500 text-slate-950' : 'text-gray-400 hover:text-white'}`}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition-colors cursor-pointer ${marginMode === 'isolated' ? 'bg-slate-200 text-slate-950 shadow-sm' : 'text-slate-400 hover:text-slate-100'}`}
                             >
                               ISOLATED
                             </button>
@@ -502,11 +527,11 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                                 type="checkbox"
                                 checked={reduceOnly}
                                 onChange={(e) => setReduceOnly(e.target.checked)}
-                                className="form-checkbox bg-black/40 border-white/20 text-cyan-400 rounded focus:ring-0 focus:ring-offset-0 cursor-pointer w-3.5 h-3.5"
+                                className="form-checkbox bg-black/40 border-white/20 text-amber-400 accent-amber-400 rounded focus:ring-0 focus:ring-offset-0 cursor-pointer w-3.5 h-3.5"
                               />
-                              <span className="text-[10.5px] font-mono text-gray-300 group-hover:text-white">Reduce-Only</span>
+                              <span className="text-[10.5px] font-mono text-slate-300 group-hover:text-white">Reduce-Only</span>
                             </label>
-                            <span className="text-[11px] bg-amber-500/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded font-mono font-black">
+                            <span className="text-[11px] bg-amber-500/15 text-amber-300 border border-amber-400/35 px-2 py-[2px] rounded-md font-mono tabular-nums font-bold">
                               {leverage}x
                             </span>
                           </div>
@@ -518,17 +543,17 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                           max="125"
                           value={leverage}
                           onChange={(e) => setLeverage(Number(e.target.value))}
-                          className="w-full accent-amber-400 h-1.5 bg-black/60 rounded-lg appearance-none cursor-pointer"
+                          className="w-full accent-amber-400 h-1.5 bg-white/[0.1] rounded-lg appearance-none cursor-pointer"
                         />
                       </div>
                     )}
 
                     {/* Slim Account & Live Balance Telemetry Bar */}
-                    <div className="px-3 py-1.5 bg-[#04070e]/90 border-b border-white/10 shrink-0 space-y-1">
+                    <div className="px-3 py-1.5 bg-[#050810]/90 border-b border-white/[0.08] shrink-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         {/* Compact API Key Selector */}
                         <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-[235px]">
-                          <KeyRound className="w-3 h-3 text-cyan-400/80 shrink-0" />
+                          <KeyRound className="w-3 h-3 text-slate-400 shrink-0" />
                           <div className="relative flex-1 min-w-0">
                             <select
                               value={selectedApi}
@@ -540,26 +565,26 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                                   localStorage.setItem('cosmo_manual_selected_api_v1', nextId);
                                 } catch { }
                               }}
-                              className="w-full bg-[#0a101d] border border-white/10 hover:border-cyan-500/40 rounded-md py-0.5 pl-2 pr-6 text-white text-[11px] font-mono font-semibold focus:outline-none focus:border-cyan-400/60 transition-colors appearance-none cursor-pointer truncate"
+                              className="w-full bg-white/[0.04] hover:bg-white/[0.07] border border-white/[0.09] hover:border-white/20 rounded-md py-0.5 pl-2 pr-6 text-slate-100 text-[11px] font-mono font-semibold focus:outline-none focus:border-slate-400/50 transition-colors appearance-none cursor-pointer truncate"
                               title="Active Execution API Account"
                             >
                               {apiKeys.map(k => (
-                                <option key={k.id} value={k.id} className="bg-[#070b14]">
+                                <option key={k.id} value={k.id} className="bg-[#090d16] text-white">
                                   {k.name || k.label || k.key_name || `${k.exchange?.toUpperCase()} — Key #${k.id}`}
                                 </option>
                               ))}
                               {apiKeys.length === 0 && <option value="" disabled>No API Keys found</option>}
                             </select>
-                            <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-cyan-400/70 pointer-events-none" />
+                            <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-400 pointer-events-none" />
                           </div>
                         </div>
 
                         {/* Live Free / Locked / Position Telemetry */}
-                        <div className="flex items-center gap-2 text-[10.5px] font-mono ml-auto flex-wrap justify-end">
-                          <span className="flex items-center gap-1 text-gray-400">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" title={`Live Auto-Sync Active (${(timings.balancePollMs / 1000).toFixed(1)}s)`} />
+                        <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums ml-auto flex-wrap justify-end">
+                          <span className="flex items-center gap-1 text-slate-400">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" title={`Live Auto-Sync Active (${(timings.balancePollMs / 1000).toFixed(1)}s)`} />
                             <span>Bal:</span>
-                            <strong className="text-cyan-200">
+                            <strong className="text-slate-100 font-semibold">
                               {isLoadingBalance && !balanceData ? "..." : balanceData ? (
                                 isInverseFutures
                                   ? sizeMode === 'quote'
@@ -582,14 +607,14 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                             const curr = isQuoteTarget ? quoteCurrency : baseCurrency;
                             if (lockedAmount <= 0) return null;
                             return (
-                              <span className="text-amber-400">
-                                Lock: <strong>{isQuoteTarget ? lockedAmount.toFixed(2) : lockedAmount.toFixed(4)} {curr}</strong>
+                              <span className="text-amber-300">
+                                Lock: <strong className="font-semibold">{isQuoteTarget ? lockedAmount.toFixed(2) : lockedAmount.toFixed(4)} {curr}</strong>
                               </span>
                             );
                           })()}
 
                           {isFutures && reduceOnly && (
-                            <span className="text-cyan-300">
+                            <span className="text-slate-200">
                               Pos: {isLoadingPosition ? "..." : (positionData && positionData.amount > 0 ? (
                                 isInverseFutures && positionData.contracts
                                   ? `${positionData.contracts} Cont`
@@ -602,60 +627,64 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
 
                       {/* COIN-M Wallet Diagnostic Alerts */}
                       {isInverseFutures && (balanceData?.base_free || 0) === 0 && Boolean(balanceData?.usds_futures_free && balanceData.usds_futures_free > 0) && (
-                        <div className="text-[10px] text-amber-300 font-mono flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                          <span>⚠️ {balanceData?.usds_futures_free?.toFixed(2)} in USDⓈ-M! Transfer to COIN-M</span>
+                        <div className="text-[10px] text-amber-300 font-mono tabular-nums flex items-center gap-1.5 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-500/25">
+                          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                          <span>{balanceData?.usds_futures_free?.toFixed(2)} in USDⓈ-M — Transfer to COIN-M</span>
                         </div>
                       )}
                       {isInverseFutures && (balanceData?.base_free || 0) === 0 && Boolean(balanceData?.spot_free && balanceData.spot_free > 0) && (
-                        <div className="text-[10px] text-amber-300 font-mono flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                          <span>⚠️ {balanceData?.spot_free?.toFixed(2)} in Spot! Transfer to COIN-M</span>
+                        <div className="text-[10px] text-amber-300 font-mono tabular-nums flex items-center gap-1.5 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-500/25">
+                          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                          <span>{balanceData?.spot_free?.toFixed(2)} in Spot — Transfer to COIN-M</span>
                         </div>
                       )}
 
                       {/* Active Peg / Chase / Position Quick Banner */}
                       {(activePeg || activeChase || hasActiveFuturesPos) && (
-                        <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-cyan-950/30 border border-cyan-500/25 text-[10px] font-mono">
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.08] text-[10px] font-mono tabular-nums">
                           {activePeg ? (
                             <>
-                              <span className="text-amber-300 font-bold flex items-center gap-1 truncate">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
-                                ⚡ Peg #{activePeg.current_attempt || 1} @ {activePeg.current_maker_price || 'Book'}
+                              <span className="text-amber-300 font-semibold flex items-center gap-1.5 truncate">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping shrink-0" />
+                                <Zap className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span className="truncate">Peg #{activePeg.current_attempt || 1} @ {activePeg.current_maker_price || 'Book'}</span>
                               </span>
                               <button
                                 type="button"
                                 disabled={isStoppingPeg}
                                 onClick={() => handleStopSmartPeg(activePeg)}
-                                className="px-1.5 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white font-black uppercase text-[9px] cursor-pointer shrink-0 disabled:opacity-50"
+                                className="px-2 py-[3px] rounded-md bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase text-[9px] leading-none cursor-pointer transition-colors shrink-0 disabled:opacity-50"
                               >
                                 {isStoppingPeg ? 'Stopping...' : 'Stop Peg'}
                               </button>
                             </>
                           ) : activeChase ? (
                             <>
-                              <span className="text-rose-300 font-bold flex items-center gap-1 truncate">
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping" />
-                                ⚡ Chase SL #{activeChase.current_attempt || 1} ({activeChase.amount})
+                              <span className="text-rose-300 font-semibold flex items-center gap-1.5 truncate">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping shrink-0" />
+                                <Zap className="w-3 h-3 text-rose-400 shrink-0" />
+                                <span className="truncate">Chase SL #{activeChase.current_attempt || 1} ({activeChase.amount})</span>
                               </span>
                               <button
                                 type="button"
                                 disabled={isStoppingChase}
                                 onClick={() => handleStopSmartChase(activeChase)}
-                                className="px-1.5 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white font-black uppercase text-[9px] cursor-pointer shrink-0 disabled:opacity-50"
+                                className="px-2 py-[3px] rounded-md bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase text-[9px] leading-none cursor-pointer transition-colors shrink-0 disabled:opacity-50"
                               >
                                 {isStoppingChase ? 'Stopping...' : 'Stop Chase'}
                               </button>
                             </>
                           ) : hasActiveFuturesPos && positionData ? (
                             <>
-                              <span className="text-cyan-200 font-bold flex items-center gap-1 truncate">
-                                <span className={`w-1.5 h-1.5 rounded-full ${positionData.side.toLowerCase() === 'long' ? 'bg-emerald-400' : 'bg-rose-400'} animate-pulse`} />
-                                POS {positionData.side.toUpperCase()}: {positionData.amount} {baseCurrency}
+                              <span className="text-slate-200 font-semibold flex items-center gap-1.5 truncate">
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${positionData.side.toLowerCase() === 'long' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                                <span className="truncate">POS {positionData.side.toUpperCase()}: {positionData.amount} {baseCurrency}</span>
                               </span>
                               <button
                                 type="button"
                                 disabled={isClosingPosition}
                                 onClick={handleClosePosition}
-                                className="px-1.5 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white font-black uppercase text-[9px] cursor-pointer shrink-0 disabled:opacity-50"
+                                className="px-2 py-[3px] rounded-md bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase text-[9px] leading-none cursor-pointer transition-colors shrink-0 disabled:opacity-50"
                               >
                                 {isClosingPosition ? 'Closing...' : 'Close Pos'}
                               </button>
@@ -666,26 +695,28 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                     </div>
 
                     {/* 4-Tab SaaS Navigation Bar */}
-                    <div className="flex gap-1 px-3 py-1.5 border-b border-white/10 bg-[#050811]/85 shrink-0 overflow-x-auto hide-scrollbar">
+                    <div className="flex gap-1 px-3 py-1.5 border-b border-white/[0.08] bg-[#050810]/90 shrink-0 overflow-x-auto hide-scrollbar">
                       <button
                         type="button"
                         onClick={() => setActiveTerminalTab('order')}
-                        className={`flex-1 px-2 py-1 text-[10px] font-black tracking-wide uppercase rounded-md transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${activeTerminalTab === 'order'
-                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
-                          : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                        className={`flex-1 px-2 py-1 text-[10px] tracking-wide uppercase rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${activeTerminalTab === 'order'
+                          ? 'bg-slate-200 text-slate-950 border border-white/25 font-bold shadow-sm'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.05] border border-transparent font-semibold'
                           }`}
                       >
-                        <span>⚡ Trade</span>
+                        <Zap className="w-3 h-3 shrink-0" />
+                        <span>Trade</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTerminalTab('brackets')}
-                        className={`flex-1 px-2 py-1 text-[10px] font-black tracking-wide uppercase rounded-md transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${activeTerminalTab === 'brackets'
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
-                          : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                        className={`flex-1 px-2 py-1 text-[10px] tracking-wide uppercase rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${activeTerminalTab === 'brackets'
+                          ? 'bg-slate-200 text-slate-950 border border-white/25 font-bold shadow-sm'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.05] border border-transparent font-semibold'
                           }`}
                       >
-                        <span>🎯 TP / SL</span>
+                        <Target className="w-3 h-3 shrink-0" />
+                        <span>TP / SL</span>
                         {(tpConfig.enabled || slConfig.enabled) && (
                           <span className="flex items-center gap-0.5">
                             {tpConfig.enabled && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
@@ -696,27 +727,32 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                       <button
                         type="button"
                         onClick={() => setActiveTerminalTab('ai')}
-                        className={`flex-1 px-2 py-1 text-[10px] font-black tracking-wide uppercase rounded-md transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${activeTerminalTab === 'ai'
-                          ? 'bg-blue-500/20 text-blue-300 border border-blue-400/50 shadow-[0_0_10px_rgba(59,130,246,0.2)]'
-                          : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                        className={`flex-1 px-2 py-1 text-[10px] tracking-wide uppercase rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${activeTerminalTab === 'ai'
+                          ? 'bg-slate-200 text-slate-950 border border-white/25 font-bold shadow-sm'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.05] border border-transparent font-semibold'
                           }`}
                       >
-                        <span>🤖 AI Shield</span>
+                        <Cpu className="w-3 h-3 shrink-0" />
+                        <span>AI Shield</span>
                         {mlFilterConfig.enabled && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                         )}
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTerminalTab('orders')}
-                        className={`flex-1 px-2 py-1 text-[10px] font-black tracking-wide uppercase rounded-md transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${activeTerminalTab === 'orders'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/50 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
-                          : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                        className={`flex-1 px-2 py-1 text-[10px] tracking-wide uppercase rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${activeTerminalTab === 'orders'
+                          ? 'bg-slate-200 text-slate-950 border border-white/25 font-bold shadow-sm'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.05] border border-transparent font-semibold'
                           }`}
                       >
-                        <span>📋 Orders & Force</span>
+                        <ClipboardList className="w-3 h-3 shrink-0" />
+                        <span>Orders & Force</span>
                         {ordersBadgeCount > 0 && (
-                          <span className="px-1 py-0.2 rounded bg-amber-500/30 text-amber-200 font-mono text-[9px] leading-none">
+                          <span className={`px-1 py-[2px] rounded font-mono tabular-nums text-[9px] font-semibold leading-none ${activeTerminalTab === 'orders'
+                            ? 'bg-slate-950/15 text-slate-950'
+                            : 'bg-amber-500/20 text-amber-300'
+                            }`}>
                             {ordersBadgeCount}
                           </span>
                         )}
@@ -726,7 +762,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                     {/* Scrollable Tab Workspace */}
                     <div
                       style={{ touchAction: 'pan-y' }}
-                      className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5 cursor-default [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-cyan-500/20 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-cyan-400/40"
+                      className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5 cursor-default custom-scrollbar"
                     >
                       {/* TAB 4: ORDERS, ACTIVE BRACKETS, POSITION & FORCE EXECUTION */}
                       {activeTerminalTab === 'orders' && (
@@ -860,17 +896,15 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
             pointerEvents: 'none',
             zIndex: 999999,
           }}
-          className={`px-2.5 py-1 rounded-lg border font-mono text-[12px] font-black shadow-2xl ${isThermalGuardActive ? '' : 'backdrop-blur-md'} flex items-center gap-2 select-none animate-fadeIn ${activeDragLine.type === 'peg_buy'
-            ? 'bg-cyan-950/95 border-cyan-400 text-cyan-200 shadow-[0_0_18px_rgba(6,182,212,0.55)]'
-            : activeDragLine.type === 'peg_sell'
-              ? 'bg-amber-950/95 border-amber-400 text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.55)]'
-              : activeDragLine.type === 'buy' || activeDragLine.type === 'tp'
-                ? 'bg-emerald-950/95 border-emerald-400 text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.55)]'
-                : 'bg-rose-950/95 border-rose-400 text-rose-300 shadow-[0_0_18px_rgba(244,63,94,0.55)]'
+          className={`px-2.5 py-1 rounded-xl border font-mono tabular-nums text-[12px] font-bold shadow-2xl ${isThermalGuardActive ? '' : 'backdrop-blur-md'} flex items-center gap-2 select-none animate-fadeIn ${activeDragLine.type === 'peg_buy' || activeDragLine.type === 'peg_sell'
+            ? 'bg-[#090d16]/95 border-amber-400/70 text-amber-200'
+            : activeDragLine.type === 'buy' || activeDragLine.type === 'tp'
+              ? 'bg-[#090d16]/95 border-emerald-400/70 text-emerald-300'
+              : 'bg-[#090d16]/95 border-rose-400/70 text-rose-300'
             }`}
         >
           {activeDragLine.type === 'peg_buy' || activeDragLine.type === 'peg_sell' ? (
-            <Zap className={`w-3.5 h-3.5 ${activeDragLine.type === 'peg_buy' ? 'text-cyan-400 fill-cyan-400' : 'text-amber-400 fill-amber-400'} shrink-0`} />
+            <Zap className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
           ) : activeDragLine.type === 'buy' ? (
             <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           ) : activeDragLine.type === 'sell' ? (
@@ -907,17 +941,18 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
             });
             return (
               <span
-                className={`text-[10px] font-extrabold ${activeDragLine.currentPrice >= effectiveCurrentPrice ? 'text-emerald-400' : 'text-rose-400'}`}
+                className={`text-[10px] font-semibold ${activeDragLine.currentPrice >= effectiveCurrentPrice ? 'text-emerald-400' : 'text-rose-400'}`}
               >
                 ({dragPct >= 0 ? '+' : ''}
                 {dragPct.toFixed(2)}%
-                {dragUsd ? ` • ${dragUsd.isProfit ? '+' : '-'}$${dragUsd.usd.toFixed(2)}` : ''})
+                {dragUsd ? ` · ${dragUsd.isProfit ? '+' : '-'}$${dragUsd.usd.toFixed(2)}` : ''})
               </span>
             );
           })()}
           {typeof window !== 'undefined' && (window as any)._cosmoLastMagnetSnap?.wall && (
-            <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-amber-500/30 border border-amber-300/60 text-amber-200 font-black uppercase">
-              🧲 WALL
+            <span className="inline-flex items-center gap-1 text-[9.5px] px-1.5 py-[2px] rounded bg-amber-500/25 border border-amber-300/50 text-amber-200 font-bold uppercase leading-none">
+              <Magnet className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+              <span>WALL</span>
             </span>
           )}
         </div>,

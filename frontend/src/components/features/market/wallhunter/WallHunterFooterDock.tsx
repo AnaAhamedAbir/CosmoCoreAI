@@ -1,4 +1,5 @@
 import React from 'react';
+import { Target, Shield, Activity, AlertTriangle, Settings2, Rocket, Zap } from 'lucide-react';
 
 export interface WallHunterFooterDockProps {
     form: any;
@@ -35,117 +36,145 @@ export const WallHunterFooterDock: React.FC<WallHunterFooterDockProps> = ({
 }) => {
     // Sticky SaaS Footer Dock
     return (
-                <div className="px-3 py-2 border-t border-amber-500/20 bg-[#04070e]/95 shrink-0 space-y-1.5">
+        <div className="px-3 py-2 border-t border-white/[0.08] bg-[#050810]/95 shrink-0 space-y-2">
+            {/* Live Armed Pre-Deploy Telemetry Pills */}
+            <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-[9.5px] font-mono tabular-nums overflow-x-auto hide-scrollbar">
+                <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                        className={`px-1.5 py-[2px] rounded-md font-bold uppercase border leading-none ${
+                            form.isPaper
+                                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                                : 'bg-rose-500/20 border-rose-400/45 text-rose-300'
+                        }`}
+                    >
+                        {form.isPaper ? 'SIM' : 'REAL API'}
+                    </span>
+                    <span className="text-slate-200 font-semibold">
+                        {tradingMode === 'futures' ? `${form.leverage}x FUT` : 'SPOT'} · {currencyPrefix}
+                        {form.amount}
+                        {currencySuffix}
+                    </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 font-semibold leading-none">
+                        <Target className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                        <span>{triggersArmedCount}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md bg-white/[0.04] border border-white/[0.09] text-slate-200 font-semibold leading-none">
+                        <Shield className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                        <span>{riskArmedCount}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md bg-amber-500/10 border border-amber-400/30 text-amber-300 font-semibold leading-none">
+                        <Activity className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                        <span>{advArmedCount}</span>
+                    </span>
+                </div>
+            </div>
 
-                    {/* Live Armed Pre-Deploy Telemetry Pills */}
-                    <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-[#0a101d]/90 border border-white/10 text-[9.5px] font-mono overflow-x-auto hide-scrollbar">
-                        <div className="flex items-center gap-1.5 shrink-0">
-                            <span className={`px-1.5 py-0.2 rounded font-black uppercase border ${form.isPaper ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
-                                {form.isPaper ? 'SIM' : 'REAL API'}
-                            </span>
-                            <span className="text-gray-300 font-bold">
-                                {tradingMode === 'futures' ? `${form.leverage}x FUT` : 'SPOT'} • {currencyPrefix}{form.amount}{currencySuffix}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
-                                🎯 {triggersArmedCount}
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded bg-blue-500/15 border border-blue-500/30 text-blue-300 font-bold">
-                                🛡️ {riskArmedCount}
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
-                                🔬 {advArmedCount}
-                            </span>
-                        </div>
-                    </div>
-
-                    {/* --- ACTIVE BOT WARNING BANNER (Option C) --- */}
-                    {existingBot && (
-                        <div className="p-2 rounded-xl border border-amber-500/40 bg-amber-500/10 animate-fadeIn">
-                            <div className="flex items-center gap-1.5 mb-1">
-                                <svg className="w-3 h-3 text-amber-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                </svg>
-                                <p className="text-[10.5px] font-mono font-black text-amber-300 uppercase tracking-wider">Active Bot Detected on {existingBot.market}</p>
-                            </div>
-                            <p className="text-[10px] text-gray-300 mb-1.5 pl-4">
-                                <span className="text-white font-bold">"{existingBot.name}"</span> is currently <span className="text-emerald-400 font-bold">running</span>. Choose an action:
-                            </p>
-                            <div className="flex gap-1.5 pl-4">
-                                <button
-                                    type="button"
-                                    onClick={() => setDeployMode('update')}
-                                    className={`flex-1 py-1 text-[10px] font-mono font-black uppercase rounded-md transition-all border cursor-pointer ${deployMode === 'update'
-                                            ? 'bg-blue-500/25 border-blue-400/60 text-blue-300 shadow-[0_0_8px_rgba(59,130,246,0.2)]'
-                                            : 'bg-[#0a101d] border-white/10 text-gray-400 hover:text-white hover:border-white/20'
-                                        }`}
-                                >
-                                    ⚙️ Update Existing
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setDeployMode('new')}
-                                    className={`flex-1 py-1 text-[10px] font-mono font-black uppercase rounded-md transition-all border cursor-pointer ${deployMode === 'new'
-                                            ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.2)]'
-                                            : 'bg-[#0a101d] border-white/10 text-gray-400 hover:text-white hover:border-white/20'
-                                        }`}
-                                >
-                                    🚀 Deploy New Bot
-                                </button>
-                            </div>
-                        </div>
-                    )}
-
-                    {errorMsg && (
-                        <p className={`text-[11.5px] font-mono font-bold text-center py-1 px-2 rounded-lg border ${errorMsg.includes('Success') ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35' : 'text-rose-300 bg-rose-500/15 border-rose-500/35'}`}>
-                            {errorMsg}
+            {/* Active Bot Warning Banner */}
+            {existingBot && (
+                <div className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-950/35 animate-fadeIn">
+                    <div className="flex items-center gap-1.5 mb-1">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <p className="text-[10.5px] font-mono font-bold text-amber-300 uppercase tracking-wider">
+                            Active Bot Detected on {existingBot.market}
                         </p>
-                    )}
-
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            disabled={isLoading}
-                            className="w-[88px] h-9 sm:h-10 bg-white/[0.04] hover:bg-white/10 text-gray-300 border border-white/10 rounded-lg text-[11.5px] font-mono font-bold transition-all cursor-pointer shrink-0"
-                        >
-                            CANCEL
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleDeploy}
-                            disabled={isLoading}
-                            className={`flex-1 h-9 sm:h-10 rounded-lg font-mono font-black text-white text-[12.5px] tracking-wider uppercase transition-all shadow-[0_0_15px_rgba(245,158,11,0.25)] cursor-pointer active:scale-[0.99] ${isLoading
-                                    ? 'bg-gray-600 cursor-not-allowed opacity-70'
-                                    : (existingBot && deployMode === 'update')
-                                        ? 'bg-gradient-to-r from-blue-500 to-indigo-600 hover:brightness-110'
-                                        : tradingMode === 'futures'
-                                            ? 'bg-gradient-to-r from-orange-500 to-red-600 hover:brightness-110'
-                                            : 'bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110'
-                                }`}
-                        >
-                            {isLoading
-                                ? 'PROCESSING...'
-                                : (existingBot && deployMode === 'update')
-                                    ? '⚙️ UPDATE CONFIGURATION'
-                                    : tradingMode === 'futures'
-                                        ? '⚡ DEPLOY FUTURE BOT'
-                                        : '🚀 DEPLOY SNIPER'
-                            }
-                        </button>
                     </div>
-
-                    {/* Footer Status Bar */}
-                    <div className="flex items-center justify-between text-[9.5px] font-mono text-gray-500 select-none">
-                        <span className="flex items-center gap-1.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
-                            Level 2 Sniper Engine Ready
-                        </span>
-                        <span className="text-[9px] text-gray-400">
-                            Drag header to position anywhere
-                        </span>
+                    <p className="text-[10px] text-slate-300 mb-2 pl-5">
+                        <span className="text-slate-100 font-semibold">"{existingBot.name}"</span> is currently{' '}
+                        <span className="text-emerald-400 font-semibold">running</span>. Choose an action:
+                    </p>
+                    <div className="flex gap-1.5 pl-5">
+                        <button
+                            type="button"
+                            onClick={() => setDeployMode('update')}
+                            className={`flex-1 py-1.5 text-[10px] font-mono font-bold uppercase rounded-lg transition-colors border cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                                deployMode === 'update'
+                                    ? 'bg-slate-200 border-white/25 text-slate-950 shadow-sm'
+                                    : 'bg-[#050810] border-white/[0.08] text-slate-400 hover:text-slate-100 hover:border-white/20'
+                            }`}
+                        >
+                            <Settings2 className="w-3 h-3 shrink-0" />
+                            <span>Update Existing</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setDeployMode('new')}
+                            className={`flex-1 py-1.5 text-[10px] font-mono font-bold uppercase rounded-lg transition-colors border cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                                deployMode === 'new'
+                                    ? 'bg-amber-500 border-amber-300/60 text-slate-950 shadow-sm'
+                                    : 'bg-[#050810] border-white/[0.08] text-slate-400 hover:text-slate-100 hover:border-white/20'
+                            }`}
+                        >
+                            <Rocket className="w-3 h-3 shrink-0" />
+                            <span>Deploy New Bot</span>
+                        </button>
                     </div>
                 </div>
+            )}
+
+            {errorMsg && (
+                <p
+                    className={`text-[11px] font-mono font-semibold text-center py-1.5 px-2.5 rounded-xl border ${
+                        errorMsg.includes('Success')
+                            ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35'
+                            : 'text-rose-300 bg-rose-500/15 border-rose-500/35'
+                    }`}
+                >
+                    {errorMsg}
+                </p>
+            )}
+
+            <div className="flex gap-2">
+                <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={isLoading}
+                    className="w-[88px] h-9 sm:h-10 bg-white/[0.04] hover:bg-white/[0.09] text-slate-300 hover:text-white border border-white/[0.09] rounded-xl text-[11px] font-mono font-semibold uppercase tracking-wider transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                    Cancel
+                </button>
+                <button
+                    type="button"
+                    onClick={handleDeploy}
+                    disabled={isLoading}
+                    className={`flex-1 h-9 sm:h-10 rounded-xl font-mono font-bold text-[12px] tracking-wider uppercase transition-all border cursor-pointer active:scale-[0.99] inline-flex items-center justify-center gap-2 ${
+                        isLoading
+                            ? 'bg-slate-600 border-white/10 text-white cursor-not-allowed opacity-70'
+                            : existingBot && deployMode === 'update'
+                                ? 'bg-slate-200 hover:bg-white border-white/25 text-slate-950 shadow-md'
+                                : 'bg-amber-500 hover:bg-amber-400 border-amber-300/60 text-slate-950 shadow-md shadow-amber-950/40'
+                    }`}
+                >
+                    {isLoading ? (
+                        <span>Processing...</span>
+                    ) : existingBot && deployMode === 'update' ? (
+                        <>
+                            <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Update Configuration</span>
+                        </>
+                    ) : tradingMode === 'futures' ? (
+                        <>
+                            <Zap className="w-3.5 h-3.5 fill-current shrink-0" />
+                            <span>Deploy Futures Bot</span>
+                        </>
+                    ) : (
+                        <>
+                            <Rocket className="w-3.5 h-3.5 shrink-0" />
+                            <span>Deploy Sniper</span>
+                        </>
+                    )}
+                </button>
+            </div>
+
+            {/* Footer Status Bar */}
+            <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-500 select-none">
+                <span className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    <span>Level 2 Sniper Engine Ready</span>
+                </span>
+                <span className="text-[9px] text-slate-500">Drag header to position anywhere</span>
+            </div>
+        </div>
     );
 };

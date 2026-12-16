@@ -483,13 +483,13 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const getMarketBadge = (sym: string, _ex: string) => {
         if (sym.includes(':')) {
             return (
-                <span className="text-[8.5px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25 font-mono font-black tracking-wider uppercase shrink-0">
+                <span className="text-[8.5px] px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/25 font-mono font-semibold tracking-wider uppercase shrink-0">
                     PERP
                 </span>
             );
         }
         return (
-            <span className="text-[8.5px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border border-cyan-500/25 font-mono font-black tracking-wider uppercase shrink-0">
+            <span className="text-[8.5px] px-1.5 py-[2px] rounded bg-slate-100 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-white/[0.1] font-mono font-semibold tracking-wider uppercase shrink-0">
                 SPOT
             </span>
         );
@@ -499,7 +499,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         const displaySym = sym.replace(/:.*/, '');
         if (!displaySym.includes('/')) {
             return (
-                <span className={`font-mono font-black tracking-tight text-slate-900 dark:text-white truncate ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-xs'}`}>
+                <span className={`font-mono font-bold tracking-tight text-slate-900 dark:text-white truncate ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-xs'}`}>
                     {displaySym}
                 </span>
             );
@@ -507,10 +507,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         const [base, quote] = displaySym.split('/');
         return (
             <span className="flex items-baseline font-mono truncate">
-                <span className={`font-black tracking-tight text-slate-900 dark:text-white ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-[12.5px]'}`}>
+                <span className={`font-bold tracking-tight text-slate-900 dark:text-white ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-[12.5px]'}`}>
                     {base}
                 </span>
-                <span className={`font-semibold text-slate-400 dark:text-slate-500 ${isTrigger ? 'text-[10px]' : 'text-[10px]'}`}>
+                <span className="font-medium text-slate-400 dark:text-slate-500 text-[10px]">
                     /{quote}
                 </span>
             </span>
@@ -520,7 +520,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const activeVenueMeta = EXCHANGE_META[exchange.toLowerCase()] || {
         label: exchange,
         tag: 'Exchange',
-        dot: 'bg-cyan-400',
+        dot: 'bg-slate-400',
     };
 
     const dropdownPortal = isDropdownOpen ? (
@@ -533,16 +533,13 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                 position: 'fixed',
                 zIndex: 200000,
             }}
-            className={`rounded-2xl overflow-hidden border border-slate-200 dark:border-white/15 bg-white dark:bg-[#070b14] ${
-                thermalGuard ? '' : 'dark:bg-[#070b14]/95 backdrop-blur-2xl'
-            } shadow-[0_24px_60px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)]`}
+            className={`rounded-2xl overflow-hidden border border-slate-200 dark:border-white/[0.11] bg-white dark:bg-[#090D16] ${
+                thermalGuard ? '' : 'dark:bg-[#090D16]/95 backdrop-blur-2xl'
+            } shadow-[0_24px_60px_-12px_rgba(15,23,42,0.24)] dark:shadow-[0_28px_70px_-12px_rgba(0,0,0,0.88)]`}
         >
-            {/* Top Accent Hairline */}
-            <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 opacity-85" />
-
             {/* Search Header */}
-            <div className={`${compact ? 'p-2' : 'p-3'} border-b border-slate-100 dark:border-white/10 bg-slate-50/70 dark:bg-black/30`}>
-                <div className="relative flex items-center bg-white dark:bg-[#0b101d] border border-slate-200 dark:border-white/10 focus-within:border-cyan-500/70 focus-within:ring-2 focus-within:ring-cyan-500/20 rounded-xl transition-all">
+            <div className={`${compact ? 'p-2' : 'p-3'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]`}>
+                <div className="relative flex items-center bg-white dark:bg-[#090D16] border border-slate-200 dark:border-white/[0.08] focus-within:border-slate-400 dark:focus-within:border-white/25 rounded-xl transition-colors">
                     <Search size={compact ? 14 : 16} className="ml-3 text-slate-400 shrink-0" />
                     <input
                         ref={searchInputRef}
@@ -567,7 +564,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             <X size={13} />
                         </button>
                     ) : (
-                        <span className="mr-2.5 hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[9px] font-mono font-bold text-slate-400">
+                        <span className="mr-2.5 hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] text-[9px] font-mono font-semibold text-slate-400">
                             ESC
                         </span>
                     )}
@@ -579,10 +576,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                         <button
                             type="button"
                             onClick={() => setActiveTab('all')}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-colors ${
+                            className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
                                 activeTab === 'all'
-                                    ? 'bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950'
-                                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/10'
+                                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/[0.08]'
                             }`}
                         >
                             All
@@ -590,16 +587,16 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                         <button
                             type="button"
                             onClick={() => setActiveTab('favorites')}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold flex items-center gap-1 transition-colors ${
+                            className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
                                 activeTab === 'favorites'
                                     ? 'bg-amber-500 text-slate-950'
-                                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/10'
+                                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/[0.08]'
                             }`}
                         >
-                            <Star size={10} className={activeTab === 'favorites' ? 'fill-slate-950' : 'text-amber-400'} />
+                            <Star size={10} className={activeTab === 'favorites' ? 'fill-slate-950' : 'text-amber-500 dark:text-amber-400'} />
                             Watchlist
                             {favorites.length > 0 && (
-                                <span className={`text-[9px] px-1 rounded ${activeTab === 'favorites' ? 'bg-black/15' : 'bg-slate-200 dark:bg-white/10'}`}>
+                                <span className={`text-[9px] tabular-nums px-1 rounded ${activeTab === 'favorites' ? 'bg-black/15' : 'bg-slate-200 dark:bg-white/10'}`}>
                                     {favorites.length}
                                 </span>
                             )}
@@ -608,10 +605,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             <button
                                 type="button"
                                 onClick={() => setActiveTab('spot')}
-                                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-colors ${
+                                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold tabular-nums border transition-colors cursor-pointer ${
                                     activeTab === 'spot'
-                                        ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/10'
+                                        ? 'bg-slate-900/10 dark:bg-white/[0.12] text-slate-900 dark:text-white border-slate-300 dark:border-white/20'
+                                        : 'border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/[0.08]'
                                 }`}
                             >
                                 Spot <span className="opacity-60">({spotCount})</span>
@@ -621,10 +618,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             <button
                                 type="button"
                                 onClick={() => setActiveTab('futures')}
-                                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-colors ${
+                                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold tabular-nums border transition-colors cursor-pointer ${
                                     activeTab === 'futures'
-                                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40'
-                                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/10'
+                                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                        : 'border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/[0.08]'
                                 }`}
                             >
                                 Perp <span className="opacity-60">({futuresCount})</span>
@@ -633,14 +630,14 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                     </div>
 
                     {/* 24h Sort Mode Pills */}
-                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/60 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/60 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08]">
                         <button
                             type="button"
                             onClick={() => setSortMode('default')}
                             title="Default order"
-                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold transition-colors ${
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold transition-colors cursor-pointer ${
                                 sortMode === 'default'
-                                    ? 'bg-white dark:bg-white/15 text-slate-900 dark:text-white shadow-xs'
+                                    ? 'bg-white dark:bg-white/15 text-slate-900 dark:text-white shadow-sm'
                                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
                             }`}
                         >
@@ -650,10 +647,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             type="button"
                             onClick={() => setSortMode((prev) => (prev === 'gainers' ? 'default' : 'gainers'))}
                             title="Sort by Top 24h Gainers (+%)"
-                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold border flex items-center gap-0.5 transition-colors cursor-pointer ${
                                 sortMode === 'gainers'
-                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
-                                    : 'text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300'
                             }`}
                         >
                             <TrendingUp size={10} />
@@ -663,10 +660,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             type="button"
                             onClick={() => setSortMode((prev) => (prev === 'losers' ? 'default' : 'losers'))}
                             title="Sort by Top 24h Losers (-%)"
-                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold border flex items-center gap-0.5 transition-colors cursor-pointer ${
                                 sortMode === 'losers'
-                                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35'
-                                    : 'text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-300'
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
+                                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-300'
                             }`}
                         >
                             <TrendingDown size={10} />
@@ -678,10 +675,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                     type="button"
                                     onClick={() => setSortMode((prev) => (prev === 'volume' ? 'default' : 'volume'))}
                                     title="Sort by 24h Quote Volume"
-                                    className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                    className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold border flex items-center gap-0.5 transition-colors cursor-pointer ${
                                         sortMode === 'volume'
-                                            ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/35'
-                                            : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 border-transparent'
+                                            : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                     }`}
                                 >
                                     <BarChart2 size={10} />
@@ -698,10 +695,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                                     ? 'Liquid Filter ON: showing pairs with ≥ $5M 24h volume (click to show all)'
                                                     : 'Filter to high-liquidity pairs (≥ $5M 24h volume — ideal for Wallhunter L2 walls)'
                                             }
-                                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold flex items-center gap-0.5 transition-colors ${
+                                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold tabular-nums border flex items-center gap-0.5 transition-colors cursor-pointer ${
                                                 liquidOnly
-                                                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                                                    : 'text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-300'
+                                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                             }`}
                                         >
                                             <Droplets size={10} />
@@ -716,8 +713,8 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
 
                 {/* Recent Pairs Strip */}
                 {recents.length > 0 && !searchQuery && (
-                    <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-slate-200/60 dark:border-white/5 overflow-x-auto custom-scrollbar">
-                        <span className="flex items-center gap-1 text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                    <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-slate-200 dark:border-white/[0.06] overflow-x-auto custom-scrollbar">
+                        <span className="flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-wider text-slate-400 shrink-0">
                             <Clock size={10} />
                             Recent
                         </span>
@@ -731,15 +728,15 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                     key={`${item.exchange}:${item.symbol}`}
                                     type="button"
                                     onClick={() => commitPairSelection(item.exchange, item.symbol)}
-                                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shrink-0 border transition-colors ${
+                                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold shrink-0 border transition-colors cursor-pointer ${
                                         isCurrent
-                                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-300'
-                                            : 'bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40'
+                                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                                            : 'bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-white/20'
                                     }`}
                                 >
                                     <span>{shortSym}</span>
                                     {item.symbol.includes(':') && (
-                                        <span className="text-[8px] text-amber-500 font-black">P</span>
+                                        <span className="text-[8px] text-amber-500 font-bold">P</span>
                                     )}
                                 </button>
                             );
@@ -754,9 +751,9 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                 <div
                     className={`${
                         compact ? 'w-[112px] p-1.5' : 'w-[146px] p-2'
-                    } bg-slate-50/90 dark:bg-[#050810] border-r border-slate-100 dark:border-white/10 flex flex-col gap-0.5 overflow-y-auto custom-scrollbar shrink-0`}
+                    } bg-slate-50 dark:bg-[#050810] border-r border-slate-200 dark:border-white/[0.08] flex flex-col gap-0.5 overflow-y-auto custom-scrollbar shrink-0`}
                 >
-                    <div className="text-[9px] font-mono font-black uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500 px-2 py-1.5 flex items-center gap-1.5">
+                    <div className="text-[9px] font-mono font-semibold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500 px-2 py-1.5 flex items-center gap-1.5">
                         <Layers size={10} />
                         Venues
                     </div>
@@ -776,18 +773,18 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                     setBrowsingExchange(ex);
                                     if (activeTab === 'favorites') setActiveTab('all');
                                 }}
-                                className={`w-full text-left rounded-xl transition-all relative flex items-center justify-between gap-1.5 ${
+                                className={`w-full text-left rounded-xl transition-colors relative flex items-center justify-between gap-1.5 cursor-pointer ${
                                     compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
                                 } ${
                                     isBrowsing
-                                        ? 'bg-cyan-500/15 text-slate-900 dark:text-white border border-cyan-500/35'
-                                        : 'text-slate-600 dark:text-slate-400 border border-transparent hover:bg-white dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white'
+                                        ? 'bg-white dark:bg-white/[0.08] text-slate-900 dark:text-white border border-slate-200 dark:border-white/[0.14] shadow-sm'
+                                        : 'text-slate-600 dark:text-slate-400 border border-transparent hover:bg-white dark:hover:bg-white/[0.04] hover:text-slate-900 dark:hover:text-white'
                                 }`}
                             >
                                 <div className="flex items-center gap-2 min-w-0">
                                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dot}`} />
                                     <div className="flex flex-col leading-tight min-w-0">
-                                        <span className={`font-bold truncate ${compact ? 'text-[10.5px]' : 'text-[11.5px]'}`}>
+                                        <span className={`font-semibold truncate ${compact ? 'text-[10.5px]' : 'text-[11.5px]'}`}>
                                             {meta.label}
                                         </span>
                                         {!compact && (
@@ -799,7 +796,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 </div>
                                 {isActiveVenue && (
                                     <span
-                                        className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
                                         title="Active venue"
                                     />
                                 )}
@@ -810,8 +807,8 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
 
                 {/* Right Pair List */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-2 bg-white dark:bg-transparent">
-                    <div className="sticky top-0 z-10 flex items-center justify-between px-2 py-1.5 mb-1 rounded-lg bg-white/95 dark:bg-[#070b14]/95 text-[9.5px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                        <span>
+                    <div className="sticky top-0 z-10 flex items-center justify-between px-2 py-1.5 mb-1 rounded-lg bg-white/95 dark:bg-[#090D16]/95 text-[9.5px] font-mono font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        <span className="tabular-nums">
                             {activeTab === 'favorites'
                                 ? 'Saved Watchlist'
                                 : `${EXCHANGE_META[browsingExchange.toLowerCase()]?.label || browsingExchange} Markets`}{' '}
@@ -822,7 +819,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 {sortMode === 'volume' ? 'Vol · 24h %' : 'Price · 24h %'}
                             </span>
                             {((loadingMarkets && activeTab !== 'favorites') || isLoadingTickers) && (
-                                <Activity size={11} className="animate-spin text-cyan-400" />
+                                <Activity size={11} className="animate-spin text-slate-400" />
                             )}
                         </div>
                     </div>
@@ -835,8 +832,8 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                                         No pairs in Watchlist yet
                                     </p>
-                                    <p className="text-[10px] text-slate-400 dark:text-slate-600 mt-1">
-                                        Click ★ on any pair to pin it for 1-click access
+                                    <p className="text-[10px] text-slate-400 dark:text-slate-600 mt-1 flex items-center gap-1 justify-center">
+                                        Click <Star size={10} className="text-amber-500 inline" /> on any pair to pin it for 1-click access
                                     </p>
                                 </>
                             ) : (
@@ -849,7 +846,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                         <button
                                             type="button"
                                             onClick={toggleLiquidOnly}
-                                            className="mt-2 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-300 transition-colors cursor-pointer"
+                                            className="mt-2 px-2.5 py-1 rounded-lg bg-slate-900/5 dark:bg-white/[0.08] hover:bg-slate-900/10 dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.12] text-[10px] font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                                         >
                                             Show {filteredOutByLiquidityCount} pair{filteredOutByLiquidityCount === 1 ? '' : 's'} below $5M Vol
                                         </button>
@@ -884,14 +881,14 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                         type="button"
                                         onMouseEnter={() => setHighlightedIndex(idx)}
                                         onClick={() => commitPairSelection(row.exchange, row.symbol)}
-                                        className={`w-full flex items-center justify-between gap-2 rounded-xl transition-all group border ${
+                                        className={`w-full flex items-center justify-between gap-2 rounded-xl transition-colors group border cursor-pointer ${
                                             compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
                                         } ${
                                             isSelected
-                                                ? 'bg-cyan-500/15 dark:bg-cyan-500/20 border-cyan-500/45 shadow-sm'
+                                                ? 'bg-slate-900/5 dark:bg-white/[0.08] border-slate-300 dark:border-white/[0.16]'
                                                 : isHighlighted
-                                                  ? 'bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15'
-                                                  : 'border-transparent hover:bg-slate-50 dark:hover:bg-white/5'
+                                                  ? 'bg-slate-100 dark:bg-white/[0.06] border-slate-200 dark:border-white/[0.1]'
+                                                  : 'border-transparent hover:bg-slate-50 dark:hover:bg-white/[0.04]'
                                         }`}
                                     >
                                         <div className="flex items-center gap-2 min-w-0">
@@ -915,7 +912,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                             {rowTicker ? (
                                                 <div className="flex items-center gap-1.5 tabular-nums">
                                                     <div className="hidden sm:flex flex-col items-end leading-tight">
-                                                        <span className="text-[10.5px] font-mono font-bold text-slate-700 dark:text-slate-200">
+                                                        <span className="text-[10.5px] font-mono font-semibold text-slate-700 dark:text-slate-200">
                                                             {rowIsFx ? '' : '$'}
                                                             {formatTickerPrice(rowTicker.price, rowIsFx)}
                                                         </span>
@@ -926,11 +923,11 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                                         )}
                                                     </div>
                                                     <span
-                                                        className={`min-w-[54px] text-right px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black border ${
+                                                        className={`min-w-[54px] text-right px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums border ${
                                                             rowTicker.change24h > 0
-                                                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                                                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
                                                                 : rowTicker.change24h < 0
-                                                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/25'
+                                                                  ? 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25'
                                                                   : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
                                                         }`}
                                                         title={`24h Change: ${formatChangePercent(rowTicker.change24h)} | Last: ${rowIsFx ? '' : '$'}${formatTickerPrice(rowTicker.price, rowIsFx)}${rowTicker.volume24h > 0 ? ` | 24h Vol: ${formatCompactQuoteVolume(rowTicker.volume24h)}` : ''}`}
@@ -943,7 +940,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                             ) : null}
 
                                             {isSelected && (
-                                                <span className="w-4 h-4 rounded-full bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 flex items-center justify-center">
+                                                <span className="w-4 h-4 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                                                     <Check size={10} strokeWidth={3} />
                                                 </span>
                                             )}
@@ -954,11 +951,11 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                                 title={fav ? 'Remove from Watchlist' : 'Add to Watchlist'}
                                                 className={`p-1 rounded-md transition-colors ${
                                                     fav
-                                                        ? 'text-amber-400 hover:bg-amber-500/15'
-                                                        : 'text-slate-400 dark:text-slate-500 opacity-50 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-400 hover:bg-white/5'
+                                                        ? 'text-amber-500 dark:text-amber-400 hover:bg-amber-500/15'
+                                                        : 'text-slate-400 dark:text-slate-500 opacity-50 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-500 dark:hover:text-amber-400 hover:bg-slate-200/50 dark:hover:bg-white/5'
                                                 }`}
                                             >
-                                                <Star size={12} className={fav ? 'fill-amber-400' : ''} />
+                                                <Star size={12} className={fav ? 'fill-current' : ''} />
                                             </span>
                                         </div>
                                     </button>
@@ -966,7 +963,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                             })}
 
                             {totalMatchingCount > visibleRows.length && (
-                                <p className="text-[10px] font-mono text-center text-slate-400 dark:text-slate-500 py-2">
+                                <p className="text-[10px] font-mono tabular-nums text-center text-slate-400 dark:text-slate-500 py-2">
                                     Showing {visibleRows.length} of {totalMatchingCount} pairs — type to narrow down
                                 </p>
                             )}
@@ -976,7 +973,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
             </div>
 
             {/* Footer Keyboard Hints */}
-            <div className="px-3 py-1.5 border-t border-slate-100 dark:border-white/10 bg-slate-50/80 dark:bg-[#050810] flex items-center justify-between text-[9.5px] font-mono text-slate-400 dark:text-slate-500">
+            <div className="px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex items-center justify-between text-[9.5px] font-mono text-slate-400 dark:text-slate-500">
                 <div className="flex items-center gap-3">
                     <span>
                         <kbd className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-white/10 text-slate-600 dark:text-slate-300">
@@ -991,7 +988,10 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                         Select
                     </span>
                 </div>
-                <span className="text-[9px] text-cyan-600 dark:text-cyan-400/80 font-bold">★ Star to save</span>
+                <span className="inline-flex items-center gap-1 text-[9px] text-slate-500 dark:text-slate-400 font-semibold">
+                    <Star size={9} className="text-amber-500 dark:text-amber-400 fill-current" />
+                    Star to save
+                </span>
             </div>
         </div>
     ) : null;
@@ -1003,19 +1003,19 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                 ref={triggerRef}
                 type="button"
                 onClick={() => (isDropdownOpen ? setIsDropdownOpen(false) : openDropdown())}
-                className={`group flex items-center justify-between border transition-all duration-200 cursor-pointer ${
+                className={`group flex items-center justify-between border transition-colors cursor-pointer ${
                     compact ? 'gap-2 px-2 py-1 rounded-lg h-8' : 'gap-2.5 px-2.5 py-1.5 rounded-xl h-10'
                 } ${
                     isDropdownOpen
-                        ? 'bg-white dark:bg-[#0b101d] border-cyan-500/70 shadow-[0_0_0_2px_rgba(6,182,212,0.16)]'
-                        : 'bg-white dark:bg-[#0b101d] border-slate-200 dark:border-white/10 hover:border-cyan-500/45 hover:bg-slate-50 dark:hover:bg-[#0f1628]'
+                        ? 'bg-slate-50 dark:bg-white/[0.08] border-slate-400 dark:border-white/25'
+                        : 'bg-slate-50 dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 hover:bg-slate-100/70 dark:hover:bg-white/[0.06]'
                 }`}
             >
                 <div className="flex items-center gap-2 min-w-0">
                     <div
                         className={`${
                             compact ? 'w-5 h-5 rounded-md' : 'w-7 h-7 rounded-lg'
-                        } flex items-center justify-center shrink-0 bg-slate-100 dark:bg-white/5 border border-slate-200/80 dark:border-white/10`}
+                        } flex items-center justify-center shrink-0 bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08]`}
                     >
                         <CoinLogo symbol={symbol.replace(/:.*/, '')} className={compact ? 'h-3.5 w-3.5' : 'h-[18px] w-[18px]'} />
                     </div>
@@ -1026,7 +1026,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                         </div>
                         <div className="flex items-center gap-1 mt-0.5">
                             <span className={`w-1.5 h-1.5 rounded-full ${activeVenueMeta.dot}`} />
-                            <span className="text-[9px] font-mono font-bold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
+                            <span className="text-[9px] font-mono font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
                                 {activeVenueMeta.label}
                             </span>
                         </div>
@@ -1035,7 +1035,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                 <ChevronDown
                     size={compact ? 12 : 14}
                     className={`text-slate-400 shrink-0 transition-transform duration-200 ${
-                        isDropdownOpen ? 'rotate-180 text-cyan-400' : 'group-hover:text-slate-600 dark:group-hover:text-slate-200'
+                        isDropdownOpen ? 'rotate-180 text-slate-800 dark:text-slate-100' : 'group-hover:text-slate-600 dark:group-hover:text-slate-200'
                     }`}
                 />
             </button>

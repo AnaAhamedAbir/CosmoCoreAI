@@ -159,28 +159,26 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                 position: 'fixed',
                 zIndex: 200000,
             }}
-            className={`rounded-2xl overflow-hidden border border-slate-200 dark:border-white/15 bg-white dark:bg-[#070b14] ${
-                thermalGuard ? '' : 'dark:bg-[#070b14]/95 backdrop-blur-2xl'
-            } shadow-[0_24px_60px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)]`}
+            className={`rounded-2xl overflow-hidden border border-slate-200 dark:border-white/[0.11] bg-white dark:bg-[#090D16] ${
+                thermalGuard ? '' : 'dark:bg-[#090D16]/95 backdrop-blur-2xl'
+            } shadow-[0_20px_50px_-12px_rgba(15,23,42,0.24)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.88)]`}
         >
-            <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 opacity-85" />
-
             <div className="p-2.5 space-y-3">
                 {TIME_GROUPS.map((group) => (
                     <div key={group.label}>
                         <div className="px-1.5 mb-1.5 flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                                {group.isSubMinute && <Zap size={10} className="text-cyan-400 fill-cyan-400" />}
-                                <span className="text-[9.5px] font-mono font-black uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
+                                {group.isSubMinute && <Zap size={10} className="text-emerald-500 dark:text-emerald-400" />}
+                                <span className="text-[9.5px] font-mono font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
                                     {group.label}
                                 </span>
                             </div>
                             {group.badge ? (
-                                <span className="text-[8px] font-mono font-black px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 tracking-wider">
+                                <span className="text-[8.5px] font-mono font-semibold px-1.5 py-[2px] rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 tracking-wider">
                                     {group.badge}
                                 </span>
                             ) : (
-                                <div className="h-px flex-1 bg-slate-100 dark:bg-white/10" />
+                                <div className="h-px flex-1 bg-slate-100 dark:bg-white/[0.08]" />
                             )}
                         </div>
 
@@ -196,12 +194,10 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                                             onIntervalChange(item);
                                             setIsOpen(false);
                                         }}
-                                        className={`relative group/tf px-2 py-2 min-h-[34px] flex items-center justify-center text-xs font-mono font-bold rounded-lg border transition-all cursor-pointer active:scale-95 ${
+                                        className={`relative group/tf px-2 py-2 min-h-[34px] flex items-center justify-center text-xs font-mono font-semibold tabular-nums rounded-lg border transition-colors cursor-pointer active:scale-95 ${
                                             isSelected
-                                                ? group.isSubMinute
-                                                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-[0_0_16px_rgba(6,182,212,0.35)]'
-                                                    : 'bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950 border-slate-900 dark:border-cyan-400 shadow-sm'
-                                                : 'bg-slate-50/70 dark:bg-white/[0.03] border-slate-200/60 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 hover:border-cyan-500/35 hover:text-slate-950 dark:hover:text-white'
+                                                ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                                                : 'bg-slate-50 dark:bg-white/[0.03] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] hover:border-slate-300 dark:hover:border-white/15 hover:text-slate-950 dark:hover:text-white'
                                         }`}
                                     >
                                         <span>{item}</span>
@@ -215,17 +211,17 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                                             className={`absolute top-0.5 right-0.5 p-0.5 rounded transition-opacity ${
                                                 isPinned
                                                     ? isSelected
-                                                        ? 'opacity-100 text-slate-950'
-                                                        : 'opacity-100 text-amber-400'
-                                                    : 'opacity-45 sm:opacity-0 sm:group-hover/tf:opacity-80 text-slate-400 hover:text-amber-400'
+                                                        ? 'opacity-100 text-amber-400 dark:text-amber-600'
+                                                        : 'opacity-100 text-amber-500 dark:text-amber-400'
+                                                    : 'opacity-45 sm:opacity-0 sm:group-hover/tf:opacity-80 text-slate-400 hover:text-amber-500 dark:hover:text-amber-400'
                                             }`}
                                         >
                                             <Star size={8} className={isPinned ? 'fill-current' : ''} />
                                         </span>
 
                                         {isSelected && (
-                                            <span className="absolute -bottom-1 -right-1 bg-white dark:bg-[#070b14] text-cyan-600 dark:text-cyan-400 rounded-full p-0.5 shadow border border-cyan-500/30">
-                                                <Check size={7} strokeWidth={4} />
+                                            <span className="absolute -bottom-1 -right-1 bg-white dark:bg-[#090D16] text-emerald-600 dark:text-emerald-400 rounded-full p-0.5 shadow-sm border border-slate-200 dark:border-white/15">
+                                                <Check size={7} strokeWidth={3.5} />
                                             </span>
                                         )}
                                     </button>
@@ -236,9 +232,9 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                 ))}
             </div>
 
-            <div className="px-3 py-1.5 border-t border-slate-100 dark:border-white/10 bg-slate-50/80 dark:bg-[#050810] flex items-center justify-between text-[9px] font-mono text-slate-400 dark:text-slate-500">
+            <div className="px-3 py-1.5 border-t border-slate-100 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex items-center justify-between text-[9px] font-mono text-slate-400 dark:text-slate-500">
                 <span className="flex items-center gap-1">
-                    <Star size={9} className="text-amber-400 fill-amber-400" />
+                    <Star size={9} className="text-amber-500 dark:text-amber-400 fill-current" />
                     Pin up to 7 to quick bar
                 </span>
                 <span>ESC</span>
@@ -253,21 +249,21 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                     ref={triggerRef}
                     type="button"
                     onClick={() => (isOpen ? setIsOpen(false) : openDropdown())}
-                    className={`flex items-center gap-1.5 px-2 py-1 h-8 rounded-lg border transition-all cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2 py-1 h-8 rounded-lg border transition-colors cursor-pointer ${
                         isOpen
-                            ? 'bg-white dark:bg-[#0b101d] border-cyan-500/70 shadow-[0_0_0_2px_rgba(6,182,212,0.16)]'
-                            : 'bg-white dark:bg-[#0b101d] border-slate-200 dark:border-white/10 hover:border-cyan-500/45'
+                            ? 'bg-slate-50 dark:bg-white/[0.08] border-slate-400 dark:border-white/25'
+                            : 'bg-slate-50 dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20'
                     }`}
                 >
                     {isSubMinuteActive ? (
-                        <Zap size={12} className="text-cyan-500 dark:text-cyan-400 fill-cyan-400/30" />
+                        <Zap size={12} className="text-emerald-500 dark:text-emerald-400" />
                     ) : (
-                        <Clock size={12} className="text-slate-400" />
+                        <Clock size={12} className="text-slate-400 dark:text-slate-500" />
                     )}
-                    <span className="text-xs font-mono font-black text-slate-900 dark:text-white">{interval}</span>
+                    <span className="text-xs font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">{interval}</span>
                     <ChevronDown
                         size={12}
-                        className={`text-slate-400 transition-transform duration-200 ${isOpen ? 'rotate-180 text-cyan-400' : ''}`}
+                        className={`text-slate-400 transition-transform duration-200 ${isOpen ? 'rotate-180 text-slate-700 dark:text-slate-200' : ''}`}
                     />
                 </button>
                 {typeof document !== 'undefined' && createPortal(dropdown, document.body)}
@@ -278,10 +274,10 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
     return (
         <div
             ref={containerRef}
-            className={`inline-flex items-center h-10 p-1 rounded-xl border transition-all bg-white dark:bg-[#0b101d] ${
+            className={`inline-flex items-center h-10 p-1 rounded-xl border transition-colors bg-slate-50 dark:bg-[#050810] ${
                 isOpen
-                    ? 'border-cyan-500/70 shadow-[0_0_0_2px_rgba(6,182,212,0.16)]'
-                    : 'border-slate-200 dark:border-white/10 hover:border-cyan-500/35'
+                    ? 'border-slate-400 dark:border-white/25'
+                    : 'border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/15'
             }`}
         >
             {/* 1-Click Pinned Quick-Access Bar (TradingView Pro style, visible sm+) */}
@@ -294,19 +290,17 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                             key={tf}
                             type="button"
                             onClick={() => onIntervalChange(tf)}
-                            className={`px-2 py-1 h-7 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer flex items-center gap-0.5 ${
+                            className={`px-2 py-1 h-7 rounded-lg text-[11px] font-mono font-semibold tabular-nums transition-colors cursor-pointer flex items-center gap-0.5 ${
                                 isSelected
-                                    ? isSec
-                                        ? 'bg-cyan-500 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.3)]'
-                                        : 'bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950 shadow-sm'
-                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10'
+                                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/[0.06]'
                             }`}
                             title={`Switch to ${tf} candles`}
                         >
                             {isSec && (
                                 <Zap
                                     size={9}
-                                    className={isSelected ? 'text-slate-950 fill-slate-950' : 'text-cyan-500 dark:text-cyan-400'}
+                                    className={isSelected ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-500 dark:text-emerald-400'}
                                 />
                             )}
                             <span>{tf}</span>
@@ -316,7 +310,7 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
             </div>
 
             {/* Divider on desktop */}
-            <div className="hidden sm:block w-px h-5 bg-slate-200 dark:bg-white/10 mx-0.5" />
+            <div className="hidden sm:block w-px h-5 bg-slate-200 dark:bg-white/[0.08] mx-0.5" />
 
             {/* Popover Trigger (shows active interval on mobile or when current interval is not pinned) */}
             <button
@@ -325,16 +319,16 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                 onClick={() => (isOpen ? setIsOpen(false) : openDropdown())}
                 className={`flex items-center gap-1.5 px-2 h-7 rounded-lg transition-colors cursor-pointer ${
                     isOpen
-                        ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
+                        ? 'bg-slate-200/70 dark:bg-white/[0.1] text-slate-900 dark:text-white'
                         : !isIntervalPinned
-                          ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-bold'
-                          : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white'
+                          ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 font-semibold'
+                          : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/[0.06] hover:text-slate-900 dark:hover:text-white'
                 }`}
                 title="All timeframes & customize quick bar"
             >
-                <span className={`${isIntervalPinned ? 'flex sm:hidden' : 'flex'} items-center gap-1 text-xs font-mono font-black`}>
+                <span className={`${isIntervalPinned ? 'flex sm:hidden' : 'flex'} items-center gap-1 text-xs font-mono font-bold tabular-nums`}>
                     {isSubMinuteActive ? (
-                        <Zap size={11} className="text-cyan-500 dark:text-cyan-400 fill-cyan-400/30" />
+                        <Zap size={11} className="text-emerald-500 dark:text-emerald-400" />
                     ) : (
                         <Clock size={11} />
                     )}
@@ -342,7 +336,7 @@ export const TimeframeSelector: React.FC<TimeframeSelectorProps> = ({
                 </span>
                 <ChevronDown
                     size={13}
-                    className={`transition-transform duration-200 ${isOpen ? 'rotate-180 text-cyan-400' : ''}`}
+                    className={`transition-transform duration-200 ${isOpen ? 'rotate-180 text-slate-900 dark:text-white' : ''}`}
                 />
             </button>
 

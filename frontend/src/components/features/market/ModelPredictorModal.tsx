@@ -6,7 +6,6 @@ import { toast } from 'react-hot-toast';
 import apiClient from '../../../services/client';
 import { useFloatingModalDrag } from '../../../hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '../../../hooks/useDeviceProfile';
-import { FloatingModalCyberFX } from '../../common/FloatingModalCyberFX';
 
 export interface PredictionResult {
     model_id: string;
@@ -128,11 +127,16 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
         <>
             {/* Floating Button */}
             <button
+                type="button"
                 onClick={() => setIsOpen(true)}
-                className={`relative shrink-0 ${size === 'sm' ? 'w-[42px] h-[42px] shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)]' : 'w-16 h-16 shadow-lg dark:shadow-[0_0_24px_rgba(99,102,241,0.5)]'} rounded-full flex items-center justify-center bg-gradient-to-br from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border border-slate-900/15 dark:border-indigo-400/30 text-white z-[999] transition-all opacity-100 hover:scale-110 focus:outline-none group`}
+                className={
+                    size === 'sm'
+                        ? 'relative shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group'
+                        : 'relative shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center bg-slate-900 hover:bg-slate-800 dark:bg-[#0d1424] dark:hover:bg-[#152036] border border-slate-700/60 dark:border-white/15 text-white shadow-lg z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group'
+                }
                 title="Algo Predictor"
             >
-                <BrainCircuit className={`${size === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform bg-transparent`} />
+                <BrainCircuit className={`${size === 'sm' ? 'w-4 h-4' : 'w-6 h-6'} transition-transform bg-transparent`} />
             </button>
 
             {/* Floating Draggable Modal */}
@@ -140,15 +144,12 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
                 <div
                     ref={modalContainerRef}
                     style={containerStyle}
-                    className={`cosmo-theme-modal fixed w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
-                        isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-indigo'
-                    } ${
+                    className={`cosmo-theme-modal fixed w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
                         isThermalGuardActive
-                            ? 'bg-[#080c16] border-indigo-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
-                            : 'bg-white dark:bg-[#070b14]/95 backdrop-blur-2xl border-slate-200 dark:border-white/10 shadow-[0_14px_40px_rgba(0,0,0,0.85),0_0_20px_rgba(99,102,241,0.18)]'
+                            ? 'bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+                            : 'bg-white/95 dark:bg-[#080c15]/95 backdrop-blur-2xl border-slate-200 dark:border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)]'
                     }`}
                 >
-                    <FloatingModalCyberFX color="indigo" isThermalGuard={isThermalGuardActive} />
 
                     {/* Header */}
                     <div

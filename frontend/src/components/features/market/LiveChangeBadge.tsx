@@ -138,13 +138,13 @@ export const LiveChangeBadge: React.FC<LiveChangeBadgeProps> = React.memo(
         return (
             <span
                 title={tooltipParts.join(' · ')}
-                className={`inline-flex items-center font-mono font-black tabular-nums rounded-md border shrink-0 transition-colors duration-150 ${
-                    compact ? 'px-1 py-0.5 text-[9.5px]' : 'px-1.5 py-0.5 text-[10.5px]'
+                className={`inline-flex items-center font-mono font-semibold tabular-nums rounded-md border shrink-0 transition-colors duration-150 ${
+                    compact ? 'px-1 py-[2px] text-[9.5px] leading-none' : 'px-1.5 py-[2px] text-[10.5px] leading-none'
                 } ${
                     isPositive
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
                         : isNegative
-                          ? 'bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/25'
+                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30'
                           : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
                 }`}
             >

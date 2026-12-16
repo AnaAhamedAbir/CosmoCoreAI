@@ -28,7 +28,7 @@ import { useOpenOrders, OpenLimitOrder } from '@/hooks/useOpenOrders';
 import { useActivePosition } from '@/hooks/useActivePosition';
 import { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
 import { useAdvancedMetrics } from '@/hooks/useAdvancedMetrics';
-import { Zap, X } from 'lucide-react';
+import { Activity, CandlestickChart, Layers, Maximize2, Minimize2, Zap, X } from 'lucide-react';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { OrderFlowChart } from './OrderFlowChart';
 import { ChartConfig, formatDisplayPrice } from './orderFlowHelpers';
@@ -546,15 +546,15 @@ export const OrderFlowChartPanel = React.memo<{
     const panelContent = (
         <div 
             className={isFullscreen 
-                ? 'fixed inset-0 z-[99999] flex flex-col bg-[#050811] p-2 md:p-4 overflow-hidden w-screen h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)]' 
-                : `h-full w-full bg-white dark:bg-[#070b14] rounded-2xl border ${panelDeviceProfile.isThermalGuardActive ? '' : 'transition-all duration-200'} overflow-hidden shadow-sm dark:shadow-[0_8px_28px_rgba(0,0,0,0.45)] flex flex-col ${panelDeviceProfile.isPhoneMobileUI ? 'min-h-[380px]' : 'min-h-[240px]'} ${
+                ? 'fixed inset-0 z-[99999] flex flex-col bg-white dark:bg-[#050810] p-2 md:p-3 overflow-hidden w-screen h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)]' 
+                : `h-full w-full bg-white dark:bg-[#090D16] rounded-xl border ${panelDeviceProfile.isThermalGuardActive ? '' : 'transition-colors duration-150'} overflow-hidden shadow-sm dark:shadow-[0_8px_28px_rgba(0,0,0,0.45)] flex flex-col ${panelDeviceProfile.isPhoneMobileUI ? 'min-h-[380px]' : 'min-h-[240px]'} ${
                     isActive && allChartsCount > 1 
-                        ? 'border-cyan-500/75 ring-1 ring-cyan-500/25' 
-                        : 'border-slate-200 dark:border-white/10'
+                        ? 'border-slate-400/70 dark:border-white/25 ring-1 ring-slate-400/50 dark:ring-white/25' 
+                        : 'border-slate-200 dark:border-white/[0.08]'
                 }`
             }
         >
-            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-2 py-1.5 gap-1.5' : 'px-3 py-1.5 gap-2'} border-b border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-[#050811] flex justify-between items-center`}>
+            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-2 py-1 gap-1.5' : 'px-2.5 py-1 gap-2'} min-h-[34px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex justify-between items-center`}>
                 <div className={`flex ${panelDeviceProfile.isPhoneMobileUI ? 'flex-nowrap overflow-x-auto hide-scrollbar gap-1.5' : 'flex-wrap items-center gap-1.5'} items-center min-w-0`}>
                     {allChartsCount > 1 && (
                         <button
@@ -563,14 +563,14 @@ export const OrderFlowChartPanel = React.memo<{
                                 e.stopPropagation();
                                 onSelectActive?.(config.id);
                             }}
-                            className={`px-2 py-1 text-[10px] font-mono font-black uppercase rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+                            className={`px-2 py-[3px] text-[10px] font-mono tabular-nums font-semibold uppercase tracking-wide rounded-md transition-colors flex items-center gap-1.5 cursor-pointer ${
                                 isActive 
-                                    ? 'bg-cyan-500 text-slate-950' 
-                                    : 'bg-slate-200/70 dark:bg-white/5 text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-white/10'
+                                    ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border border-transparent' 
+                                    : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-white/[0.08]'
                             }`}
                             title={isActive ? 'Active Trading Chart' : 'Click to select as Active Trading Chart'}
                         >
-                            <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-slate-950' : 'bg-gray-400'}`} />
+                            <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white dark:bg-slate-950' : 'bg-slate-400 dark:bg-slate-500'}`} />
                             <span>{chartLabel || (isMain ? 'Main' : 'Select')}</span>
                         </button>
                     )}
@@ -592,25 +592,28 @@ export const OrderFlowChartPanel = React.memo<{
                         />
                     )}
                     
-                    <div className="flex bg-slate-200/70 dark:bg-[#0b101d] p-0.5 rounded-lg border border-slate-200 dark:border-white/10">
+                    <div className="flex items-center bg-slate-200/70 dark:bg-[#090D16] p-[2px] rounded-lg border border-slate-200 dark:border-white/[0.08]">
                         <button 
                             type="button"
                             onClick={() => setIsTradingViewMode(false)} 
-                            className={`px-2.5 py-1 text-[10px] font-mono font-bold rounded-md transition-colors cursor-pointer ${!isTradingViewMode ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'}`}
+                            className={`px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${!isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
                         >
-                            ⚡ L2 OrderFlow
+                            <Activity className="w-3 h-3 shrink-0" />
+                            <span>L2 OrderFlow</span>
                         </button>
                         <button 
                             type="button"
                             onClick={() => setIsTradingViewMode(true)} 
-                            className={`px-2.5 py-1 text-[10px] font-mono font-bold rounded-md transition-colors flex items-center gap-1 cursor-pointer ${isTradingViewMode ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'}`}
+                            className={`px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
                         >
-                            📈 TradingView
+                            <CandlestickChart className="w-3 h-3 shrink-0" />
+                            <span>TradingView</span>
                         </button>
-                        </div>
+                    </div>
 
-                    <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-mono font-bold">
-                        <span>🧱 {filteredWalls.length} Whale {filteredWalls.length === 1 ? 'Wall' : 'Walls'}</span>
+                    <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-[3px] rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300 text-[10px] font-mono tabular-nums font-semibold">
+                        <Layers className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span>{filteredWalls.length} Whale {filteredWalls.length === 1 ? 'Wall' : 'Walls'}</span>
                     </span>
                     
                     {chartBotId ? (
@@ -637,10 +640,10 @@ export const OrderFlowChartPanel = React.memo<{
                                     console.error("Failed to stop bot from chart panel", err);
                                 }
                             }}
-                            className="px-2.5 py-1 text-[10px] font-mono font-bold rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white border border-rose-500/30 flex items-center gap-1 transition-colors cursor-pointer"
+                            className="px-2 py-[3px] text-[10px] font-mono tabular-nums font-semibold rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white border border-rose-500/25 flex items-center gap-1 transition-colors cursor-pointer"
                             title="Stop WallHunter Bot"
                         >
-                            <X className="w-3 h-3" />
+                            <X className="w-3 h-3 shrink-0" />
                             <span>Stop Bot #{chartBotId}</span>
                         </button>
                         {panelSmartStop && (<Suspense fallback={null}>
@@ -699,42 +702,40 @@ export const OrderFlowChartPanel = React.memo<{
                             <button 
                                 type="button"
                                 onClick={() => setIsWallHunterOpen(true)}
-                                className="px-2.5 py-1 text-[10px] font-mono font-bold rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/35 flex items-center gap-1 transition-colors cursor-pointer"
+                                className="px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 flex items-center gap-1 transition-colors cursor-pointer"
                                 title="Deploy L2 WallHunter Bot for this pair"
                             >
-                                <Zap className="w-3 h-3 fill-current" />
+                                <Zap className="w-3 h-3 shrink-0" />
                                 <span>Deploy WallBot</span>
                             </button>
                         </div>
                     )}
-                    </div>
-                <div className="flex items-center gap-1.5">
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
                     <button 
                         type="button"
                         onClick={handleToggleFullscreen}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-colors flex items-center gap-1 cursor-pointer ${isFullscreen ? 'bg-cyan-500 text-slate-950' : 'bg-slate-200/70 dark:bg-white/5 text-slate-600 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white'}`}
+                        className={`px-2 py-[3px] rounded-md text-[10px] font-mono font-semibold transition-colors flex items-center gap-1 cursor-pointer border ${isFullscreen ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border-transparent' : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-white/[0.08]'}`}
                         title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Chart"}
                     >
                         {isFullscreen ? (
                             <>
-                                <X className="w-3.5 h-3.5" />
+                                <Minimize2 className="w-3 h-3 shrink-0" />
                                 <span className="hidden sm:inline">Exit</span>
                             </>
                         ) : (
                             <>
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-                                </svg>
+                                <Maximize2 className="w-3 h-3 shrink-0" />
                                 <span className="hidden sm:inline">Expand</span>
                             </>
                         )}
                     </button>
                     {!isMain && (
-                        <button type="button" onClick={() => onRemove(config.id)} className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer" title="Close Split Chart">
-                            <X className="w-4 h-4" />
+                        <button type="button" onClick={() => onRemove(config.id)} className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer" title="Close Split Chart">
+                            <X className="w-3.5 h-3.5" />
                         </button>
                     )}
-                    </div>
+                </div>
             </div>
             <div className="flex-1 relative min-h-0 bg-white dark:bg-[#000000]">
                 {isTradingViewMode ? (

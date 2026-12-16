@@ -239,33 +239,35 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                 }}
                 title={chartLabel ? `Indicators for ${chartLabel}` : 'Indicators'}
                 className={compact
-                    ? `flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-all cursor-pointer ${isOpen
-                        ? 'bg-brand-primary/15 border-brand-primary text-brand-primary shadow-sm'
+                    ? `flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-semibold transition-colors cursor-pointer ${isOpen
+                        ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border-slate-900 dark:border-slate-200'
                         : activeCount > 0
-                            ? 'bg-brand-primary/10 border-brand-primary/30 text-brand-primary hover:bg-brand-primary/15'
-                            : 'bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-white/10 hover:bg-gray-200/70 dark:hover:bg-white/10'
+                            ? 'bg-slate-100 dark:bg-white/[0.08] border-slate-300 dark:border-white/[0.15] text-slate-900 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/[0.12]'
+                            : 'bg-slate-50 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.08]'
                     }`
-                    : `flex items-center gap-2 px-3 py-1.5 rounded-lg border text-sm font-medium transition-all cursor-pointer ${isOpen
-                        ? 'bg-brand-primary/10 border-brand-primary text-brand-primary dark:text-brand-primary shadow-sm'
-                        : 'bg-white dark:bg-black/20 text-gray-800 dark:text-gray-200 border-gray-300 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/5'
+                    : `flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${isOpen
+                        ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border-slate-900 dark:border-slate-200'
+                        : activeCount > 0
+                            ? 'bg-slate-100 dark:bg-white/[0.08] text-slate-900 dark:text-slate-100 border-slate-300 dark:border-white/[0.15] hover:bg-slate-200/70 dark:hover:bg-white/[0.12]'
+                            : 'bg-slate-50 dark:bg-[#050810] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
                     }`
                 }
             >
-                <svg className={compact ? 'w-3 h-3 shrink-0' : 'w-4 h-4 shrink-0'} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0 opacity-80'} fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
                 </svg>
                 <span>{compact ? 'Ind' : 'Indicators'}</span>
                 {!compact && chartLabel && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-primary/15 text-brand-primary font-bold">
+                    <span className="text-[9.5px] px-1.5 py-[2px] rounded bg-slate-200/80 dark:bg-white/[0.1] text-slate-700 dark:text-slate-200 font-semibold leading-none">
                         {chartLabel}
                     </span>
                 )}
                 {activeCount > 0 && (
-                    <span className={`rounded-full font-bold leading-none ${compact ? 'text-[9px] px-1 py-0.5 bg-brand-primary text-white' : 'text-[10px] px-1.5 py-0.5 bg-brand-primary/15 text-brand-primary'}`}>
+                    <span className={`rounded-md font-mono tabular-nums font-bold leading-none ${compact ? 'text-[9px] px-1 py-[2px] bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : 'text-[9.5px] px-1.5 py-[2px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'}`}>
                         {activeCount}
                     </span>
                 )}
-                <svg className={`${compact ? 'w-3 h-3' : 'w-4 h-4'} transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3 opacity-70'} transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                 </svg>
             </button>

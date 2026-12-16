@@ -79,19 +79,19 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
     };
 
     return (
-        <div className="cosmo-whale-control flex items-center gap-2 bg-slate-100 dark:bg-[#0b101d] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/10">
-            <span className="cosmo-whale-filter-label inline-flex items-center gap-1 text-[10.5px] font-mono font-black uppercase tracking-wider text-slate-600 dark:text-gray-300 whitespace-nowrap">
-                <Filter className="w-3 h-3 text-amber-500" />
+        <div className="cosmo-whale-control flex items-center gap-2 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">
+            <span className="cosmo-whale-filter-label inline-flex items-center gap-1 text-[10.5px] font-mono font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                <Filter className="w-3 h-3 text-amber-500 dark:text-amber-400" />
                 <span className="hidden sm:inline">Whale Filter</span>
             </span>
 
-            <div className="flex items-center bg-white dark:bg-[#050811] rounded-lg p-0.5 border border-slate-200 dark:border-white/10">
+            <div className="flex items-center bg-white dark:bg-[#090D16] rounded-lg p-0.5 border border-slate-200 dark:border-white/[0.08]">
                 <button
                     type="button"
-                    className={`px-1.5 py-0.5 text-[9.5px] font-mono font-bold rounded transition-colors cursor-pointer ${
+                    className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded-md transition-colors cursor-pointer ${
                         mode === 'base'
-                            ? 'bg-cyan-500 text-slate-950'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     onClick={() => onModeChange('base')}
                     title="Filter walls by Base Coin size"
@@ -100,10 +100,10 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
                 </button>
                 <button
                     type="button"
-                    className={`px-1.5 py-0.5 text-[9.5px] font-mono font-bold rounded transition-colors cursor-pointer ${
+                    className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded-md transition-colors cursor-pointer ${
                         mode === 'quote'
-                            ? 'bg-cyan-500 text-slate-950'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     onClick={() => onModeChange('quote')}
                     title="Filter walls by USD Notional size"
@@ -121,10 +121,10 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
                             key={p.label}
                             type="button"
                             onClick={() => onThresholdChange(p.val)}
-                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold border transition-colors cursor-pointer ${
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold tabular-nums border transition-colors cursor-pointer ${
                                 isActive
-                                    ? 'bg-amber-500/20 border-amber-400 text-amber-700 dark:text-amber-300'
-                                    : 'bg-white/60 dark:bg-white/[0.03] border-slate-200 dark:border-white/10 text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                                    : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-white/15'
                             }`}
                             title={`Filter orderbook walls ≥ ${p.label}`}
                         >
@@ -141,7 +141,7 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
                 step="1"
                 value={valueToSlider(threshold)}
                 onChange={(e) => onThresholdChange(sliderToValue(parseFloat(e.target.value)))}
-                className="cosmo-whale-slider w-16 sm:w-20 h-1 bg-slate-300 dark:bg-white/15 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                className="cosmo-whale-slider w-16 sm:w-20 h-1 bg-slate-200 dark:bg-white/15 rounded-lg appearance-none cursor-pointer accent-amber-500"
             />
             <input
                 type="text"
@@ -151,7 +151,7 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
                 onKeyDown={(e) => {
                     if (e.key === 'Enter') handleInputBlur();
                 }}
-                className="cosmo-whale-input w-14 bg-white dark:bg-[#050811] border border-slate-200 dark:border-white/10 focus:border-amber-400 rounded-md px-1.5 py-0.5 text-[11px] font-mono font-black text-amber-600 dark:text-amber-300 outline-none text-right"
+                className="cosmo-whale-input w-14 bg-white dark:bg-[#090D16] border border-slate-200 dark:border-white/[0.08] focus:border-amber-500/60 rounded-md px-1.5 py-0.5 text-[11px] font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300 outline-none text-right transition-colors"
                 placeholder="5M"
                 title="Custom minimum wall size (e.g. 250K, 2.5M)"
             />

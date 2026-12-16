@@ -76,13 +76,13 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
         return () => obs.disconnect();
     }, [thermalGuard, ref]);
 
+    // Skip background auto-cycling timer on mobile/tablet (Redmi Pad 2 Pro) to prevent idle re-renders
     useEffect(() => {
-        if (thermalGuard && !isSectionVisible) return;
-        const intervalMs = thermalGuard ? 5500 : 2800;
+        if (thermalGuard || !isSectionVisible) return;
         const timer = window.setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
             setActiveSignalIdx((prev) => (prev + 1) % WALLHUNTER_STREAM.length);
-        }, intervalMs);
+        }, 2800);
         return () => window.clearInterval(timer);
     }, [thermalGuard, isSectionVisible]);
 

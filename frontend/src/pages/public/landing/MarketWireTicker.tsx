@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { MOCK_CRYPTO_NEWS } from '@/constants';
@@ -13,7 +13,29 @@ interface NewsItem {
 
 export const MarketWireTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp }) => {
     const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
+    const [isVisible, setIsVisible] = useState(true);
+    const [isHidden, setIsHidden] = useState<boolean>(() =>
+        typeof document !== 'undefined' ? document.hidden : false
+    );
+    const containerRef = useRef<HTMLDivElement>(null);
     const thermalGuard = isThermalGuardActive();
+
+    useEffect(() => {
+        const onVis = () => setIsHidden(document.hidden);
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+    }, []);
+
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') return;
+        const obs = new IntersectionObserver(
+            ([entry]) => setIsVisible(entry.isIntersecting),
+            { rootMargin: '60px' }
+        );
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, []);
 
     useEffect(() => {
         if (!selectedNews) return;
@@ -27,6 +49,7 @@ export const MarketWireTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp 
     return (
         <>
             <div
+                ref={containerRef}
                 className={`w-full bg-[#050912]/90 border-t border-white/10 py-2 px-4 overflow-hidden flex items-center relative z-20 ${
                     thermalGuard ? '' : 'backdrop-blur-md'
                 }`}
@@ -43,7 +66,10 @@ export const MarketWireTicker: React.FC<{ onSignUp: () => void }> = ({ onSignUp 
                 <div className="flex-1 overflow-hidden relative h-6">
                     <div
                         className="animate-marquee-slow landing-ticker-marquee hover:[animation-play-state:paused] whitespace-nowrap absolute top-0 left-0 flex items-center h-full text-xs sm:text-sm text-slate-400"
-                        style={{ animationDuration: '65s' }}
+                        style={{
+                            animationDuration: '65s',
+                            animationPlayState: isVisible && !isHidden ? 'running' : 'paused',
+                        }}
                     >
                         {[...MOCK_CRYPTO_NEWS, ...MOCK_CRYPTO_NEWS].map((news: NewsItem, i: number) => (
                             <button

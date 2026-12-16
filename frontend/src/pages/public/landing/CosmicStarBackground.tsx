@@ -60,8 +60,9 @@ export const CosmicStarBackground: React.FC = () => {
         const effectiveStarWidth = thermalGuard
             ? Math.min(window.innerWidth, window.screen?.width || window.innerWidth)
             : window.innerWidth;
+        // Keep phone & Redmi Pad 2 Pro SoCs cool (~65% less GPU/CPU projection work under thermal guard)
         const starCount = thermalGuard
-            ? Math.min(4200, Math.max(1500, Math.round(effectiveStarWidth * 6)))
+            ? Math.min(1600, Math.max(900, Math.round(effectiveStarWidth * 1.4)))
             : Math.min(6500, Math.max(2600, Math.round(effectiveStarWidth * 3.8)));
 
         const paletteRgb = [
@@ -120,7 +121,7 @@ export const CosmicStarBackground: React.FC = () => {
         };
 
         let lastFrameTime = 0;
-        const minMobileFrameMs = 31.5; // Caps mobile/tablet starfield to ~30 FPS for cool battery & GPU thermals
+        const minMobileFrameMs = 49; // Caps mobile/tablet starfield to ~20 FPS for ultra-cool battery & GPU thermals
 
         const drawFrame = (speed: number) => {
             const width = canvas.width;

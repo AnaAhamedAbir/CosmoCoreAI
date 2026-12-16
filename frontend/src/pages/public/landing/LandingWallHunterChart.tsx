@@ -251,8 +251,17 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
     const [isHoveringChart, setIsHoveringChart] = useState<boolean>(false);
     const [isVisible, setIsVisible] = useState<boolean>(!thermalGuard);
     const [hasMountedOnce, setHasMountedOnce] = useState<boolean>(!thermalGuard);
+    const [isTabHidden, setIsTabHidden] = useState<boolean>(() =>
+        typeof document !== 'undefined' ? document.hidden : false
+    );
     const [isSymbolMenuOpen, setIsSymbolMenuOpen] = useState<boolean>(false);
     const [symbolQuery, setSymbolQuery] = useState<string>('');
+
+    useEffect(() => {
+        const onVis = () => setIsTabHidden(document.hidden);
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+    }, []);
 
     const hostSectionRef = useRef<HTMLDivElement>(null);
     const symbolMenuRef = useRef<HTMLDivElement>(null);
@@ -333,16 +342,16 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
         };
     }, [exchange, symbol, timeframe, hasMountedOnce]);
 
-    // Real-time throttled live candle stream (Binance public WS for Crypto, gentle live preview ticks for FX/Indices)
+    // Real-time throttled live candle stream (closes WS immediately when offscreen or tab hidden for zero heat)
     useEffect(() => {
-        if (!hasMountedOnce || !isVisible) return;
+        if (!hasMountedOnce || !isVisible || isTabHidden) return;
 
         let isDisposed = false;
         let ws: WebSocket | null = null;
         let simTimer: number | null = null;
         let reconnectTimer: number | null = null;
         let lastFlushAt = 0;
-        const minFlushMs = thermalGuard ? 800 : 250;
+        const minFlushMs = thermalGuard ? 1000 : 250;
 
         const applyLiveCandle = (bar: PreviewCandle) => {
             if (isDisposed) return;
@@ -483,7 +492,7 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
                 }
             }
         };
-    }, [exchange, symbol, timeframe, decimals, hasMountedOnce, isVisible, thermalGuard]);
+    }, [exchange, symbol, timeframe, decimals, hasMountedOnce, isVisible, isTabHidden, thermalGuard]);
 
     // Escape key & outside click dismiss Pro Unlock overlay or Symbol Selector menu
     useEffect(() => {

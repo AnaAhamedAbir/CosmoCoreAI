@@ -75,10 +75,23 @@ const MarketTicker: React.FC<MarketTickerProps> = ({ variant = 'default', onCoin
     const [isPageHidden, setIsPageHidden] = useState<boolean>(() =>
         typeof document !== 'undefined' ? document.hidden : false
     );
+    const [isInViewport, setIsInViewport] = useState<boolean>(true);
+    const tickerHostRef = useRef<HTMLDivElement>(null);
     const pendingCoinsRef = useRef<CoinTickerItem[] | null>(null);
     const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastFlushAtRef = useRef<number>(0);
     const hasWsDataRef = useRef<boolean>(false);
+
+    useEffect(() => {
+        const el = tickerHostRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') return;
+        const obs = new IntersectionObserver(
+            ([entry]) => setIsInViewport(entry.isIntersecting),
+            { rootMargin: '60px' }
+        );
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, []);
 
     useEffect(() => {
         const handleVisibility = () => {
@@ -320,12 +333,12 @@ const MarketTicker: React.FC<MarketTickerProps> = ({ variant = 'default', onCoin
     }
 
     return (
-        <div className="w-full overflow-hidden">
+        <div ref={tickerHostRef} className="w-full overflow-hidden">
             <div
                 className={`animate-marquee-slow ${isLandingOverlay ? 'landing-ticker-marquee hover:[animation-play-state:paused]' : ''}`}
                 style={{
                     animationDuration: `${marqueeDurationSec}s`,
-                    animationPlayState: isPageHidden ? 'paused' : 'running',
+                    animationPlayState: isPageHidden || !isInViewport ? 'paused' : 'running',
                 }}
             >
                 <div className="flex whitespace-nowrap">

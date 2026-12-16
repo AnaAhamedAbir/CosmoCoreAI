@@ -64,7 +64,29 @@ echo "3/5 Building updated Frontend UI (Nginx static bundle)..."
 docker compose $COMPOSE_FILES up -d --build --no-deps frontend
 
 echo "4/5 Rolling restart of Backend & Workers one-by-one (prevents Contabo CPU/RAM spike)..."
-docker compose $COMPOSE_FILES up -d --no-build --no-deps --force-recreate backend
+DOCKERFILE_HASH=$(sha256sum backend/Dockerfile 2>/dev/null | awk '{print $1}' || echo "")
+PREV_DOCKERFILE_HASH=""
+if [ -f backend/.last_dockerfile_sha256 ]; then
+  PREV_DOCKERFILE_HASH=$(cat backend/.last_dockerfile_sha256)
+fi
+
+NEED_BACKEND_BUILD=0
+if [ -n "$DOCKERFILE_HASH" ] && [ "$DOCKERFILE_HASH" != "$PREV_DOCKERFILE_HASH" ]; then
+  echo "    Detected backend/Dockerfile change -> rebuilding backend image (cached layers keep it fast)..."
+  NEED_BACKEND_BUILD=1
+elif ! docker compose $COMPOSE_FILES exec -T backend sh -c "command -v pg_dump >/dev/null 2>&1"; then
+  echo "    Detected missing pg_dump in backend container -> rebuilding backend image..."
+  NEED_BACKEND_BUILD=1
+fi
+
+if [ "$NEED_BACKEND_BUILD" -eq 1 ]; then
+  docker compose $COMPOSE_FILES up -d --build --no-deps backend
+  if [ -n "$DOCKERFILE_HASH" ]; then
+    echo "$DOCKERFILE_HASH" > backend/.last_dockerfile_sha256
+  fi
+else
+  docker compose $COMPOSE_FILES up -d --no-build --no-deps --force-recreate backend
+fi
 
 echo "    Waiting for backend to finish startup & AutoRecovery..."
 for i in $(seq 1 40); do

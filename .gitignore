@@ -102,3 +102,4 @@ data/
 .env.local
 **/.env.local
 backend/.last_req_sha256
+backend/.last_dockerfile_sha256

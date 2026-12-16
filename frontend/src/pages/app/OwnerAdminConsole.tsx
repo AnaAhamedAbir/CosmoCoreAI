@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
 import UserLiveLogsDrawer from '@/components/admin/UserLiveLogsDrawer';
+import BackupRestoreModal from '@/components/admin/BackupRestoreModal';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import {
@@ -34,6 +35,7 @@ import {
   Megaphone,
   Sparkles,
   Download,
+  HardDriveUpload,
   Terminal,
 } from 'lucide-react';
 
@@ -73,6 +75,7 @@ const OwnerAdminConsole: React.FC = () => {
   const [showPendingOnly, setShowPendingOnly] = useState(false);
   const [tempPasswordBanner, setTempPasswordBanner] = useState<{ email: string; password: string } | null>(null);
   const [liveLogsUser, setLiveLogsUser] = useState<AdminUserItem | null>(null);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!userProfile.is_superuser) return;
@@ -270,20 +273,21 @@ const OwnerAdminConsole: React.FC = () => {
   const handleDownloadBackup = async () => {
     setBusyId('backup_export');
     try {
-      const snapshot = await adminService.exportBackupSnapshot();
-      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const { blob, filename } = await adminService.downloadFullBackupBundle();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const dateStr = new Date().toISOString().slice(0, 10);
       a.href = url;
-      a.download = `cosmoquant_backup_${dateStr}.json`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      showToast('Full platform backup downloaded to your computer!', 'success');
+      showToast(`Full platform backup (${filename}) downloaded!`, 'success');
     } catch (err: any) {
-      showToast(err?.response?.data?.detail || 'Failed to export database backup', 'error');
+      showToast(
+        err?.message || err?.response?.data?.detail || 'Failed to export full database backup',
+        'error'
+      );
     } finally {
       setBusyId(null);
     }
@@ -352,7 +356,16 @@ const OwnerAdminConsole: React.FC = () => {
           >
             <span className="flex items-center gap-1.5 text-xs">
               <Download className="w-4 h-4 text-emerald-400" />
-              {busyId === 'backup_export' ? 'Exporting...' : 'Download DB Backup'}
+              {busyId === 'backup_export' ? 'Exporting Full .zip...' : 'Download Full Backup'}
+            </span>
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => setBackupModalOpen(true)}
+          >
+            <span className="flex items-center gap-1.5 text-xs">
+              <HardDriveUpload className="w-4 h-4 text-amber-400" />
+              Restore Backup
             </span>
           </Button>
           <Button
@@ -1121,6 +1134,12 @@ const OwnerAdminConsole: React.FC = () => {
           onClose={() => setLiveLogsUser(null)}
         />
       )}
+      <BackupRestoreModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        onRestored={loadData}
+        showToast={showToast}
+      />
     </div>
   );
 };

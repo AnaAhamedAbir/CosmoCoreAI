@@ -41,6 +41,10 @@ def invalidate_user_acl_cache(email: Optional[str]) -> None:
         _user_acl_cache.pop(email.strip().lower(), None)
 
 
+def clear_all_user_acl_cache() -> None:
+    _user_acl_cache.clear()
+
+
 def is_ip_allowed(client_ip: str, allowed_entries: Iterable[str]) -> bool:
     """Return True if client_ip matches any exact IPv4/IPv6 address or CIDR block in allowed_entries."""
     cleaned_client = (client_ip or "").strip()

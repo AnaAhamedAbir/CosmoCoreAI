@@ -109,6 +109,42 @@ export interface PlatformNoCodeConfig {
   announcement_type: 'info' | 'warning' | 'success';
 }
 
+export interface BackupCounts {
+  users: number;
+  api_keys: number;
+  subscriptions: number;
+  payments: number;
+  bots: number;
+  upload_files: number;
+}
+
+export interface BackupInspectionResult {
+  valid: boolean;
+  format: 'full_zip' | 'sql_gz' | 'sql';
+  filename: string;
+  file_size_bytes: number;
+  created_at: string | null;
+  alembic_revision: string | null;
+  counts: BackupCounts;
+  includes_uploads: boolean;
+  includes_platform_config: boolean;
+  encryption_key_status: 'matched' | 'mismatch' | 'unknown';
+  warnings: string[];
+}
+
+export interface BackupRestoreResult {
+  status: string;
+  format: string;
+  filename: string;
+  restored_at: string;
+  alembic_revision: string | null;
+  counts: BackupCounts;
+  platform_config_restored: boolean;
+  encryption_key_status: 'matched' | 'mismatch' | 'unknown';
+  safety_snapshot_created: boolean;
+  warnings: string[];
+}
+
 export interface AdminPresenceSummary {
   online: number;
   offline: number;
@@ -200,6 +236,70 @@ export const adminService = {
   },
   exportBackupSnapshot: async (): Promise<Record<string, any>> => {
     const res = await apiClient.get('/admin/backup/export');
+    return res.data;
+  },
+  downloadFullBackupBundle: async (): Promise<{ blob: Blob; filename: string }> => {
+    try {
+      const res = await apiClient.get('/admin/backup/full-export', {
+        responseType: 'blob',
+        timeout: 300000,
+      });
+      const disposition = String(res.headers?.['content-disposition'] || '');
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = match?.[1] || `cosmoquant_full_backup_${dateStr}.zip`;
+      return { blob: res.data as Blob, filename };
+    } catch (err: any) {
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.detail) {
+            throw new Error(parsed.detail);
+          }
+        } catch (parseErr: any) {
+          if (parseErr instanceof Error && parseErr.message && !parseErr.message.includes('JSON')) {
+            throw parseErr;
+          }
+        }
+      }
+      throw err;
+    }
+  },
+  inspectBackupFile: async (
+    file: File,
+    onUploadProgress?: (pct: number) => void
+  ): Promise<BackupInspectionResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await apiClient.post('/admin/backup/inspect', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 180000,
+      onUploadProgress: (evt) => {
+        if (onUploadProgress && evt.total) {
+          onUploadProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));
+        }
+      },
+    });
+    return res.data;
+  },
+  restoreFullBackup: async (
+    file: File,
+    confirmPhrase: string,
+    onUploadProgress?: (pct: number) => void
+  ): Promise<BackupRestoreResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('confirm_phrase', confirmPhrase);
+    const res = await apiClient.post('/admin/backup/full-restore', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 600000,
+      onUploadProgress: (evt) => {
+        if (onUploadProgress && evt.total) {
+          onUploadProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));
+        }
+      },
+    });
     return res.data;
   },
 };

@@ -6,11 +6,17 @@ Provides user management, manual plan overrides, live bot fleet controls,
 global maintenance/kill switches, and immutable audit logs.
 """
 
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, Query
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from app import models, utils
 from app.api import deps
@@ -28,6 +34,7 @@ from app.core.user_logs import (
     collect_user_bots_sync,
     get_user_log_history_sync,
 )
+from app.db.session import SessionLocal
 from app.models.saas_admin import AdminAuditLog, Subscription, PaymentTransaction
 from app.services.autopilot_service import (
     admin_reset_user_2fa,
@@ -40,6 +47,12 @@ from app.services.autopilot_service import (
     update_platform_config,
 )
 from app.services.billing_service import apply_plan_change, PLAN_PRICING_USD
+from app.services.full_backup_service import (
+    MAX_UPLOAD_BYTES,
+    create_full_backup_bundle,
+    inspect_backup_file,
+    restore_full_backup_file,
+)
 
 router = APIRouter()
 
@@ -78,6 +91,42 @@ class AdminPresenceSummaryResponse(BaseModel):
     offline: int
     total: int
     ttl_seconds: int
+
+
+class BackupCountsResponse(BaseModel):
+    users: int = 0
+    api_keys: int = 0
+    subscriptions: int = 0
+    payments: int = 0
+    bots: int = 0
+    upload_files: int = 0
+
+
+class BackupInspectionResponse(BaseModel):
+    valid: bool
+    format: str
+    filename: str
+    file_size_bytes: int
+    created_at: Optional[str] = None
+    alembic_revision: Optional[str] = None
+    counts: BackupCountsResponse
+    includes_uploads: bool
+    includes_platform_config: bool
+    encryption_key_status: str
+    warnings: List[str] = []
+
+
+class BackupRestoreResponse(BaseModel):
+    status: str
+    format: str
+    filename: str
+    restored_at: str
+    alembic_revision: Optional[str] = None
+    counts: BackupCountsResponse
+    platform_config_restored: bool
+    encryption_key_status: str
+    safety_snapshot_created: bool
+    warnings: List[str] = []
 
 
 class UserLogEntryResponse(BaseModel):
@@ -786,3 +835,143 @@ def export_platform_backup(
             for b in bots_list
         ],
     }
+
+
+async def _save_upload_to_tempfile(upload: UploadFile) -> Tuple[Path, Path]:
+    """Stream an uploaded backup file to a temporary directory while enforcing MAX_UPLOAD_BYTES."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cosmo_backup_upload_"))
+    safe_name = Path(upload.filename or "backup.zip").name
+    dest_path = tmp_dir / safe_name
+    total = 0
+    try:
+        with open(dest_path, "wb") as out_f:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Uploaded backup exceeds the 200 MB limit.",
+                    )
+                out_f.write(chunk)
+        return dest_path, tmp_dir
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+@router.get("/backup/full-export")
+def export_full_backup_bundle(
+    request: Request,
+    db: Session = Depends(deps.get_db),
+    current_owner: models.User = Depends(deps.get_current_active_superuser),
+) -> FileResponse:
+    """
+    1-Click Full Disaster-Recovery Backup (.zip):
+    Includes complete compressed PostgreSQL dump (all users, passwords, encrypted API keys,
+    trades, bots, payments, subscriptions), backend/uploads, No-Code platform config, and manifest.
+    """
+    zip_path, temp_dir, manifest = create_full_backup_bundle(db)
+    record_admin_action(
+        db=db,
+        admin_id=current_owner.id,
+        action="FULL_BACKUP_EXPORTED",
+        target_type="system",
+        target_id="full_zip_bundle",
+        request=request,
+        details={
+            "filename": zip_path.name,
+            "bundle_bytes": manifest.get("bundle_bytes"),
+            "counts": manifest.get("counts"),
+        },
+    )
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=zip_path.name,
+        background=BackgroundTask(shutil.rmtree, str(temp_dir), True),
+    )
+
+
+@router.post("/backup/inspect", response_model=BackupInspectionResponse)
+async def inspect_uploaded_backup(
+    file: UploadFile = File(...),
+    current_owner: models.User = Depends(deps.get_current_active_superuser),
+) -> Dict[str, Any]:
+    """Validate & preview an uploaded `.zip`, `.sql.gz`, or `.sql` backup before restoring."""
+    _ = current_owner
+    dest_path, tmp_dir = await _save_upload_to_tempfile(file)
+    try:
+        return await run_in_threadpool(
+            inspect_backup_file,
+            dest_path,
+            file.filename or dest_path.name,
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@router.post("/backup/full-restore", response_model=BackupRestoreResponse)
+async def restore_uploaded_backup(
+    request: Request,
+    file: UploadFile = File(...),
+    confirm_phrase: str = Form(...),
+    db: Session = Depends(deps.get_db),
+    current_owner: models.User = Depends(deps.get_current_active_superuser),
+) -> Dict[str, Any]:
+    """
+    1-Click Full Restore from an uploaded `.zip`, `.sql.gz`, or `.sql` backup.
+    Requires `confirm_phrase=RESTORE`, takes an automatic pre-restore safety snapshot,
+    restores DB + uploads + No-Code config, and verifies database health.
+    """
+    if (confirm_phrase or "").strip().upper() != "RESTORE":
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation failed. Please type RESTORE to confirm full database restore.",
+        )
+
+    owner_id = current_owner.id
+    owner_email = current_owner.email
+    dest_path, tmp_dir = await _save_upload_to_tempfile(file)
+    try:
+        result = await run_in_threadpool(
+            restore_full_backup_file,
+            dest_path,
+            file.filename or dest_path.name,
+            db,
+        )
+
+        # Record audit log using a fresh DB session after pool reset (prefer email match if IDs shifted)
+        audit_db = SessionLocal()
+        try:
+            restored_owner = (
+                audit_db.query(models.User.id).filter(models.User.email == owner_email).first()
+                if owner_email
+                else None
+            )
+            if not restored_owner:
+                restored_owner = audit_db.query(models.User.id).filter(models.User.id == owner_id).first()
+            if restored_owner:
+                record_admin_action(
+                    db=audit_db,
+                    admin_id=restored_owner[0],
+                    action="FULL_BACKUP_RESTORED",
+                    target_type="system",
+                    target_id=result.get("filename") or "uploaded_backup",
+                    request=request,
+                    details={
+                        "format": result.get("format"),
+                        "counts": result.get("counts"),
+                        "platform_config_restored": result.get("platform_config_restored"),
+                    },
+                )
+        except Exception:
+            pass
+        finally:
+            audit_db.close()
+
+        return result
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

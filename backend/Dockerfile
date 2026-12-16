@@ -53,6 +53,17 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --retries 10 --default-timeout=1000 -r requirements.txt -r requirements-advanced-rl.txt && \
     pip install --retries 10 --default-timeout=1000 --no-build-isolation -r requirements-nextgen.txt
 
+# ✅ 2.5 Install PostgreSQL 16 Client (pg_dump / psql) for 1-Click Admin Panel Full Backup & Restore
+# Placed AFTER pip install so Docker reuses cached TA-Lib & Python layers (~15s rebuild on VPS)
+RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg ca-certificates \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy all backend files
 COPY . .
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   X,
@@ -8,6 +8,7 @@ import {
   ChevronUp,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Zap,
   AlertTriangle,
   Maximize2,
@@ -19,39 +20,63 @@ import {
   Square,
   Flame,
   Layers,
-  Eye,
-  EyeOff,
   SlidersHorizontal,
   Wallet,
   Pin,
   Anchor,
+  Lock,
+  Settings2,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  KeyRound,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { RiskSizingSubBar } from '../RiskSizeAndPnlControls';
 import { HudLivePositionPnlChip, HudLiveAiMicroGauge, HudCompactPnlStrip } from '../HudQuantControls';
 import { HudWallMagnetBar } from '../LiquidityWallMagnetControls';
 import { ForceExecutionPanel } from '../ManualTradeTerminalPanels';
+import { HudLeverageDrawer, HudBracketsDrawer, HudPrefsDrawer } from './ManualTradeHudDrawers';
 import type { ManualTradeController } from './useManualTradeModal';
 
 interface ManualTradeMinimizedHudProps {
   ctx: ManualTradeController;
   isGhostMode?: boolean;
   onToggleGhostMode?: () => void;
+  onConfirmPendingChange?: (pending: boolean) => void;
 }
 
 const NO_SPINNER_INPUT =
   '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
 
+const readBoolPref = (key: string, fallback = false): boolean => {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val === '1';
+  } catch {
+    return fallback;
+  }
+};
+
+const writeBoolPref = (key: string, value: boolean) => {
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+};
+
 export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = ({
   ctx,
   isGhostMode = false,
   onToggleGhostMode,
+  onConfirmPendingChange,
 }) => {
   const {
     activeBrackets,
     activePair,
     activeSymbol,
     aiRejectNotice,
+    apiKeys,
     availablePairs,
     balanceData,
     baseCurrency,
@@ -81,6 +106,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
     handleSelectPair,
     handleSideChange,
     handleSnapLimitToWall,
+    handleSnapTpToWall,
     handleStartDrag,
     handleStopSmartChase,
     handleStopSmartPeg,
@@ -107,16 +133,20 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
     latencySeverity,
     leverage,
     limitPrice,
+    marginMode,
     mlFilterConfig,
     mlLivePreview,
     mlModels,
+    onApiKeyChange,
     onClose,
     openLimitOrders,
     orderType,
     positionData,
     quoteCurrency,
+    reduceOnly,
     riskAmountInput,
     riskSizing,
+    selectedApi,
     selectedForceOrderId,
     selectedForceTarget,
     selectedPercent,
@@ -127,15 +157,21 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
     setIsAutoLimit,
     setIsMinimized,
     setIsOpen,
+    setLeverage,
     setLimitPrice,
+    setMarginMode,
     setMlFilterConfig,
     setOrderType,
+    setReduceOnly,
     setRiskAmountInput,
+    setSelectedApi,
     setSelectedForceOrderId,
     setSelectedPercent,
     setSize,
     setSizeMode,
     setSizingMode,
+    setSlConfig,
+    setTpConfig,
     setUseNativeTpSl,
     size,
     sizeMode,
@@ -155,6 +191,118 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
     wallTargets,
   } = ctx;
 
+  // Pro HUD Local Preferences (Persisted)
+  const [isHudLocked, setIsHudLocked] = useState<boolean>(() =>
+    readBoolPref('cosmo_manual_hud_locked_v1', false)
+  );
+  const [isConfirmGuard, setIsConfirmGuard] = useState<boolean>(() =>
+    readBoolPref('cosmo_manual_hud_confirm_v1', false)
+  );
+  const [hotkeysEnabled, setHotkeysEnabled] = useState<boolean>(() =>
+    readBoolPref('cosmo_manual_hud_hotkeys_v1', false)
+  );
+  const [isZenMode, setIsZenMode] = useState<boolean>(() =>
+    readBoolPref('cosmo_manual_hud_zen_v1', false)
+  );
+  const [pendingConfirmSide, setPendingConfirmSide] = useState<'Buy' | 'Sell' | null>(null);
+
+  const toggleHudLocked = useCallback(() => {
+    setIsHudLocked((prev) => {
+      const next = !prev;
+      writeBoolPref('cosmo_manual_hud_locked_v1', next);
+      toast(next ? 'HUD position locked' : 'HUD position unlocked', { duration: 1400 });
+      return next;
+    });
+  }, []);
+
+  const toggleConfirmGuard = useCallback(() => {
+    setIsConfirmGuard((prev) => {
+      const next = !prev;
+      writeBoolPref('cosmo_manual_hud_confirm_v1', next);
+      setPendingConfirmSide(null);
+      toast(next ? 'Confirm Guard ON (Safe Mode)' : '1-Click Instant Execution ON', {
+        duration: 1500,
+      });
+      return next;
+    });
+  }, []);
+
+  const toggleHotkeys = useCallback(() => {
+    setHotkeysEnabled((prev) => {
+      const next = !prev;
+      writeBoolPref('cosmo_manual_hud_hotkeys_v1', next);
+      toast(next ? 'HUD Hotkeys Enabled (B/S/1-4/Shift+Enter)' : 'HUD Hotkeys Disabled', {
+        duration: 1600,
+      });
+      return next;
+    });
+  }, []);
+
+  const toggleZenMode = useCallback(() => {
+    setIsZenMode((prev) => {
+      const next = !prev;
+      writeBoolPref('cosmo_manual_hud_zen_v1', next);
+      if (next) setHudDrawer('none');
+      return next;
+    });
+  }, [setHudDrawer]);
+
+  const handleSelectApiAccount = useCallback(
+    (nextId: string) => {
+      setSelectedApi(nextId);
+      onApiKeyChange?.(nextId);
+      try {
+        localStorage.setItem('cosmo_manual_selected_api_v1', nextId);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [setSelectedApi, onApiKeyChange]
+  );
+
+  // Auto-expire inline Confirm Guard after 4 seconds
+  useEffect(() => {
+    if (!pendingConfirmSide) return;
+    const timer = window.setTimeout(() => setPendingConfirmSide(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [pendingConfirmSide]);
+
+  // Notify outer shell when a Confirm Guard prompt is awaiting action (auto-wakes Ghost Fade)
+  useEffect(() => {
+    onConfirmPendingChange?.(Boolean(pendingConfirmSide));
+    return () => onConfirmPendingChange?.(false);
+  }, [pendingConfirmSide, onConfirmPendingChange]);
+
+  // Auto-close Futures-only leverage drawer if user switches to a Spot pair
+  useEffect(() => {
+    if (!isFutures && hudDrawer === 'leverage') {
+      setHudDrawer('none');
+    }
+  }, [isFutures, hudDrawer, setHudDrawer]);
+
+  // Clear pending confirm if orderType/size changes, or if tradeSide switches AWAY from pending side
+  useEffect(() => {
+    setPendingConfirmSide(null);
+  }, [orderType, size, riskAmountInput]);
+
+  useEffect(() => {
+    setPendingConfirmSide((prev) => (prev && prev !== tradeSide ? null : prev));
+  }, [tradeSide]);
+
+  // Safe execution wrapper respecting Confirm Guard
+  const triggerExecute = useCallback(
+    (side: 'Buy' | 'Sell') => {
+      if (isSubmitting) return;
+      if (isConfirmGuard && pendingConfirmSide !== side) {
+        setPendingConfirmSide(side);
+        return;
+      }
+      setPendingConfirmSide(null);
+      handleTrade(side);
+    },
+    [isSubmitting, isConfirmGuard, pendingConfirmSide, handleTrade]
+  );
+
   // Subtle institutional price-tick flash without layout shift
   const prevPriceRef = useRef<number>(effectiveCurrentPrice);
   const [priceFlash, setPriceFlash] = useState<'up' | 'down' | null>(null);
@@ -169,17 +317,129 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
     return () => window.clearTimeout(t);
   }, [effectiveCurrentPrice, isThermalGuardActive]);
 
-  // Press Escape to collapse an open tactical drawer cleanly
+  // Keyboard shortcuts + Escape to close drawer / cancel confirm
   useEffect(() => {
-    if (hudDrawer === 'none' || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setHudDrawer('none');
+        if (pendingConfirmSide) {
+          setPendingConfirmSide(null);
+          return;
+        }
+        if (hudDrawer !== 'none') {
+          setHudDrawer('none');
+        }
+        return;
+      }
+
+      if (!hotkeysEnabled || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        handleSideChange('Buy');
+      } else if (key === 's') {
+        e.preventDefault();
+        handleSideChange('Sell');
+      } else if (key === '1') {
+        e.preventDefault();
+        handlePercentSliderChange(25);
+      } else if (key === '2') {
+        e.preventDefault();
+        handlePercentSliderChange(50);
+      } else if (key === '3') {
+        e.preventDefault();
+        handlePercentSliderChange(75);
+      } else if (key === '4') {
+        e.preventDefault();
+        handlePercentSliderChange(100);
+      } else if (e.key === 'Enter' && e.shiftKey) {
+        e.preventDefault();
+        triggerExecute(tradeSide);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hudDrawer, setHudDrawer]);
+  }, [
+    hotkeysEnabled,
+    hudDrawer,
+    pendingConfirmSide,
+    setHudDrawer,
+    handleSideChange,
+    handlePercentSliderChange,
+    triggerExecute,
+    tradeSide,
+  ]);
+
+  // Dual-purpose TP / SL handle: drag >= 6px places chart line, click < 6px toggles TP/SL micro-drawer
+  const tpSlCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => tpSlCleanupRef.current?.(), []);
+
+  const handleTpSlPointerDown = useCallback(
+    (e: React.PointerEvent, type: 'tp' | 'sl') => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.stopPropagation();
+      tpSlCleanupRef.current?.();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const pointerId = e.pointerId;
+      const targetEl = e.currentTarget;
+      let moved = false;
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        tpSlCleanupRef.current = null;
+      };
+
+      const onMove = (mv: PointerEvent) => {
+        if (moved) return;
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) >= 6) {
+          moved = true;
+          cleanup();
+          const synthetic = {
+            preventDefault: () => {},
+            stopPropagation: () => {},
+            pointerId,
+            currentTarget: targetEl,
+            clientX: mv.clientX,
+            clientY: mv.clientY,
+          } as unknown as React.PointerEvent;
+          startLineDrag(synthetic, type);
+        }
+      };
+
+      const onUp = () => {
+        cleanup();
+        if (!moved) {
+          setHudDrawer((prev) => {
+            const next = prev === 'brackets' ? 'none' : 'brackets';
+            if (next === 'brackets' && effectiveWalls.length === 0) {
+              fetchNearestWalls();
+            }
+            return next;
+          });
+        }
+      };
+
+      tpSlCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [startLineDrag, setHudDrawer, effectiveWalls.length, fetchNearestWalls]
+  );
 
   const hudActivePeg = activeBrackets.find((b) => b.status === 'pegging');
   const hudActiveChase = activeBrackets.find((b) => b.status === 'chasing');
@@ -195,6 +455,10 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
       : orderType === 'SmartPeg' && Number(smartPegAnchorPrice) > 0
         ? Number(smartPegAnchorPrice)
         : 0;
+  const activeApiObj = apiKeys.find((k) => String(k.id) === String(selectedApi));
+  const activeApiShortLabel = activeApiObj
+    ? activeApiObj.name || activeApiObj.label || activeApiObj.key_name || `#${activeApiObj.id}`
+    : '';
   const isBuyArmed = tradeSide === 'Buy';
   const hasLiveExecutionState = Boolean(hudActivePeg || hudActiveChase || antiWickHoldBr);
   const showTelemetryBar = Boolean(
@@ -231,12 +495,223 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
         transition: { duration: 0.16, ease: 'easeOut' as const },
       };
 
+  const onDragMouseDown = isHudLocked ? undefined : handleStartDrag;
+  const onDragTouchStart = isHudLocked ? undefined : handleStartDrag;
+
+  // ULTRA-SLIM 1-ROW ZEN STRIP (~42px)
+  if (isZenMode) {
+    return (
+      <div
+        key="minimized-hud-zen"
+        onMouseDown={onDragMouseDown}
+        onTouchStart={onDragTouchStart}
+        style={{ touchAction: 'none' }}
+        className="animate-modal-simple-switch relative select-none overflow-hidden"
+      >
+        <div className={`h-[1.5px] w-full bg-gradient-to-r transition-colors duration-300 ${topHorizonGradient}`} />
+
+        <div
+          onDoubleClick={(e) => {
+            const target = e.target as HTMLElement;
+            if (target.closest('button') || target.closest('select')) return;
+            toggleZenMode();
+          }}
+          className={`px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-h-[38px] ${
+            isHudLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+          }`}
+          title={
+            isHudLocked
+              ? 'Zen Mode (HUD Locked) · Double-click to restore HUD'
+              : 'Zen Mode · Drag to move · Double-click to restore HUD'
+          }
+        >
+          {/* Left: Identity + Live Price */}
+          <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
+            {isHudLocked ? (
+              <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+            ) : (
+              <GripVertical className="w-3 h-3 text-slate-500 shrink-0" />
+            )}
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                hasLiveExecutionState ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+              }`}
+            />
+            <span className="font-bold text-slate-100 text-[11.5px] tracking-tight truncate max-w-[68px]">
+              {activeSymbol}
+            </span>
+            <span
+              className={`text-[9px] uppercase px-1 py-[2px] rounded font-mono font-semibold border leading-none shrink-0 ${
+                isFutures
+                  ? 'bg-amber-500/15 border-amber-400/30 text-amber-300'
+                  : 'bg-white/[0.05] border-white/[0.1] text-slate-300'
+              }`}
+            >
+              {isFutures ? `${leverage}x` : 'SPOT'}
+            </span>
+            {effectiveCurrentPrice > 0 && (
+              <span
+                className={`font-mono tabular-nums text-[11.5px] font-semibold truncate transition-colors duration-200 ${
+                  priceFlash === 'up'
+                    ? 'text-emerald-300'
+                    : priceFlash === 'down'
+                      ? 'text-rose-300'
+                      : 'text-slate-100'
+                }`}
+              >
+                <span className="text-slate-500 font-normal">$</span>
+                {formatDisplayPrice(effectiveCurrentPrice)}
+              </span>
+            )}
+            {hudHasFuturesPos && positionData && (() => {
+              const entry = Number(positionData.entry_price || 0);
+              const refPx = effectiveCurrentPrice > 0 ? effectiveCurrentPrice : Number(positionData.mark_price || 0);
+              const isLongPos = String(positionData.side || '').toLowerCase() === 'long';
+              let pnl = Number(positionData.unrealized_pnl || 0);
+              if (entry > 0 && refPx > 0 && positionData.amount > 0) {
+                const diff = isLongPos ? refPx - entry : entry - refPx;
+                pnl = positionData.is_inverse && positionData.contracts && positionData.contract_size
+                  ? positionData.contracts * positionData.contract_size * (diff / entry)
+                  : diff * positionData.amount;
+              }
+              return (
+                <span
+                  className={`text-[9.5px] px-1.5 py-[2px] rounded font-mono tabular-nums font-bold border leading-none shrink-0 ${
+                    pnl >= 0
+                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                      : 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                  }`}
+                >
+                  {pnl >= 0 ? '+' : '-'}${Math.abs(pnl).toFixed(1)}
+                </span>
+              );
+            })()}
+          </div>
+
+          {/* Right: Direct 1-Click/Drag BUY & SELL + Restore */}
+          <div
+            data-no-drag="true"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="flex items-center gap-1 shrink-0"
+          >
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                handleOrderPointerDown(e, 'Buy');
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (didOrderDragRef.current) {
+                  didOrderDragRef.current = false;
+                  return;
+                }
+                handleSideChange('Buy');
+                triggerExecute('Buy');
+              }}
+              style={{ touchAction: 'none' }}
+              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-mono text-[10px] font-bold uppercase leading-none cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+              title={`Instant ${orderType} ${isFutures ? 'LONG' : 'BUY'} or drag onto chart`}
+            >
+              {isFutures ? 'LONG' : 'BUY'}
+            </button>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                handleOrderPointerDown(e, 'Sell');
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (didOrderDragRef.current) {
+                  didOrderDragRef.current = false;
+                  return;
+                }
+                handleSideChange('Sell');
+                triggerExecute('Sell');
+              }}
+              style={{ touchAction: 'none' }}
+              className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 border border-rose-400/50 text-white font-mono text-[10px] font-bold uppercase leading-none cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+              title={`Instant ${orderType} ${isFutures ? 'SHORT' : 'SELL'} or drag onto chart`}
+            >
+              {isFutures ? 'SHORT' : 'SELL'}
+            </button>
+
+            <div className="h-3.5 w-[1px] bg-white/[0.08] mx-0.5 shrink-0" />
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleZenMode();
+              }}
+              className="p-1 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.09] text-slate-200 hover:text-white transition-colors cursor-pointer"
+              title="Unfold Quick-Trade HUD"
+            >
+              <ChevronsUpDown className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsOpen(false);
+                setIsMinimized(true);
+                onClose?.();
+              }}
+              className="p-1 rounded-md bg-transparent hover:bg-rose-500/20 border border-transparent hover:border-rose-500/35 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+              title="Close HUD"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Confirm Bar if Confirm Guard triggered inside Zen Mode */}
+        {pendingConfirmSide && (
+          <div
+            data-no-drag="true"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="px-2.5 pb-1.5 flex items-center justify-between gap-2 text-[10px] font-mono"
+          >
+            <span className="text-slate-200 truncate">
+              Confirm <strong className={pendingConfirmSide === 'Buy' ? 'text-emerald-300' : 'text-rose-300'}>{orderType} {pendingConfirmSide.toUpperCase()}</strong>
+              {notionalPreview > 0 ? ` · $${notionalPreview.toFixed(0)}` : ''}?
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => triggerExecute(pendingConfirmSide)}
+                className={`px-2 py-0.5 rounded-md text-white font-bold uppercase text-[9.5px] cursor-pointer ${
+                  pendingConfirmSide === 'Buy' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'
+                }`}
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingConfirmSide(null)}
+                className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-[9.5px] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     /* INSTITUTIONAL PRO EXECUTION HUD */
     <div
       key="minimized-hud"
-      onMouseDown={handleStartDrag}
-      onTouchStart={handleStartDrag}
+      onMouseDown={onDragMouseDown}
+      onTouchStart={onDragTouchStart}
       style={{ touchAction: 'none' }}
       className="animate-modal-simple-switch relative select-none overflow-hidden"
     >
@@ -252,17 +727,36 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             if (target.closest('button') || target.closest('select')) return;
             setIsMinimized(false);
           }}
-          className="flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none min-h-[26px]"
-          title="Drag to move HUD · Double-click to expand"
+          className={`flex items-center justify-between gap-2 select-none min-h-[26px] ${
+            isHudLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+          }`}
+          title={
+            isHudLocked
+              ? 'HUD Position Locked (Unlock in Prefs) · Double-click to expand'
+              : 'Drag to move HUD · Double-click to expand'
+          }
         >
-          {/* Left Identity + Live Price */}
+          {/* Left Identity + Clickable Leverage + Live Price */}
           <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
-            <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            {isHudLocked ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleHudLocked();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-auto text-amber-400 hover:text-amber-300 cursor-pointer shrink-0"
+                title="HUD Locked — Click to unlock dragging"
+              >
+                <Lock className="w-3 h-3" />
+              </button>
+            ) : (
+              <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            )}
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
-                hasLiveExecutionState
-                  ? 'bg-amber-400 animate-pulse'
-                  : 'bg-emerald-400'
+                hasLiveExecutionState ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
               }`}
             />
 
@@ -280,7 +774,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                     if (selected) handleSelectPair(selected);
                   }}
                   onClick={(e) => e.stopPropagation()}
-                  className="appearance-none bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-md pl-1.5 pr-4 py-0.5 text-slate-100 font-mono font-bold text-[11px] tracking-tight max-w-[100px] truncate focus:outline-none focus:border-slate-400/50 cursor-pointer transition-colors"
+                  className="appearance-none bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-md pl-1.5 pr-4 py-0.5 text-slate-100 font-mono font-bold text-[11px] tracking-tight max-w-[96px] truncate focus:outline-none focus:border-slate-400/50 cursor-pointer transition-colors"
                   title="Switch target chart pair"
                 >
                   {availablePairs.map((p, idx) => (
@@ -293,20 +787,39 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                 <ChevronDown className="w-2.5 h-2.5 text-slate-400 pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
               </div>
             ) : (
-              <span className="font-bold text-slate-100 text-[12px] tracking-tight truncate max-w-[96px]">
+              <span className="font-bold text-slate-100 text-[12px] tracking-tight truncate max-w-[92px]">
                 {activeSymbol}
               </span>
             )}
 
-            <span
-              className={`text-[9.5px] uppercase px-1.5 py-[2px] rounded-md font-mono font-semibold border leading-none shrink-0 ${
-                isFutures
-                  ? 'bg-amber-500/15 border-amber-400/30 text-amber-300'
-                  : 'bg-white/[0.05] border-white/[0.1] text-slate-300'
-              }`}
-            >
-              {isFutures ? `${leverage}x` : 'SPOT'}
-            </span>
+            {isFutures ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setHudDrawer((prev) => (prev === 'leverage' ? 'none' : 'leverage'));
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`pointer-events-auto inline-flex items-center gap-0.5 text-[9.5px] uppercase px-1.5 py-[2px] rounded-md font-mono tabular-nums font-bold border leading-none shrink-0 cursor-pointer transition-colors ${
+                  hudDrawer === 'leverage'
+                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-300'
+                }`}
+                title={`Click to configure Leverage (${leverage}x), Margin (${marginMode.toUpperCase()}) & Reduce-Only`}
+              >
+                <span>{leverage}x</span>
+                {reduceOnly && <span className="text-[8px] text-amber-200 ml-0.5">RO</span>}
+                <ChevronDown
+                  className={`w-2.5 h-2.5 transition-transform ${
+                    hudDrawer === 'leverage' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            ) : (
+              <span className="text-[9.5px] uppercase px-1.5 py-[2px] rounded-md font-mono font-semibold border leading-none shrink-0 bg-white/[0.05] border-white/[0.1] text-slate-300">
+                SPOT
+              </span>
+            )}
 
             {effectiveCurrentPrice > 0 && (
               <span
@@ -363,28 +876,18 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
 
             <div className="h-3.5 w-[1px] bg-white/[0.08] mx-0.5 shrink-0" />
 
-            {onToggleGhostMode && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleGhostMode();
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-                className={`p-1 rounded-md border transition-colors cursor-pointer ${
-                  isGhostMode
-                    ? 'bg-white/[0.1] border-white/25 text-slate-100'
-                    : 'bg-transparent hover:bg-white/[0.06] border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-                title={
-                  isGhostMode
-                    ? 'Ghost Fade ON (Auto-dims when idle) — Click to keep solid'
-                    : 'Enable Ghost Fade (Auto-dim HUD when mouse leaves)'
-                }
-              >
-                {isGhostMode ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleZenMode();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="p-1 rounded-md bg-transparent hover:bg-white/[0.06] border border-transparent text-slate-400 hover:text-slate-100 transition-colors cursor-pointer"
+              title="Collapse to 1-Row Zen Strip (~42px)"
+            >
+              <ChevronsDownUp className="w-3 h-3" />
+            </button>
 
             <button
               type="button"
@@ -431,7 +934,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
           </div>
         </div>
 
-        {/* DEDICATED LIVE TELEMETRY BAR (Only visible when Position / Active Peg / Chase / Anti-Wick / Open Orders exist) */}
+        {/* DEDICATED LIVE TELEMETRY BAR (Position / Active Peg / Chase / Anti-Wick / Open Orders / Pinned Px) */}
         {showTelemetryBar && (
           <div
             data-no-drag="true"
@@ -671,7 +1174,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
               </div>
             )}
 
-            {/* Context-Aware Quick Picks: Standard % vs Risk Presets */}
+            {/* Context-Aware Quick Picks */}
             {sizingMode === 'standard' ? (
               <div className="flex items-center gap-1 shrink-0">
                 {[25, 50, 75, 100].map((pt) => {
@@ -774,7 +1277,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
           )}
         </div>
 
-        {/* ROW 3: Institutional Execution Dock + Drag-to-Chart TP/SL */}
+        {/* ROW 3: Institutional Execution Dock + Click/Drag TP/SL Handles */}
         <div
           data-no-drag="true"
           onMouseDown={(e) => e.stopPropagation()}
@@ -847,18 +1350,26 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                 didOrderDragRef.current = false;
                 return;
               }
-              handleTrade(tradeSide);
+              triggerExecute(tradeSide);
             }}
             style={{ touchAction: 'none' }}
             className={`relative flex-1 min-w-0 h-8 px-2.5 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-50 select-none cursor-pointer group border shadow-md ${
-              isBuyArmed
-                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/50 text-white shadow-emerald-950/50'
-                : 'bg-rose-600 hover:bg-rose-500 border-rose-400/50 text-white shadow-rose-950/50'
+              pendingConfirmSide === tradeSide
+                ? 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-slate-950 shadow-amber-950/50'
+                : isBuyArmed
+                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/50 text-white shadow-emerald-950/50'
+                  : 'bg-rose-600 hover:bg-rose-500 border-rose-400/50 text-white shadow-rose-950/50'
             }`}
-            title={`Click for instant ${orderType} ${tradeSide}, or drag directly onto chart to place at price`}
+            title={
+              pendingConfirmSide === tradeSide
+                ? 'Click again to confirm order execution (Esc to cancel)'
+                : `Click for ${isConfirmGuard ? 'confirm-guarded' : 'instant'} ${orderType} ${tradeSide}, or drag directly onto chart`
+            }
           >
             {isSubmitting ? (
               <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : pendingConfirmSide === tradeSide ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-slate-950 shrink-0" />
             ) : orderType === 'SmartPeg' ? (
               <Zap className="w-3.5 h-3.5 text-amber-200 fill-amber-200 shrink-0" />
             ) : isBuyArmed ? (
@@ -870,14 +1381,16 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             <span className="text-[11px] uppercase tracking-wider font-bold leading-none truncate">
               {isSubmitting
                 ? 'Sending...'
-                : orderType === 'SmartPeg'
-                  ? `PEG ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`
-                  : orderType === 'Market'
-                    ? `MKT ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`
-                    : `LMT ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`}
+                : pendingConfirmSide === tradeSide
+                  ? `CONFIRM ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`
+                  : orderType === 'SmartPeg'
+                    ? `PEG ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`
+                    : orderType === 'Market'
+                      ? `MKT ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`
+                      : `LMT ${isBuyArmed ? (isFutures ? 'LONG' : 'BUY') : isFutures ? 'SHORT' : 'SELL'}`}
             </span>
 
-            {notionalPreview > 0 && (
+            {notionalPreview > 0 && pendingConfirmSide !== tradeSide && (
               <span className="hud-cta-chip hidden sm:inline text-[10px] font-mono tabular-nums text-white/90 font-semibold shrink-0 px-1 py-[1px] rounded bg-black/20">
                 ${notionalPreview >= 1000 ? `${(notionalPreview / 1000).toFixed(1)}k` : notionalPreview.toFixed(0)}
               </span>
@@ -886,20 +1399,19 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             <MoveVertical className="w-3 h-3 opacity-55 group-hover:opacity-100 shrink-0 ml-auto" />
           </button>
 
-          {/* Drag-to-Chart TP & SL Handles with Armed Status Dots */}
+          {/* Dual-Purpose Click-to-Config / Drag-to-Chart TP & SL Handles */}
           <div
             data-no-drag="true"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              startLineDrag(e, 'tp');
-            }}
+            onPointerDown={(e) => handleTpSlPointerDown(e, 'tp')}
             style={{ touchAction: 'none' }}
             className={`relative h-8 px-2 rounded-xl border flex items-center gap-1 font-mono text-[10px] font-bold select-none transition-all cursor-grab active:cursor-grabbing shrink-0 ${
-              tpConfig.enabled
-                ? 'border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200'
-                : 'border-white/[0.1] hover:border-emerald-400/45 bg-white/[0.03] hover:bg-emerald-500/15 text-slate-300 hover:text-emerald-200'
+              hudDrawer === 'brackets'
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
+                : tpConfig.enabled
+                  ? 'border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200'
+                  : 'border-white/[0.1] hover:border-emerald-400/45 bg-white/[0.03] hover:bg-emerald-500/15 text-slate-300 hover:text-emerald-200'
             }`}
-            title={`Drag onto chart to place Take Profit (${tpConfig.orderType})`}
+            title={`Click to configure TP (${tpConfig.enabled ? `${tpConfig.value}${tpConfig.mode === 'percentage' ? '%' : ''}` : 'OFF'}), or drag onto chart`}
           >
             <Target className="w-3 h-3 text-emerald-400 shrink-0" />
             <span>TP</span>
@@ -910,19 +1422,16 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
 
           <div
             data-no-drag="true"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              startLineDrag(e, 'sl');
-            }}
+            onPointerDown={(e) => handleTpSlPointerDown(e, 'sl')}
             style={{ touchAction: 'none' }}
             className={`relative h-8 px-2 rounded-xl border flex items-center gap-1 font-mono text-[10px] font-bold select-none transition-all cursor-grab active:cursor-grabbing shrink-0 ${
-              slConfig.enabled
-                ? 'border-rose-400/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
-                : 'border-white/[0.1] hover:border-rose-400/45 bg-white/[0.03] hover:bg-rose-500/15 text-slate-300 hover:text-rose-200'
+              hudDrawer === 'brackets'
+                ? 'border-rose-400/70 bg-rose-500/20 text-rose-100'
+                : slConfig.enabled
+                  ? 'border-rose-400/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
+                  : 'border-white/[0.1] hover:border-rose-400/45 bg-white/[0.03] hover:bg-rose-500/15 text-slate-300 hover:text-rose-200'
             }`}
-            title={`Drag onto chart to place Stop Loss (${
-              slConfig.type === 'smart_chase' ? 'Smart Chase' : slConfig.type
-            })`}
+            title={`Click to configure SL (${slConfig.enabled ? `${slConfig.value}${slConfig.mode === 'percentage' ? '%' : ''}` : 'OFF'}), or drag onto chart`}
           >
             <ShieldAlert className="w-3 h-3 text-rose-400 shrink-0" />
             <span>SL</span>
@@ -985,7 +1494,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
           </div>
         )}
 
-        {/* ROW 4: Clean Tactical Drawer Dock */}
+        {/* ROW 4: Clean Tactical Drawer Dock + Active Account + Free Balance */}
         <div
           data-no-drag="true"
           onMouseDown={(e) => e.stopPropagation()}
@@ -1001,7 +1510,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                   fetchNearestWalls();
                 }
               }}
-              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1.5 leading-none ${
+              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1 leading-none ${
                 hudDrawer === 'wall'
                   ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
                   : wallMagnetEnabled
@@ -1020,7 +1529,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             <button
               type="button"
               onClick={() => setHudDrawer((prev) => (prev === 'ai' ? 'none' : 'ai'))}
-              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1.5 leading-none ${
+              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1 leading-none ${
                 hudDrawer === 'ai'
                   ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
                   : mlFilterConfig.enabled
@@ -1039,7 +1548,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
             <button
               type="button"
               onClick={() => setHudDrawer((prev) => (prev === 'force' ? 'none' : 'force'))}
-              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1.5 leading-none ${
+              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1 leading-none ${
                 hudDrawer === 'force'
                   ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
                   : forceOrderTargets.length > 0
@@ -1056,12 +1565,42 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setHudDrawer((prev) => (prev === 'prefs' ? 'none' : 'prefs'))}
+              className={`px-1.5 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer flex items-center gap-1 leading-none ${
+                hudDrawer === 'prefs'
+                  ? 'bg-white/[0.12] border-white/25 text-slate-100'
+                  : isConfirmGuard || hotkeysEnabled || isGhostMode || isHudLocked
+                    ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.14] text-slate-200'
+                    : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/[0.08] text-slate-400 hover:text-slate-100'
+              }`}
+              title="HUD Preferences: API Account, Lock, Confirm Guard, Ghost Fade & Hotkeys"
+            >
+              <Settings2 className="w-3 h-3 shrink-0" />
+              {(isConfirmGuard || hotkeysEnabled) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+              )}
+            </button>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+            {apiKeys.length > 1 && activeApiShortLabel && (
+              <button
+                type="button"
+                onClick={() => setHudDrawer((prev) => (prev === 'prefs' ? 'none' : 'prefs'))}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[9.5px] font-mono text-slate-300 max-w-[68px] truncate cursor-pointer transition-colors"
+                title={`Active API Account: ${activeApiShortLabel} (Click to switch)`}
+              >
+                <KeyRound className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                <span className="truncate">{activeApiShortLabel}</span>
+              </button>
+            )}
+
             {balanceData && (
               <span
-                className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-slate-400 max-w-[110px] truncate"
+                className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-slate-400 max-w-[96px] truncate"
                 title="Available free balance"
               >
                 <Wallet className="w-2.5 h-2.5 text-slate-500 shrink-0" />
@@ -1074,6 +1613,7 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
                 </span>
               </span>
             )}
+
             {hudDrawer !== 'none' && (
               <button
                 type="button"
@@ -1087,8 +1627,59 @@ export const ManualTradeMinimizedHud: React.FC<ManualTradeMinimizedHudProps> = (
           </div>
         </div>
 
-        {/* EXPANDABLE TACTICAL DRAWERS */}
+        {/* EXPANDABLE TACTICAL DRAWERS (Mutually Exclusive) */}
         <AnimatePresence mode="wait" initial={false}>
+          {hudDrawer === 'leverage' && isFutures && (
+            <motion.div key="drawer-leverage" {...drawerMotionProps} className="pt-0.5">
+              <HudLeverageDrawer
+                leverage={leverage}
+                setLeverage={setLeverage}
+                marginMode={marginMode}
+                setMarginMode={setMarginMode}
+                reduceOnly={reduceOnly}
+                setReduceOnly={setReduceOnly}
+              />
+            </motion.div>
+          )}
+
+          {hudDrawer === 'brackets' && (
+            <motion.div key="drawer-brackets" {...drawerMotionProps} className="pt-0.5">
+              <HudBracketsDrawer
+                tpConfig={tpConfig}
+                setTpConfig={setTpConfig}
+                slConfig={slConfig}
+                setSlConfig={setSlConfig}
+                tradeSide={tradeSide}
+                wallTargets={wallTargets}
+                frontRunTicks={smartPegFrontRunTicks}
+                formatDisplayPrice={formatDisplayPrice}
+                onSnapTpToWall={handleSnapTpToWall}
+                onOpenFullBrackets={() => {
+                  setActiveTerminalTab('brackets');
+                  setIsMinimized(false);
+                }}
+              />
+            </motion.div>
+          )}
+
+          {hudDrawer === 'prefs' && (
+            <motion.div key="drawer-prefs" {...drawerMotionProps} className="pt-0.5">
+              <HudPrefsDrawer
+                apiKeys={apiKeys}
+                selectedApi={selectedApi}
+                onSelectApi={handleSelectApiAccount}
+                isHudLocked={isHudLocked}
+                onToggleHudLocked={toggleHudLocked}
+                isConfirmGuard={isConfirmGuard}
+                onToggleConfirmGuard={toggleConfirmGuard}
+                isGhostMode={isGhostMode}
+                onToggleGhostMode={onToggleGhostMode}
+                hotkeysEnabled={hotkeysEnabled}
+                onToggleHotkeys={toggleHotkeys}
+              />
+            </motion.div>
+          )}
+
           {hudDrawer === 'wall' && (
             <motion.div
               key="drawer-wall"

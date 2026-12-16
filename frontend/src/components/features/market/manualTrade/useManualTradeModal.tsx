@@ -58,7 +58,7 @@ export const useManualTradeModal = ({
     } catch { }
     return false;
   });
-  const [hudDrawer, setHudDrawer] = useState<'none' | 'force' | 'ai' | 'wall'>('none');
+  const [hudDrawer, setHudDrawer] = useState<'none' | 'force' | 'ai' | 'wall' | 'leverage' | 'brackets' | 'prefs'>('none');
   const [showFuturesPopover, setShowFuturesPopover] = useState(false);
   const [activeTerminalTab, setActiveTerminalTab] = useState<'order' | 'brackets' | 'ai' | 'orders'>('order');
   const [submittingSide, setSubmittingSide] = useState<'Buy' | 'Sell' | null>(null);
@@ -1595,7 +1595,7 @@ export const useManualTradeModal = ({
     const winW = typeof window !== 'undefined' ? window.innerWidth : 1920;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 1080;
     const modalEl = elOverride || modalContainerRef.current;
-    const modalW = modalEl?.offsetWidth || (isMin ? 448 : 620);
+    const modalW = modalEl?.offsetWidth || (isMin ? 456 : 620);
     const modalH = modalEl?.offsetHeight || (isMin ? 216 : 778);
 
     const leftMargin = 6;
@@ -1712,7 +1712,7 @@ export const useManualTradeModal = ({
     const modalEl = modalContainerRef.current;
     const winW = typeof window !== 'undefined' ? window.innerWidth : 1920;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 1080;
-    const modalW = modalEl?.offsetWidth || (isMinimized ? 448 : 620);
+    const modalW = modalEl?.offsetWidth || (isMinimized ? 456 : 620);
     const modalH = modalEl?.offsetHeight || (isMinimized ? 216 : 778);
     const topMargin = isMinimized ? 4 : 12;
     const bottomMargin = isMinimized ? 8 : 16;

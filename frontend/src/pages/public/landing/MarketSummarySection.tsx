@@ -1,8 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, ArrowUpRight, Radar } from 'lucide-react';
-import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { ArrowUpRight, Radar } from 'lucide-react';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
-import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 import {
     MARKET_SUMMARY_ASSETS,
     MARKET_SUMMARY_TABS,
@@ -10,6 +8,10 @@ import {
     MarketSummaryAsset,
 } from './landingData';
 import { useScrollAnimation } from './useScrollAnimation';
+
+const LandingWallHunterChart = lazy(() =>
+    import('./LandingWallHunterChart').then((m) => ({ default: m.LandingWallHunterChart }))
+);
 
 interface MarketSummarySectionProps {
     activeTvSymbol: string;
@@ -38,11 +40,9 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
     onSignUp,
 }) => {
     const ref = useScrollAnimation(0.02);
-    const { isPhoneMobileUI } = useDeviceProfile();
     const thermalGuard = isThermalGuardActive();
 
     const [activeCategory, setActiveCategory] = useState<MarketCategory>('crypto');
-    const [chartStatus, setChartStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
     const [activeSignalIdx, setActiveSignalIdx] = useState(0);
     const [isSectionVisible, setIsSectionVisible] = useState(!thermalGuard);
 
@@ -86,79 +86,6 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
         return () => window.clearInterval(timer);
     }, [thermalGuard, isSectionVisible]);
 
-    useEffect(() => {
-        let cancelled = false;
-        let startTimer: number | undefined;
-        let observer: IntersectionObserver | undefined;
-        let mountAttempted = false;
-
-        setChartStatus('loading');
-
-        const mountWidgetWhenReady = () => {
-            if (cancelled || mountAttempted) return;
-            mountAttempted = true;
-
-            loadTradingViewScript(8000)
-                .then((tv) => {
-                    if (cancelled) return;
-                    const container = document.getElementById('homepage_chart');
-                    if (!container || !tv?.widget) {
-                        setChartStatus('unavailable');
-                        return;
-                    }
-                    container.innerHTML = '';
-                    new tv.widget({
-                        symbol: activeTvSymbol,
-                        interval: '60',
-                        autosize: true,
-                        container_id: 'homepage_chart',
-                        theme: 'Dark',
-                        style: '1',
-                        locale: 'en',
-                        toolbar_bg: '#0B101B',
-                        enable_publishing: false,
-                        allow_symbol_change: true,
-                        hide_top_toolbar: false,
-                        hide_legend: false,
-                        hide_side_toolbar: thermalGuard,
-                        withdateranges: true,
-                        hotlist: !thermalGuard,
-                        calendar: !thermalGuard,
-                        save_image: false,
-                        studies: ['MASimple@tv-basicstudies', 'RSI@tv-basicstudies'],
-                    });
-                    setChartStatus('ready');
-                })
-                .catch(() => {
-                    if (!cancelled) {
-                        setChartStatus('unavailable');
-                    }
-                });
-        };
-
-        const container = document.getElementById('homepage_chart');
-        if (!thermalGuard || !container || typeof IntersectionObserver === 'undefined') {
-            startTimer = window.setTimeout(mountWidgetWhenReady, 180);
-        } else {
-            observer = new IntersectionObserver(
-                ([entry]) => {
-                    if (entry.isIntersecting) {
-                        mountWidgetWhenReady();
-                        observer?.disconnect();
-                    }
-                },
-                { rootMargin: '250px' }
-            );
-            observer.observe(container);
-        }
-
-        return () => {
-            cancelled = true;
-            if (startTimer) window.clearTimeout(startTimer);
-            observer?.disconnect();
-        };
-    }, [activeTvSymbol, thermalGuard]);
-
     const handleCategoryChange = (cat: MarketCategory) => {
         setActiveCategory(cat);
         const firstAsset = MARKET_SUMMARY_ASSETS[cat]?.[0];
@@ -183,7 +110,7 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
                         <h2 className="text-3xl sm:text-4xl md:text-[2.75rem] font-extrabold tracking-tight text-white leading-tight">
                             Live Multi-Asset Pulse &amp;{' '}
                             <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#5B8DEF] to-cyan-300">
-                                Superchart Terminal
+                                WallHunter Live Chart
                             </span>
                         </h2>
                     </div>
@@ -273,59 +200,22 @@ export const MarketSummarySection: React.FC<MarketSummarySectionProps> = ({
                     })}
                 </div>
 
-                {/* Main Live Chart Terminal + Side Institutional Telemetry */}
+                {/* Main Native WallHunter Lightweight Chart + Side Institutional Telemetry */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    {/* Live Interactive Superchart */}
-                    <div className={`lg:col-span-8 rounded-2xl overflow-hidden border border-white/15 bg-[#0B101B]/95 ${thermalGuard ? 'shadow-md' : 'shadow-[0_20px_60px_rgba(0,0,0,0.6)]'}`}>
-                        <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#0D1322] border-b border-white/10">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                                <div className="flex gap-1.5 shrink-0">
-                                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500/75" />
-                                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500/75" />
-                                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/75" />
+                    <div className="lg:col-span-8">
+                        <Suspense
+                            fallback={
+                                <div className="h-[460px] md:h-[500px] rounded-2xl border border-white/15 bg-[#0B101B]/95 flex items-center justify-center text-xs font-mono text-slate-400">
+                                    Initializing WallHunter Lightweight Engine...
                                 </div>
-                                <span className="text-xs font-mono text-slate-300 truncate">
-                                    CosmoQuant Terminal — {activeTvSymbol}
-                                </span>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                                <span className="relative flex h-1.5 w-1.5">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#089981] opacity-75" />
-                                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#089981]" />
-                                </span>
-                                <span className="text-[10px] font-mono font-bold text-[#089981]">LIVE FEED</span>
-                            </div>
-                        </div>
-
-                        <div className={`relative w-full ${isPhoneMobileUI ? 'h-[320px]' : 'h-[430px] md:h-[470px]'}`}>
-                            <div id="homepage_chart" className="w-full h-full" />
-                            {chartStatus === 'loading' && (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0B101B]/95 pointer-events-none">
-                                    <div className="w-9 h-9 rounded-full border-2 border-[#2962FF]/25 border-t-[#2962FF] animate-spin" />
-                                    <span className="text-xs font-mono text-slate-400">
-                                        Loading {activeTvSymbol} chart feed...
-                                    </span>
-                                </div>
-                            )}
-                            {chartStatus === 'unavailable' && (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0B101B] px-6 text-center">
-                                    <Activity className="w-8 h-8 text-cyan-400/80" />
-                                    <p className="text-sm font-semibold text-white">
-                                        External Chart Feed Offline or Restricted
-                                    </p>
-                                    <p className="text-xs text-slate-400 max-w-md">
-                                        Open a free CosmoQuantAI workspace to access our native OrderFlow Heatmap, WallHunter L2 radar, and Liquidation Map directly.
-                                    </p>
-                                    <button
-                                        type="button"
-                                        onClick={onSignUp}
-                                        className="mt-1 px-5 py-2 rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-xs font-bold text-white transition-colors"
-                                    >
-                                        Open Free Terminal
-                                    </button>
-                                </div>
-                            )}
-                        </div>
+                            }
+                        >
+                            <LandingWallHunterChart
+                                tvSymbol={activeTvSymbol}
+                                onSignUp={onSignUp}
+                                heightClassName="h-[410px] md:h-[450px]"
+                            />
+                        </Suspense>
                     </div>
 
                     {/* Right Telemetry Column: WallHunter Signal Stream + Capital Rotation */}

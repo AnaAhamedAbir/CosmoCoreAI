@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
     Activity,
     ArrowRight,
@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import MarketTicker from '@/components/features/market/MarketTicker';
 import { useToast } from '@/context/ToastContext';
-import { loadTradingViewScript } from '@/utils/tradingViewLoader';
 import type { PublicView } from '../PublicWebsite';
 import type { BriefingTopic } from '../PublicBriefingModal';
 import {
@@ -35,6 +34,10 @@ import {
 } from './landingData';
 import { MarketWireTicker } from './MarketWireTicker';
 import { renderHighlightedPython } from './AIStrategySandbox';
+
+const LandingWallHunterChart = lazy(() =>
+    import('./LandingWallHunterChart').then((m) => ({ default: m.LandingWallHunterChart }))
+);
 
 const MOBILE_MODULE_ICONS: Record<PlatformModuleId, React.ReactNode> = {
     wallhunter: <Radar className="w-4 h-4 text-cyan-400" />,
@@ -531,7 +534,6 @@ export const MobileLandingPage: React.FC<MobileLandingPageProps> = ({
 }) => {
     const { showToast } = useToast();
     const [activeCategory, setActiveCategory] = useState<MarketCategory>('crypto');
-    const [chartStatus, setChartStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
     const [prompt, setPrompt] = useState(STRATEGY_PRESETS[0].prompt);
     const [activeResult, setActiveResult] = useState<StrategyPreset>(STRATEGY_PRESETS[0]);
     const [copied, setCopied] = useState(false);
@@ -581,77 +583,6 @@ export const MobileLandingPage: React.FC<MobileLandingPageProps> = ({
             if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
         };
     }, []);
-
-    // Strict IntersectionObserver lazy-mount for mobile thermal protection
-    useEffect(() => {
-        let cancelled = false;
-        let mountAttempted = false;
-        let observer: IntersectionObserver | undefined;
-        let fallbackTimer: number | undefined;
-
-        setChartStatus('loading');
-
-        const mountChart = () => {
-            if (cancelled || mountAttempted) return;
-            mountAttempted = true;
-            loadTradingViewScript(8000)
-                .then((tv) => {
-                    if (cancelled) return;
-                    const container = document.getElementById('homepage_chart');
-                    if (!container || !tv?.widget) {
-                        setChartStatus('unavailable');
-                        return;
-                    }
-                    container.innerHTML = '';
-                    new tv.widget({
-                        symbol: activeTvSymbol,
-                        interval: '60',
-                        autosize: true,
-                        container_id: 'homepage_chart',
-                        theme: 'Dark',
-                        style: '1',
-                        locale: 'en',
-                        toolbar_bg: '#0B101B',
-                        enable_publishing: false,
-                        allow_symbol_change: false,
-                        hide_top_toolbar: false,
-                        hide_legend: true,
-                        hide_side_toolbar: true,
-                        withdateranges: false,
-                        hotlist: false,
-                        calendar: false,
-                        save_image: false,
-                        studies: [],
-                    });
-                    setChartStatus('ready');
-                })
-                .catch(() => {
-                    if (!cancelled) setChartStatus('unavailable');
-                });
-        };
-
-        const el = document.getElementById('homepage_chart');
-        if (el && typeof IntersectionObserver !== 'undefined') {
-            observer = new IntersectionObserver(
-                ([entry]) => {
-                    if (entry.isIntersecting) {
-                        mountChart();
-                        observer?.disconnect();
-                    }
-                },
-                { rootMargin: '180px' }
-            );
-            observer.observe(el);
-        } else {
-            fallbackTimer = window.setTimeout(mountChart, 300);
-        }
-
-        return () => {
-            cancelled = true;
-            observer?.disconnect();
-            if (fallbackTimer) window.clearTimeout(fallbackTimer);
-        };
-    }, [activeTvSymbol]);
 
     const handleModuleJump = (id: PlatformModuleId) => {
         onSelectModule(id);
@@ -936,38 +867,22 @@ export const MobileLandingPage: React.FC<MobileLandingPageProps> = ({
                         })}
                     </div>
 
-                    {/* Portrait 9:10 Live Chart Container (Lazy-Loaded via IntersectionObserver) */}
-                    <div className="rounded-2xl overflow-hidden border border-white/15 bg-[#0B101B]/95 mb-4">
-                        <div className="flex items-center justify-between px-3.5 py-2.5 bg-[#0D1322] border-b border-white/10">
-                            <span className="text-[11px] font-mono text-slate-200 truncate">
-                                {activeTvSymbol}
-                            </span>
-                            <span className="text-[10px] font-mono font-bold text-[#089981]">LIVE CHART</span>
-                        </div>
-                        <div className="relative w-full aspect-[9/10] max-h-[340px]">
-                            <div id="homepage_chart" className="w-full h-full" />
-                            {chartStatus === 'loading' && (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B101B] pointer-events-none">
-                                    <div className="w-7 h-7 rounded-full border-2 border-[#2962FF]/25 border-t-[#2962FF] animate-spin" />
-                                    <span className="text-[11px] font-mono text-slate-400">
-                                        Loading {activeTvSymbol}...
-                                    </span>
+                    {/* Native WallHunter Portrait Lightweight Chart (Teaser Mode + Locked Pro Bar) */}
+                    <div className="mb-4">
+                        <Suspense
+                            fallback={
+                                <div className="aspect-[9/10] max-h-[340px] rounded-2xl border border-white/15 bg-[#0B101B]/95 flex items-center justify-center text-[11px] font-mono text-slate-400">
+                                    Loading WallHunter Engine...
                                 </div>
-                            )}
-                            {chartStatus === 'unavailable' && (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#0B101B] px-5 text-center">
-                                    <Activity className="w-7 h-7 text-cyan-400" />
-                                    <p className="text-xs font-bold text-white">External Feed Offline</p>
-                                    <button
-                                        type="button"
-                                        onClick={onSignUp}
-                                        className="px-4 py-2 rounded-full bg-[#2962FF] text-xs font-bold text-white"
-                                    >
-                                        Open Native Terminal
-                                    </button>
-                                </div>
-                            )}
-                        </div>
+                            }
+                        >
+                            <LandingWallHunterChart
+                                tvSymbol={activeTvSymbol}
+                                onSignUp={onSignUp}
+                                compact
+                                heightClassName="aspect-[9/10] max-h-[320px]"
+                            />
+                        </Suspense>
                     </div>
 
                     {/* Compact WallHunter Scanner List */}

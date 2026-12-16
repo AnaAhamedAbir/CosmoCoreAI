@@ -12,10 +12,20 @@ import {
     Globe,
     Calendar,
     Compass,
+    ChevronDown,
+    Radar,
+    BrainCircuit,
+    TrendingUp,
+    LineChart,
+    Flame,
+    Sparkles,
+    Bot,
+    Terminal,
 } from 'lucide-react';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { setPhoneViewMode, isThermalGuardActive } from '@/utils/deviceProfile';
 import HomePage, { CosmicStarBackground } from './HomePage';
+import { PLATFORM_MODULES, PlatformModuleId } from './landing/landingData';
 import type { LegalDocType } from './LegalPage';
 import type { BriefingTopic } from './PublicBriefingModal';
 
@@ -69,35 +79,53 @@ interface QuickJumpItem {
     view: PublicView;
     symbol?: string;
     sectionId?: string;
+    moduleId?: PlatformModuleId;
     keywords: string;
 }
 
+const NAV_MODULE_ICONS: Record<PlatformModuleId, React.ReactNode> = {
+    wallhunter: <Radar className="w-4 h-4 text-cyan-400" />,
+    'ml-studio': <BrainCircuit className="w-4 h-4 text-violet-400" />,
+    'sentiment-ai': <TrendingUp className="w-4 h-4 text-[#089981]" />,
+    backtester: <LineChart className="w-4 h-4 text-[#5B8DEF]" />,
+    'liquidation-map': <Flame className="w-4 h-4 text-amber-400" />,
+    'ai-builder': <Sparkles className="w-4 h-4 text-cyan-300" />,
+    bots: <Bot className="w-4 h-4 text-emerald-400" />,
+    'manual-api': <Terminal className="w-4 h-4 text-rose-400" />,
+};
+
 const QUICK_JUMP_ITEMS: QuickJumpItem[] = [
-    { id: 'wallhunter', label: 'WallHunter Liquidity Radar', category: 'Feature', view: 'Services', keywords: 'wallhunter whale trap orderbook liquidity' },
-    { id: 'heatmap', label: 'OrderFlow Heatmap Canvas', category: 'Feature', view: 'Services', keywords: 'orderflow heatmap depth cluster' },
-    { id: 'smartchase', label: 'Smart Chase SL & Brackets', category: 'Feature', view: 'Services', keywords: 'smart chase stop loss trailing risk' },
-    { id: 'aifoundry', label: 'AI Strategy Foundry Demo', category: 'Feature', view: 'Home', sectionId: 'ai-strategy-demo', keywords: 'ai foundry prompt python strategy code' },
+    { id: 'wallhunter', label: 'WallHunter Bot & OrderFlow Heatmap', category: 'Module', view: 'Home', moduleId: 'wallhunter', keywords: 'wallhunter bot whale trap orderbook liquidity heatmap' },
+    { id: 'ml-studio', label: 'ML Trading Studio (AutoML + SHAP)', category: 'Module', view: 'Home', moduleId: 'ml-studio', keywords: 'ml trading studio xgboost shap random forest automl forex crypto' },
+    { id: 'sentiment-ai', label: 'Sentiment AI & Smart Money Divergence', category: 'Module', view: 'Home', moduleId: 'sentiment-ai', keywords: 'sentiment ai nlp fear greed divergence news' },
+    { id: 'backtester', label: 'Quant Backtester & Simulator', category: 'Module', view: 'Home', moduleId: 'backtester', keywords: 'backtester simulation equity curve sharpe drawdown' },
+    { id: 'liquidation-map', label: 'Liquidation Map (Standard & GodMode)', category: 'Module', view: 'Home', moduleId: 'liquidation-map', keywords: 'liquidation map godmode pools funding oi leverage' },
+    { id: 'ai-builder', label: 'AI Strategy Builder & Foundry Sandbox', category: 'Module', view: 'Home', moduleId: 'ai-builder', keywords: 'ai strategy builder foundry prompt python pinescript visual' },
+    { id: 'bots', label: 'Automated Cloud Bots (Grid, Arb, Forex)', category: 'Module', view: 'Home', moduleId: 'bots', keywords: 'bot lab automated grid arbitrage lead lag forex smart chase' },
+    { id: 'manual-api', label: 'Manual API Trading Terminal', category: 'Module', view: 'Home', moduleId: 'manual-api', keywords: 'manual api trading terminal smart order form binance bybit okx' },
     { id: 'pricing', label: 'Pricing & Plan Specifications', category: 'Billing', view: 'Pricing', keywords: 'pricing pro free enterprise bdt usd' },
     { id: 'portfolio', label: 'Case Studies & Architecture', category: 'Proof', view: 'Portfolio', keywords: 'portfolio case study systems backtest' },
     { id: 'blog', label: 'Quant Research Blog', category: 'Research', view: 'Blog', keywords: 'blog research tutorial volatility' },
-    { id: 'btc', label: 'BTC/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'BTCUSDT', sectionId: 'homepage_chart_card', keywords: 'btc bitcoin chart usdt' },
-    { id: 'eth', label: 'ETH/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'ETHUSDT', sectionId: 'homepage_chart_card', keywords: 'eth ethereum chart usdt' },
-    { id: 'sol', label: 'SOL/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'SOLUSDT', sectionId: 'homepage_chart_card', keywords: 'sol solana chart usdt' },
+    { id: 'btc', label: 'BTC/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'BINANCE:BTCUSDT', sectionId: 'homepage_chart_card', keywords: 'btc bitcoin chart usdt' },
+    { id: 'eth', label: 'ETH/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'BINANCE:ETHUSDT', sectionId: 'homepage_chart_card', keywords: 'eth ethereum chart usdt' },
+    { id: 'sol', label: 'SOL/USDT Live Terminal Chart', category: 'Market', view: 'Home', symbol: 'BINANCE:SOLUSDT', sectionId: 'homepage_chart_card', keywords: 'sol solana chart usdt' },
+    { id: 'eurusd', label: 'EUR/USD Live Forex Chart', category: 'Market', view: 'Home', symbol: 'FX:EURUSD', sectionId: 'homepage_chart_card', keywords: 'eurusd forex fx euro dollar' },
+    { id: 'xauusd', label: 'XAU/USD Gold Spot Chart', category: 'Market', view: 'Home', symbol: 'OANDA:XAUUSD', sectionId: 'homepage_chart_card', keywords: 'xauusd gold commodity' },
 ];
 
 const PublicBrandLogo: React.FC<{ mobile?: boolean; thermalGuard?: boolean }> = ({
     mobile = false,
     thermalGuard = false,
 }) => (
-    <div className={`flex flex-row items-center select-none ${mobile ? 'gap-2' : 'gap-3'}`}>
+    <div className={`flex flex-row items-center select-none ${mobile ? 'gap-2' : 'gap-2.5'}`}>
         <img
             src="/logo-nav.webp"
             alt="CosmoQuantAI"
             decoding="async"
             fetchPriority="high"
-            className={`${mobile ? 'h-14' : 'h-[84px]'} w-auto object-contain shrink-0 ${thermalGuard ? '' : 'drop-shadow-[0_0_16px_rgba(99,102,241,0.55)]'}`}
+            className={`${mobile ? 'h-9' : 'h-10 md:h-11'} w-auto object-contain shrink-0 ${thermalGuard ? '' : 'drop-shadow-[0_0_12px_rgba(41,98,255,0.45)]'}`}
         />
-        <span className={`font-extrabold text-white tracking-tight whitespace-nowrap ${mobile ? 'text-base' : 'text-xl md:text-2xl'}`}>
+        <span className={`font-extrabold text-white tracking-tight whitespace-nowrap ${mobile ? 'text-base' : 'text-lg md:text-xl'}`}>
             CosmoQuantAI
         </span>
     </div>
@@ -128,15 +156,18 @@ const PublicHeader: React.FC<{
     onLogin: () => void;
     onSignUp: () => void;
     currentView: PublicView;
-    onNavigate: (view: PublicView, symbol?: string, sectionId?: string) => void;
+    onNavigate: (view: PublicView, symbol?: string, sectionId?: string, moduleId?: PlatformModuleId) => void;
 }> = ({ onLogin, onSignUp, currentView, onNavigate }) => {
     const navItems: PublicView[] = ['Services', 'Portfolio', 'Pricing', 'Blog'];
     const mobileNavItems: PublicView[] = ['Home', 'Services', 'Portfolio', 'Pricing', 'Blog'];
     const [scrolled, setScrolled] = useState(false);
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+    const [isPlatformMenuOpen, setIsPlatformMenuOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const searchRef = useRef<HTMLDivElement>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    const platformMenuRef = useRef<HTMLDivElement>(null);
     const headerRef = useRef<HTMLElement>(null);
 
     const deviceProfile = useDeviceProfile();
@@ -155,13 +186,22 @@ const PublicHeader: React.FC<{
             if (searchRef.current && !searchRef.current.contains(target)) {
                 setIsSearchOpen(false);
             }
+            if (platformMenuRef.current && !platformMenuRef.current.contains(target)) {
+                setIsPlatformMenuOpen(false);
+            }
             if (headerRef.current && !headerRef.current.contains(target)) {
                 setIsMobileMenuOpen(false);
             }
         };
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                setIsSearchOpen(true);
+                setIsPlatformMenuOpen(false);
+                searchInputRef.current?.focus();
+            } else if (e.key === 'Escape') {
                 setIsSearchOpen(false);
+                setIsPlatformMenuOpen(false);
                 setIsMobileMenuOpen(false);
             }
         };
@@ -175,7 +215,7 @@ const PublicHeader: React.FC<{
 
     const searchResults = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
-        if (!q) return QUICK_JUMP_ITEMS.slice(0, 6);
+        if (!q) return QUICK_JUMP_ITEMS.slice(0, 8);
         return QUICK_JUMP_ITEMS.filter(
             (item) =>
                 item.label.toLowerCase().includes(q) ||
@@ -188,23 +228,23 @@ const PublicHeader: React.FC<{
         setIsSearchOpen(false);
         setSearchQuery('');
         setIsMobileMenuOpen(false);
-        onNavigate(item.view, item.symbol, item.sectionId);
+        onNavigate(item.view, item.symbol, item.sectionId, item.moduleId);
     };
 
     const navBgClass = scrolled
         ? (thermalGuard
-            ? 'bg-[#050A14]/95 border-cyan-500/25 shadow-[0_0_30px_rgba(6,182,212,0.12)]'
-            : 'bg-[#050A14]/70 backdrop-blur-md border-cyan-500/20 shadow-[0_0_30px_rgba(6,182,212,0.1)]')
+            ? 'bg-[#070B14]/95 border-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.6)]'
+            : 'bg-[#070B14]/85 backdrop-blur-xl border-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.55)]')
         : (thermalGuard
-            ? 'bg-[#050A14]/85 border-white/10 shadow-lg'
-            : 'bg-[#050A14]/35 backdrop-blur-sm border-white/10 shadow-lg');
+            ? 'bg-[#070B14]/90 border-white/10 shadow-lg'
+            : 'bg-[#070B14]/55 backdrop-blur-md border-white/10 shadow-lg');
 
     return (
-        <header ref={headerRef} className={`fixed top-0 left-0 right-0 z-50 transition-all duration-500 flex flex-col items-center ${isPhoneMobileUI ? 'pt-2 px-2.5' : 'pt-3 px-4'} pointer-events-none`}>
-            <nav className={`pointer-events-auto w-full ${isPhoneMobileUI ? 'max-w-full py-1.5 px-3 rounded-xl' : `max-w-[95%] ${scrolled ? 'py-1.5 px-6 rounded-2xl' : 'py-2 px-7 rounded-2xl'}`} transition-all duration-500 border flex items-center justify-between gap-2 ${navBgClass}`}>
+        <header ref={headerRef} className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 flex flex-col items-center ${isPhoneMobileUI ? 'pt-2 px-2.5' : 'pt-2.5 px-4'} pointer-events-none`}>
+            <nav className={`pointer-events-auto w-full ${isPhoneMobileUI ? 'max-w-full py-1.5 px-3 rounded-xl' : 'max-w-[96%] 2xl:max-w-[1440px] py-2 px-5 rounded-full'} transition-all duration-300 border flex items-center justify-between gap-2 ${navBgClass}`}>
 
-                {/* Left: Logo + Nav */}
-                <div className="flex items-center gap-3 lg:gap-8 min-w-0">
+                {/* Left: Logo + Platform Mega-Dropdown + Nav */}
+                <div className="flex items-center gap-2.5 lg:gap-5 min-w-0">
                     <button
                         type="button"
                         onClick={() => setIsMobileMenuOpen((prev) => !prev)}
@@ -216,31 +256,97 @@ const PublicHeader: React.FC<{
                     </button>
                     <button
                         type="button"
-                        onClick={() => { onNavigate('Home'); setIsMobileMenuOpen(false); }}
-                        className="transform hover:scale-[1.03] transition-transform min-w-0"
+                        onClick={() => { onNavigate('Home'); setIsMobileMenuOpen(false); setIsPlatformMenuOpen(false); }}
+                        className="transform hover:scale-[1.02] transition-transform min-w-0"
                     >
                         <PublicBrandLogo mobile={isPhoneMobileUI} thermalGuard={thermalGuard} />
                     </button>
 
-                    <div className="hidden md:flex items-center gap-1">
+                    <div className={`${isPhoneMobileUI ? 'hidden' : 'hidden md:flex'} items-center gap-0.5`}>
+                        {/* TradingView-Style Platform 8-Module Dropdown */}
+                        <div ref={platformMenuRef} className="relative">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setIsPlatformMenuOpen((prev) => !prev);
+                                    setIsSearchOpen(false);
+                                }}
+                                aria-expanded={isPlatformMenuOpen}
+                                className={`inline-flex items-center gap-1 px-3.5 py-2 text-sm font-medium rounded-full transition-colors ${
+                                    isPlatformMenuOpen
+                                        ? 'bg-white/10 text-white'
+                                        : 'text-slate-300 hover:text-white hover:bg-white/5'
+                                }`}
+                            >
+                                <span>Platform</span>
+                                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isPlatformMenuOpen ? 'rotate-180 text-cyan-400' : 'text-slate-400'}`} />
+                            </button>
+
+                            {isPlatformMenuOpen && (
+                                <div className="absolute left-0 mt-3 w-[560px] rounded-2xl bg-[#0B101B]/95 backdrop-blur-xl border border-white/15 shadow-[0_24px_65px_rgba(0,0,0,0.85)] p-3 z-50">
+                                    <div className="px-2.5 py-1.5 mb-2 flex items-center justify-between border-b border-white/10">
+                                        <span className="text-[10px] font-mono font-bold uppercase tracking-[0.18em] text-cyan-400">
+                                            8 Institutional Modules
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setIsPlatformMenuOpen(false);
+                                                onNavigate('Home', undefined, 'homepage_chart_card');
+                                            }}
+                                            className="text-[11px] font-mono text-slate-400 hover:text-white transition-colors"
+                                        >
+                                            Market Summary →
+                                        </button>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                        {PLATFORM_MODULES.map((mod) => (
+                                            <button
+                                                key={mod.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setIsPlatformMenuOpen(false);
+                                                    onNavigate('Home', undefined, 'platform-hub', mod.id);
+                                                }}
+                                                className="flex items-start gap-2.5 p-2.5 rounded-xl hover:bg-white/[0.06] text-left transition-colors group"
+                                            >
+                                                <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
+                                                    {NAV_MODULE_ICONS[mod.id]}
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <p className="text-xs font-bold text-white group-hover:text-cyan-300 transition-colors">
+                                                        {mod.name}
+                                                    </p>
+                                                    <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
+                                                        {mod.badge}
+                                                    </p>
+                                                </div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
                         {navItems.map((item) => (
-                            <NavLink key={item} onClick={() => onNavigate(item)} isActive={currentView === item}>
+                            <NavLink key={item} onClick={() => { setIsPlatformMenuOpen(false); onNavigate(item); }} isActive={currentView === item}>
                                 {item}
                             </NavLink>
                         ))}
                     </div>
                 </div>
 
-                {/* Center: Working Quick-Jump Search */}
-                <div ref={searchRef} className="hidden lg:block flex-1 max-w-sm mx-6 relative">
+                {/* Center: TradingView-Style Pill Quick-Jump Search (Ctrl+K) */}
+                <div ref={searchRef} className="hidden lg:block flex-1 max-w-xs xl:max-w-sm mx-3 relative">
                     <div className="relative group">
-                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                            <Search className="h-3.5 w-3.5 text-slate-500 group-focus-within:text-cyan-400 transition-colors" />
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+                            <Search className="h-3.5 w-3.5 text-slate-400 group-focus-within:text-cyan-400 transition-colors" />
                         </div>
                         <input
+                            ref={searchInputRef}
                             type="text"
                             value={searchQuery}
-                            onFocus={() => setIsSearchOpen(true)}
+                            onFocus={() => { setIsSearchOpen(true); setIsPlatformMenuOpen(false); }}
                             onChange={(e) => {
                                 setSearchQuery(e.target.value);
                                 setIsSearchOpen(true);
@@ -250,44 +356,48 @@ const PublicHeader: React.FC<{
                                     handleSelectQuickJump(searchResults[0]);
                                 }
                             }}
-                            placeholder="Jump to WallHunter, BTC, Pricing..."
-                            className="w-full bg-white/5 border border-white/10 rounded-xl py-2 pl-9 pr-9 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500/50 focus:border-cyan-500/50 focus:bg-white/10 transition-all"
+                            placeholder="Search modules, BTC, EURUSD..."
+                            className="w-full bg-white/[0.06] border border-white/10 rounded-full py-1.5 pl-9 pr-14 text-xs sm:text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-[#2962FF]/60 focus:border-[#2962FF]/60 focus:bg-white/10 transition-all"
                         />
-                        {searchQuery && (
+                        {searchQuery ? (
                             <button
                                 type="button"
                                 onClick={() => setSearchQuery('')}
                                 aria-label="Clear quick jump search"
-                                className="absolute inset-y-0 right-2.5 flex items-center text-slate-500 hover:text-white"
+                                className="absolute inset-y-0 right-3 flex items-center text-slate-400 hover:text-white"
                             >
                                 <X className="w-3.5 h-3.5" />
                             </button>
+                        ) : (
+                            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[10px] font-mono text-slate-500">
+                                Ctrl+K
+                            </span>
                         )}
                     </div>
 
                     {isSearchOpen && (
-                        <div className="absolute left-0 right-0 mt-2 rounded-2xl bg-[#070F20] border border-cyan-500/25 shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-50">
-                            <div className="px-3.5 py-2 border-b border-white/5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <div className="absolute left-0 right-0 mt-2.5 rounded-2xl bg-[#0B101B] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden z-50">
+                            <div className="px-3.5 py-2 border-b border-white/10 flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
                                 <span className="flex items-center gap-1.5"><Compass className="w-3 h-3 text-cyan-400" /> Quick Jump</span>
-                                <span>Enter to select</span>
+                                <span>Enter to open</span>
                             </div>
-                            <div className="max-h-72 overflow-y-auto divide-y divide-white/5">
+                            <div className="max-h-80 overflow-y-auto divide-y divide-white/5">
                                 {searchResults.length > 0 ? searchResults.map((item) => (
                                     <button
                                         key={item.id}
                                         type="button"
                                         onClick={() => handleSelectQuickJump(item)}
-                                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-cyan-500/10 transition-colors group"
+                                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-white/[0.06] transition-colors group"
                                     >
                                         <div>
-                                            <p className="text-xs font-semibold text-slate-200 group-hover:text-cyan-300 transition-colors">{item.label}</p>
+                                            <p className="text-xs font-semibold text-slate-100 group-hover:text-cyan-300 transition-colors">{item.label}</p>
                                             <p className="text-[10px] font-mono text-slate-500">{item.category} • {item.view}</p>
                                         </div>
                                         <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 shrink-0" />
                                     </button>
                                 )) : (
                                     <div className="px-4 py-5 text-center text-xs text-slate-500">
-                                        No matching module or pair. Try &ldquo;WallHunter&rdquo;, &ldquo;Pricing&rdquo;, or &ldquo;BTC&rdquo;.
+                                        No matching module or pair. Try &ldquo;WallHunter&rdquo;, &ldquo;ML Studio&rdquo;, &ldquo;Liquidation&rdquo;, or &ldquo;BTC&rdquo;.
                                     </div>
                                 )}
                             </div>
@@ -296,12 +406,12 @@ const PublicHeader: React.FC<{
                 </div>
 
                 {/* Right: Actions */}
-                <div className="flex items-center gap-2 md:gap-3 shrink-0">
+                <div className="flex items-center gap-2 md:gap-2.5 shrink-0">
                     {deviceProfile.isPhone && !isPhoneMobileUI && (
                         <button
                             type="button"
                             onClick={() => setPhoneViewMode('mobile')}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold uppercase tracking-wider"
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold uppercase tracking-wider"
                         >
                             <Smartphone className="w-3.5 h-3.5" />
                             <span>Mobile UI</span>
@@ -309,29 +419,26 @@ const PublicHeader: React.FC<{
                     )}
 
                     {/* Live system badge */}
-                    <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+                    <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#089981]/10 border border-[#089981]/25">
                         <span className="relative flex h-1.5 w-1.5">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#089981] opacity-75"></span>
+                            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#089981]"></span>
                         </span>
-                        <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wide">Online</span>
+                        <span className="text-[10px] font-mono font-bold text-emerald-300 uppercase tracking-wide">Online</span>
                     </div>
-
-                    <div className="w-px h-5 bg-white/10 hidden md:block" />
 
                     <button
                         type="button"
                         onClick={onLogin}
-                        className={`${isPhoneMobileUI ? 'text-xs px-2.5 py-1.5' : 'hidden md:block text-sm px-3 py-2'} font-medium text-slate-300 hover:text-white transition-colors rounded-lg hover:bg-white/5 whitespace-nowrap`}
+                        className={`${isPhoneMobileUI ? 'text-xs px-2.5 py-1.5' : 'hidden md:block text-sm px-3.5 py-1.5'} font-medium text-slate-200 hover:text-white transition-colors rounded-full hover:bg-white/10 whitespace-nowrap`}
                     >
                         Log In
                     </button>
                     <button
                         type="button"
                         onClick={onSignUp}
-                        className={`relative overflow-hidden font-semibold rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 text-white shadow-[0_0_20px_rgba(6,182,212,0.4)] hover:shadow-[0_0_30px_rgba(6,182,212,0.6)] transition-all hover:scale-105 group whitespace-nowrap ${isPhoneMobileUI ? 'text-xs px-3 py-2' : 'text-sm px-5 py-2.5'}`}
+                        className={`font-semibold rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-white shadow-[0_0_24px_rgba(41,98,255,0.4)] transition-all whitespace-nowrap ${isPhoneMobileUI ? 'text-xs px-3.5 py-1.5' : 'text-sm px-5 py-2'}`}
                     >
-                        <span className="absolute inset-0 bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity" />
                         Get Started
                     </button>
                 </div>
@@ -372,24 +479,47 @@ const PublicHeader: React.FC<{
                             )}
                         </div>
                     ) : (
-                        <div className="grid grid-cols-2 gap-1.5">
-                            {mobileNavItems.map((item) => (
-                                <button
-                                    key={item}
-                                    type="button"
-                                    onClick={() => {
-                                        onNavigate(item);
-                                        setIsMobileMenuOpen(false);
-                                    }}
-                                    className={`px-3 py-2 rounded-lg text-xs font-semibold text-left transition-colors ${
-                                        currentView === item
-                                            ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                                            : 'bg-white/5 text-slate-300 border border-white/5'
-                                    }`}
-                                >
-                                    {item}
-                                </button>
-                            ))}
+                        <div className="space-y-3">
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {mobileNavItems.map((item) => (
+                                    <button
+                                        key={item}
+                                        type="button"
+                                        onClick={() => {
+                                            onNavigate(item);
+                                            setIsMobileMenuOpen(false);
+                                        }}
+                                        className={`px-3 py-2 rounded-lg text-xs font-semibold text-left transition-colors ${
+                                            currentView === item
+                                                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                                                : 'bg-white/5 text-slate-300 border border-white/5'
+                                        }`}
+                                    >
+                                        {item}
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="pt-2 border-t border-white/10">
+                                <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400 mb-1.5 px-0.5">
+                                    8 Platform Modules
+                                </p>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    {PLATFORM_MODULES.map((mod) => (
+                                        <button
+                                            key={mod.id}
+                                            type="button"
+                                            onClick={() => {
+                                                onNavigate('Home', undefined, 'platform-hub', mod.id);
+                                                setIsMobileMenuOpen(false);
+                                            }}
+                                            className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-slate-200 text-left flex items-center gap-1.5 truncate"
+                                        >
+                                            <span className="shrink-0">{NAV_MODULE_ICONS[mod.id]}</span>
+                                            <span className="truncate">{mod.shortName}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     )}
                     <div className="pt-1.5 border-t border-white/10 flex items-center justify-between gap-2">
@@ -427,7 +557,7 @@ const PublicHeader: React.FC<{
 
 const PublicFooter: React.FC<{
     onOpenLegal: (doc: LegalDocType) => void;
-    onNavigateView: (view: PublicView) => void;
+    onNavigateView: (view: PublicView, symbol?: string, sectionId?: string, moduleId?: PlatformModuleId) => void;
     onOpenBriefing: (topic?: BriefingTopic) => void;
 }> = ({ onOpenLegal, onNavigateView, onOpenBriefing }) => {
     const [newsletterEmail, setNewsletterEmail] = useState('');
@@ -505,15 +635,15 @@ const PublicFooter: React.FC<{
                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Platform</h3>
                         <ul className="space-y-2.5">
                             {([
-                                { label: 'WallHunter & Heatmaps', view: 'Services' as PublicView },
-                                { label: 'AI Strategy Foundry', view: 'Services' as PublicView },
-                                { label: 'Backtester & Bot Lab', view: 'Services' as PublicView },
-                                { label: 'System Case Studies', view: 'Portfolio' as PublicView },
+                                { label: 'WallHunter & Liquidation Map', moduleId: 'wallhunter' as PlatformModuleId },
+                                { label: 'ML Trading Studio & Sentiment AI', moduleId: 'ml-studio' as PlatformModuleId },
+                                { label: 'Backtester & AI Strategy Builder', moduleId: 'backtester' as PlatformModuleId },
+                                { label: 'Cloud Bots & Manual API Terminal', moduleId: 'bots' as PlatformModuleId },
                             ]).map((item) => (
                                 <li key={item.label}>
                                     <button
                                         type="button"
-                                        onClick={() => onNavigateView(item.view)}
+                                        onClick={() => onNavigateView('Home', undefined, 'platform-hub', item.moduleId)}
                                         className="text-sm text-slate-400 hover:text-cyan-400 transition-colors text-left"
                                     >
                                         {item.label}
@@ -606,8 +736,9 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
         return 'terms';
     }, [location.search]);
 
-    const [focusedSymbol, setFocusedSymbol] = useState<string>('BTCUSDT');
+    const [focusedSymbol, setFocusedSymbol] = useState<string>('BINANCE:BTCUSDT');
     const [focusSectionReq, setFocusSectionReq] = useState<{ id: string; nonce: number } | null>(null);
+    const [focusedModuleReq, setFocusedModuleReq] = useState<{ id: PlatformModuleId; nonce: number } | null>(null);
     const [briefingState, setBriefingState] = useState<{ open: boolean; topic: BriefingTopic }>({
         open: false,
         topic: 'demo',
@@ -626,15 +757,26 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
-    const navigateTo = (view: PublicView, symbol?: string, sectionId?: string) => {
+    const navigateTo = (
+        view: PublicView,
+        symbol?: string,
+        sectionId?: string,
+        moduleId?: PlatformModuleId
+    ) => {
         if (symbol) setFocusedSymbol(symbol);
         const targetPath = VIEW_TO_PATH[view] || '/';
         if (location.pathname !== targetPath || location.search) {
             navigate(targetPath);
         }
-        if (sectionId) {
+        if (moduleId) {
+            setFocusSectionReq(null);
+            setFocusedModuleReq({ id: moduleId, nonce: Date.now() });
+        } else if (sectionId) {
+            setFocusedModuleReq(null);
             setFocusSectionReq({ id: sectionId, nonce: Date.now() });
         } else {
+            setFocusSectionReq(null);
+            setFocusedModuleReq(null);
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
     };
@@ -665,6 +807,7 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
                         onOpenBriefing={openBriefing}
                         focusedSymbol={focusedSymbol}
                         focusSectionReq={focusSectionReq}
+                        focusedModuleReq={focusedModuleReq}
                     />
                 );
         }
@@ -681,7 +824,7 @@ const PublicWebsite: React.FC<PublicWebsiteProps> = ({ onLogin, onSignUp }) => {
                 onNavigate={navigateTo}
             />
             <div className={`flex flex-col flex-grow origin-top ${shouldWarp ? 'animate-warp-in' : ''}`}>
-                <main className={`flex-grow ${isPhoneMobileUI ? 'pt-20' : 'pt-28 md:pt-32'} relative z-10`}>
+                <main className={`flex-grow ${isPhoneMobileUI ? 'pt-16' : 'pt-20 md:pt-24'} relative z-10`}>
                     <Suspense fallback={<div className="min-h-[60vh]" />}>
                         {renderContent()}
                     </Suspense>

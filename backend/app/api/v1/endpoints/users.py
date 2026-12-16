@@ -330,7 +330,7 @@ def update_user_security(
         normalized_ips = []
         seen = set()
         for raw_ip in security_update.allowed_ips:
-            entry = str(raw_ip or "").strip()
+            entry = (raw_ip or "").strip()
             if not entry:
                 continue
             try:

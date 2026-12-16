@@ -109,17 +109,13 @@ class TestSessionMonitorAndProfilePrefs(unittest.TestCase):
 
         # Monday 13:01 UTC -> triggers New York Session Start + London/NY Overlap
         fixed_now = datetime(2026, 12, 14, 13, 1, 0, tzinfo=timezone.utc)
-
-        class _FrozenDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed_now
+        frozen_dt = SimpleNamespace(now=lambda tz=None: fixed_now)
 
         send_mock = AsyncMock(return_value=True)
         with (
             patch("app.services.session_monitor.SessionLocal", return_value=fake_db),
             patch("app.services.session_monitor.get_redis_client", return_value=fake_redis),
-            patch("app.services.session_monitor.datetime", _FrozenDateTime),
+            patch("app.services.session_monitor.datetime", frozen_dt),
             patch.object(
                 SessionMonitorService,
                 "_get_price_snapshot",
@@ -174,18 +170,14 @@ class TestSessionMonitorAndProfilePrefs(unittest.TestCase):
 
         # Tuesday 08:01 UTC -> London Session Start
         fixed_now = datetime(2026, 12, 15, 8, 1, 0, tzinfo=timezone.utc)
-
-        class _FrozenDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed_now
+        frozen_dt = SimpleNamespace(now=lambda tz=None: fixed_now)
 
         # First user returns False (failed delivery), second user succeeds
         send_mock = AsyncMock(side_effect=[False, True])
         with (
             patch("app.services.session_monitor.SessionLocal", return_value=fake_db),
             patch("app.services.session_monitor.get_redis_client", return_value=fake_redis),
-            patch("app.services.session_monitor.datetime", _FrozenDateTime),
+            patch("app.services.session_monitor.datetime", frozen_dt),
             patch.object(SessionMonitorService, "_get_price_snapshot", new=AsyncMock(return_value="")),
             patch("app.services.session_monitor.NotificationService.send_message", new=send_mock),
         ):
@@ -222,17 +214,13 @@ class TestSessionMonitorAndProfilePrefs(unittest.TestCase):
 
         # Monday 00:06 UTC
         fixed_now = datetime(2026, 12, 14, 0, 6, 0, tzinfo=timezone.utc)
-
-        class _FrozenDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed_now
+        frozen_dt = SimpleNamespace(now=lambda tz=None: fixed_now)
 
         send_mock = AsyncMock(return_value=True)
         with (
             patch("app.services.session_monitor.SessionLocal", return_value=fake_db),
             patch("app.services.session_monitor.get_redis_client", return_value=fake_redis),
-            patch("app.services.session_monitor.datetime", _FrozenDateTime),
+            patch("app.services.session_monitor.datetime", frozen_dt),
             patch.object(SessionMonitorService, "_get_price_snapshot", new=AsyncMock(return_value="")),
             patch("app.services.session_monitor.NotificationService.send_message", new=send_mock),
         ):

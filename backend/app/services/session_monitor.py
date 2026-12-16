@@ -13,6 +13,7 @@ All session times are based on international standards (UTC).
 
 import logging
 from datetime import datetime, timezone
+from typing import Dict, Tuple, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.db.session import SessionLocal
 from app.models import User
@@ -22,10 +23,27 @@ from app.utils import get_redis_client
 
 logger = logging.getLogger(__name__)
 
+
+class SessionConfig(TypedDict):
+    start: Tuple[int, int]
+    end: Tuple[int, int]
+    icon: str
+    field: str
+    volatility: str
+    pairs: str
+
+
+class OverlapConfig(TypedDict):
+    name: str
+    start: Tuple[int, int]
+    end: Tuple[int, int]
+    icon: str
+
+
 # ============================================================
 # INTERNATIONAL STANDARD SESSION TIMES (UTC)
 # ============================================================
-SESSIONS = {
+SESSIONS: Dict[str, SessionConfig] = {
     "Sydney": {
         "start": (22, 0),   # 22:00 UTC → 04:00 BDT
         "end":   (7, 0),    # 07:00 UTC → 13:00 BDT
@@ -63,7 +81,7 @@ SESSIONS = {
 # ============================================================
 # OVERLAP WINDOW (Highest Volatility: London + New York)
 # ============================================================
-OVERLAP = {
+OVERLAP: OverlapConfig = {
     "name": "London & New York Overlap",
     "start": (13, 0),  # 13:00 UTC → 19:00 BDT
     "end":   (17, 0),  # 17:00 UTC → 23:00 BDT

@@ -1,5 +1,6 @@
 import logging
 import time
+from typing import Any, Dict, Optional, Tuple
 import telegram
 from telegram.request import HTTPXRequest
 from sqlalchemy.orm import Session
@@ -14,7 +15,7 @@ DEFAULT_TELEGRAM_TIMEOUT = 30.0
 _SUPPORTED_IN_APP_CATEGORIES = ("manual_trade", "wallhunter", "ml_training", "market_alerts")
 _SETTINGS_CACHE_TTL_SEC = 30.0
 # Key: (bind_id, user_id) -> (expires_ts, cached_snapshot_dict_or_None)
-_NOTIFICATION_SETTINGS_CACHE = {}
+_NOTIFICATION_SETTINGS_CACHE: Dict[Tuple[int, int], Tuple[float, Optional[Dict[str, Any]]]] = {}
 
 
 def _make_bot(token: str) -> telegram.Bot:
@@ -40,9 +41,13 @@ class NotificationService:
             _NOTIFICATION_SETTINGS_CACHE.pop(k, None)
 
     @staticmethod
-    def _get_cached_user_settings(db: Session, user_id: int, alert_type: str = None):
+    def _get_cached_user_settings(
+        db: Session,
+        user_id: int,
+        alert_type: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         bind_id = id(db.get_bind()) if hasattr(db, "get_bind") else id(db)
-        cache_key = (bind_id, int(user_id))
+        cache_key = (bind_id, user_id)
         now_ts = time.time()
         cached = _NOTIFICATION_SETTINGS_CACHE.get(cache_key)
         if cached is not None and now_ts < cached[0]:
@@ -51,6 +56,7 @@ class NotificationService:
         row = db.query(NotificationSettings).filter(
             NotificationSettings.user_id == user_id
         ).first()
+        snap: Optional[Dict[str, Any]]
         if not row:
             snap = None
         else:
@@ -75,11 +81,11 @@ class NotificationService:
         db: Session,
         user_id: int,
         message: str,
-        parse_mode: str = None,
-        alert_type: str = None,
+        parse_mode: Optional[str] = None,
+        alert_type: Optional[str] = None,
         skip_in_app: bool = False,
-        in_app_category: str = None,
-    ):
+        in_app_category: Optional[str] = None,
+    ) -> bool:
         """
         Sends a Telegram message to the user if notifications are enabled.
         """
@@ -179,10 +185,10 @@ class NotificationService:
         db: Session,
         user_id: int,
         voice_path: str,
-        caption: str = None,
-        parse_mode: str = None,
+        caption: Optional[str] = None,
+        parse_mode: Optional[str] = None,
         skip_in_app: bool = False,
-        in_app_category: str = None,
+        in_app_category: Optional[str] = None,
     ):
         """
         Sends an audio/voice file to the user via Telegram.
@@ -231,7 +237,13 @@ class NotificationService:
             logger.error(f"[TelegramNotify] Failed to send voice message to {user_id}: {e}")
 
     @staticmethod
-    async def send_photo(db: Session, user_id: int, photo_url: str, caption: str = None, parse_mode: str = None):
+    async def send_photo(
+        db: Session,
+        user_id: int,
+        photo_url: str,
+        caption: Optional[str] = None,
+        parse_mode: Optional[str] = None,
+    ):
         """
         Sends a photo to the user via Telegram.
         Downloads the image first to bypass CDN restrictions (e.g. Google's lh3 CDN).
@@ -281,10 +293,10 @@ class NotificationService:
         db: Session,
         user_id: int,
         photo_bytes: bytes,
-        caption: str = None,
-        parse_mode: str = None,
+        caption: Optional[str] = None,
+        parse_mode: Optional[str] = None,
         skip_in_app: bool = False,
-        in_app_category: str = None,
+        in_app_category: Optional[str] = None,
     ):
         """
         Sends a photo from memory (bytes) to the user via Telegram.
@@ -352,7 +364,7 @@ class NotificationService:
             return False, str(e)
 
     @staticmethod
-    async def broadcast_admin_alert(db: Session, message: str, parse_mode: str = None):
+    async def broadcast_admin_alert(db: Session, message: str, parse_mode: Optional[str] = None):
         """
         Sends a system-level broadcast alert strictly to SUPERUSER accounts with active Telegram notifications.
         Multi-tenant SaaS safe: never leaks admin/system alerts to regular customers.
@@ -397,7 +409,7 @@ class NotificationService:
             logger.error(f"[TelegramNotify] Broadcast failed: {e}")
 
     @staticmethod
-    def broadcast_admin_alert_sync(db: Session, message: str, parse_mode: str = None):
+    def broadcast_admin_alert_sync(db: Session, message: str, parse_mode: Optional[str] = None):
         """
         Synchronous wrapper for broadcast_admin_alert.
         """

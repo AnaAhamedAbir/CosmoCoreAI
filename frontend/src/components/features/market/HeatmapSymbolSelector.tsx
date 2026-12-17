@@ -24,6 +24,7 @@ export interface HeatmapSymbolSelectorProps {
     onSymbolChange: (newSymbol: string) => void;
     onExchangeChange: (newExchange: string) => void;
     compact?: boolean;
+    fullWidth?: boolean;
 }
 
 type MarketFilterTab = 'all' | 'favorites' | 'spot' | 'futures';
@@ -79,6 +80,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     onSymbolChange,
     onExchangeChange,
     compact = false,
+    fullWidth = false,
 }) => {
     const [exchanges, setExchanges] = useState<string[]>(['binance']);
     const [markets, setMarkets] = useState<string[]>(['BTC/USDT']);
@@ -997,13 +999,15 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     ) : null;
 
     return (
-        <div className="relative">
+        <div className={`relative ${fullWidth ? 'w-full min-w-0' : ''}`}>
             {/* Sleek Pro Terminal Trigger Pill */}
             <button
                 ref={triggerRef}
                 type="button"
                 onClick={() => (isDropdownOpen ? setIsDropdownOpen(false) : openDropdown())}
                 className={`group flex items-center justify-between border transition-colors cursor-pointer ${
+                    fullWidth ? 'w-full min-w-0 ' : ''
+                }${
                     compact ? 'gap-2 px-2 py-1 rounded-lg h-8' : 'gap-2.5 px-2.5 py-1.5 rounded-xl h-10'
                 } ${
                     isDropdownOpen

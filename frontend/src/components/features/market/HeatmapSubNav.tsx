@@ -36,6 +36,7 @@ interface HeatmapSubNavProps {
     onToggleBidAsk?: () => void;
     onToggleMarkPrice?: () => void;
     onToggleCrosshairDelta?: () => void;
+    isPhoneMobileUI?: boolean;
 }
 
 export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
@@ -67,6 +68,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     onToggleBidAsk,
     onToggleMarkPrice,
     onToggleCrosshairDelta,
+    isPhoneMobileUI = false,
 }) => {
     const isHeatmapOn = showHeatmap !== undefined ? showHeatmap : showVPVR;
     const handleHeatmapClick = onToggleHeatmap || onToggleVPVR;
@@ -77,155 +79,213 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     const overlayIdleClass =
         'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/50 dark:hover:bg-white/[0.04]';
 
+    const overlayPills = (
+        <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 overflow-x-auto hide-scrollbar">
+            {handleHeatmapClick && (
+                <button
+                    type="button"
+                    onClick={handleHeatmapClick}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isHeatmapOn ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle L2 Liquidity Heatmap (250-Level Bookmap)"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isHeatmapOn ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>L2 Heatmap</span>
+                </button>
+            )}
+
+            {hasIndependentVpvr && (
+                <button
+                    type="button"
+                    onClick={onToggleVPVR}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showVPVR ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Volume Profile Visible Range (VPVR)"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showVPVR ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>VPVR</span>
+                </button>
+            )}
+
+            {onToggleFootprint && (
+                <button
+                    type="button"
+                    onClick={onToggleFootprint}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showFootprint ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Bid/Ask Footprint Clusters"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showFootprint ? 'bg-amber-400' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>Footprint</span>
+                </button>
+            )}
+
+            {onToggleCVD && (
+                <button
+                    type="button"
+                    onClick={onToggleCVD}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showCVD ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Cumulative Volume Delta (CVD) Sub-Pane"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showCVD ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>CVD</span>
+                </button>
+            )}
+
+            {onToggleLastPriceLine && (
+                <button
+                    type="button"
+                    onClick={onToggleLastPriceLine}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showLastPriceLine ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Main Last Traded Price Line"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showLastPriceLine ? 'bg-slate-700 dark:bg-slate-200' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>Last Line</span>
+                </button>
+            )}
+
+            {onToggleBidAsk && (
+                <button
+                    type="button"
+                    onClick={onToggleBidAsk}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showBidAsk ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Live Best Bid / Best Ask Spread Lines & Corridor"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showBidAsk ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>BBO Lines</span>
+                </button>
+            )}
+
+            {onToggleMarkPrice && (
+                <button
+                    type="button"
+                    onClick={onToggleMarkPrice}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showMarkPrice ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Futures Mark Price Line & Last–Mark Basis"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showMarkPrice ? 'bg-amber-400' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>Mark</span>
+                </button>
+            )}
+
+            {onToggleCrosshairDelta && (
+                <button
+                    type="button"
+                    onClick={onToggleCrosshairDelta}
+                    className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        showCrosshairDelta ? overlayActiveClass : overlayIdleClass
+                    }`}
+                    title="Toggle Crosshair Hover % Delta HUD (Shift+Click any price to pin an Anchor)"
+                >
+                    <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            showCrosshairDelta ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                    />
+                    <span>Δ% Ruler</span>
+                </button>
+            )}
+        </div>
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <div className="cosmo-heatmap-subnav flex flex-col gap-2 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-2.5 py-2">
+                {/* Row A: Horizontally scrollable single-line overlay toggles */}
+                {overlayPills}
+
+                {/* Row B: 2-Column Pro Suite & ML Indicators (Portal-rendered so never clipped) */}
+                <div className="grid grid-cols-2 gap-1.5">
+                    <AdvancedMetricsDropdown
+                        settings={advancedMetrics}
+                        onSettingsChange={onAdvancedMetricsChange}
+                        isPhoneMobileUI
+                    />
+                    <MLIndicatorsDropdown
+                        activeModelId={activeMLModelId}
+                        onSelectModel={setActiveMLModelId}
+                        symbol={symbol}
+                        isPhoneMobileUI
+                    />
+                </div>
+
+                {/* Row C: Full-width Whale Filter + Presets + Split Chart */}
+                <VolumeFilterControl
+                    threshold={volumeThreshold}
+                    onThresholdChange={setVolumeThreshold}
+                    mode={volumeMode}
+                    onModeChange={setVolumeMode}
+                    isPhoneMobileUI
+                    mobileTrailingSlot={
+                        onAddChart ? (
+                            <button
+                                type="button"
+                                onClick={onAddChart}
+                                disabled={isAddChartDisabled}
+                                className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-1 rounded-lg border transition-colors bg-white dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.1] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                                title={
+                                    isAddChartDisabled
+                                        ? 'Maximum 4 charts active'
+                                        : 'Split workspace with an additional chart panel'
+                                }
+                            >
+                                <Plus className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                                <span>Split</span>
+                                <span className="text-[9.5px] tabular-nums text-slate-500 dark:text-slate-400">
+                                    {chartsCount}/4
+                                </span>
+                            </button>
+                        ) : undefined
+                    }
+                />
+            </div>
+        );
+    }
+
     return (
         <div className="cosmo-heatmap-subnav flex flex-nowrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
             {/* Left: 1-Click Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
             <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
-                <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 overflow-x-auto hide-scrollbar">
-                    {handleHeatmapClick && (
-                        <button
-                            type="button"
-                            onClick={handleHeatmapClick}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                isHeatmapOn ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle L2 Liquidity Heatmap (250-Level Bookmap)"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    isHeatmapOn ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>L2 Heatmap</span>
-                        </button>
-                    )}
-
-                    {hasIndependentVpvr && (
-                        <button
-                            type="button"
-                            onClick={onToggleVPVR}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showVPVR ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Volume Profile Visible Range (VPVR)"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showVPVR ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>VPVR</span>
-                        </button>
-                    )}
-
-                    {onToggleFootprint && (
-                        <button
-                            type="button"
-                            onClick={onToggleFootprint}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showFootprint ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Bid/Ask Footprint Clusters"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showFootprint ? 'bg-amber-400' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>Footprint</span>
-                        </button>
-                    )}
-
-                    {onToggleCVD && (
-                        <button
-                            type="button"
-                            onClick={onToggleCVD}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showCVD ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Cumulative Volume Delta (CVD) Sub-Pane"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showCVD ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>CVD</span>
-                        </button>
-                    )}
-
-                    {onToggleLastPriceLine && (
-                        <button
-                            type="button"
-                            onClick={onToggleLastPriceLine}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showLastPriceLine ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Main Last Traded Price Line"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showLastPriceLine ? 'bg-slate-700 dark:bg-slate-200' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>Last Line</span>
-                        </button>
-                    )}
-
-                    {onToggleBidAsk && (
-                        <button
-                            type="button"
-                            onClick={onToggleBidAsk}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showBidAsk ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Live Best Bid / Best Ask Spread Lines & Corridor"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showBidAsk ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>BBO Lines</span>
-                        </button>
-                    )}
-
-                    {onToggleMarkPrice && (
-                        <button
-                            type="button"
-                            onClick={onToggleMarkPrice}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showMarkPrice ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Futures Mark Price Line & Last–Mark Basis"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showMarkPrice ? 'bg-amber-400' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>Mark</span>
-                        </button>
-                    )}
-
-                    {onToggleCrosshairDelta && (
-                        <button
-                            type="button"
-                            onClick={onToggleCrosshairDelta}
-                            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                showCrosshairDelta ? overlayActiveClass : overlayIdleClass
-                            }`}
-                            title="Toggle Crosshair Hover % Delta HUD (Shift+Click any price to pin an Anchor)"
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    showCrosshairDelta ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>Δ% Ruler</span>
-                        </button>
-                    )}
-                </div>
+                {overlayPills}
 
                 <div className="shrink-0">
                     <AdvancedMetricsDropdown

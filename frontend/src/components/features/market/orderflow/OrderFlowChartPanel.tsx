@@ -592,7 +592,7 @@ export const OrderFlowChartPanel = React.memo<{
                         />
                     )}
                     
-                    <div className="flex items-center bg-slate-200/70 dark:bg-[#090D16] p-[2px] rounded-lg border border-slate-200 dark:border-white/[0.08]">
+                    <div className="flex items-center shrink-0 bg-slate-200/70 dark:bg-[#090D16] p-[2px] rounded-lg border border-slate-200 dark:border-white/[0.08]">
                         <button 
                             type="button"
                             onClick={() => setIsTradingViewMode(false)} 
@@ -640,7 +640,7 @@ export const OrderFlowChartPanel = React.memo<{
                                     console.error("Failed to stop bot from chart panel", err);
                                 }
                             }}
-                            className="px-2 py-[3px] text-[10px] font-mono tabular-nums font-semibold rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white border border-rose-500/25 flex items-center gap-1 transition-colors cursor-pointer"
+                            className="shrink-0 whitespace-nowrap px-2 py-[3px] text-[10px] font-mono tabular-nums font-semibold rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white border border-rose-500/25 flex items-center gap-1 transition-colors cursor-pointer"
                             title="Stop WallHunter Bot"
                         >
                             <X className="w-3 h-3 shrink-0" />
@@ -698,11 +698,11 @@ export const OrderFlowChartPanel = React.memo<{
                         </Suspense>)}
                         </>
                     ) : (
-                        <div className="flex gap-1">
+                        <div className="flex gap-1 shrink-0">
                             <button 
                                 type="button"
                                 onClick={() => setIsWallHunterOpen(true)}
-                                className="px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 flex items-center gap-1 transition-colors cursor-pointer"
+                                className="shrink-0 whitespace-nowrap px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 flex items-center gap-1 transition-colors cursor-pointer"
                                 title="Deploy L2 WallHunter Bot for this pair"
                             >
                                 <Zap className="w-3 h-3 shrink-0" />

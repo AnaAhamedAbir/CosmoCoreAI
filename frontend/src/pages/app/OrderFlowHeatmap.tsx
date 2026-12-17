@@ -924,9 +924,9 @@ const OrderFlowHeatmap: React.FC = () => {
     }, [activeChart, chartPrices, currentPrice]);
 
     // Decouple L2 Depth & Wall filtering/sorting from high-frequency currentPrice ticks
-    // and skip completely on phone (<768px) where the center L2 Radar is hidden.
+    // and skip completely whenever the Command Deck is collapsed (default on phones).
     const l2DepthAndWallsSummary = useMemo(() => {
-        if (isPhoneMobileUI || !showSubNav) {
+        if (!showSubNav) {
             return {
                 bidDomPct: 50,
                 sortedBuyWalls: [] as { price: number; type: 'buy' | 'sell'; size?: number }[],
@@ -974,7 +974,7 @@ const OrderFlowHeatmap: React.FC = () => {
             sortedSellWalls,
             totalWalls: activeWallsList.length,
         };
-    }, [bids, asks, walls, activeChart, volumeThreshold, volumeMode, chartWallsTick, isPhoneMobileUI, showSubNav]);
+    }, [bids, asks, walls, activeChart, volumeThreshold, volumeMode, chartWallsTick, showSubNav]);
 
     // Under thermal guard (Redmi Pad 2 Pro), quantize reference price to 4 sig-figs so sub-tick jitters don't churn radar distances
     const radarRefPrice = useMemo(() => {
@@ -984,7 +984,7 @@ const OrderFlowHeatmap: React.FC = () => {
     }, [activeDisplayPrice, currentPrice, deviceProfile.isThermalGuardActive]);
 
     const l2RadarTelemetry = useMemo(() => {
-        if (isPhoneMobileUI || !showSubNav) {
+        if (!showSubNav) {
             return {
                 bidDomPct: 50,
                 nearestSupport: null,
@@ -1028,7 +1028,7 @@ const OrderFlowHeatmap: React.FC = () => {
             resistDistPct,
             totalWalls: l2DepthAndWallsSummary.totalWalls,
         };
-    }, [l2DepthAndWallsSummary, radarRefPrice, isPhoneMobileUI, showSubNav]);
+    }, [l2DepthAndWallsSummary, radarRefPrice, showSubNav]);
 
     return (
         <div
@@ -1036,25 +1036,43 @@ const OrderFlowHeatmap: React.FC = () => {
             className="flex flex-col h-full bg-slate-100 dark:bg-[#05070B] text-slate-900 dark:text-white overflow-hidden rounded-2xl border border-slate-200 dark:border-white/[0.08] shadow-sm"
         >
             {isPhoneMobileUI && (
-                <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">{symbol}</span>
-                        <span className="text-[10px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-slate-200">{interval}</span>
-                        <span className={`text-xs font-mono font-bold tabular-nums ${lastPriceSide === 'buy' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                            ${formatDisplayPrice(currentPrice)}
+                <div className="cosmo-mobile-topbar flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            const next = !showSubNav;
+                            if (!next && toolbarRef.current) {
+                                toolbarRef.current.style.overflow = 'hidden';
+                            }
+                            setShowSubNav(next);
+                            try { localStorage.setItem('heatmapSubNavVisiblePhone', String(next)); } catch {}
+                        }}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden text-left cursor-pointer"
+                        title="Tap to toggle Mobile L2 Command Deck"
+                    >
+                        <span className="text-[11px] font-mono font-bold text-slate-900 dark:text-white truncate">
+                            {(activeChart?.symbol || symbol).replace(/:.*/, '')}
                         </span>
-                        <LiveChangeBadge compact exchange={exchange} symbol={symbol} />
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="shrink-0 text-[9.5px] font-mono font-semibold tabular-nums px-1.5 py-[2px] rounded-md bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-slate-200">
+                            {activeChart?.interval || interval}
+                        </span>
+                        <span className={`shrink-0 text-[11.5px] font-mono font-bold tabular-nums ${lastPriceSide === 'buy' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            ${formatDisplayPrice(activeDisplayPrice)}
+                        </span>
+                        <div className="shrink-0">
+                            <LiveChangeBadge compact exchange={activeChart?.exchange || exchange} symbol={activeChart?.symbol || symbol} />
+                        </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
                         <button
                             type="button"
                             onClick={() => {
                                 setManualTradePrice(null);
                                 setManualTradeTrigger(Date.now());
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-mono font-semibold uppercase cursor-pointer transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-mono font-bold uppercase cursor-pointer transition-colors active:scale-95 whitespace-nowrap"
                         >
-                            <Zap className="w-3 h-3" />
+                            <Zap className="w-3 h-3 shrink-0" />
                             <span>Trade</span>
                         </button>
                         <button
@@ -1067,13 +1085,14 @@ const OrderFlowHeatmap: React.FC = () => {
                                 setShowSubNav(next);
                                 try { localStorage.setItem('heatmapSubNavVisiblePhone', String(next)); } catch {}
                             }}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-colors cursor-pointer ${
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
                                 showSubNav
                                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
                                     : 'bg-slate-100 dark:bg-white/[0.05] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
                             }`}
                         >
-                            {showSubNav ? 'Hide Deck' : 'L2 Deck'}
+                            <span>{showSubNav ? 'Hide' : 'Deck'}</span>
+                            <ChevronDown className={`w-3 h-3 transition-transform duration-200 ${showSubNav ? 'rotate-180' : ''}`} />
                         </button>
                     </div>
                 </div>
@@ -1091,12 +1110,186 @@ const OrderFlowHeatmap: React.FC = () => {
                     position: 'relative',
                     zIndex: 30,
                     overflow: showSubNav ? (isPhoneMobileUI ? 'auto' : 'visible') : 'hidden',
-                    maxHeight: showSubNav ? (isPhoneMobileUI ? '68dvh' : '500px') : '0px',
+                    maxHeight: showSubNav ? (isPhoneMobileUI ? '72dvh' : '500px') : '0px',
                     opacity: showSubNav ? 1 : 0,
                     transition: deviceProfile.isThermalGuardActive ? 'none' : 'max-height 0.32s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease',
                     willChange: deviceProfile.isThermalGuardActive ? 'auto' : 'max-height, opacity',
                 }}
             >
+                {isPhoneMobileUI ? (
+                    /* ── Dedicated Portrait 9:16 Phone Command Deck (Zero impact on PC/Tablet) ── */
+                    <header className="cosmo-mobile-command-deck relative z-20 flex-shrink-0 flex flex-col gap-2 px-2.5 py-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#090D16]">
+                        {/* Row 1: Pair + Timeframe + Indicators (Clean 3-Slot Non-Overlapping Grid) */}
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5">
+                            <HeatmapSymbolSelector
+                                compact
+                                fullWidth
+                                symbol={symbol}
+                                exchange={exchange}
+                                onSymbolChange={setSymbol}
+                                onExchangeChange={setExchange}
+                            />
+                            <TimeframeSelector compact interval={interval} onIntervalChange={setInterval} />
+                            <IndicatorSelector
+                                compact
+                                usePortal
+                                chartLabel={allCharts.length > 1 ? activeChartLabel : undefined}
+                                settings={activeChartSettings}
+                                onSettingsChange={handleActiveChartSettingsChange}
+                                onResetAll={handleActiveChartReset}
+                            />
+                        </div>
+
+                        {/* Row 2: Phone-Native L2 Bid/Ask Imbalance & 1-Tap Whale Wall Snap Radar */}
+                        <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] space-y-1.5">
+                            <div className="flex items-center gap-2">
+                                <span className="text-[9.5px] font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                                    {l2RadarTelemetry.bidDomPct.toFixed(0)}% BID
+                                </span>
+                                <div className="flex-1 h-1.5 rounded-full bg-rose-500/35 overflow-hidden flex">
+                                    <div
+                                        className="h-full bg-emerald-500"
+                                        style={{ width: `${Math.min(96, Math.max(4, l2RadarTelemetry.bidDomPct))}%` }}
+                                    />
+                                </div>
+                                <span className="text-[9.5px] font-mono font-semibold tabular-nums text-rose-600 dark:text-rose-400 shrink-0 whitespace-nowrap">
+                                    {(100 - l2RadarTelemetry.bidDomPct).toFixed(0)}% ASK
+                                </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                    type="button"
+                                    disabled={!l2RadarTelemetry.nearestSupport}
+                                    onClick={() => {
+                                        if (!l2RadarTelemetry.nearestSupport) return;
+                                        handleManualTradeClick(
+                                            activeChartId,
+                                            activeChart?.symbol || symbol,
+                                            l2RadarTelemetry.nearestSupport.price
+                                        );
+                                        setManualTradeTrigger(Date.now());
+                                        toast.success(
+                                            `Snapped Buy Support Wall @ $${formatDisplayPrice(l2RadarTelemetry.nearestSupport.price)} (${l2RadarTelemetry.nearestSupportUsd})`
+                                        );
+                                    }}
+                                    className={`w-full min-w-0 whitespace-nowrap overflow-hidden px-2 py-1 rounded-lg border text-[9.5px] font-mono font-semibold tabular-nums flex items-center justify-between gap-1 transition-colors ${
+                                        l2RadarTelemetry.nearestSupport
+                                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300 cursor-pointer active:scale-95'
+                                            : 'bg-white/60 dark:bg-white/[0.02] border-slate-200 dark:border-white/[0.06] text-slate-400 dark:text-slate-500 opacity-60 cursor-default'
+                                    }`}
+                                >
+                                    <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                        <span className="text-slate-500 dark:text-slate-400 font-medium shrink-0">Sup</span>
+                                        <span className="font-bold truncate">
+                                            {l2RadarTelemetry.nearestSupport
+                                                ? `$${formatDisplayPrice(l2RadarTelemetry.nearestSupport.price)}`
+                                                : 'None'}
+                                        </span>
+                                    </span>
+                                    {l2RadarTelemetry.nearestSupportUsd && (
+                                        <span className="px-1 py-[2px] rounded bg-emerald-500/15 text-[8.5px] font-semibold tabular-nums leading-none shrink-0">
+                                            {l2RadarTelemetry.nearestSupportUsd}
+                                        </span>
+                                    )}
+                                </button>
+
+                                <button
+                                    type="button"
+                                    disabled={!l2RadarTelemetry.nearestResistance}
+                                    onClick={() => {
+                                        if (!l2RadarTelemetry.nearestResistance) return;
+                                        handleManualTradeClick(
+                                            activeChartId,
+                                            activeChart?.symbol || symbol,
+                                            l2RadarTelemetry.nearestResistance.price
+                                        );
+                                        setManualTradeTrigger(Date.now());
+                                        toast.success(
+                                            `Snapped Sell Resistance Wall @ $${formatDisplayPrice(l2RadarTelemetry.nearestResistance.price)} (${l2RadarTelemetry.nearestResistanceUsd})`
+                                        );
+                                    }}
+                                    className={`w-full min-w-0 whitespace-nowrap overflow-hidden px-2 py-1 rounded-lg border text-[9.5px] font-mono font-semibold tabular-nums flex items-center justify-between gap-1 transition-colors ${
+                                        l2RadarTelemetry.nearestResistance
+                                            ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300 cursor-pointer active:scale-95'
+                                            : 'bg-white/60 dark:bg-white/[0.02] border-slate-200 dark:border-white/[0.06] text-slate-400 dark:text-slate-500 opacity-60 cursor-default'
+                                    }`}
+                                >
+                                    <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                                        <span className="text-slate-500 dark:text-slate-400 font-medium shrink-0">Res</span>
+                                        <span className="font-bold truncate">
+                                            {l2RadarTelemetry.nearestResistance
+                                                ? `$${formatDisplayPrice(l2RadarTelemetry.nearestResistance.price)}`
+                                                : 'None'}
+                                        </span>
+                                    </span>
+                                    {l2RadarTelemetry.nearestResistanceUsd && (
+                                        <span className="px-1 py-[2px] rounded bg-rose-500/15 text-[8.5px] font-semibold tabular-nums leading-none shrink-0">
+                                            {l2RadarTelemetry.nearestResistanceUsd}
+                                        </span>
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Row 3: 4-Column Bot & Utility Action Grid */}
+                        <div className="grid grid-cols-4 gap-1.5">
+                            <button
+                                type="button"
+                                onClick={() => setIsWallHunterOpen(true)}
+                                className={`inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl border text-[10px] font-mono font-semibold tabular-nums cursor-pointer transition-colors active:scale-95 whitespace-nowrap min-w-0 ${
+                                    selectedHudBotId
+                                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-amber-500/10 border-amber-500/35 text-amber-700 dark:text-amber-300'
+                                }`}
+                            >
+                                <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        selectedHudBotId ? 'bg-emerald-500' : 'bg-amber-500'
+                                    }`}
+                                />
+                                <span className="truncate">
+                                    {selectedHudBotId ? `Bot #${selectedHudBotId}` : 'WallBot'}
+                                </span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setIsOrderBookModalOpen((v) => !v)}
+                                className={`inline-flex items-center justify-center px-1.5 py-1.5 rounded-xl border text-[10px] font-mono font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap ${
+                                    isOrderBookModalOpen
+                                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                                        : 'bg-slate-50 dark:bg-[#050810] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                                }`}
+                            >
+                                L2 Book
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setIsBotLogsModalOpen((prev) => !prev)}
+                                className={`inline-flex items-center justify-center px-1.5 py-1.5 rounded-xl border text-[10px] font-mono font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap ${
+                                    isBotLogsModalOpen
+                                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                                        : 'bg-slate-50 dark:bg-[#050810] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                                }`}
+                            >
+                                Logs
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setIsTopTokensModalOpen(true)}
+                                className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl border bg-slate-50 dark:bg-[#050810] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 text-[10px] font-mono font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
+                            >
+                                <Flame className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
+                                <span>Scanner</span>
+                            </button>
+                        </div>
+                    </header>
+                ) : (
                 <header className="cosmo-heatmap-header relative z-20 flex-shrink-0 px-2.5 py-1.5 flex-wrap gap-1.5 border-b border-slate-200 dark:border-white/[0.08] flex justify-between items-center bg-white dark:bg-[#090D16]">
                     {/* Left: Pair, Interval, Indicators & Live Price Pill */}
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
@@ -1344,8 +1537,10 @@ const OrderFlowHeatmap: React.FC = () => {
                         </div>
                     </div>
                 </header>
+                )}
 
                 <HeatmapSubNav
+                    isPhoneMobileUI={isPhoneMobileUI}
                     activeTab={activeTab}
                     onChange={setActiveTab}
                     volumeThreshold={volumeThreshold}
@@ -1494,7 +1689,8 @@ const OrderFlowHeatmap: React.FC = () => {
                             willChange: 'transform',
                             zIndex: 50,
                             userSelect: 'none',
-                            width: '286px',
+                            width: isPhoneMobileUI ? 'min(286px, calc(100vw - 24px))' : '286px',
+                            maxWidth: isPhoneMobileUI ? 'calc(100vw - 16px)' : undefined,
                         }}
                     >
                         <div

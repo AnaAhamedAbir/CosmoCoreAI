@@ -6,6 +6,8 @@ interface VolumeFilterControlProps {
     onThresholdChange: (value: number) => void;
     mode: 'base' | 'quote';
     onModeChange: (mode: 'base' | 'quote') => void;
+    isPhoneMobileUI?: boolean;
+    mobileTrailingSlot?: React.ReactNode;
 }
 
 const WHALE_PRESETS = [
@@ -43,6 +45,8 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
     onThresholdChange,
     mode,
     onModeChange,
+    isPhoneMobileUI = false,
+    mobileTrailingSlot,
 }) => {
     const min = 1000;
     const max = 100_000_000;
@@ -77,6 +81,86 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
             setInputValue(formatSize(threshold));
         }
     };
+
+    if (isPhoneMobileUI) {
+        return (
+            <div className="cosmo-whale-control w-full flex flex-col gap-1.5 bg-slate-50 dark:bg-[#050810] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/[0.08]">
+                {/* Row 1: Icon + COIN/USD Toggle + Fluid Thumb Slider + Input */}
+                <div className="flex items-center gap-1.5 w-full min-w-0">
+                    <Filter className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
+                    <div className="flex items-center bg-white dark:bg-[#090D16] rounded-lg p-0.5 border border-slate-200 dark:border-white/[0.08] shrink-0">
+                        <button
+                            type="button"
+                            className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                                mode === 'base'
+                                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                            onClick={() => onModeChange('base')}
+                        >
+                            COIN
+                        </button>
+                        <button
+                            type="button"
+                            className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                                mode === 'quote'
+                                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                    : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                            onClick={() => onModeChange('quote')}
+                        >
+                            USD
+                        </button>
+                    </div>
+                    <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={valueToSlider(threshold)}
+                        onChange={(e) => onThresholdChange(sliderToValue(parseFloat(e.target.value)))}
+                        className="cosmo-whale-slider flex-1 min-w-[56px] h-1.5 bg-slate-200 dark:bg-white/15 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                    />
+                    <input
+                        type="text"
+                        value={inputValue}
+                        onChange={(e) => setInputValue(e.target.value)}
+                        onBlur={handleInputBlur}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleInputBlur();
+                        }}
+                        className="cosmo-whale-input w-[52px] shrink-0 bg-white dark:bg-[#090D16] border border-slate-200 dark:border-white/[0.08] focus:border-amber-500/60 rounded-md px-1.5 py-0.5 text-[10.5px] font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300 outline-none text-right transition-colors"
+                        placeholder="5M"
+                        title="Custom minimum wall size (e.g. 250K, 2.5M)"
+                    />
+                </div>
+
+                {/* Row 2: 1-Tap Whale Threshold Presets + Optional Trailing Slot (Split Chart) */}
+                <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                    <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar min-w-0">
+                        {WHALE_PRESETS.map((p) => {
+                            const isActive = threshold === p.val;
+                            return (
+                                <button
+                                    key={p.label}
+                                    type="button"
+                                    onClick={() => onThresholdChange(p.val)}
+                                    className={`shrink-0 px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-semibold tabular-nums border transition-colors cursor-pointer ${
+                                        isActive
+                                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                                            : 'bg-white dark:bg-white/[0.03] border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400'
+                                    }`}
+                                >
+                                    {p.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    {mobileTrailingSlot && <div className="shrink-0">{mobileTrailingSlot}</div>}
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="cosmo-whale-control shrink-0 whitespace-nowrap flex items-center gap-2 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">

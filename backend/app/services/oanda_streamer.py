@@ -1,35 +1,50 @@
-import os
 import json
 import asyncio
 import logging
-from datetime import datetime
-import aiohttp
-from typing import Set, Dict, Any
+import time
+from datetime import datetime, timezone
+from typing import Set, Dict, Any, Optional
 
 from app.services.websocket_manager import manager
 from app.core.redis import redis_manager
 from app.services.subminute_candle_recorder import subminute_candle_recorder
+from app.forex.services.base_broker import ForexTick, get_price_decimals
+from app.forex.services.broker_factory import ForexBrokerFactory
+from app.forex.services.public_market_feed import public_forex_feed
 
 logger = logging.getLogger(__name__)
 
+
 class OandaStreamer:
+    """
+    Legacy-named Forex real-time price streamer powered by the Exness Trader API
+    WebSocket (`/v1/server-events/accounts/{id}/ws/ticks`), with graceful fallback
+    to `public_forex_feed` if no Exness account is connected in the Forex Vault yet.
+
+    Maintains full backwards-compatibility with existing `oanda_streamer` callers,
+    Redis channels (`market_depth_stream:oanda:*`, `latest_orderbook:oanda:*`),
+    and `SubminuteCandleRecorder`.
+    """
+
     def __init__(self):
         self.active_symbols: Set[str] = set()
         self._bg_symbols: Set[str] = set()
-        self._task = None
-        self._session = None
+        self._task: Optional[asyncio.Task] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running = False
         self._last_prices: Dict[str, float] = {}
         self._subscriber_counts: Dict[str, int] = {}
+        self._logged_fallback_notice = False
 
     @staticmethod
     def _to_oanda_instrument(symbol: str) -> str:
-        """Convert UI symbol (EUR/USD or EUR_USD) to canonical OANDA instrument (EUR_USD)."""
+        """Convert UI symbol (EUR/USD or EUR_USD) to canonical channel key (EUR_USD)."""
         return str(symbol or "").strip().upper().replace("/", "_")
 
     @staticmethod
     def _to_ui_symbol(instrument: str) -> str:
-        """Convert OANDA instrument (EUR_USD) to UI symbol (EUR/USD)."""
+        """Convert channel key (EUR_USD) to UI symbol (EUR/USD)."""
         return str(instrument or "").strip().upper().replace("_", "/")
 
     def _reconcile_active_symbols(self) -> None:
@@ -52,7 +67,7 @@ class OandaStreamer:
             return
         self._subscriber_counts[oanda_sym] = self._subscriber_counts.get(oanda_sym, 0) + 1
         if oanda_sym not in self.active_symbols:
-            logger.info(f"OandaStreamer: Adding symbol {oanda_sym} (from {symbol})")
+            logger.info(f"ForexStreamer(Exness WS): Adding symbol {oanda_sym} (from {symbol})")
             self._reconcile_active_symbols()
 
     def remove_symbol(self, symbol: str, force: bool = False):
@@ -70,191 +85,180 @@ class OandaStreamer:
                 return
             self._subscriber_counts.pop(oanda_sym, None)
         if oanda_sym in self.active_symbols and oanda_sym not in self._bg_symbols:
-            logger.info(f"OandaStreamer: Removing symbol {oanda_sym}")
+            logger.info(f"ForexStreamer(Exness WS): Removing symbol {oanda_sym}")
         self._reconcile_active_symbols()
 
     def _restart_stream(self):
-        """Restart the connection when symbol list changes"""
+        """Restart the WebSocket connection when the subscribed symbol list or credentials change."""
         if self._running:
+            if self._stop_event:
+                self._stop_event.set()
             if self._task:
                 self._task.cancel()
             self._task = asyncio.create_task(self._stream_data())
 
+    def refresh_credentials(self) -> None:
+        """
+        Thread-safe hook invoked when a user connects, updates, or deletes an Exness
+        account in the Forex Broker Vault so the live WebSocket switches immediately.
+        """
+        if not self._running or not self.active_symbols:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_soon(self._restart_stream)
+        except RuntimeError:
+            if self._loop and self._loop.is_running():
+                self._loop.call_soon_threadsafe(self._restart_stream)
+
     async def start(self):
-        """Start the background service"""
+        """Start the background Forex streaming service (Exness WebSocket)."""
         self._running = True
+        self._loop = asyncio.get_running_loop()
         self._task = asyncio.create_task(self._stream_data())
-        logger.info("🟢 Oanda Streamer Started")
+        logger.info("🟢 Forex Streamer Started (Exness WebSocket Engine)")
 
     async def stop(self):
-        """Stop the background service"""
+        """Stop the background Forex streaming service."""
         self._running = False
+        if self._stop_event:
+            self._stop_event.set()
         if self._task:
             self._task.cancel()
-        if self._session:
-            await self._session.close()
-            self._session = None
-        logger.info("🔴 Oanda Streamer Stopped")
+        logger.info("🔴 Forex Streamer Stopped")
 
     async def _stream_data(self):
-        if not self.active_symbols:
-            # Wait until there's a symbol to stream
-            await asyncio.sleep(5)
-            if self._running:
-                self._task = asyncio.create_task(self._stream_data())
-            return
-
-        account_id = os.getenv("OANDA_ACCOUNT_ID")
-        api_key = os.getenv("OANDA_API_KEY")
-
-        if not account_id or not api_key:
-            logger.warning("OandaStreamer: Missing API Keys. Cannot stream.")
-            await asyncio.sleep(60)
-            if self._running:
-                self._task = asyncio.create_task(self._stream_data())
-            return
-
-        # Format symbols for OANDA: they already come in as EUR_USD
-        oanda_instruments = [sym for sym in self.active_symbols]
-        instruments_str = ",".join(oanda_instruments)
-
-        url = f"https://stream-fxpractice.oanda.com/v3/accounts/{account_id}/pricing/stream?instruments={instruments_str}"
-        headers = {"Authorization": f"Bearer {api_key}"}
-
-        if not self._session:
-            self._session = aiohttp.ClientSession()
-
+        local_stop = asyncio.Event()
+        self._stop_event = local_stop
         try:
-            logger.info(f"OandaStreamer: Connecting to stream for {instruments_str}...")
-            async with self._session.get(url, headers=headers) as response:
-                if response.status != 200:
-                    text = await response.text()
-                    logger.error(f"OandaStreamer Connection Error: {response.status} {text}")
-                    
-                    if response.status == 400 and "Invalid Instrument" in text:
-                        try:
-                            error_data = json.loads(text)
-                            error_msg = error_data.get("errorMessage", "")
-                            if error_msg.startswith("Invalid Instrument "):
-                                bad_sym_oanda = error_msg.replace("Invalid Instrument ", "").strip()
-                                if bad_sym_oanda:
-                                    logger.warning(f"Removing invalid instrument {bad_sym_oanda} from active_symbols.")
-                                    self._subscriber_counts.pop(bad_sym_oanda, None)
-                                    self._bg_symbols.discard(bad_sym_oanda)
-                                    self.active_symbols.discard(bad_sym_oanda)
-                        except Exception as e:
-                            logger.error(f"Failed to parse Oanda error: {e}")
+            while self._running and not local_stop.is_set():
+                if not self.active_symbols:
+                    await asyncio.sleep(5)
+                    continue
 
-                    await asyncio.sleep(10)
-                    if self._running:
-                        self._task = asyncio.create_task(self._stream_data())
-                    return
+                canonical_symbols = sorted(self._to_ui_symbol(s) for s in self.active_symbols)
+                adapter = await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter)
 
-                logger.info("🔗 OandaStreamer Connected!")
-                
-                async for line in response.content:
-                    if not line:
-                        continue
-                        
-                    try:
-                        data = json.loads(line)
-                        if data.get("type") == "PRICE":
-                            await self._process_price(data)
-                    except json.JSONDecodeError:
-                        pass
-                    except Exception as e:
-                        logger.error(f"OandaStreamer Processing Error: {e}")
+                if adapter is not None:
+                    self._logged_fallback_notice = False
+                    logger.info(
+                        f"🔗 ForexStreamer: Connecting Exness WebSocket for {', '.join(canonical_symbols)}..."
+                    )
+                    await adapter.stream_ticks_ws(canonical_symbols, self._emit_tick, local_stop)
+                    if not self._running or local_stop.is_set():
+                        break
+                    await asyncio.sleep(3)
+                else:
+                    # Graceful live public-feed fallback until an Exness account is connected in Forex Vault
+                    if not self._logged_fallback_notice:
+                        logger.info(
+                            "ForexStreamer: No active Exness account found in Forex Vault yet; "
+                            "using live public Forex feed fallback (auto-upgrades to Exness WS once connected)."
+                        )
+                        self._logged_fallback_notice = True
 
+                    # Poll public feed for up to 60s before re-checking DB for a newly connected Exness account
+                    recheck_deadline = time.monotonic() + 60.0
+                    while (
+                        self._running
+                        and not local_stop.is_set()
+                        and self.active_symbols
+                        and time.monotonic() < recheck_deadline
+                    ):
+                        for sym in list(self.active_symbols):
+                            if not self._running or local_stop.is_set():
+                                break
+                            canon = self._to_ui_symbol(sym)
+                            try:
+                                tick = await public_forex_feed.get_live_tick(canon, broker_name="exness")
+                                if tick:
+                                    await self._emit_tick(tick)
+                            except Exception as poll_err:
+                                logger.debug(f"ForexStreamer public fallback poll err ({canon}): {poll_err}")
+                        await asyncio.sleep(3.0)
         except asyncio.CancelledError:
-            logger.info("OandaStreamer Connection Cancelled (Restarting/Stopping).")
+            logger.info("ForexStreamer(Exness WS): Connection Cancelled (Restarting/Stopping).")
         except Exception as e:
-            logger.error(f"OandaStreamer Exception: {e}")
+            logger.error(f"ForexStreamer(Exness WS) Exception: {e}")
             await asyncio.sleep(5)
-            if self._running:
+            if self._running and not local_stop.is_set():
                 self._task = asyncio.create_task(self._stream_data())
 
-    async def _process_price(self, data: Dict[str, Any]):
+    async def _emit_tick(self, tick: ForexTick) -> None:
         try:
-            oanda_sym = data.get("instrument")
-            # Keep as EUR_USD to match WS subscription channel
-            symbol = oanda_sym
-            
+            symbol = self._to_oanda_instrument(tick.symbol)
             if symbol not in self.active_symbols:
                 return
 
-            bids = data.get("bids", [])
-            asks = data.get("asks", [])
-            
-            if not bids or not asks:
+            bid_price = float(tick.bid)
+            ask_price = float(tick.ask)
+            mid_price = float(tick.mid) if tick.mid else (bid_price + ask_price) / 2.0
+            if bid_price <= 0 or ask_price <= 0 or mid_price <= 0:
                 return
-                
-            bid_price = float(bids[0]["price"])
-            ask_price = float(asks[0]["price"])
-            mid_price = (bid_price + ask_price) / 2.0
-            
-            # For formatting trades, we determine if it's buy/sell based on previous price
+
+            decimals = get_price_decimals(tick.symbol)
             last_price = self._last_prices.get(symbol, mid_price)
             side = "buy" if mid_price >= last_price else "sell"
             self._last_prices[symbol] = mid_price
 
-            time_str = data.get("time") # 2023-01-01T12:00:00.000Z
-            dt = datetime.fromisoformat(time_str.replace('Z', '+00:00'))
-            
+            ts_sec = float(tick.timestamp or time.time())
+            dt = datetime.fromtimestamp(ts_sec, tz=timezone.utc)
+            ts_ms = int(ts_sec * 1000)
+
             # --- 1. Broadcast Trade Event ---
-            # OANDA doesn't give trade sizes in stream, so we mock a size of 1
             trade_event = [{
-                "id": f"{int(dt.timestamp() * 1000)}",
+                "id": f"{ts_ms}",
                 "time": dt.strftime('%H:%M:%S'),
-                "price": round(mid_price, 5),
+                "price": round(mid_price, decimals),
                 "amount": 1.0,
-                "type": side
+                "type": side,
             }]
             await manager.broadcast_market_data(symbol, "trade", trade_event)
 
             # --- 2. Broadcast Ticker Event ---
             ticker_data = {
                 "symbol": symbol,
-                "price": round(mid_price, 5),
-                "change": 0.0, # We don't have 24h change easily from stream
+                "price": round(mid_price, decimals),
+                "change": 0.0,
                 "changePercent": 0.0,
-                "high": round(ask_price, 5),
-                "low": round(bid_price, 5),
+                "high": round(ask_price, decimals),
+                "low": round(bid_price, decimals),
                 "volume": 0.0,
-                "timestamp": datetime.utcnow().isoformat()
+                "broker": "Exness",
+                "timestamp": dt.isoformat(),
             }
             await manager.broadcast_market_data(symbol, "ticker", ticker_data)
 
             # --- 3. Update Redis Cache & Stream ---
             redis = redis_manager.get_redis()
             if redis:
-                # Update latest orderbook so /book and /heatmap endpoints get something instantly
                 cache_ob = {
-                    "bids": [{"price": bid_price, "size": float(bids[0].get("liquidity", 1000000))}],
-                    "asks": [{"price": ask_price, "size": float(asks[0].get("liquidity", 1000000))}]
+                    "bids": [{"price": bid_price, "size": 1000000.0}],
+                    "asks": [{"price": ask_price, "size": 1000000.0}],
                 }
-                await redis.set(f"latest_orderbook:oanda:{symbol.upper()}", json.dumps(cache_ob))
+                ob_json = json.dumps(cache_ob)
+                await redis.set(f"latest_orderbook:oanda:{symbol.upper()}", ob_json)
+                await redis.set(f"latest_orderbook:exness:{symbol.upper()}", ob_json)
 
-                # Publish to market depth stream for live candle rendering
                 channel = f"market_depth_stream:oanda:{symbol}"
-                ts_ms = int(dt.timestamp() * 1000)
                 ob_payload = {
                     "type": "orderbook",
-                    "bids": [{"price": bid_price, "size": float(bids[0].get("liquidity", 1000000)), "total": float(bids[0].get("liquidity", 1000000))}],
-                    "asks": [{"price": ask_price, "size": float(asks[0].get("liquidity", 1000000)), "total": float(asks[0].get("liquidity", 1000000))}],
+                    "bids": [{"price": bid_price, "size": 1000000.0, "total": 1000000.0}],
+                    "asks": [{"price": ask_price, "size": 1000000.0, "total": 1000000.0}],
                     "walls": [],
-                    "currentPrice": round(mid_price, 5),
-                    "midPrice": round(mid_price, 5),
-                    "ts": ts_ms / 1000.0
+                    "currentPrice": round(mid_price, decimals),
+                    "midPrice": round(mid_price, decimals),
+                    "ts": ts_sec,
                 }
 
                 trade_payload = {
                     "type": "trade",
-                    "currentPrice": round(mid_price, 5),
-                    "highPrice": round(ask_price, 5),
-                    "lowPrice": round(bid_price, 5),
+                    "currentPrice": round(mid_price, decimals),
+                    "highPrice": round(ask_price, decimals),
+                    "lowPrice": round(bid_price, decimals),
                     "recentVolume": 1.0,
                     "timestamp": ts_ms,
-                    "side": side
+                    "side": side,
                 }
                 await redis.publish(channel, json.dumps(ob_payload))
                 await redis.publish(channel, json.dumps(trade_payload))
@@ -264,15 +268,16 @@ class OandaStreamer:
                     exchange_id="oanda",
                     symbol=self._to_ui_symbol(symbol),
                     trades=[{
-                        "timestamp": int(dt.timestamp() * 1000),
-                        "price": round(mid_price, 5),
+                        "timestamp": ts_ms,
+                        "price": round(mid_price, decimals),
                         "amount": 1.0,
                     }],
                 )
             except Exception as rec_err:
-                logger.debug(f"OANDA SubminuteRecorder err: {rec_err}")
+                logger.debug(f"Forex SubminuteRecorder err: {rec_err}")
 
         except Exception as e:
-            logger.error(f"Error processing OANDA price: {e}")
+            logger.error(f"Error processing Exness Forex tick: {e}")
+
 
 oanda_streamer = OandaStreamer()

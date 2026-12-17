@@ -429,31 +429,19 @@ class MarketDepthService:
             logger.info(f"Fetching markets for {base_ex}...")
             
             if base_ex == 'oanda':
-                import requests
-                import os
-                
-                account_id = os.getenv("OANDA_ACCOUNT_ID")
-                api_key = os.getenv("OANDA_API_KEY")
-                
-                if account_id and api_key:
-                    url = f"https://api-fxpractice.oanda.com/v3/accounts/{account_id}/instruments"
-                    headers = {"Authorization": f"Bearer {api_key}"}
+                from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory
+
+                adapter = await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter)
+                if adapter is not None:
                     try:
-                        response = await asyncio.to_thread(requests.get, url, headers=headers, timeout=5)
-                        response.raise_for_status()
-                        data = response.json()
-                        for inst in data.get("instruments", []):
-                            if inst.get("type") == "CURRENCY":
-                                # OANDA pairs are returned as EUR_USD. Return as EUR/USD for UI consistency.
-                                symbols.append(inst["name"].replace("_", "/"))
+                        symbols = await adapter.get_instruments()
                     except Exception as e:
-                        logger.error(f"Failed to fetch OANDA markets: {e}")
-                
+                        logger.warning(f"Failed to fetch Exness markets: {e}")
+
                 if not symbols:
-                    # Fallback
-                    symbols = ["EUR/USD", "GBP/USD", "USD/JPY"]
-                    
-                symbols = sorted(symbols)
+                    symbols = list(DEFAULT_FOREX_INSTRUMENTS)
+
+                symbols = sorted(set(symbols))
             else:
                 # ⚡ Check ccxt_service memory cache first for 0ms instant response
                 if base_ex == 'binance':
@@ -765,29 +753,16 @@ class MarketDepthService:
                         return cached_data[-limit:]
 
             if base_ex == 'oanda':
-                import requests
-                import os
-                from datetime import datetime
+                from app.forex.services.broker_factory import ForexBrokerFactory
+                from app.forex.services.public_market_feed import public_forex_feed
 
-                # OANDA v3 official granularities (note: S5/S15/S30 are native; 3m & 45m are resampled)
-                oanda_native_map = {
-                    '5s': 'S5', '15s': 'S15', '30s': 'S30',
-                    '1m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30',
-                    '1h': 'H1', '2h': 'H2', '4h': 'H4', '6h': 'H6', '12h': 'H12',
-                    '1d': 'D', '1w': 'W', '1M': 'M',
-                }
-                oanda_resample_map = {
-                    '3m': ('M1', 3),
-                    '45m': ('M15', 3),
-                }
-
-                # OANDA does not offer 1s REST candles; serve recorded 1s live bars from SubminuteCandleRecorder
+                # Serve recorded 1s live bars from SubminuteCandleRecorder
                 if timeframe == '1s':
                     from app.services.subminute_candle_recorder import subminute_candle_recorder
-                    oanda_ui_sym = symbol.replace("_", "/")
-                    rec_oanda_1s = await subminute_candle_recorder.get_1s_candles("oanda", oanda_ui_sym, max_candles=limit)
+                    fx_ui_sym = symbol.replace("_", "/")
+                    rec_fx_1s = await subminute_candle_recorder.get_1s_candles("oanda", fx_ui_sym, max_candles=limit)
                     if before_ms > 0:
-                        rec_oanda_1s = [r for r in rec_oanda_1s if int(r[0]) < before_ms]
+                        rec_fx_1s = [r for r in rec_fx_1s if int(r[0]) < before_ms]
                     return [
                         {
                             "time": int(r[0] / 1000),
@@ -797,65 +772,65 @@ class MarketDepthService:
                             "close": float(r[4]),
                             "volume": float(r[5]),
                         }
-                        for r in rec_oanda_1s[-limit:]
+                        for r in rec_fx_1s[-limit:]
                     ]
 
-                resample_factor = 1
-                if timeframe in oanda_native_map:
-                    oanda_tf = oanda_native_map[timeframe]
-                elif timeframe in oanda_resample_map:
-                    oanda_tf, resample_factor = oanda_resample_map[timeframe]
-                else:
-                    oanda_tf = 'H1'
-
-                oanda_symbol = symbol.replace("/", "_")
-                oanda_count = min(limit * resample_factor, 2000)
-
-                account_id = os.getenv("OANDA_ACCOUNT_ID")
-                api_key = os.getenv("OANDA_API_KEY")
-
+                ui_symbol = symbol.replace("_", "/")
+                before_sec = (before_ms // 1000) if before_ms > 0 else None
                 formatted_data: List[Dict[str, Any]] = []
                 fetch_success = False
 
-                if account_id and api_key:
-                    to_param = f"&to={before_ms // 1000}" if before_ms > 0 else ""
-                    url = f"https://api-fxpractice.oanda.com/v3/instruments/{oanda_symbol}/candles?count={oanda_count}&granularity={oanda_tf}&price=M{to_param}"
-                    headers = {"Authorization": f"Bearer {api_key}"}
+                # 1. Primary: Connected Exness Trader API candles (supports 5s, 15s, 1m..1M natively)
+                from app.forex.services.exness_adapter import EXNESS_TIMEFRAME_MAP
+                adapter = await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter)
+                if adapter is not None and timeframe in EXNESS_TIMEFRAME_MAP:
                     try:
-                        response = await asyncio.to_thread(requests.get, url, headers=headers, timeout=5)
-                        response.raise_for_status()
-                        data = response.json()
-                        candles = data.get("candles", [])
-                        raw_oanda: List[List[float]] = []
-                        for c in candles:
-                            dt = datetime.fromisoformat(c["time"].replace('Z', '+00:00'))
-                            c_ms = int(dt.timestamp() * 1000)
-                            if before_ms > 0 and c_ms >= before_ms:
-                                continue
-                            raw_oanda.append([
-                                c_ms,
-                                float(c["mid"]["o"]),
-                                float(c["mid"]["h"]),
-                                float(c["mid"]["l"]),
-                                float(c["mid"]["c"]),
-                                float(c["volume"]),
-                            ])
-                        if resample_factor > 1 and raw_oanda:
-                            raw_oanda = self._resample_ohlcv(raw_oanda, target_ms, target_tf=timeframe)
-                        formatted_data = [
-                            {
-                                "time": int(r[0] / 1000),
-                                "open": r[1],
-                                "high": r[2],
-                                "low": r[3],
-                                "close": r[4],
-                                "volume": int(r[5]),
-                            }
-                            for r in raw_oanda[-limit:]
-                        ]
-                        fetch_success = len(formatted_data) > 0
+                        ex_candles = await adapter.get_candles(
+                            symbol=ui_symbol,
+                            timeframe=timeframe,
+                            limit=limit,
+                            before_sec=before_sec,
+                        )
+                        if ex_candles:
+                            formatted_data = [
+                                {
+                                    "time": int(c.time),
+                                    "open": float(c.open),
+                                    "high": float(c.high),
+                                    "low": float(c.low),
+                                    "close": float(c.close),
+                                    "volume": int(c.volume or 0),
+                                }
+                                for c in ex_candles[-limit:]
+                            ]
+                            fetch_success = len(formatted_data) > 0
                     except Exception as e:
-                        logger.error(f"OANDA API failed for {symbol} ({timeframe}): {e}. Falling back to yfinance.")
+                        logger.warning(f"Exness candles failed for {ui_symbol} ({timeframe}): {e}. Falling back to public feed.")
+
+                # 2. Secondary: Async public_forex_feed (Yahoo v8)
+                if not fetch_success and target_sec >= 60:
+                    try:
+                        pub_candles = await public_forex_feed.get_candles(
+                            symbol=ui_symbol,
+                            timeframe=timeframe,
+                            limit=limit,
+                            before_sec=before_sec,
+                        )
+                        if pub_candles:
+                            formatted_data = [
+                                {
+                                    "time": int(c.time),
+                                    "open": float(c.open),
+                                    "high": float(c.high),
+                                    "low": float(c.low),
+                                    "close": float(c.close),
+                                    "volume": int(c.volume or 0),
+                                }
+                                for c in pub_candles[-limit:]
+                            ]
+                            fetch_success = len(formatted_data) > 0
+                    except Exception as e:
+                        logger.debug(f"Public forex feed fallback failed for {ui_symbol} ({timeframe}): {e}")
 
                 if not fetch_success:
                     # yfinance does not support sub-minute intervals; return empty gracefully instead of fake 1h bars

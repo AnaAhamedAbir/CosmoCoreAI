@@ -612,31 +612,22 @@ class ExchangeTickerService:
         return None, "coinbase_single_failed"
 
     async def _fetch_oanda_single_ticker(self, norm_sym: str) -> Tuple[Optional[Dict[str, float]], str]:
-        account_id = os.getenv("OANDA_ACCOUNT_ID")
-        api_key = os.getenv("OANDA_API_KEY")
-        if account_id and api_key:
-            oanda_sym = norm_sym.replace("/", "_")
-            url = f"https://api-fxpractice.oanda.com/v3/instruments/{oanda_sym}/candles?count=2&granularity=D&price=M"
+        from app.forex.services.broker_factory import ForexBrokerFactory
+
+        adapter = await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter)
+        if adapter is not None:
             try:
-                client = self._get_http()
-                resp = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
-                if resp.status_code == 200:
-                    candles = (resp.json() or {}).get("candles") or []
-                    if candles:
-                        latest = candles[-1]
-                        mid = latest.get("mid") or {}
-                        close_px = _safe_float(mid.get("c"))
-                        open_px = _safe_float(mid.get("o"))
-                        if len(candles) >= 2:
-                            prev_close = _safe_float((candles[-2].get("mid") or {}).get("c"))
-                            if prev_close and prev_close > 0:
-                                open_px = prev_close
-                        if close_px and close_px > 0 and open_px and open_px > 0:
-                            return {
-                                "price": close_px,
-                                "change24h": round(((close_px - open_px) / open_px) * 100.0, 4),
-                                "volume24h": round(_safe_float(latest.get("volume")) or 0.0, 2),
-                            }, "oanda_daily_single"
+                candles = await adapter.get_candles(symbol=norm_sym, timeframe="1d", limit=2)
+                if candles:
+                    latest = candles[-1]
+                    close_px = _safe_float(latest.close)
+                    open_px = _safe_float(candles[-2].close) if len(candles) >= 2 else _safe_float(latest.open)
+                    if close_px and close_px > 0 and open_px and open_px > 0:
+                        return {
+                            "price": close_px,
+                            "change24h": round(((close_px - open_px) / open_px) * 100.0, 4),
+                            "volume24h": round(_safe_float(latest.volume) or 0.0, 2),
+                        }, "exness_daily_single"
             except Exception:
                 pass
 
@@ -851,37 +842,30 @@ class ExchangeTickerService:
         if not pairs:
             return result, "oanda_empty"
 
-        account_id = os.getenv("OANDA_ACCOUNT_ID")
-        api_key = os.getenv("OANDA_API_KEY")
+        # 1. Exness daily candles (rate-limit safe: max 2 concurrent, priority 12 pairs)
+        #    + live Exness WS tick overlay when active
+        from app.forex.services.broker_factory import ForexBrokerFactory
+        from app.forex.services.ws_manager import forex_ws_manager
 
-        # 1. OANDA v3 daily candles when credentials exist (bounded concurrency, capped to 40 pairs)
-        if account_id and api_key:
-            client = self._get_http()
-            headers = {"Authorization": f"Bearer {api_key}"}
-            sem = asyncio.Semaphore(8)
+        adapter = await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter)
+        if adapter is not None:
+            sem = asyncio.Semaphore(2)
 
-            async def _fetch_oanda_one(sym: str) -> None:
-                oanda_sym = sym.replace("/", "_")
-                url = f"https://api-fxpractice.oanda.com/v3/instruments/{oanda_sym}/candles?count=2&granularity=D&price=M"
+            async def _fetch_exness_one(sym: str) -> None:
                 async with sem:
                     try:
-                        resp = await client.get(url, headers=headers)
-                        if resp.status_code != 200:
-                            return
-                        candles = (resp.json() or {}).get("candles") or []
+                        candles = await adapter.get_candles(symbol=sym, timeframe="1d", limit=2)
                         if not candles:
                             return
                         latest = candles[-1]
-                        mid = latest.get("mid") or {}
-                        close_px = _safe_float(mid.get("c"))
-                        open_px = _safe_float(mid.get("o"))
-                        if len(candles) >= 2:
-                            prev_close = _safe_float((candles[-2].get("mid") or {}).get("c"))
-                            if prev_close and prev_close > 0:
-                                open_px = prev_close
+                        close_px = _safe_float(latest.close)
+                        open_px = _safe_float(candles[-2].close) if len(candles) >= 2 else _safe_float(latest.open)
+                        live_tick = forex_ws_manager.get_cached_tick("exness", sym)
+                        if live_tick and live_tick.mid > 0:
+                            close_px = float(live_tick.mid)
                         if close_px and close_px > 0 and open_px and open_px > 0:
                             chg = ((close_px - open_px) / open_px) * 100.0
-                            vol = _safe_float(latest.get("volume")) or 0.0
+                            vol = _safe_float(latest.volume) or 0.0
                             result[sym] = {
                                 "price": close_px,
                                 "change24h": round(chg, 4),
@@ -890,9 +874,9 @@ class ExchangeTickerService:
                     except Exception:
                         return
 
-            await asyncio.gather(*[_fetch_oanda_one(p) for p in pairs[:40]], return_exceptions=True)
+            await asyncio.gather(*[_fetch_exness_one(p) for p in pairs[:12]], return_exceptions=True)
             if result:
-                return result, "oanda_daily_candles"
+                return result, "exness_daily_candles"
 
         # 2. Fallback: batch yfinance daily download in 1 thread call
         def _yf_batch(symbols_list: List[str]) -> Dict[str, Dict[str, float]]:

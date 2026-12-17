@@ -930,10 +930,15 @@ async def startup_event():
         logger.error(f"⚠️ L2 Collector startup failed: {_l2_err}. Falling back to BTC-only.")
         l2_collector.start(["btcusdt"], [])
 
-    # Check OANDA API connection and log
-    import os
-    if os.getenv("OANDA_ACCOUNT_ID") and os.getenv("OANDA_API_KEY"):
-        logger.info("🔗 Connected to OANDA API (Forex Data Pipeline)")
+    # Check Exness Forex Pipeline status and log
+    try:
+        from app.forex.services.broker_factory import ForexBrokerFactory
+        if await asyncio.to_thread(ForexBrokerFactory.resolve_system_exness_adapter) is not None:
+            logger.info("🔗 Connected to Exness Trader API (Forex WebSocket Data Pipeline)")
+        else:
+            logger.info("ℹ️ Forex Pipeline running in live public-feed fallback until an Exness account is connected in Forex Vault")
+    except Exception:
+        pass
     
     # Task M: Dynamic Symbol Watcher (re-checks DB every 30 min)
     async def dynamic_l2_symbol_watcher():

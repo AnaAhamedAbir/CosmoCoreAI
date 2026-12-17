@@ -260,6 +260,12 @@ def save_broker_account(
     db.add(row)
     db.commit()
     db.refresh(row)
+    if broker == "exness":
+        try:
+            from app.services.oanda_streamer import oanda_streamer
+            oanda_streamer.refresh_credentials()
+        except Exception:
+            pass
     return _serialize_broker(row)
 
 
@@ -277,6 +283,12 @@ def set_default_broker_account(
     row.is_default = True
     db.commit()
     db.refresh(row)
+    if str(row.broker or "").lower() == "exness":
+        try:
+            from app.services.oanda_streamer import oanda_streamer
+            oanda_streamer.refresh_credentials()
+        except Exception:
+            pass
     return _serialize_broker(row)
 
 
@@ -287,8 +299,15 @@ def delete_broker_account(
     current_user: app_models.User = Depends(deps.get_current_user),
 ) -> Any:
     row = _get_owned_broker_account(db, account_row_id, current_user)
+    was_exness = str(row.broker or "").lower() == "exness"
     db.delete(row)
     db.commit()
+    if was_exness:
+        try:
+            from app.services.oanda_streamer import oanda_streamer
+            oanda_streamer.refresh_credentials()
+        except Exception:
+            pass
     return {"message": "Broker account removed."}
 
 

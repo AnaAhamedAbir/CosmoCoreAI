@@ -1084,52 +1084,56 @@ def predict(
 # ─── Internal Helpers ─────────────────────────────────────────────────────────
 
 def _fetch_live_ohlcv(symbol: str, timeframe: str, dataset_type: str = "ohlcv", limit: int = 1000) -> Optional[pd.DataFrame]:
-    """Fetch the last `limit` candles via CCXT or OANDA for Forex."""
+    """Fetch the last `limit` candles via CCXT (Crypto) or Exness / yfinance (Forex)."""
     try:
         if dataset_type == 'forex' or '_' in symbol or len(symbol) == 7 and '/' in symbol and not symbol.endswith('USDT'):
             # It's likely a Forex pair
-            import requests
-            import os
-            from datetime import datetime
+            import asyncio
+            from datetime import datetime, timezone
             import yfinance as yf
-            
+            from app.forex.services.broker_factory import ForexBrokerFactory
+
             clean_symbol = symbol.replace('_', '/')
             if '/' not in clean_symbol and len(clean_symbol) == 6:
                 clean_symbol = f"{clean_symbol[:3]}/{clean_symbol[3:]}"
-                
-            tf_map = {'1m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30', '1h': 'H1', '4h': 'H4', '1d': 'D'}
-            oanda_tf = tf_map.get(timeframe, 'H1')
-            oanda_symbol = clean_symbol.replace("/", "_")
-            
-            account_id = os.getenv("OANDA_ACCOUNT_ID")
-            api_key = os.getenv("OANDA_API_KEY")
-            
+
             df = None
-            if account_id and api_key:
-                url = f"https://api-fxpractice.oanda.com/v3/instruments/{oanda_symbol}/candles?count=1000&granularity={oanda_tf}&price=M"
-                headers = {"Authorization": f"Bearer {api_key}"}
+            adapter = ForexBrokerFactory.resolve_system_exness_adapter()
+            if adapter is not None:
                 try:
-                    response = requests.get(url, headers=headers, timeout=5)
-                    response.raise_for_status()
-                    data = response.json()
-                    candles = data.get("candles", [])
-                    formatted_data = []
-                    for c in candles:
-                        if c["complete"]:
-                            dt = datetime.fromisoformat(c["time"].replace('Z', '+00:00'))
-                            formatted_data.append({
-                                "timestamp": dt,
-                                "Open": float(c["mid"]["o"]),
-                                "High": float(c["mid"]["h"]),
-                                "Low": float(c["mid"]["l"]),
-                                "Close": float(c["mid"]["c"]),
-                                "Volume": int(c["volume"])
-                            })
+                    async def _load_exness():
+                        return await adapter.get_candles(
+                            symbol=clean_symbol,
+                            timeframe=timeframe,
+                            limit=min(int(limit or 1000), 1000),
+                        )
+
+                    try:
+                        running_loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running_loop = None
+
+                    if running_loop is None:
+                        ex_candles = asyncio.run(_load_exness())
+                    else:
+                        ex_candles = []
+
+                    formatted_data = [
+                        {
+                            "timestamp": datetime.fromtimestamp(int(c.time), tz=timezone.utc).replace(tzinfo=None),
+                            "Open": float(c.open),
+                            "High": float(c.high),
+                            "Low": float(c.low),
+                            "Close": float(c.close),
+                            "Volume": int(c.volume or 0),
+                        }
+                        for c in (ex_candles or [])
+                    ]
                     if formatted_data:
                         df = pd.DataFrame(formatted_data)
                         df.set_index('timestamp', inplace=True)
                 except Exception as e:
-                    print(f"OANDA API failed for {symbol}: {e}. Falling back to yfinance.")
+                    print(f"Exness API failed for {symbol}: {e}. Falling back to yfinance.")
             
             if df is None or df.empty:
                 print(f"Using yfinance fallback for {symbol}")

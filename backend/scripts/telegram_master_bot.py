@@ -201,15 +201,29 @@ def main() -> None:
         logger.error("TELEGRAM_MASTER_BOT_TOKEN is not set in the environment or config.")
         return
 
-    application = Application.builder().token(token).build()
+    application = (
+        Application.builder()
+        .token(token)
+        .connect_timeout(20.0)
+        .read_timeout(20.0)
+        .write_timeout(20.0)
+        .pool_timeout(20.0)
+        .get_updates_connect_timeout(20.0)
+        .get_updates_read_timeout(20.0)
+        .build()
+    )
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler(["disconnect", "stop", "unlink"], disconnect))
     application.add_error_handler(error_handler)
 
     logger.info("Starting CosmoQuantAI Master Bot polling...")
-    # Run the bot until the user presses Ctrl-C
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    # Retry startup bootstrap indefinitely with backoff so transient network/TLS
+    # blips after VPS updates or restarts don't crash the bot on attempt 0.
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        bootstrap_retries=-1,
+    )
 
 if __name__ == "__main__":
     main()

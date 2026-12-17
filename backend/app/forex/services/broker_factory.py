@@ -352,11 +352,84 @@ class ForexBrokerFactory:
 
         # Fallback to system OANDA env key for read-only chart data if OANDA selected
         if norm_broker == "oanda":
-            env_acct = os.getenv("OANDA_ACCOUNT_ID")
-            env_key = os.getenv("OANDA_API_KEY")
+            env_acct = (os.getenv("OANDA_ACCOUNT_ID") or "").strip()
+            env_key = (os.getenv("OANDA_API_KEY") or "").strip()
             if env_acct and env_key:
                 return OandaV20Adapter(account_id=env_acct, api_key=env_key, environment="demo")
 
         if allow_paper_fallback:
             return PaperForexBroker(broker_name=norm_broker)
         raise ValueError(f"No connected {norm_broker.upper()} account found for user.")
+
+    @staticmethod
+    def resolve_system_exness_adapter(
+        db: Optional[Session] = None,
+        user_id: Optional[int] = None,
+    ) -> Optional[ExnessTraderAdapter]:
+        """
+        Resolve an active ExnessTraderAdapter from the Forex Broker Vault DB
+        (preferring the requesting user's default Exness account, then any active
+        default Exness account in the system), with optional env-var fallback.
+        Returns None cleanly if no Exness account is connected yet.
+        """
+        from app.forex.models import ForexBrokerAccount
+
+        owns_session = db is None
+        session = db
+        if owns_session:
+            from app.db.session import SessionLocal
+            session = SessionLocal()
+
+        try:
+            acct = None
+            if user_id:
+                acct = (
+                    session.query(ForexBrokerAccount)
+                    .filter(
+                        ForexBrokerAccount.owner_id == user_id,
+                        ForexBrokerAccount.broker == "exness",
+                        ForexBrokerAccount.is_active.is_(True),
+                    )
+                    .order_by(ForexBrokerAccount.is_default.desc(), ForexBrokerAccount.id.desc())
+                    .first()
+                )
+            if not acct:
+                acct = (
+                    session.query(ForexBrokerAccount)
+                    .filter(
+                        ForexBrokerAccount.broker == "exness",
+                        ForexBrokerAccount.is_active.is_(True),
+                    )
+                    .order_by(
+                        ForexBrokerAccount.is_default.desc(),
+                        ForexBrokerAccount.id.desc(),
+                    )
+                    .first()
+                )
+            if acct:
+                adapter = ForexBrokerFactory.from_account_model(acct)
+                if isinstance(adapter, ExnessTraderAdapter):
+                    return adapter
+        except Exception as e:
+            logger.warning(f"Failed to resolve DB Exness account: {type(e).__name__}: {e}")
+        finally:
+            if owns_session and session is not None:
+                session.close()
+
+        # Optional environment variable fallback if configured
+        env_acct = (os.getenv("EXNESS_ACCOUNT_ID") or "").strip()
+        env_key = (os.getenv("EXNESS_API_KEY") or "").strip()
+        env_pk = (os.getenv("EXNESS_PRIVATE_KEY") or "").strip()
+        if env_acct and env_key and env_pk:
+            try:
+                return ExnessTraderAdapter(
+                    account_id=env_acct,
+                    api_key=env_key,
+                    private_key=env_pk,
+                    environment=(os.getenv("EXNESS_ENVIRONMENT") or "demo").strip(),
+                    base_url=(os.getenv("EXNESS_API_BASE_URL") or "").strip() or None,
+                )
+            except Exception as e:
+                logger.warning(f"Failed to initialize env ExnessTraderAdapter: {type(e).__name__}: {e}")
+
+        return None

@@ -324,44 +324,39 @@ def delete_forex_snapshot(
 
 
 @router.get("/instruments")
-def get_oanda_instruments(current_user: models.User = Depends(deps.get_current_user)):
+async def get_oanda_instruments(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(deps.get_current_user),
+):
     """
-    Fetch all available trading instruments dynamically from OANDA API.
+    Fetch available Forex trading instruments dynamically from the connected
+    Exness Trader API account, with safe fallback to major default Forex pairs.
     """
-    import os
-    import requests
-    
-    account_id = os.getenv("OANDA_ACCOUNT_ID")
-    api_key = os.getenv("OANDA_API_KEY")
-    
-    if not account_id or not api_key:
-        # Fallback if API keys not present
-        return [
-            {"name": "EUR_USD", "display_name": "EUR/USD"},
-            {"name": "GBP_USD", "display_name": "GBP/USD"},
-            {"name": "USD_JPY", "display_name": "USD/JPY"},
-        ]
-        
-    url = f"https://api-fxpractice.oanda.com/v3/accounts/{account_id}/instruments"
-    headers = {
-        "Authorization": f"Bearer {api_key}"
-    }
-    
-    try:
-        response = requests.get(url, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        instruments = []
-        for inst in data.get("instruments", []):
-            if inst.get("type") == "CURRENCY":
-                instruments.append({
-                    "name": inst["name"],
-                    "display_name": inst["displayName"]
-                })
-        return instruments
-    except Exception as e:
-        print(f"OANDA API Error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to fetch instruments from OANDA")
+    from app.forex.services.broker_factory import DEFAULT_FOREX_INSTRUMENTS, ForexBrokerFactory
+
+    pairs: List[str] = []
+    adapter = ForexBrokerFactory.resolve_system_exness_adapter(db=db, user_id=current_user.id)
+    if adapter is not None:
+        try:
+            pairs = await adapter.get_instruments()
+        except Exception as e:
+            logger.warning(f"Exness instruments fetch failed ({type(e).__name__}: {e}); using default Forex list.")
+
+    if not pairs:
+        pairs = list(DEFAULT_FOREX_INSTRUMENTS)
+
+    instruments = []
+    seen = set()
+    for pair in pairs:
+        display = str(pair or "").strip().upper().replace("_", "/")
+        if not display or display in seen:
+            continue
+        seen.add(display)
+        instruments.append({
+            "name": display.replace("/", "_"),
+            "display_name": display,
+        })
+    return instruments
 
 
 @router.delete("/dataset/{symbol}")
@@ -432,7 +427,7 @@ def check_forex_data_quality(
             
             # Check YF 1m limit (7 days)
             if tf == '1m' and start < datetime.datetime.now() - datetime.timedelta(days=7):
-                return {"status": "warning", "message": "Yahoo Finance only provides 1m data for the last 7 days. Ensure OANDA API keys are active for deep history."}
+                return {"status": "warning", "message": "Yahoo Finance only provides 1m data for the last 7 days. Connect an Exness API account in Forex Vault for deep broker history."}
         except ValueError:
             return {"status": "error", "message": "Invalid date format."}
             

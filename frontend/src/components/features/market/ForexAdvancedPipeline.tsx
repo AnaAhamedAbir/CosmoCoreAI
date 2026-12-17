@@ -784,9 +784,9 @@ export const ForexAdvancedPipeline: React.FC<ForexAdvancedPipelineProps> = (prop
     };
 
     return (
-        <div className="flex flex-col h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 rounded-2xl overflow-hidden relative">
-            <div className="px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex-shrink-0 relative z-20">
-                <div className="flex items-center justify-between mb-3">
+        <div className="flex flex-col h-full min-h-0 bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 rounded-2xl overflow-hidden relative">
+            <div className="cosmo-studio-forex-source-bar px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex-shrink-0 relative z-20">
+                <div className="cosmo-studio-col-header flex items-center justify-between mb-3">
                     <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                         <Database className="w-4 h-4" /> 03 · TradFi Data &amp; Feature Matrix
                     </label>
@@ -828,7 +828,7 @@ export const ForexAdvancedPipeline: React.FC<ForexAdvancedPipelineProps> = (prop
                 </div>
             </div>
             
-            <div className="p-4 overflow-y-auto custom-scrollbar h-full relative z-10 space-y-3">
+            <div className="cosmo-studio-col-body p-4 flex-1 min-h-0 overflow-y-auto touch-pan-y custom-scrollbar h-full relative z-10 space-y-3">
                 {/* OHLCV SCRAPER INJECTION */}
                 {dataSource === 'ohlcv' && (
                     <div className="mb-4 p-4 border border-slate-200 dark:border-white/10 rounded-xl bg-slate-50/70 dark:bg-white/[0.02]">

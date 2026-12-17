@@ -1158,8 +1158,11 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
                     </div>
 
-                    {/* Strip 2: Single-Line Horizontal Swipeable Telemetry Chips (Replaces 3-row 165px KPI grid) */}
+                    {/* Strip 2: Single-Line Horizontal Swipeable Telemetry Chips + Worker Queue ETA */}
                     <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar px-0.5">
+                        <div className="shrink-0">
+                            <WorkerQueueEtaBanner isTraining={isTraining} />
+                        </div>
                         <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
                             <span className="text-cyan-500">{symbol.replace(/:.*/, '')}</span>
                             <span className="text-slate-400">·</span>
@@ -1362,9 +1365,9 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             <div className="flex-1 flex flex-col min-h-0 relative z-10">
                 {/* Configuration Workbench */}
                 <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 ${isPhoneMobileUI ? 'rounded-xl p-1.5' : 'rounded-2xl p-3.5 laptop:p-3'} shadow-sm relative overflow-hidden h-full`}>
-                    <div className={`grid grid-cols-1 lg:grid-cols-3 ${isPhoneMobileUI ? 'gap-2' : 'gap-4 laptop:gap-3.5'} flex-1 min-h-0 overflow-y-auto lg:overflow-hidden`}>
+                    <div className={isPhoneMobileUI ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'grid grid-cols-1 lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'}>
                         {/* COLUMN 1: Core Parameters */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-cyan-500 ${isPhoneMobileUI ? 'rounded-xl' : 'rounded-2xl'} overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-cyan-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-cyan-600 dark:text-cyan-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Settings className="w-4 h-4" /> 01 · Core Parameters &amp; Split
@@ -1373,7 +1376,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     {predictionTarget.toUpperCase()}
                                 </span>
                             </div>
-                            <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5' : 'p-4 space-y-5'} overflow-y-auto custom-scrollbar h-full`}>
+                            <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5 touch-pan-y' : 'p-4 space-y-5'} flex-1 min-h-0 overflow-y-auto custom-scrollbar h-full`}>
                                 <div className={`grid ${isPhoneMobileUI ? 'grid-cols-1 gap-2.5' : 'grid-cols-2 gap-4 items-end'}`}>
                             <div>
                                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Asset & Exchange</label>
@@ -1688,7 +1691,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
 
                         {/* COLUMN 2: Neural Architecture */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 rounded-2xl overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Cpu className="w-4 h-4" /> 02 · Neural Architecture
@@ -1697,7 +1700,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     {isEnsemble ? `Ensemble (${ensembleMethod})` : algorithm}
                                 </span>
                             </div>
-                            <div className="cosmo-studio-col-body p-4 space-y-5 overflow-y-auto custom-scrollbar h-full">
+                            <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5 touch-pan-y' : 'p-4 space-y-5'} flex-1 min-h-0 overflow-y-auto custom-scrollbar h-full`}>
 
                         <div>
                             <div className="flex items-center justify-between mb-2">
@@ -2062,7 +2065,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
 
                         {/* COLUMN 3: Data Engine & Features */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 rounded-2xl overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Database className="w-4 h-4" /> 03 · Data Engine &amp; Features
@@ -2071,7 +2074,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     {allStudioFeatures.length} features
                                 </span>
                             </div>
-                            <div className="cosmo-studio-col-body p-4 space-y-5 overflow-y-auto custom-scrollbar h-full">
+                            <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5 touch-pan-y' : 'p-4 space-y-5'} flex-1 min-h-0 overflow-y-auto custom-scrollbar h-full`}>
                                 <AdvancedAIToolsPanel 
                                     isTraining={isTraining} 
                                     onOpenCorrelation={() => setShowCorrelationModal(true)} 
@@ -3495,7 +3498,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                     )}
 
                     {/* Terminal Logs Area */}
-                    <div className="flex-1 p-5 overflow-y-auto custom-scrollbar font-mono text-sm leading-relaxed">
+                    <div className={`flex-1 ${isPhoneMobileUI ? 'p-2.5 text-[11px] leading-snug' : 'p-5 text-sm leading-relaxed'} overflow-y-auto custom-scrollbar font-mono`}>
                         {!currentJob ? (
                             <div className="h-full flex flex-col items-center justify-center text-gray-600 space-y-4">
                                 <Database className="w-12 h-12 opacity-20" />

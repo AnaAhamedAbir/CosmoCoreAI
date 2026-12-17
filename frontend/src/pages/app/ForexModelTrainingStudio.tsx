@@ -899,10 +899,10 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
 
             <div className="flex-1 flex flex-col min-h-0 relative z-10">
                 <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 ${isPhoneMobileUI ? 'rounded-xl p-1.5' : 'rounded-2xl p-3.5 laptop:p-3'} shadow-sm relative overflow-hidden h-full`}>
-                    <div className={`grid grid-cols-1 lg:grid-cols-3 ${isPhoneMobileUI ? 'gap-2' : 'gap-4 laptop:gap-3.5'} flex-1 min-h-0 overflow-y-auto lg:overflow-hidden`}>
+                    <div className={isPhoneMobileUI ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'grid grid-cols-1 lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'}>
                         
                         {/* COLUMN 1: Core Parameters (Modularized) */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full min-h-0`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0' : 'lg:h-full min-h-0'}`}>
                         <ForexCoreParametersPanel
                             symbol={symbol}
                             setSymbol={setSymbol}
@@ -999,14 +999,14 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                         </div>
 
                         {/* COLUMN 2: Neural Architecture */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 rounded-2xl overflow-hidden`}>
-                            <div className="px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 overflow-hidden`}>
+                            <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 uppercase tracking-wider"><Cpu className="w-4 h-4" /> 02 · Neural &amp; Econometric Engine</h3>
                                 <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/25 truncate max-w-[130px]">
                                     {isEnsemble ? `Ensemble (${ensembleMethod})` : algorithm}
                                 </span>
                             </div>
-                            <div className="p-4 space-y-5 overflow-y-auto custom-scrollbar h-full flex flex-col">
+                            <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5 touch-pan-y' : 'p-4 space-y-5'} flex-1 min-h-0 overflow-y-auto custom-scrollbar h-full flex flex-col`}>
                                 <div className="space-y-4">
                                     <div>
                                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Algorithm Selection</label>
@@ -1242,7 +1242,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                         </div>
 
                         {/* COLUMN 3: Forex Data Engine (TradFi Data Pipeline) */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full min-h-0`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0' : 'lg:h-full min-h-0'}`}>
                         <ForexAdvancedPipeline 
                             selectedFeatures={selectedForexFeatures}
                             onToggleFeature={(id) => {
@@ -1395,7 +1395,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                 )}
 
                                 {/* Terminal Logs Area */}
-                                <div className="flex-1 p-5 overflow-y-auto custom-scrollbar font-mono text-sm leading-relaxed">
+                                <div className={`flex-1 ${isPhoneMobileUI ? 'p-2.5 text-[11px] leading-snug' : 'p-5 text-sm leading-relaxed'} overflow-y-auto custom-scrollbar font-mono`}>
                                     {!activeJob ? (
                                         <div className="h-full flex flex-col items-center justify-center text-gray-600 space-y-4">
                                             <Database className="w-12 h-12 opacity-20" />

@@ -2199,6 +2199,10 @@ html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-header {
   display: none !important;
 }
 
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-forex-source-bar {
+  padding: 0.45rem !important;
+}
+
 html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-body {
   padding: 0.625rem !important;
 }

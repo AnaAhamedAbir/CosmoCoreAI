@@ -196,8 +196,8 @@ const ForexSymbolSelector = ({ symbol, setSymbol, broker, setBroker, instruments
 
 export const ForexCoreParametersPanel: React.FC<ForexCoreParametersProps> = (props) => {
     return (
-        <div className="flex flex-col h-full bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-teal-500 rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
+        <div className="flex flex-col h-full min-h-0 bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-teal-500 rounded-2xl overflow-hidden">
+            <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                 <h3 className="text-xs font-bold text-teal-600 dark:text-teal-400 flex items-center gap-2 uppercase tracking-wider">
                     <Settings className="w-4 h-4" /> 01 · Core Parameters &amp; Split
                 </h3>
@@ -205,7 +205,7 @@ export const ForexCoreParametersPanel: React.FC<ForexCoreParametersProps> = (pro
                     {props.useTripleBarrier ? 'TRIPLE-BARRIER' : props.predictionTarget.toUpperCase()}
                 </span>
             </div>
-            <div className="p-4 space-y-5 overflow-y-auto custom-scrollbar h-full">
+            <div className="cosmo-studio-col-body p-4 space-y-5 flex-1 min-h-0 overflow-y-auto touch-pan-y custom-scrollbar h-full">
                 
                 {/* Upper Half: Asset, Model Name, Targets */}
                 <div className="flex flex-col gap-4">

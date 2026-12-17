@@ -4,6 +4,8 @@ import { Lock, Unlock, GripVertical, X, Check, ShieldCheck } from 'lucide-react'
 import { OpenLimitOrder } from '@/hooks/useOpenOrders';
 import { FastPositionResponse } from '@/services/manualTradeService';
 import { subscribeLiveTradeTicks } from '@/hooks/useLevel2MarketData';
+import { getLatestLiveTick } from '@/services/liveMarketHub';
+import { resolveCachedFeeRatesForSymbol } from '@/hooks/useTradingFeeProfile';
 import {
   formatCompactPnl,
   resolveEffectiveEntryContext,
@@ -149,8 +151,8 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   entryBracketDragPreviewRef,
   wallsRef,
   candlesRef,
-  makerFeeRate = 0.0002,
-  takerFeeRate = 0.0004,
+  makerFeeRate,
+  takerFeeRate,
   tradePillBoxesRef,
   onTradePillBoxesChange,
 }) => {
@@ -169,7 +171,10 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   const tpMeasureLabelRef = useRef<HTMLSpanElement | null>(null);
   const slMeasureElRef = useRef<HTMLDivElement | null>(null);
   const slMeasureLabelRef = useRef<HTMLSpanElement | null>(null);
-  const livePriceRef = useRef<number>(currentPrice);
+  const livePriceRef = useRef<number>(
+    getLatestLiveTick(symbol, exchange)?.price || currentPrice
+  );
+  const lastDirectTickAtRef = useRef<number>(0);
   const badgeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const badgeTextElementsRef = useRef<Map<string, HTMLSpanElement>>(new Map());
   const badgeDistElementsRef = useRef<Map<string, HTMLSpanElement>>(new Map());
@@ -224,12 +229,20 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   }, [symbol]);
 
   useEffect(() => {
-    livePriceRef.current = 0;
+    lastDirectTickAtRef.current = 0;
+    const latestTickPx = getLatestLiveTick(symbol, exchange)?.price || 0;
+    livePriceRef.current = latestTickPx > 0 ? latestTickPx : (currentPrice > 0 ? currentPrice : 0);
   }, [symbol, exchange]);
 
   useEffect(() => {
+    // Only apply React prop `currentPrice` when no fresher direct WS tick has arrived recently
+    // (prevents throttled mobile thermal-guard props from overwriting real-time live ticks)
     if (currentPrice > 0) {
-      livePriceRef.current = currentPrice;
+      const hasFreshDirectTick =
+        livePriceRef.current > 0 && Date.now() - lastDirectTickAtRef.current < 2500;
+      if (!hasFreshDirectTick) {
+        livePriceRef.current = currentPrice;
+      }
     }
   }, [currentPrice]);
 
@@ -261,8 +274,18 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     [activePosition, openOrders, symbol]
   );
 
-  const effectiveMakerFee = draftState?.makerFeeRate ?? makerFeeRate;
-  const effectiveTakerFee = draftState?.takerFeeRate ?? takerFeeRate;
+  const isFuturesSymbol = Boolean(
+    symbol.includes(':') || entryContext?.source === 'futures_position'
+  );
+  const isInverseSymbol = Boolean(activePosition?.is_inverse || entryContext?.isInverse);
+
+  const symbolFeeFallback = useMemo(
+    () => resolveCachedFeeRatesForSymbol(symbol, exchange, isFuturesSymbol, isInverseSymbol),
+    [symbol, exchange, isFuturesSymbol, isInverseSymbol, draftState]
+  );
+
+  const effectiveMakerFee = draftState?.makerFeeRate ?? makerFeeRate ?? symbolFeeFallback.makerRate;
+  const effectiveTakerFee = draftState?.takerFeeRate ?? takerFeeRate ?? symbolFeeFallback.takerRate;
 
   const hasActiveSl = useMemo(
     () => (openOrders || []).some((o) => Boolean(o.isSoftwareSL) && o.price > 0),
@@ -1385,8 +1408,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
                 : (compactNow ? 'S' : 'SHORT');
           const levText = !compactNow && entryContext.leverage ? ` ${entryContext.leverage}x` : '';
           const netTag = !compactNow && prefs.netPnlMode ? 'Net ' : '';
+          const mobileNetSuffix = compactNow && prefs.netPnlMode ? '·N' : '';
           entryTxtEl.textContent = compactNow
-            ? `${offPrefix}${sideText} ${formatMicroUsd(livePnl.pnlUsd)}`
+            ? `${offPrefix}${sideText}${mobileNetSuffix} ${formatMicroUsd(livePnl.pnlUsd)}`
             : `${offPrefix}${sideText}${levText} · ${netTag}${formatCompactPnl(
                 livePnl.pnlUsd,
                 livePnl.pnlPct
@@ -1703,6 +1727,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     const unsubTicks = subscribeLiveTradeTicks(symbol, exchange, (tick) => {
       if (tick?.price && tick.price > 0) {
         livePriceRef.current = tick.price;
+        lastDirectTickAtRef.current = Date.now();
         triggerSync();
       }
     });

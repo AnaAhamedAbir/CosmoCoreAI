@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { manualTradeService } from '../services/manualTradeService';
 import {
   getFallbackFeeProfile,
+  normalizeExchangeFamily,
   TradingFeeProfile,
 } from '../utils/tradeFeeCalculator';
 
@@ -189,5 +190,68 @@ export function useTradingFeeProfile({
     bnbDiscountEnabled,
     setBnbDiscountEnabled,
     refreshFees: () => fetchLiveFees(true),
+  };
+}
+
+/**
+ * Resolve effective symbol/exchange maker & taker fee rates synchronously for chart overlays
+ * (even when ManualTradeModal is closed / unmounted on mobile):
+ * 1. Fresh cached live API fee profile for this symbol + exchange family (applying BNB discount if active).
+ * 2. Deterministic exchange/symbol fallback (e.g. Binance BTC/USDC Futures = 0% maker / 0.04% taker).
+ */
+export function resolveCachedFeeRatesForSymbol(
+  symbol: string,
+  exchangeId: string = 'binance',
+  isFuturesOverride?: boolean,
+  isInverseOverride?: boolean
+): { makerRate: number; takerRate: number } {
+  const normSymbol = (symbol || '').trim().toUpperCase();
+  const family = normalizeExchangeFamily(exchangeId);
+  const fallback = getFallbackFeeProfile(normSymbol, exchangeId, isFuturesOverride, isInverseOverride);
+
+  if (typeof window !== 'undefined' && normSymbol) {
+    try {
+      const raw = localStorage.getItem(FEE_CACHE_STORAGE_KEY);
+      if (raw) {
+        const map = JSON.parse(raw) as Record<string, CachedFeeEntry>;
+        const suffix = `:${normSymbol}`;
+        let bestEntry: CachedFeeEntry | null = null;
+        let bestApiId = '';
+
+        for (const [k, entry] of Object.entries(map || {})) {
+          if (!k.endsWith(suffix) || !entry?.profile) continue;
+          if (Date.now() - entry.ts >= CLIENT_FEE_CACHE_TTL_MS) continue;
+          const prof = entry.profile;
+          if (normalizeExchangeFamily(prof.exchange) !== family) continue;
+          if (isFuturesOverride !== undefined && prof.is_futures !== isFuturesOverride) continue;
+          if (!bestEntry || entry.ts > bestEntry.ts) {
+            bestEntry = entry;
+            bestApiId = k.slice(0, k.length - suffix.length);
+          }
+        }
+
+        if (bestEntry?.profile) {
+          const prof = bestEntry.profile;
+          let maker = Number.isFinite(prof.maker_rate) ? Math.max(0, prof.maker_rate) : fallback.maker_rate;
+          let taker = Number.isFinite(prof.taker_rate) ? Math.max(0, prof.taker_rate) : fallback.taker_rate;
+
+          const savedBnb = bestApiId && bestApiId !== 'anon' ? readBnbPref(bestApiId) : null;
+          const bnbActive = savedBnb !== null ? savedBnb : Boolean(prof.bnb_burn_active);
+          if (bnbActive && prof.bnb_discount_supported && prof.bnb_discount_rate > 0) {
+            const mult = Math.max(0, 1 - prof.bnb_discount_rate);
+            maker *= mult;
+            taker *= mult;
+          }
+          return { makerRate: maker, takerRate: taker };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return {
+    makerRate: fallback.maker_rate,
+    takerRate: fallback.taker_rate,
   };
 }

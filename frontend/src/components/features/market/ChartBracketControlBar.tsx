@@ -103,6 +103,11 @@ export const ChartBracketControlBar: React.FC<ChartBracketControlBarProps> = Rea
           <SlidersHorizontal className="w-2.5 h-2.5" />
           <span>{unlockedCount > 0 ? 'Unlocked' : 'Lines'}</span>
           {prefs.fastScalperMode && <Zap className="w-2.5 h-2.5 text-amber-400" />}
+          {prefs.netPnlMode && (
+            <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[7.5px] font-black leading-tight">
+              NET
+            </span>
+          )}
           {hasDraftPreview && prefs.showDraftPreview && (
             <span className="px-1 rounded bg-cyan-500/25 text-cyan-300 text-[8px] font-black">
               DRAFT

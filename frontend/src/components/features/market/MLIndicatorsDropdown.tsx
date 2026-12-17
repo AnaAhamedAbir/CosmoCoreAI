@@ -22,7 +22,7 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({
     const [isLoading, setIsLoading] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const portalMenuRef = useRef<HTMLDivElement>(null);
-    const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number } | null>(null);
+    const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
 
     const computePortalPos = useCallback(() => {
         if (!isPhoneMobileUI || !dropdownRef.current || typeof window === 'undefined') return;
@@ -31,9 +31,10 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({
         const vh = window.innerHeight;
         const width = Math.min(300, vw - 16);
         const left = Math.max(8, Math.min(rect.right - width, vw - width - 8));
-        const maxTop = Math.max(12, vh - 280);
+        const maxTop = Math.max(12, vh - 240);
         const top = Math.max(8, Math.min(rect.bottom + 6, maxTop));
-        setPortalPos({ top, left, width });
+        const maxHeight = Math.max(160, vh - top - 14);
+        setPortalPos({ top, left, width, maxHeight });
     }, [isPhoneMobileUI]);
 
     useEffect(() => {
@@ -47,13 +48,27 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({
                 setIsOpen(false);
             }
         };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsOpen(false);
+        };
+        const handleScroll = (event: Event) => {
+            if (!isPhoneMobileUI) return;
+            if (portalMenuRef.current && event.target instanceof Node && portalMenuRef.current.contains(event.target)) {
+                return;
+            }
+            computePortalPos();
+        };
         const handleResize = () => {
             if (isPhoneMobileUI) computePortalPos();
         };
         document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', handleScroll, true);
         window.addEventListener('resize', handleResize);
         return () => {
             document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', handleScroll, true);
             window.removeEventListener('resize', handleResize);
         };
     }, [isOpen, isPhoneMobileUI, computePortalPos]);
@@ -106,7 +121,10 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({
                     Live Predictive Models (SL/TP)
                 </h3>
             </div>
-            <div className="p-1.5 flex flex-col gap-0.5 max-h-[60vh] overflow-y-auto custom-scrollbar">
+            <div
+                className="p-1.5 flex flex-col gap-0.5 max-h-[60vh] overflow-y-auto custom-scrollbar"
+                style={isPhoneMobileUI && portalPos ? { maxHeight: `${Math.max(120, portalPos.maxHeight - 44)}px` } : undefined}
+            >
                 {isLoading ? (
                     <div className="p-4 text-xs font-mono text-slate-500 dark:text-slate-400 flex justify-center items-center">
                         <Activity className="animate-spin w-3.5 h-3.5 mr-2" /> Loading models...

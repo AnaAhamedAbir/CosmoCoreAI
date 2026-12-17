@@ -32,7 +32,7 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const portalMenuRef = useRef<HTMLDivElement>(null);
-    const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number } | null>(null);
+    const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
     const { userProfile } = useSettings();
     const isPro = Boolean(
         userProfile?.is_superuser ||
@@ -48,9 +48,10 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
         const vh = window.innerHeight;
         const width = Math.min(312, vw - 16);
         const left = Math.max(8, Math.min(rect.left, vw - width - 8));
-        const maxTop = Math.max(12, vh - 320);
+        const maxTop = Math.max(12, vh - 260);
         const top = Math.max(8, Math.min(rect.bottom + 6, maxTop));
-        setPortalPos({ top, left, width });
+        const maxHeight = Math.max(180, vh - top - 14);
+        setPortalPos({ top, left, width, maxHeight });
     }, [isPhoneMobileUI]);
 
     useEffect(() => {
@@ -64,13 +65,27 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                 setIsOpen(false);
             }
         };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsOpen(false);
+        };
+        const handleScroll = (event: Event) => {
+            if (!isPhoneMobileUI) return;
+            if (portalMenuRef.current && event.target instanceof Node && portalMenuRef.current.contains(event.target)) {
+                return;
+            }
+            computePortalPos();
+        };
         const handleResize = () => {
             if (isPhoneMobileUI) computePortalPos();
         };
         document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', handleScroll, true);
         window.addEventListener('resize', handleResize);
         return () => {
             document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', handleScroll, true);
             window.removeEventListener('resize', handleResize);
         };
     }, [isOpen, isPhoneMobileUI, computePortalPos]);
@@ -87,6 +102,7 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                 isPro={isPro}
                 setIsOpen={setIsOpen}
                 isPortal={isPhoneMobileUI}
+                portalMaxHeight={portalPos?.maxHeight}
             />
         </Suspense>
     ) : null;

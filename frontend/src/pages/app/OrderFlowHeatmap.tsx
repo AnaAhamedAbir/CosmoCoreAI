@@ -1036,7 +1036,7 @@ const OrderFlowHeatmap: React.FC = () => {
             className="flex flex-col h-full bg-slate-100 dark:bg-[#05070B] text-slate-900 dark:text-white overflow-hidden rounded-2xl border border-slate-200 dark:border-white/[0.08] shadow-sm"
         >
             {isPhoneMobileUI && (
-                <div className="cosmo-mobile-topbar flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
+                <div className="cosmo-mobile-topbar flex items-center justify-between gap-1 px-2 py-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
                     <button
                         type="button"
                         onClick={() => {
@@ -1047,16 +1047,16 @@ const OrderFlowHeatmap: React.FC = () => {
                             setShowSubNav(next);
                             try { localStorage.setItem('heatmapSubNavVisiblePhone', String(next)); } catch {}
                         }}
-                        className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden text-left cursor-pointer"
+                        className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden text-left cursor-pointer"
                         title="Tap to toggle Mobile L2 Command Deck"
                     >
-                        <span className="text-[11px] font-mono font-bold text-slate-900 dark:text-white truncate">
+                        <span className="text-[10.5px] font-mono font-bold text-slate-900 dark:text-white truncate">
                             {(activeChart?.symbol || symbol).replace(/:.*/, '')}
                         </span>
-                        <span className="shrink-0 text-[9.5px] font-mono font-semibold tabular-nums px-1.5 py-[2px] rounded-md bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-slate-200">
+                        <span className="shrink-0 text-[9px] font-mono font-semibold tabular-nums px-1 py-[2px] rounded bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 leading-none">
                             {activeChart?.interval || interval}
                         </span>
-                        <span className={`shrink-0 text-[11.5px] font-mono font-bold tabular-nums ${lastPriceSide === 'buy' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        <span className={`shrink-0 text-[11px] font-mono font-bold tabular-nums ${lastPriceSide === 'buy' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                             ${formatDisplayPrice(activeDisplayPrice)}
                         </span>
                         <div className="shrink-0">
@@ -1070,9 +1070,9 @@ const OrderFlowHeatmap: React.FC = () => {
                                 setManualTradePrice(null);
                                 setManualTradeTrigger(Date.now());
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-mono font-bold uppercase cursor-pointer transition-colors active:scale-95 whitespace-nowrap"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[9.5px] font-mono font-bold uppercase cursor-pointer transition-colors active:scale-95 whitespace-nowrap"
                         >
-                            <Zap className="w-3 h-3 shrink-0" />
+                            <Zap className="w-2.5 h-2.5 shrink-0" />
                             <span>Trade</span>
                         </button>
                         <button
@@ -1085,14 +1085,14 @@ const OrderFlowHeatmap: React.FC = () => {
                                 setShowSubNav(next);
                                 try { localStorage.setItem('heatmapSubNavVisiblePhone', String(next)); } catch {}
                             }}
-                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[9.5px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
                                 showSubNav
                                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
                                     : 'bg-slate-100 dark:bg-white/[0.05] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
                             }`}
                         >
                             <span>{showSubNav ? 'Hide' : 'Deck'}</span>
-                            <ChevronDown className={`w-3 h-3 transition-transform duration-200 ${showSubNav ? 'rotate-180' : ''}`} />
+                            <ChevronDown className={`w-2.5 h-2.5 transition-transform duration-200 ${showSubNav ? 'rotate-180' : ''}`} />
                         </button>
                     </div>
                 </div>
@@ -1618,7 +1618,7 @@ const OrderFlowHeatmap: React.FC = () => {
             )}
 
 
-            <div className="cosmo-heatmap-grid-wrap flex-1 min-h-0 flex flex-col p-2.5 laptop:p-2 overflow-y-auto hide-scrollbar relative bg-slate-100 dark:bg-[#05070B]">
+            <div className={`cosmo-heatmap-grid-wrap flex-1 min-h-0 flex flex-col ${isPhoneMobileUI ? 'p-1.5' : 'p-2.5 laptop:p-2'} overflow-y-auto hide-scrollbar relative bg-slate-100 dark:bg-[#05070B]`}>
                 {/* RENDER GRID OF CHARTS */}
                 <div className={`flex-1 w-full grid gap-3 ${allCharts.length === 1 ? 'grid-cols-1' : allCharts.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 grid-rows-2'}`}>
                     {allCharts.map((c, idx) => {
@@ -1685,7 +1685,7 @@ const OrderFlowHeatmap: React.FC = () => {
                             position: 'absolute',
                             left: 0,
                             top: 0,
-                            transform: `translate3d(${hudPos.x}px, ${hudPos.y}px, 0)`,
+                            transform: `translate3d(${isPhoneMobileUI ? Math.min(hudPos.x, 8) : hudPos.x}px, ${isPhoneMobileUI ? Math.min(hudPos.y, 12) : hudPos.y}px, 0)`,
                             willChange: 'transform',
                             zIndex: 50,
                             userSelect: 'none',

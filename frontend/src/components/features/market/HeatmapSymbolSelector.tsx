@@ -508,11 +508,11 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         }
         const [base, quote] = displaySym.split('/');
         return (
-            <span className="flex items-baseline font-mono truncate">
-                <span className={`font-bold tracking-tight text-slate-900 dark:text-white ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-[12.5px]'}`}>
+            <span className="inline-flex items-baseline font-mono min-w-0 max-w-full overflow-hidden whitespace-nowrap">
+                <span className={`font-bold tracking-tight text-slate-900 dark:text-white truncate ${isTrigger ? (compact ? 'text-xs' : 'text-[13.5px]') : 'text-[12.5px]'}`}>
                     {base}
                 </span>
-                <span className="font-medium text-slate-400 dark:text-slate-500 text-[10px]">
+                <span className="font-medium text-slate-400 dark:text-slate-500 text-[10px] shrink-0">
                     /{quote}
                 </span>
             </span>

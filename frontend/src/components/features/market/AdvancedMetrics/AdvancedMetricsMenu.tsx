@@ -18,6 +18,7 @@ export interface AdvancedMetricsMenuProps {
     isPro: boolean;
     setIsOpen: React.Dispatch<React.SetStateAction<boolean>>;
     isPortal?: boolean;
+    portalMaxHeight?: number;
 }
 
 export const AdvancedMetricsMenu: React.FC<AdvancedMetricsMenuProps> = ({
@@ -28,6 +29,7 @@ export const AdvancedMetricsMenu: React.FC<AdvancedMetricsMenuProps> = ({
     isPro,
     setIsOpen,
     isPortal = false,
+    portalMaxHeight,
 }) => {
     const toggleFeature = (key: keyof AdvancedMetricsSettings) => {
         onSettingsChange({ [key]: !settings[key] });
@@ -73,7 +75,10 @@ export const AdvancedMetricsMenu: React.FC<AdvancedMetricsMenuProps> = ({
                     </button>
                 )}
             </div>
-            <div className="p-2 flex flex-col gap-0.5 max-h-[70vh] overflow-y-auto">
+            <div
+                className="p-2 flex flex-col gap-0.5 max-h-[70vh] overflow-y-auto"
+                style={isPortal && portalMaxHeight ? { maxHeight: `${Math.max(140, portalMaxHeight - 48)}px` } : undefined}
+            >
                 {features.map(({ key, label, icon }) => (
                     <React.Fragment key={key}>
                         <label

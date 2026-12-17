@@ -1090,7 +1090,7 @@ const OrderFlowHeatmap: React.FC = () => {
                 style={{
                     position: 'relative',
                     zIndex: 30,
-                    overflow: 'hidden',
+                    overflow: showSubNav ? (isPhoneMobileUI ? 'auto' : 'visible') : 'hidden',
                     maxHeight: showSubNav ? (isPhoneMobileUI ? '68dvh' : '500px') : '0px',
                     opacity: showSubNav ? 1 : 0,
                     transition: deviceProfile.isThermalGuardActive ? 'none' : 'max-height 0.32s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease',
@@ -1099,7 +1099,7 @@ const OrderFlowHeatmap: React.FC = () => {
             >
                 <header className="cosmo-heatmap-header relative z-20 flex-shrink-0 px-3 py-2 flex-wrap gap-2.5 border-b border-slate-200 dark:border-white/[0.08] flex justify-between items-center bg-white dark:bg-[#090D16]">
                     {/* Left: Pair, Interval, Indicators & Live Price Pill */}
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
                         <HeatmapSymbolSelector symbol={symbol} exchange={exchange} onSymbolChange={setSymbol} onExchangeChange={setExchange} />
                         <TimeframeSelector interval={interval} onIntervalChange={setInterval} />
                         <IndicatorSelector
@@ -1111,7 +1111,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         />
 
                         {/* Live Price & Tick Direction Readout (Fixed min-width prevents tablet flex-wrap bounce) */}
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 min-w-[204px] shrink-0 whitespace-nowrap rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 min-w-[218px] shrink-0 whitespace-nowrap rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
                             <span className="flex items-center gap-1.5 text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide shrink-0">
                                 <span
                                     className={`w-1.5 h-1.5 rounded-full ${
@@ -1262,7 +1262,7 @@ const OrderFlowHeatmap: React.FC = () => {
                     </div>
 
                     {/* Right: Primary Execution & Utility Action Cluster */}
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
                         <button
                             type="button"
                             onClick={() => {

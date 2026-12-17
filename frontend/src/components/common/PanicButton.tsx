@@ -1,25 +1,101 @@
 
-import React, { useState, useRef, useEffect } from 'react';
-import { AlertOctagon, LayoutGrid, TrendingDown, ChevronDown, ShieldAlert, X } from 'lucide-react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertOctagon, LayoutGrid, TrendingDown, ChevronDown, ShieldAlert } from 'lucide-react';
 import api from '@/services/api';
 import toast from 'react-hot-toast';
+
+const DROPDOWN_MAX_WIDTH = 288; // Tailwind w-72
+const VIEWPORT_MARGIN = 8;
+
+interface MenuPosition {
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+}
 
 const PanicButton = () => {
     const [isOpen, setIsOpen] = useState(false);
     const [loading, setLoading] = useState(false);
     const [liquidatePositions, setLiquidatePositions] = useState(false);
+    const [menuPos, setMenuPos] = useState<MenuPosition | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
 
-    // Close menu when clicking outside
+    const computeMenuPosition = useCallback((): MenuPosition | null => {
+        const trigger = buttonRef.current;
+        if (!trigger) return null;
+
+        const rect = trigger.getBoundingClientRect();
+        const viewportW = window.innerWidth;
+        const viewportH = window.innerHeight;
+        const width = Math.min(DROPDOWN_MAX_WIDTH, viewportW - VIEWPORT_MARGIN * 2);
+        const top = Math.max(VIEWPORT_MARGIN, rect.bottom + 8);
+        const rawLeft = rect.right - width;
+        const left = Math.max(
+            VIEWPORT_MARGIN,
+            Math.min(rawLeft, viewportW - width - VIEWPORT_MARGIN)
+        );
+        const maxHeight = Math.max(180, viewportH - top - VIEWPORT_MARGIN);
+
+        return { top, left, width, maxHeight };
+    }, []);
+
+    const handleToggleMenu = () => {
+        setIsOpen((prev) => {
+            const next = !prev;
+            if (next) {
+                setMenuPos(computeMenuPosition());
+            }
+            return next;
+        });
+    };
+
+    // Keep portaled dropdown aligned on viewport resize or ancestor scroll (e.g. horizontal header scroll)
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+
+        const syncPosition = () => {
+            setMenuPos(computeMenuPosition());
+        };
+
+        syncPosition();
+        window.addEventListener('resize', syncPosition);
+        window.addEventListener('scroll', syncPosition, true);
+        return () => {
+            window.removeEventListener('resize', syncPosition);
+            window.removeEventListener('scroll', syncPosition, true);
+        };
+    }, [isOpen, computeMenuPosition]);
+
+    // Close menu when clicking outside or pressing Escape
     useEffect(() => {
+        if (!isOpen) return;
+
         const handleClickOutside = (event: MouseEvent) => {
-            if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+            const target = event.target as Node;
+            const clickedTrigger = menuRef.current?.contains(target);
+            const clickedDropdown = dropdownRef.current?.contains(target);
+            if (!clickedTrigger && !clickedDropdown) {
                 setIsOpen(false);
             }
         };
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsOpen(false);
+            }
+        };
+
         document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen]);
 
     const handlePanicAction = async (target: string, value?: string, confirmMsg?: string) => {
         if (confirmMsg && !window.confirm(confirmMsg)) {
@@ -57,11 +133,14 @@ const PanicButton = () => {
     };
 
     return (
-        <div className="relative z-50" ref={menuRef}>
+        <div className="relative" ref={menuRef}>
             <button
+                ref={buttonRef}
                 type="button"
-                onClick={() => setIsOpen(!isOpen)}
+                onClick={handleToggleMenu}
                 disabled={loading}
+                aria-expanded={isOpen}
+                aria-haspopup="menu"
                 className={`group flex items-center justify-center gap-1.5 px-2.5 sm:px-3 h-9 rounded-xl font-bold transition-colors border cursor-pointer whitespace-nowrap
                     ${isOpen
                         ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 border-rose-400 dark:border-rose-500/50 ring-1 ring-rose-500/35'
@@ -80,9 +159,19 @@ const PanicButton = () => {
                 <ChevronDown size={13} className={`transition-transform duration-200 opacity-75 ${isOpen ? 'rotate-180' : ''}`} />
             </button>
 
-            {/* Dropdown Menu */}
-            {isOpen && (
-                <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-rose-500/30 rounded-2xl shadow-2xl z-[100] overflow-hidden p-2">
+            {/* Portaled Dropdown Menu — escapes header overflow-x-auto clipping & stacking contexts */}
+            {isOpen && menuPos && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={dropdownRef}
+                    role="menu"
+                    style={{
+                        top: `${menuPos.top}px`,
+                        left: `${menuPos.left}px`,
+                        width: `${menuPos.width}px`,
+                        maxHeight: `${menuPos.maxHeight}px`,
+                    }}
+                    className="fixed z-[9995] bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-rose-500/30 rounded-2xl shadow-2xl overflow-y-auto p-2"
+                >
                     <div className="px-2.5 py-2 text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800/80 mb-2 flex items-center justify-between">
                         <span>Emergency Kill Switch</span>
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
@@ -157,7 +246,8 @@ const PanicButton = () => {
                             </div>
                         </button>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

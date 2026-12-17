@@ -127,16 +127,11 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
         <>
             {/* Floating Button */}
             <button
-                type="button"
                 onClick={() => setIsOpen(true)}
-                className={
-                    size === 'sm'
-                        ? 'relative shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group'
-                        : 'relative shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center bg-slate-900 hover:bg-slate-800 dark:bg-[#0d1424] dark:hover:bg-[#152036] border border-slate-700/60 dark:border-white/15 text-white shadow-lg z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group'
-                }
+                className={`relative shrink-0 ${size === 'sm' ? 'w-[42px] h-[42px] shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)]' : 'w-16 h-16 shadow-lg dark:shadow-[0_0_24px_rgba(99,102,241,0.5)]'} rounded-full flex items-center justify-center bg-gradient-to-br from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border border-slate-900/15 dark:border-indigo-400/30 text-white z-[999] transition-all opacity-100 hover:scale-110 focus:outline-none group cursor-pointer`}
                 title="Algo Predictor"
             >
-                <BrainCircuit className={`${size === 'sm' ? 'w-4 h-4' : 'w-6 h-6'} transition-transform bg-transparent`} />
+                <BrainCircuit className={`${size === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform bg-transparent`} />
             </button>
 
             {/* Floating Draggable Modal */}

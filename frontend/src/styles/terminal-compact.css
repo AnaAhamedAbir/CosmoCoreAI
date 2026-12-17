@@ -22,7 +22,7 @@ html.display-standard-hd:not(.mobile-phone-ui):not(.display-mode-native):not(.di
   }
 
   & .cosmo-heatmap-header > div {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     min-width: 0 !important;
     gap: 0.25rem !important;
   }
@@ -32,14 +32,14 @@ html.display-standard-hd:not(.mobile-phone-ui):not(.display-mode-native):not(.di
   }
 
   & .cosmo-heatmap-subnav {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     overflow: visible !important;
     padding: 0.2rem 0.5rem !important;
-    gap: 0.3rem !important;
+    gap: 0.35rem !important;
   }
 
   & .cosmo-heatmap-subnav > div {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     min-width: 0 !important;
     gap: 0.25rem !important;
   }
@@ -49,14 +49,14 @@ html.display-standard-hd:not(.mobile-phone-ui):not(.display-mode-native):not(.di
   }
 
   & .cosmo-heatmap-panel-bar {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     overflow: visible !important;
     padding: 0.2rem 0.5rem !important;
     gap: 0.3rem !important;
   }
 
   & .cosmo-heatmap-panel-bar > div {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     min-width: 0 !important;
   }
 

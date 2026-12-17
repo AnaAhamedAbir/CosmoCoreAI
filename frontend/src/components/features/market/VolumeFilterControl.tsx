@@ -79,7 +79,7 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
     };
 
     return (
-        <div className="cosmo-whale-control flex items-center gap-2 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">
+        <div className="cosmo-whale-control shrink-0 whitespace-nowrap flex items-center gap-2 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">
             <span className="cosmo-whale-filter-label inline-flex items-center gap-1 text-[10.5px] font-mono font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 whitespace-nowrap">
                 <Filter className="w-3 h-3 text-amber-500 dark:text-amber-400" />
                 <span className="hidden sm:inline">Whale Filter</span>
@@ -112,8 +112,8 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
                 </button>
             </div>
 
-            {/* 1-Click Whale Threshold Chips */}
-            <div className="hidden md:flex items-center gap-1">
+            {/* 1-Click Whale Threshold Chips (Full desktop only so tablet SubNav stays locked single-row) */}
+            <div className="hidden 2xl:flex items-center gap-1 shrink-0">
                 {WHALE_PRESETS.map((p) => {
                     const isActive = threshold === p.val;
                     return (

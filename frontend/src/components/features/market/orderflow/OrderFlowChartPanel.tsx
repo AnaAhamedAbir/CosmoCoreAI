@@ -554,8 +554,8 @@ export const OrderFlowChartPanel = React.memo<{
                 }`
             }
         >
-            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-2 py-1 gap-1.5' : 'px-2.5 py-1 gap-2'} min-h-[34px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex justify-between items-center`}>
-                <div className={`flex ${panelDeviceProfile.isPhoneMobileUI ? 'flex-nowrap overflow-x-auto hide-scrollbar gap-1.5' : 'flex-wrap items-center gap-1.5'} items-center min-w-0`}>
+            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-2 py-1 gap-1.5' : 'px-2.5 py-1 gap-2'} min-h-[34px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex flex-nowrap justify-between items-center`}>
+                <div className="flex flex-nowrap overflow-x-auto hide-scrollbar gap-1.5 items-center min-w-0 flex-1">
                     {allChartsCount > 1 && (
                         <button
                             type="button"
@@ -611,7 +611,7 @@ export const OrderFlowChartPanel = React.memo<{
                         </button>
                     </div>
 
-                    <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-[3px] rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300 text-[10px] font-mono tabular-nums font-semibold">
+                    <span className="hidden sm:inline-flex items-center justify-center gap-1.5 px-2 py-[3px] min-w-[104px] rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300 text-[10px] font-mono tabular-nums font-semibold shrink-0 whitespace-nowrap">
                         <Layers className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
                         <span>{filteredWalls.length} Whale {filteredWalls.length === 1 ? 'Wall' : 'Walls'}</span>
                     </span>

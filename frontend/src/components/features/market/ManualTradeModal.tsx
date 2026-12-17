@@ -170,11 +170,9 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
               setIsOpen(true);
               setIsMinimized(true);
             }}
-            className={`absolute inset-0 w-full h-full ${buttonSize === 'sm' ? 'rounded-xl' : 'rounded-full'} flex items-center justify-center border ${isThermalGuardActive ? '' : 'backdrop-blur-md'} z-[999] transition-colors active:scale-95 focus:outline-none cursor-pointer group ${activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging')
-              ? 'bg-amber-500 hover:bg-amber-400 border-amber-300/70 text-slate-950 animate-pulse shadow-sm'
-              : buttonSize === 'sm'
-                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500/60 text-white shadow-sm'
-                : 'bg-slate-900 hover:bg-slate-800 dark:bg-[#0d1424] dark:hover:bg-[#152036] border-slate-700/60 dark:border-white/15 text-white shadow-lg'
+            className={`absolute inset-0 w-full h-full rounded-full flex items-center justify-center border text-white ${isThermalGuardActive ? '' : 'backdrop-blur-md'} z-[999] transition-all focus:outline-none group cursor-pointer ${activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging')
+              ? 'bg-gradient-to-r from-red-600 via-amber-600 to-amber-500 border-amber-400 animate-pulse shadow-md dark:shadow-[0_0_20px_rgba(245,158,11,0.7)]'
+              : `bg-brand-primary hover:bg-blue-600 border-slate-900/15 dark:border-blue-400/30 shadow-md ${buttonSize === 'sm' ? 'dark:shadow-[0_0_12px_rgba(59,130,246,0.4)]' : 'dark:shadow-[0_0_20px_rgba(59,130,246,0.4)]'}`
               }`}
             title={
               activeBrackets.some(b => b.status === 'pegging')
@@ -183,9 +181,9 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
             }
           >
             {activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging') ? (
-              <Zap className={`${buttonSize === 'sm' ? 'w-4 h-4' : 'w-7 h-7'} text-slate-950 fill-slate-950 animate-bounce-subtle`} />
+              <Zap className={`${buttonSize === 'sm' ? 'w-5 h-5' : 'w-7 h-7'} text-amber-300 fill-amber-300 animate-bounce-subtle`} />
             ) : (
-              <DollarSign className={`${buttonSize === 'sm' ? 'w-4 h-4' : 'w-8 h-8'} transition-transform`} />
+              <DollarSign className={`${buttonSize === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform`} />
             )}
             {activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging') && (
               <span className="absolute -top-1 -right-1 flex h-3 w-3">

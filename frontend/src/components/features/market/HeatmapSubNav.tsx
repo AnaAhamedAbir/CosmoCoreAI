@@ -78,10 +78,10 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
         'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/50 dark:hover:bg-white/[0.04]';
 
     return (
-        <div className="cosmo-heatmap-subnav flex flex-wrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
+        <div className="cosmo-heatmap-subnav flex flex-nowrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
             {/* Left: 1-Click Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
-                <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] max-w-full overflow-x-auto hide-scrollbar">
+            <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
+                <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 overflow-x-auto hide-scrollbar">
                     {handleHeatmapClick && (
                         <button
                             type="button"
@@ -227,20 +227,24 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                     )}
                 </div>
 
-                <AdvancedMetricsDropdown
-                    settings={advancedMetrics}
-                    onSettingsChange={onAdvancedMetricsChange}
-                />
+                <div className="shrink-0">
+                    <AdvancedMetricsDropdown
+                        settings={advancedMetrics}
+                        onSettingsChange={onAdvancedMetricsChange}
+                    />
+                </div>
 
-                <MLIndicatorsDropdown
-                    activeModelId={activeMLModelId}
-                    onSelectModel={setActiveMLModelId}
-                    symbol={symbol}
-                />
+                <div className="shrink-0">
+                    <MLIndicatorsDropdown
+                        activeModelId={activeMLModelId}
+                        onSelectModel={setActiveMLModelId}
+                        symbol={symbol}
+                    />
+                </div>
             </div>
 
             {/* Right: Whale Wall Threshold Filter + Multi-Chart Grid Split */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-nowrap items-center gap-2 shrink-0">
                 <VolumeFilterControl
                     threshold={volumeThreshold}
                     onThresholdChange={setVolumeThreshold}

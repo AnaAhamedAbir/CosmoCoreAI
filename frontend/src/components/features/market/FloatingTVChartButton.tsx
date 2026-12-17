@@ -752,16 +752,12 @@ const FloatingTVChartButtonBase: React.FC<FloatingTVChartButtonProps> = ({
       <AnimatePresence>
         {!isOpen && (
           <MotionButton
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} whileHover={{ scale: 1.05 }}
             onClick={() => setIsOpen(true)}
-            className={
-              size === 'sm'
-                ? 'relative shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 transition-colors active:scale-95 focus:outline-none cursor-pointer group'
-                : 'relative shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center bg-slate-900 hover:bg-slate-800 dark:bg-[#0d1424] dark:hover:bg-[#152036] border border-slate-700/60 dark:border-white/15 text-white shadow-lg transition-colors active:scale-95 focus:outline-none cursor-pointer group'
-            }
-            title="Floating Chart"
+            className={`relative ${size === 'sm' ? 'w-[42px] h-[42px] shadow-md dark:shadow-[0_0_12px_rgba(139,92,246,0.5)]' : 'w-16 h-16 shadow-lg dark:shadow-[0_0_24px_rgba(139,92,246,0.5)]'} rounded-full flex items-center justify-center bg-gradient-to-br from-violet-600 to-indigo-600 border border-slate-900/15 dark:border-violet-400/30 text-white transition-all focus:outline-none group cursor-pointer`}
+            title="TVChart"
           >
-            <BarChart2 className={`${size === 'sm' ? 'w-4 h-4' : 'w-6 h-6'} transition-transform`} />
+            <BarChart2 className={`${size === 'sm' ? 'w-5 h-5' : 'w-7 h-7'} transition-transform`} />
           </MotionButton>
         )}
       </AnimatePresence>

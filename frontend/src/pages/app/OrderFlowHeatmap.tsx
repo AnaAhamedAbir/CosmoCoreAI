@@ -25,17 +25,12 @@ import { motion } from 'framer-motion';
 import {
     ArrowDownRight,
     ArrowUpRight,
-    BarChart3,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
-    Cpu,
     Flame,
     GripVertical,
-    ListOrdered,
-    Pencil,
     SlidersHorizontal,
-    Square,
     Zap,
     X,
 } from 'lucide-react';
@@ -613,41 +608,43 @@ const OrderFlowHeatmap: React.FC = () => {
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
             >
-                {/* COLLAPSIBLE MATTE OBSIDIAN TOOL RAIL (Kept mounted so ManualTradeModal/Predictor state & API keys persist when hidden) */}
+                {/* COLLAPSIBLE PRO SAAS TOOLS DRAWER (Kept mounted so ManualTradeModal/Predictor state & API keys persist when hidden) */}
                 <motion.div
                     key="floating-action-tools-drawer"
                     initial={false}
                     animate={
                         isFloatingToolbarOpen
                             ? { opacity: 1, x: 0, y: 0, scale: 1 }
-                            : { opacity: 0, x: 20, y: 4, scale: 0.97 }
+                            : { opacity: 0, x: 24, y: 6, scale: 0.96 }
                     }
-                    transition={deviceProfile.isThermalGuardActive ? { duration: 0.12 } : { duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    transition={deviceProfile.isThermalGuardActive ? { duration: 0.14 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
                     style={{ pointerEvents: isFloatingToolbarOpen ? 'auto' : 'none' }}
                     aria-hidden={!isFloatingToolbarOpen}
                     className={`flex flex-wrap sm:flex-nowrap items-end justify-end transition-shadow ${
                         deviceProfile.isThermalGuardActive || !isFloatingToolbarOpen ? '' : 'backdrop-blur-2xl'
                     } ${
                         isFloatingToolbarOpen
-                            ? 'gap-2 px-2.5 py-2 rounded-2xl border bg-white/95 dark:bg-[#080C15]/95 border-slate-200 dark:border-white/[0.11] shadow-[0_14px_38px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_18px_48px_-8px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.06)]'
+                            ? 'gap-2 sm:gap-2.5 px-2.5 py-2 rounded-2xl border bg-white/95 dark:bg-[#070b14]/95 border-slate-300/80 dark:border-cyan-500/35 shadow-[0_12px_32px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.85),0_0_24px_rgba(6,182,212,0.18)]'
                             : 'invisible w-0 h-0 p-0 m-0 border-0 overflow-hidden'
                     }`}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => e.stopPropagation()}
                 >
                     {/* GROUP 1: INTEL & INDICATORS */}
-                    <div className="flex items-end gap-1.5 sm:pr-2 sm:border-r border-slate-200 dark:border-white/[0.08]">
+                    <div className="flex items-end gap-2 sm:pr-2 sm:border-r border-slate-200 dark:border-white/10">
                         {/* TECHNICAL INDICATORS */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
                                 onClick={() => setIsIndicatorModalOpen(true)}
-                                className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 transition-colors active:scale-95 focus:outline-none cursor-pointer"
+                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-teal-500 to-emerald-600 hover:from-teal-400 hover:to-emerald-500 border border-slate-900/15 dark:border-teal-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(20,184,166,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
                                 title="Technical Analysis Indicators"
                             >
-                                <BarChart3 className="w-4 h-4" />
+                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                                </svg>
                             </button>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">TA Ind</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">TA Ind</span>
                         </div>
 
                         {/* TOP TOKENS DASHBOARD */}
@@ -655,12 +652,14 @@ const OrderFlowHeatmap: React.FC = () => {
                             <button
                                 type="button"
                                 onClick={() => setIsTopTokensModalOpen(true)}
-                                className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 transition-colors active:scale-95 focus:outline-none cursor-pointer"
-                                title="Top Tokens & Volatility Scanner"
+                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 border border-slate-900/15 dark:border-orange-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(249,115,22,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
+                                title="Top Tokens Dashboard"
                             >
-                                <Flame className="w-4 h-4 text-amber-500 dark:text-amber-400" />
+                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>
+                                </svg>
                             </button>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">Tokens</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Tokens</span>
                         </div>
 
                         {/* LEVEL 2 ORDER BOOK */}
@@ -668,64 +667,72 @@ const OrderFlowHeatmap: React.FC = () => {
                             <button
                                 type="button"
                                 onClick={() => setIsOrderBookModalOpen(true)}
-                                className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 transition-colors active:scale-95 focus:outline-none cursor-pointer"
+                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 border border-slate-900/15 dark:border-blue-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(59,130,246,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
                                 title="Level 2 Order Book"
                             >
-                                <ListOrdered className="w-4 h-4" />
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="group-hover:scale-110 transition-transform"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
                             </button>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">L2 Book</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">L2 Book</span>
                         </div>
                     </div>
 
                     {/* GROUP 2: AI & ORDER FLOW CHARTS */}
-                    <div className="flex items-end gap-1.5 sm:pr-2 sm:border-r border-slate-200 dark:border-white/[0.08]">
+                    <div className="flex items-end gap-2 sm:pr-2 sm:border-r border-slate-200 dark:border-white/10">
                         {/* AI DEPLOYMENT */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
                                 onClick={() => setIsAIDeploymentModalOpen(true)}
-                                className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 text-slate-700 dark:text-slate-200 transition-colors active:scale-95 focus:outline-none cursor-pointer"
+                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 border border-slate-900/15 dark:border-purple-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(168,85,247,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
                                 title="Deploy AI Trading Model"
                             >
-                                <Cpu className="w-4 h-4" />
+                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
+                                    <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
+                                    <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
+                                    <path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/>
+                                    <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/>
+                                    <path d="M3.477 10.896a4 4 0 0 1 .585-.396"/>
+                                    <path d="M19.938 10.5a4 4 0 0 1 .585.396"/>
+                                    <path d="M6 18a4 4 0 0 1-1.967-.516"/>
+                                    <path d="M19.967 17.484A4 4 0 0 1 18 18"/>
+                                </svg>
                             </button>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">AI Bot</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">AI Bot</span>
                         </div>
 
                         {/* ALGO PREDICTOR MODAL */}
                         <div className="flex flex-col items-center gap-1">
-                            <div className="w-9 h-9 relative shrink-0 flex items-center justify-center">
-                                <Suspense fallback={null}>
-                                    <ModelPredictorModal
-                                        size="sm"
-                                        currentPrice={modalCurrentPrice}
-                                        onPrediction={setPredictionResult}
-                                        externalPrice={externalAIPrice}
-                                        externalOpenTrigger={externalAIOpenTrigger}
-                                        showCrosshairAIPredict={showCrosshairAIPredict}
-                                        onToggleCrosshairAIPredict={handleToggleCrosshairAIPredict}
-                                    />
-                                </Suspense>
-                            </div>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">Predict</span>
+                            <Suspense fallback={null}>
+                                <ModelPredictorModal
+                                    size="sm"
+                                    currentPrice={modalCurrentPrice}
+                                    onPrediction={setPredictionResult}
+                                    externalPrice={externalAIPrice}
+                                    externalOpenTrigger={externalAIOpenTrigger}
+                                    showCrosshairAIPredict={showCrosshairAIPredict}
+                                    onToggleCrosshairAIPredict={handleToggleCrosshairAIPredict}
+                                />
+                            </Suspense>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Predict</span>
                         </div>
 
                         {/* FLOATING ORDER FLOW CHART */}
                         <div className="flex flex-col items-center gap-1">
-                            <div className="w-9 h-9 relative shrink-0 flex items-center justify-center">
+                            <div className="w-[42px] h-[42px] relative shrink-0 flex items-center justify-center">
                                 {(isFloatingToolbarOpen || !deviceProfile.isThermalGuardActive) && (
                                     <FloatingTVChartButton size="sm" symbol={activeChart?.symbol || symbol} exchange={activeChart?.exchange || exchange} />
                                 )}
                             </div>
-                            <span className="text-[9px] font-mono font-medium text-slate-500 dark:text-slate-400 leading-none">Chart</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Chart</span>
                         </div>
                     </div>
 
                     {/* GROUP 3: EXECUTION & BOTS */}
-                    <div className="flex items-end gap-1.5">
+                    <div className="flex items-end gap-2">
                         {/* MANUAL TRADE TERMINAL */}
                         <div className="flex flex-col items-center gap-1">
-                            <div className="w-9 h-9 relative shrink-0 flex items-center justify-center">
+                            <div className="w-[42px] h-[42px] relative shrink-0 flex items-center justify-center">
                                 <Suspense fallback={null}>
                                     <ManualTradeModal
                                         buttonSize="sm"
@@ -746,7 +753,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     />
                                 </Suspense>
                             </div>
-                            <span className="text-[9px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 leading-none">Trade</span>
+                            <span className="text-[9px] font-mono font-extrabold text-cyan-600 dark:text-cyan-300 leading-none">Trade</span>
                         </div>
 
                         {/* WALLHUNTER BOT CONTROLS */}
@@ -756,12 +763,19 @@ const OrderFlowHeatmap: React.FC = () => {
                                     <button
                                         type="button"
                                         onClick={() => setIsWallHunterOpen(true)}
-                                        className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-700 dark:text-amber-300 transition-colors active:scale-95 focus:outline-none cursor-pointer"
+                                        className="group relative w-[42px] h-[42px] shrink-0"
                                         title="Update WallHunter Config"
                                     >
-                                        <Pencil className="w-3.5 h-3.5" />
+                                        {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
+                                            <div className="absolute inset-0 bg-indigo-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
+                                        )}
+                                        <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-indigo-500 to-purple-600 rounded-full flex items-center justify-center border border-slate-900/15 dark:border-white/20 shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)] group-hover:scale-110 transition-transform cursor-pointer">
+                                            <svg className="w-4.5 h-4.5 text-white group-hover:rotate-90 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                                            </svg>
+                                        </div>
                                     </button>
-                                    <span className="text-[9px] font-mono font-semibold text-amber-700 dark:text-amber-300 leading-none">Edit Bot</span>
+                                    <span className="text-[9px] font-mono font-extrabold text-indigo-600 dark:text-indigo-300 leading-none">Edit Bot</span>
                                 </div>
                                 <div className="flex flex-col items-center gap-1">
                                     <button
@@ -791,12 +805,19 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 console.error("Failed to stop WallHunter bot", err);
                                             }
                                         }}
-                                        className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-400 transition-colors active:scale-95 focus:outline-none cursor-pointer"
+                                        className="group relative w-[42px] h-[42px] shrink-0"
                                         title="Stop WallHunter Bot"
                                     >
-                                        <Square className="w-3.5 h-3.5 fill-current" />
+                                        {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
+                                            <div className="absolute inset-0 bg-red-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
+                                        )}
+                                        <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-red-500 to-red-700 rounded-full flex items-center justify-center border-2 border-slate-900/15 dark:border-white/20 shadow-md dark:shadow-[0_0_12px_rgba(239,68,68,0.5)] group-hover:scale-110 transition-transform cursor-pointer">
+                                            <svg className="w-5 h-5 text-white group-hover:rotate-180 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
+                                            </svg>
+                                        </div>
                                     </button>
-                                    <span className="text-[9px] font-mono font-semibold text-rose-600 dark:text-rose-400 leading-none">Stop Bot</span>
+                                    <span className="text-[9px] font-mono font-extrabold text-rose-600 dark:text-rose-400 leading-none">Stop Bot</span>
                                 </div>
                             </>
                         ) : (
@@ -804,18 +825,25 @@ const OrderFlowHeatmap: React.FC = () => {
                                 <button
                                     type="button"
                                     onClick={() => setIsWallHunterOpen(true)}
-                                    className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 transition-colors active:scale-95 focus:outline-none cursor-pointer"
-                                    title="Deploy WallHunter Bot"
+                                    className="relative w-[42px] h-[42px] shrink-0 group opacity-100 transition-opacity duration-300"
+                                    title="Deploy WallHunter"
                                 >
-                                    <Zap className="w-4 h-4" />
+                                    {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
+                                        <div className="absolute inset-0 bg-yellow-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
+                                    )}
+                                    <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-yellow-400 to-orange-600 rounded-full flex items-center justify-center border-2 border-slate-900/15 dark:border-white/20 shadow-md group-hover:scale-110 transition-transform cursor-pointer">
+                                        <svg className="w-5 h-5 text-white group-hover:rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                                        </svg>
+                                    </div>
                                 </button>
-                                <span className="text-[9px] font-mono font-semibold text-amber-700 dark:text-amber-300 leading-none">WallBot</span>
+                                <span className="text-[9px] font-mono font-extrabold text-amber-600 dark:text-amber-300 leading-none">WallBot</span>
                             </div>
                         )}
                     </div>
                 </motion.div>
 
-                {/* COMPACT MATTE OBSIDIAN RAIL TOGGLE HANDLE */}
+                {/* PRO SAAS COMMAND LAUNCHER PILL / COLLAPSE BUTTON */}
                 <button
                     type="button"
                     onClick={(e) => {
@@ -825,62 +853,59 @@ const OrderFlowHeatmap: React.FC = () => {
                     }}
                     onMouseDown={(e) => e.stopPropagation()}
                     style={{ pointerEvents: 'auto' }}
-                    className={`relative shrink-0 rounded-xl flex items-center gap-2 transition-colors active:scale-95 group cursor-pointer ${
-                        deviceProfile.isThermalGuardActive ? '' : 'backdrop-blur-2xl'
+                    className={`relative shrink-0 rounded-full flex items-center gap-2 transition-all duration-200 active:scale-95 group cursor-pointer ${
+                        deviceProfile.isThermalGuardActive ? '' : 'backdrop-blur-xl'
                     } ${
                         isFloatingToolbarOpen
-                            ? 'px-2.5 py-2 bg-white/95 dark:bg-[#080C15]/95 hover:bg-slate-50 dark:hover:bg-[#0E1422] border border-slate-200 dark:border-white/[0.11] text-slate-700 dark:text-slate-200 shadow-lg'
-                            : 'pl-1.5 pr-2.5 py-1.5 bg-white/95 dark:bg-[#080C15]/95 hover:bg-slate-50 dark:hover:bg-[#0E1422] border border-slate-200 dark:border-white/[0.11] text-slate-900 dark:text-slate-100 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.16)] dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.06)]'
+                            ? 'px-3 py-2 bg-white/95 dark:bg-[#0b1120]/95 hover:bg-slate-100 dark:hover:bg-[#141d34] border border-cyan-500/45 text-cyan-700 dark:text-cyan-300 shadow-lg dark:shadow-[0_0_18px_rgba(6,182,212,0.3)]'
+                            : 'pl-1.5 pr-3 py-1.5 bg-white/95 dark:bg-[#070b14]/95 hover:bg-slate-50 dark:hover:bg-[#0e1628] border border-cyan-500/50 dark:border-cyan-400/55 text-slate-900 dark:text-white shadow-[0_8px_24px_rgba(15,23,42,0.18)] dark:shadow-[0_8px_28px_rgba(0,0,0,0.85),0_0_22px_rgba(6,182,212,0.28)] hover:scale-[1.03]'
                     }`}
                     title={isFloatingToolbarOpen ? "Hide Trading & Bot Tools Dock" : "Open Trading & Bot Tools (Manual Trade, WallHunter Bot, AI & Indicators)"}
                 >
                     {!isFloatingToolbarOpen && !hasDiscoveredFloatingTools && (
-                        <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5 pointer-events-none">
-                            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500 border border-white dark:border-[#080C15]" />
+                        <span className="absolute -top-1 -right-1 flex h-3 w-3 pointer-events-none">
+                            {!deviceProfile.isThermalGuardActive && (
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-80" />
+                            )}
+                            <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500 border border-white dark:border-[#070b14]" />
                         </span>
                     )}
 
                     {isFloatingToolbarOpen ? (
                         <>
-                            <X className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white" />
-                            <span className="text-[10.5px] font-mono font-semibold uppercase tracking-wider">Hide</span>
-                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                            <X className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                            <span className="text-[11px] font-mono font-bold uppercase tracking-wider">Hide Tools</span>
+                            <ChevronRight className="w-3.5 h-3.5 opacity-80" />
                         </>
                     ) : (
                         <>
-                            <div
-                                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                                    selectedHudBotId
-                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30'
-                                        : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-                                }`}
-                            >
+                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-[0_0_12px_rgba(6,182,212,0.45)] shrink-0">
                                 {selectedHudBotId ? (
-                                    <Zap className="w-3.5 h-3.5" />
+                                    <Zap className={`w-4 h-4 fill-amber-300 text-amber-300 ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`} />
                                 ) : (
-                                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                                    <SlidersHorizontal className="w-4 h-4 group-hover:rotate-12 transition-transform" />
                                 )}
                             </div>
                             <div className="flex flex-col text-left min-w-0 leading-tight">
                                 <div className="flex items-center gap-1.5">
-                                    <span className="text-[11px] font-semibold tracking-tight whitespace-nowrap">
-                                        Tools
+                                    <span className="text-[11.5px] font-bold tracking-tight whitespace-nowrap">
+                                        Trade & Bot Tools
                                     </span>
                                     {selectedHudBotId ? (
-                                        <span className="px-1.5 py-[2px] rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-mono font-semibold uppercase leading-none">
-                                            LIVE
+                                        <span className={`px-1.5 py-[2px] rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-600 dark:text-emerald-300 text-[8.5px] font-mono font-bold uppercase leading-none ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`}>
+                                            BOT LIVE
                                         </span>
                                     ) : (
-                                        <span className="px-1.5 py-[2px] rounded bg-slate-100 dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 text-[9px] font-mono font-semibold tabular-nums leading-none">
+                                        <span className="px-1.5 py-[2px] rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[9px] font-mono font-bold leading-none">
                                             9
                                         </span>
                                     )}
                                 </div>
-                                <span className="text-[9px] font-mono text-slate-400 dark:text-slate-500 whitespace-nowrap">
-                                    Trade · Bot · AI · L2
+                                <span className="text-[9px] font-mono text-slate-500 dark:text-gray-400 whitespace-nowrap">
+                                    Trade • WallBot • AI • L2
                                 </span>
                             </div>
-                            <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0 group-hover:text-slate-700 dark:group-hover:text-slate-200 transition-colors" />
+                            <ChevronLeft className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0 group-hover:-translate-x-0.5 transition-transform" />
                         </>
                     )}
                 </button>
@@ -1085,9 +1110,9 @@ const OrderFlowHeatmap: React.FC = () => {
                             onResetAll={handleActiveChartReset}
                         />
 
-                        {/* Live Price & Tick Direction Readout */}
-                        <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
-                            <span className="flex items-center gap-1.5 text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                        {/* Live Price & Tick Direction Readout (Fixed min-width prevents tablet flex-wrap bounce) */}
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 min-w-[204px] shrink-0 whitespace-nowrap rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
+                            <span className="flex items-center gap-1.5 text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide shrink-0">
                                 <span
                                     className={`w-1.5 h-1.5 rounded-full ${
                                         lastPriceSide === 'buy' ? 'bg-emerald-500' : 'bg-rose-500'
@@ -1096,7 +1121,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                 {allCharts.length > 1 && activeChart ? activeChart.symbol : 'Live'}
                             </span>
                             <span
-                                className={`text-sm sm:text-[15px] font-mono font-bold tabular-nums flex items-center gap-0.5 ${
+                                className={`text-sm sm:text-[15px] font-mono font-bold tabular-nums flex items-center gap-0.5 shrink-0 ${
                                     lastPriceSide === 'buy'
                                         ? 'text-emerald-600 dark:text-emerald-400'
                                         : 'text-rose-600 dark:text-rose-400'
@@ -1117,25 +1142,25 @@ const OrderFlowHeatmap: React.FC = () => {
                         </div>
                     </div>
 
-                    {/* Center: Live L2 Orderbook Imbalance & Click-to-Snap Whale Wall Radar */}
-                    <div className="hidden md:flex flex-wrap items-center gap-2 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">
+                    {/* Center: Live L2 Orderbook Imbalance & Click-to-Snap Whale Wall Radar (Zero-Bounce Fixed Geometry) */}
+                    <div className="hidden md:flex flex-nowrap items-center gap-2 shrink-0 bg-slate-50 dark:bg-[#050810] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/[0.08]">
                         {/* Bid vs Ask Tug-of-War Gauge */}
-                        <div className="flex items-center gap-1.5 pr-2 border-r border-slate-200 dark:border-white/[0.08]" title="Top-25 Level-2 Orderbook Bid vs Ask Volume Imbalance">
-                            <span className="text-[10px] font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <div className="flex items-center gap-1.5 pr-2 shrink-0 border-r border-slate-200 dark:border-white/[0.08]" title="Top-25 Level-2 Orderbook Bid vs Ask Volume Imbalance">
+                            <span className="w-[34px] text-right text-[10px] font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
                                 {l2RadarTelemetry.bidDomPct.toFixed(0)}% B
                             </span>
-                            <div className="cosmo-radar-bar w-16 lg:w-20 h-1.5 rounded-full bg-rose-500/35 overflow-hidden flex">
+                            <div className="cosmo-radar-bar w-16 lg:w-20 h-1.5 rounded-full bg-rose-500/35 overflow-hidden flex shrink-0">
                                 <div
                                     className="h-full bg-emerald-500"
                                     style={{ width: `${Math.min(96, Math.max(4, l2RadarTelemetry.bidDomPct))}%` }}
                                 />
                             </div>
-                            <span className="text-[10px] font-mono font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                            <span className="w-[34px] text-left text-[10px] font-mono font-semibold tabular-nums text-rose-600 dark:text-rose-400 shrink-0 whitespace-nowrap">
                                 {(100 - l2RadarTelemetry.bidDomPct).toFixed(0)}% A
                             </span>
                         </div>
 
-                        {/* Nearest Buy Support Wall (Click to Snap Manual Trade) */}
+                        {/* Nearest Buy Support Wall (Click to Snap Manual Trade — Fixed Width prevents header wrap jitter) */}
                         <button
                             type="button"
                             disabled={!l2RadarTelemetry.nearestSupport}
@@ -1151,7 +1176,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     `Snapped Buy Support Wall @ $${formatDisplayPrice(l2RadarTelemetry.nearestSupport.price)} (${l2RadarTelemetry.nearestSupportUsd})`
                                 );
                             }}
-                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-semibold tabular-nums flex items-center gap-1.5 transition-colors ${
+                            className={`w-[168px] xl:w-[196px] shrink-0 whitespace-nowrap overflow-hidden px-2 py-0.5 rounded-lg border text-[10px] font-mono font-semibold tabular-nums flex items-center justify-between gap-1 transition-colors ${
                                 l2RadarTelemetry.nearestSupport
                                     ? 'bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-500/25 text-emerald-700 dark:text-emerald-300 cursor-pointer'
                                     : 'bg-white/60 dark:bg-white/[0.02] border-slate-200 dark:border-white/[0.06] text-slate-400 dark:text-slate-500 opacity-60 cursor-default'
@@ -1162,26 +1187,30 @@ const OrderFlowHeatmap: React.FC = () => {
                                     : 'No Buy Support Wall above current Whale Filter threshold'
                             }
                         >
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                            <span className="text-slate-500 dark:text-slate-400 font-medium">Support</span>
-                            <span className="font-bold">
-                                {l2RadarTelemetry.nearestSupport
-                                    ? `$${formatDisplayPrice(l2RadarTelemetry.nearestSupport.price)}`
-                                    : 'None'}
+                            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                <span className="text-slate-500 dark:text-slate-400 font-medium shrink-0">Sup</span>
+                                <span className="font-bold truncate">
+                                    {l2RadarTelemetry.nearestSupport
+                                        ? `$${formatDisplayPrice(l2RadarTelemetry.nearestSupport.price)}`
+                                        : 'None'}
+                                </span>
                             </span>
-                            {l2RadarTelemetry.nearestSupportUsd && (
-                                <span className="px-1 py-[2px] rounded bg-emerald-500/15 text-[9px] font-semibold tabular-nums leading-none">
-                                    {l2RadarTelemetry.nearestSupportUsd}
-                                </span>
-                            )}
-                            {l2RadarTelemetry.supportDistPct !== null && (
-                                <span className="cosmo-radar-dist opacity-75 tabular-nums">
-                                    (-{Math.abs(l2RadarTelemetry.supportDistPct).toFixed(2)}%)
-                                </span>
-                            )}
+                            <span className="inline-flex items-center gap-1 shrink-0">
+                                {l2RadarTelemetry.nearestSupportUsd && (
+                                    <span className="px-1 py-[2px] rounded bg-emerald-500/15 text-[9px] font-semibold tabular-nums leading-none">
+                                        {l2RadarTelemetry.nearestSupportUsd}
+                                    </span>
+                                )}
+                                {l2RadarTelemetry.supportDistPct !== null && (
+                                    <span className="cosmo-radar-dist opacity-75 tabular-nums">
+                                        (-{Math.abs(l2RadarTelemetry.supportDistPct).toFixed(2)}%)
+                                    </span>
+                                )}
+                            </span>
                         </button>
 
-                        {/* Nearest Sell Resistance Wall (Click to Snap Manual Trade) */}
+                        {/* Nearest Sell Resistance Wall (Click to Snap Manual Trade — Fixed Width prevents header wrap jitter) */}
                         <button
                             type="button"
                             disabled={!l2RadarTelemetry.nearestResistance}
@@ -1197,7 +1226,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     `Snapped Sell Resistance Wall @ $${formatDisplayPrice(l2RadarTelemetry.nearestResistance.price)} (${l2RadarTelemetry.nearestResistanceUsd})`
                                 );
                             }}
-                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-semibold tabular-nums flex items-center gap-1.5 transition-colors ${
+                            className={`w-[168px] xl:w-[196px] shrink-0 whitespace-nowrap overflow-hidden px-2 py-0.5 rounded-lg border text-[10px] font-mono font-semibold tabular-nums flex items-center justify-between gap-1 transition-colors ${
                                 l2RadarTelemetry.nearestResistance
                                     ? 'bg-rose-500/10 hover:bg-rose-500/15 border-rose-500/25 text-rose-700 dark:text-rose-300 cursor-pointer'
                                     : 'bg-white/60 dark:bg-white/[0.02] border-slate-200 dark:border-white/[0.06] text-slate-400 dark:text-slate-500 opacity-60 cursor-default'
@@ -1208,23 +1237,27 @@ const OrderFlowHeatmap: React.FC = () => {
                                     : 'No Sell Resistance Wall above current Whale Filter threshold'
                             }
                         >
-                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
-                            <span className="text-slate-500 dark:text-slate-400 font-medium">Resist</span>
-                            <span className="font-bold">
-                                {l2RadarTelemetry.nearestResistance
-                                    ? `$${formatDisplayPrice(l2RadarTelemetry.nearestResistance.price)}`
-                                    : 'None'}
+                            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                                <span className="text-slate-500 dark:text-slate-400 font-medium shrink-0">Res</span>
+                                <span className="font-bold truncate">
+                                    {l2RadarTelemetry.nearestResistance
+                                        ? `$${formatDisplayPrice(l2RadarTelemetry.nearestResistance.price)}`
+                                        : 'None'}
+                                </span>
                             </span>
-                            {l2RadarTelemetry.nearestResistanceUsd && (
-                                <span className="px-1 py-[2px] rounded bg-rose-500/15 text-[9px] font-semibold tabular-nums leading-none">
-                                    {l2RadarTelemetry.nearestResistanceUsd}
-                                </span>
-                            )}
-                            {l2RadarTelemetry.resistDistPct !== null && (
-                                <span className="cosmo-radar-dist opacity-75 tabular-nums">
-                                    (+{Math.abs(l2RadarTelemetry.resistDistPct).toFixed(2)}%)
-                                </span>
-                            )}
+                            <span className="inline-flex items-center gap-1 shrink-0">
+                                {l2RadarTelemetry.nearestResistanceUsd && (
+                                    <span className="px-1 py-[2px] rounded bg-rose-500/15 text-[9px] font-semibold tabular-nums leading-none">
+                                        {l2RadarTelemetry.nearestResistanceUsd}
+                                    </span>
+                                )}
+                                {l2RadarTelemetry.resistDistPct !== null && (
+                                    <span className="cosmo-radar-dist opacity-75 tabular-nums">
+                                        (+{Math.abs(l2RadarTelemetry.resistDistPct).toFixed(2)}%)
+                                    </span>
+                                )}
+                            </span>
                         </button>
                     </div>
 

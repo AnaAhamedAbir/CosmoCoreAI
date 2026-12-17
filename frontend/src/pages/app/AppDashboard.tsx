@@ -940,7 +940,9 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
     };
 
     const viewToRender = modalView ? prevViewRef.current : currentView;
-    const isPhoneWallHunterCompact = isPhoneMobileUI && viewToRender === AppView.ORDER_FLOW_HEATMAP;
+    const isPhoneWallHunterCompact =
+        isPhoneMobileUI &&
+        (viewToRender === AppView.ORDER_FLOW_HEATMAP || viewToRender === AppView.MODEL_TRAINING_STUDIO);
 
     const handleSidebarToggle = useCallback(() => {
         userToggledSidebarRef.current = true;

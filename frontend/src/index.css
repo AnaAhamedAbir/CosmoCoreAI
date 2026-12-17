@@ -2194,6 +2194,28 @@ html.mobile-phone-ui .cosmo-mobile-command-deck > div:first-child button {
   height: 1.75rem;
 }
 
+/* Dedicated 9:16 Portrait Phone polish for Model Training Studio (Zero effect on PC/Tablet) */
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-header {
+  display: none !important;
+}
+
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-body {
+  padding: 0.625rem !important;
+}
+
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-body .grid-cols-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-body .grid-cols-5 {
+  gap: 0.25rem !important;
+}
+
+html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-body .grid-cols-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 0.35rem !important;
+}
+
 /* Ensure wide tables or flex rows inside main scroll horizontally rather than shrinking cards */
 html.mobile-phone-ui main table {
   display: block;

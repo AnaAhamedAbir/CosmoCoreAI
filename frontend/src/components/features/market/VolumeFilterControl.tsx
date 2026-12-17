@@ -84,7 +84,7 @@ export const VolumeFilterControl: React.FC<VolumeFilterControlProps> = ({
 
     if (isPhoneMobileUI) {
         return (
-            <div className="cosmo-whale-control w-full flex flex-col gap-1.5 bg-slate-50 dark:bg-[#050810] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/[0.08]">
+            <div className="cosmo-whale-control w-full flex flex-col gap-1 bg-slate-50 dark:bg-[#050810] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.08]">
                 {/* Row 1: Icon + COIN/USD Toggle + Fluid Thumb Slider + Input */}
                 <div className="flex items-center gap-1.5 w-full min-w-0">
                     <Filter className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />

@@ -2189,9 +2189,9 @@ html.mobile-phone-ui header button.px-4.py-2 {
   gap: 0.3rem !important;
 }
 
-/* Match 32px height across Pair, Timeframe & Indicator triggers inside Phone Command Deck Row 1 */
+/* Match ultra-slim 28px height across Pair, Timeframe & Indicator triggers inside Phone Command Deck Row 1 */
 html.mobile-phone-ui .cosmo-mobile-command-deck > div:first-child button {
-  height: 2rem;
+  height: 1.75rem;
 }
 
 /* Ensure wide tables or flex rows inside main scroll horizontally rather than shrinking cards */

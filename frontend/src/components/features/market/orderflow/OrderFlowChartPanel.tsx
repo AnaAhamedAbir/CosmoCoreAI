@@ -554,7 +554,7 @@ export const OrderFlowChartPanel = React.memo<{
                 }`
             }
         >
-            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-2 py-1 gap-1.5' : 'px-2.5 py-1 gap-2'} min-h-[34px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex flex-nowrap justify-between items-center`}>
+            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] gap-1 min-h-[26px]' : 'px-2.5 py-1 gap-2 min-h-[34px]'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex flex-nowrap justify-between items-center`}>
                 <div className="flex flex-nowrap overflow-x-auto hide-scrollbar gap-1.5 items-center min-w-0 flex-1">
                     {allChartsCount > 1 && (
                         <button
@@ -596,7 +596,7 @@ export const OrderFlowChartPanel = React.memo<{
                         <button 
                             type="button"
                             onClick={() => setIsTradingViewMode(false)} 
-                            className={`px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${!isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
+                            className={`${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] text-[9.5px]' : 'px-2 py-[3px] text-[10px]'} font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${!isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
                         >
                             <Activity className="w-3 h-3 shrink-0" />
                             <span>L2 OrderFlow</span>
@@ -604,7 +604,7 @@ export const OrderFlowChartPanel = React.memo<{
                         <button 
                             type="button"
                             onClick={() => setIsTradingViewMode(true)} 
-                            className={`px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
+                            className={`${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] text-[9.5px]' : 'px-2 py-[3px] text-[10px]'} font-mono font-semibold rounded-md transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${isTradingViewMode ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
                         >
                             <CandlestickChart className="w-3 h-3 shrink-0" />
                             <span>TradingView</span>
@@ -702,7 +702,7 @@ export const OrderFlowChartPanel = React.memo<{
                             <button 
                                 type="button"
                                 onClick={() => setIsWallHunterOpen(true)}
-                                className="shrink-0 whitespace-nowrap px-2 py-[3px] text-[10px] font-mono font-semibold rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 flex items-center gap-1 transition-colors cursor-pointer"
+                                className={`shrink-0 whitespace-nowrap ${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] text-[9.5px]' : 'px-2 py-[3px] text-[10px]'} font-mono font-semibold rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 flex items-center gap-1 transition-colors cursor-pointer`}
                                 title="Deploy L2 WallHunter Bot for this pair"
                             >
                                 <Zap className="w-3 h-3 shrink-0" />

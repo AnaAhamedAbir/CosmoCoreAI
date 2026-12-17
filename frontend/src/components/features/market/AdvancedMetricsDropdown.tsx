@@ -115,7 +115,7 @@ export const AdvancedMetricsDropdown: React.FC<AdvancedMetricsDropdownProps> = (
                     if (!isOpen && isPhoneMobileUI) computePortalPos();
                     setIsOpen(!isOpen);
                 }}
-                className={`flex items-center ${isPhoneMobileUI ? 'w-full justify-between px-2 py-1.5 text-[10.5px]' : 'gap-1.5 px-2.5 py-1.5 text-[11px]'} rounded-xl border font-mono font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center ${isPhoneMobileUI ? 'w-full justify-between px-2 py-1 text-[10px]' : 'gap-1.5 px-2.5 py-1.5 text-[11px]'} rounded-xl border font-mono font-semibold transition-colors cursor-pointer ${
                     activeCount > 0 || isOpen
                         ? 'bg-slate-900/5 dark:bg-white/[0.1] border-slate-300 dark:border-white/20 text-slate-900 dark:text-slate-100'
                         : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/15 hover:text-slate-900 dark:hover:text-white'

@@ -229,12 +229,12 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
 
     if (isPhoneMobileUI) {
         return (
-            <div className="cosmo-heatmap-subnav flex flex-col gap-2 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-2.5 py-2">
+            <div className="cosmo-heatmap-subnav flex flex-col gap-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-2 py-1.5">
                 {/* Row A: Horizontally scrollable single-line overlay toggles */}
                 {overlayPills}
 
                 {/* Row B: 2-Column Pro Suite & ML Indicators (Portal-rendered so never clipped) */}
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-2 gap-1">
                     <AdvancedMetricsDropdown
                         settings={advancedMetrics}
                         onSettingsChange={onAdvancedMetricsChange}
@@ -261,16 +261,16 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                                 type="button"
                                 onClick={onAddChart}
                                 disabled={isAddChartDisabled}
-                                className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-1 rounded-lg border transition-colors bg-white dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.1] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-[9.5px] font-mono font-semibold px-1.5 py-[3px] rounded-md border transition-colors bg-white dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.1] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                                 title={
                                     isAddChartDisabled
                                         ? 'Maximum 4 charts active'
                                         : 'Split workspace with an additional chart panel'
                                 }
                             >
-                                <Plus className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                                <Plus className="w-2.5 h-2.5 text-slate-500 dark:text-slate-400" />
                                 <span>Split</span>
-                                <span className="text-[9.5px] tabular-nums text-slate-500 dark:text-slate-400">
+                                <span className="text-[9px] tabular-nums text-slate-500 dark:text-slate-400">
                                     {chartsCount}/4
                                 </span>
                             </button>

@@ -183,7 +183,7 @@ export const MLIndicatorsDropdown: React.FC<MLIndicatorsDropdownProps> = ({
                     if (!isOpen && isPhoneMobileUI) computePortalPos();
                     setIsOpen(!isOpen);
                 }}
-                className={`flex items-center ${isPhoneMobileUI ? 'w-full justify-between px-2 py-1.5 text-[10.5px]' : 'gap-1.5 px-2.5 py-1.5 text-[11px]'} rounded-xl border font-mono font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center ${isPhoneMobileUI ? 'w-full justify-between px-2 py-1 text-[10px]' : 'gap-1.5 px-2.5 py-1.5 text-[11px]'} rounded-xl border font-mono font-semibold transition-colors cursor-pointer ${
                     activeModelId
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
                         : isOpen

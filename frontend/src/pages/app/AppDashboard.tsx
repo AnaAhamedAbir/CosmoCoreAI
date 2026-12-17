@@ -940,6 +940,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
     };
 
     const viewToRender = modalView ? prevViewRef.current : currentView;
+    const isPhoneWallHunterCompact = isPhoneMobileUI && viewToRender === AppView.ORDER_FLOW_HEATMAP;
 
     const handleSidebarToggle = useCallback(() => {
         userToggledSidebarRef.current = true;
@@ -972,34 +973,36 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                             {isPhoneMobileUI ? (
                                 <>
                                     {/* Mobile Row 1: Drawer Trigger + Title + Quick Actions */}
-                                    <div className="flex items-center justify-between gap-2 px-3 h-12 min-w-0">
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <div className={`flex items-center justify-between gap-1.5 min-w-0 ${isPhoneWallHunterCompact ? 'px-2 h-9' : 'px-3 h-12'}`}>
+                                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                             <button
                                                 type="button"
                                                 onClick={() => setIsMobileSidebarOpen(true)}
                                                 aria-label="Open navigation menu"
-                                                className="w-9 h-9 rounded-xl flex items-center justify-center bg-slate-100 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/80 text-slate-700 dark:text-slate-200 active:scale-95 shrink-0 cursor-pointer"
+                                                className={`${isPhoneWallHunterCompact ? 'w-7 h-7 rounded-lg' : 'w-9 h-9 rounded-xl'} flex items-center justify-center bg-slate-100 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/80 text-slate-700 dark:text-slate-200 active:scale-95 shrink-0 cursor-pointer`}
                                             >
-                                                <Menu className="w-4 h-4" />
+                                                <Menu className={isPhoneWallHunterCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
                                             </button>
                                             <div className="min-w-0">
-                                                <h1 className="text-xs font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                                                <h1 className={`${isPhoneWallHunterCompact ? 'text-[11px]' : 'text-xs'} font-bold text-slate-900 dark:text-white tracking-tight truncate`}>
                                                     {viewToRender}
                                                 </h1>
-                                                <span className="text-[9px] font-mono uppercase tracking-widest text-cyan-500 block leading-none mt-0.5">
-                                                    Live Desk
-                                                </span>
+                                                {!isPhoneWallHunterCompact && (
+                                                    <span className="text-[9px] font-mono uppercase tracking-widest text-cyan-500 block leading-none mt-0.5">
+                                                        Live Desk
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center gap-1.5 shrink-0">
+                                        <div className="flex items-center gap-1 shrink-0">
                                             <button
                                                 type="button"
                                                 onClick={() => setPhoneViewMode('desktop')}
                                                 title="Switch to full Desktop Layout"
-                                                className="flex items-center gap-1 px-2 h-9 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 text-[10px] font-bold uppercase tracking-wider cursor-pointer"
+                                                className={`flex items-center gap-1 ${isPhoneWallHunterCompact ? 'px-1.5 h-7 rounded-lg text-[9.5px]' : 'px-2 h-9 rounded-xl text-[10px]'} bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-bold uppercase tracking-wider cursor-pointer`}
                                             >
-                                                <Monitor className="w-3.5 h-3.5" />
+                                                <Monitor className={isPhoneWallHunterCompact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                                                 <span>Desk</span>
                                             </button>
                                             <SystemNotificationWidget />
@@ -1008,15 +1011,15 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                                 onClick={() => setIsAssistantOpen((v) => !v)}
                                                 title="Open Quant AI Copilot (Ctrl+K)"
                                                 aria-label="Open Quant AI Copilot"
-                                                className="w-9 h-9 rounded-xl flex items-center justify-center bg-gradient-to-r from-cyan-500/15 to-indigo-500/15 border border-cyan-500/35 text-cyan-600 dark:text-cyan-300 cursor-pointer"
+                                                className={`${isPhoneWallHunterCompact ? 'w-7 h-7 rounded-lg' : 'w-9 h-9 rounded-xl'} flex items-center justify-center bg-gradient-to-r from-cyan-500/15 to-indigo-500/15 border border-cyan-500/35 text-cyan-600 dark:text-cyan-300 cursor-pointer`}
                                             >
-                                                <Sparkles className="w-4 h-4" />
+                                                <Sparkles className={isPhoneWallHunterCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
                                             </button>
                                             <ThemeToggle />
                                         </div>
                                     </div>
                                     {/* Mobile Row 2: Market Switcher + Telemetry + Panic + Wallet */}
-                                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-slate-100 dark:border-slate-800/60 overflow-x-auto hide-scrollbar">
+                                    <div className={`flex items-center justify-between gap-1.5 border-t border-slate-100 dark:border-slate-800/60 overflow-x-auto hide-scrollbar ${isPhoneWallHunterCompact ? 'px-2 py-0.5' : 'px-3 py-1.5'}`}>
                                         <div className="shrink-0">
                                             <MarketSwitcher />
                                         </div>
@@ -1140,7 +1143,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                 </div>
                             )}
                         </header>
-                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain relative ${isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`}>
+                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain relative ${isPhoneWallHunterCompact ? 'p-1' : isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`}>
                             <Suspense fallback={<div className="flex items-center justify-center h-full min-h-[240px] text-slate-400 text-xs">Loading module...</div>}>
                                 <DashboardContentRouter
                                     viewToRender={viewToRender}

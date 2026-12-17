@@ -100,7 +100,7 @@ import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicato
 import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
 import { useStopLossClusters } from './hooks/useStopLossClusters';
 import { useFootprintBreakoutConfirm } from './hooks/useFootprintBreakoutConfirm';
-import type { OccupiedTradePillBox } from '@/utils/chartPillCollision';
+import type { OccupiedTradePillBox, PillScreenRect } from '@/utils/chartPillCollision';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
 import { useLiveMarketLines } from './hooks/useLiveMarketLines';
@@ -491,6 +491,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const slClustersRedrawRef = useRef<(() => void) | null>(null);
     const tradingZoneRedrawRef = useRef<(() => void) | null>(null);
     const tradePillBoxesRef = useRef<OccupiedTradePillBox[]>([]);
+    const tzSharedIndicatorRectsRef = useRef<{ rects: PillScreenRect[]; updatedAtMs: number }>({
+        rects: [],
+        updatedAtMs: 0,
+    });
     const handleSlClustersCanvasUpdate = useCallback(() => {
         slClustersRedrawRef.current?.();
     }, []);
@@ -3014,6 +3018,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showHud={isActiveChart && indicatorSettings.tradingZoneShowHud !== false}
                             visualStyle={indicatorSettings.tradingZoneVisualStyle || 'pro'}
                             isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
                             topOffset={
                                 (indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) +
                                 (showHeatmapOverlay || showFootprint ? 38 : 0) +
@@ -3021,6 +3026,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             }
                             formatPrice={formatDisplayPrice}
                             tradePillBoxesRef={tradePillBoxesRef}
+                            sharedIndicatorRectsRef={tzSharedIndicatorRectsRef}
                             registerRedrawRef={tradingZoneRedrawRef}
                         />
                     )}
@@ -3033,8 +3039,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             candlesRef={allCandlesRef}
                             liveForceRef={liveForceRef}
                             tradePillBoxesRef={tradePillBoxesRef}
+                            sharedIndicatorRectsRef={tzSharedIndicatorRectsRef}
                             isDark={isDark}
                             isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
                             registerRedrawRef={liveForceRedrawRef}
                         />
                     )}
@@ -3046,8 +3054,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             candlesRef={allCandlesRef}
                             slClustersRef={slClustersRef}
                             tradePillBoxesRef={tradePillBoxesRef}
+                            sharedIndicatorRectsRef={tzSharedIndicatorRectsRef}
                             isDark={isDark}
                             isThermalGuard={isThermalGuard}
+                            isCompactPhone={deviceProfile.isPhoneMobileUI}
                             formatPrice={formatDisplayPrice}
                             registerRedrawRef={slClustersRedrawRef}
                         />

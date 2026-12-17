@@ -4,6 +4,7 @@ import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
 export interface TradingZoneSlMagnetBarProps {
     slClusterMap: StopLossClusterMap | null;
     isProUser?: boolean;
+    isCompactPhone?: boolean;
     formatPrice: (price: number) => string;
     onSnapPrice?: (price: number, label: string) => void;
 }
@@ -19,6 +20,7 @@ const formatCompactUsd = (val: number): string => {
 export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = React.memo(({
     slClusterMap,
     isProUser = true,
+    isCompactPhone = false,
     formatPrice,
     onSnapPrice,
 }) => {
@@ -58,16 +60,16 @@ export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = Rea
     return (
         <div
             title="Estimated Stop-Loss Clusters (Structural Swings + Zone Bounds + Live Tape Build-Up + Futures ΔOI)"
-            className="bg-slate-100/80 dark:bg-white/[0.035] border border-slate-200/70 dark:border-white/10 rounded-md px-2 py-1.5 flex flex-col gap-1"
+            className={`bg-slate-100/80 dark:bg-white/[0.035] border border-slate-200/70 dark:border-white/10 rounded-md ${isCompactPhone ? 'px-1.5 py-1 gap-0.5' : 'px-2 py-1.5 gap-1'} flex flex-col`}
         >
             {/* Header Row */}
             <div className="flex items-center justify-between gap-1 flex-wrap">
                 <div className="flex items-center gap-1 min-w-0">
-                    <span className="text-[7.5px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-gray-300 truncate">
-                        EST. SL CLUSTERS
+                    <span className={`${isCompactPhone ? 'text-[6.8px]' : 'text-[7.5px]'} font-extrabold uppercase tracking-wider text-slate-600 dark:text-gray-300 truncate`}>
+                        {isCompactPhone ? 'EST. SL' : 'EST. SL CLUSTERS'}
                     </span>
                     <span
-                        className={`px-1 py-0.2 rounded text-[7px] font-mono font-bold ${
+                        className={`px-1 py-0.2 rounded ${isCompactPhone ? 'text-[6.5px]' : 'text-[7px]'} font-mono font-bold ${
                             slClusterMap.hasLiquidationFusion
                                 ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
                                 : 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
@@ -76,13 +78,13 @@ export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = Rea
                         {slClusterMap.hasLiquidationFusion ? 'ΔOI + LIVE' : 'LIVE TAPE'}
                     </span>
                 </div>
-                <span className={`px-1.5 py-0.5 rounded text-[7.5px] font-mono font-extrabold border shrink-0 ${magnetCls}`}>
+                <span className={`${isCompactPhone ? 'px-1 py-0.5 text-[6.8px]' : 'px-1.5 py-0.5 text-[7.5px]'} rounded font-mono font-extrabold border leading-none shrink-0 ${magnetCls}`}>
                     {slClusterMap.magnetLabel}
                 </span>
             </div>
 
             {/* Split Magnet Bar (Short SL Above vs Long SL Below) */}
-            <div className="relative w-full h-1.5 rounded-full overflow-hidden flex bg-slate-200 dark:bg-white/10">
+            <div className={`relative w-full ${isCompactPhone ? 'h-1' : 'h-1.5'} rounded-full overflow-hidden flex bg-slate-200 dark:bg-white/10`}>
                 <div
                     className="h-full bg-rose-400 dark:bg-rose-500 transition-all duration-300"
                     style={{ width: `${abovePct}%` }}
@@ -95,7 +97,7 @@ export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = Rea
             </div>
 
             {/* Ultra-Compact Dual-Side Readout Rows */}
-            <div className="flex flex-col gap-0.5 font-mono text-[8px]">
+            <div className={`flex flex-col gap-0.5 font-mono ${isCompactPhone ? 'text-[7px]' : 'text-[8px]'}`}>
                 <button
                     type="button"
                     disabled={!slClusterMap.nearestAbove}
@@ -108,7 +110,7 @@ export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = Rea
                     className="flex items-center justify-between w-full text-left px-1 py-0.5 rounded hover:bg-rose-500/10 transition-colors disabled:opacity-60 disabled:cursor-default cursor-pointer gap-1"
                 >
                     <span className="text-rose-600 dark:text-rose-400 font-bold shrink-0">
-                        ABOVE (Short SL):
+                        {isCompactPhone ? '▲ S-SL:' : 'ABOVE (Short SL):'}
                     </span>
                     <span className="flex items-center gap-1 min-w-0 truncate">
                         <span className="font-extrabold text-slate-700 dark:text-gray-200">
@@ -138,7 +140,7 @@ export const TradingZoneSlMagnetBar: React.FC<TradingZoneSlMagnetBarProps> = Rea
                     className="flex items-center justify-between w-full text-left px-1 py-0.5 rounded hover:bg-cyan-500/10 transition-colors disabled:opacity-60 disabled:cursor-default cursor-pointer gap-1"
                 >
                     <span className="text-cyan-600 dark:text-cyan-400 font-bold shrink-0">
-                        BELOW (Long SL):
+                        {isCompactPhone ? '▼ L-SL:' : 'BELOW (Long SL):'}
                     </span>
                     <span className="flex items-center gap-1 min-w-0 truncate">
                         <span className="font-extrabold text-slate-700 dark:text-gray-200">

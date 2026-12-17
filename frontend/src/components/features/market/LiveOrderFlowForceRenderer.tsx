@@ -13,6 +13,7 @@ import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
 import {
     resolveIndicatorPillPlacement,
     type OccupiedTradePillBox,
+    type PillScreenRect,
 } from '@/utils/chartPillCollision';
 
 export interface LiveOrderFlowForceRendererProps {
@@ -23,8 +24,10 @@ export interface LiveOrderFlowForceRendererProps {
     candlesRef: React.MutableRefObject<any[]>;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
     tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
+    sharedIndicatorRectsRef?: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }>;
     isDark?: boolean;
     isThermalGuard?: boolean;
+    isCompactPhone?: boolean;
     registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
 }
 
@@ -72,9 +75,15 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         cx: number,
         cy: number,
         glyph: LiveOrderFlowForceSnapshot['arrowGlyph'],
-        color: string
+        color: string,
+        scale: number = 1
     ) {
         ctx.save();
+        if (scale !== 1) {
+            ctx.translate(cx, cy);
+            ctx.scale(scale, scale);
+            ctx.translate(-cx, -cy);
+        }
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
         ctx.lineWidth = 2.1;
@@ -121,8 +130,21 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
     }
 
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, showPreBreakout, candlesRef, liveForceRef, tradePillBoxesRef, isDark, isThermalGuard } = this._primitive;
+        const {
+            chart,
+            series,
+            visible,
+            showPreBreakout,
+            candlesRef,
+            liveForceRef,
+            tradePillBoxesRef,
+            sharedIndicatorRectsRef,
+            isDark,
+            isThermalGuard,
+            isCompactPhone,
+        } = this._primitive;
         if (!chart || !series || !visible || !candlesRef || !liveForceRef) return;
+        const compact = Boolean(isCompactPhone || (width < 430 && height > width));
 
         const snap = liveForceRef.current;
         if (!snap || snap.sourceStatus === 'OFFLINE') return;
@@ -170,20 +192,33 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                 : (isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.12)');
 
         const netRounded = Math.round(snap.netScore);
-        const primaryText = isBuy
-            ? `BUYERS ${netRounded >= 0 ? '+' : ''}${netRounded}%`
-            : isSell
-                ? `SELLERS ${netRounded}%`
-                : 'BALANCED';
-        const subText = snap.subLabel || `AGG ${Math.round(snap.aggressiveScore)} · LMT ${Math.round(snap.limitScore)}`;
+        const primaryText = compact
+            ? (isBuy
+                ? `BUY ${netRounded >= 0 ? '+' : ''}${netRounded}%`
+                : isSell
+                    ? `SELL ${netRounded}%`
+                    : 'BAL')
+            : (isBuy
+                ? `BUYERS ${netRounded >= 0 ? '+' : ''}${netRounded}%`
+                : isSell
+                    ? `SELLERS ${netRounded}%`
+                    : 'BALANCED');
+        const subText = compact
+            ? `A:${Math.round(snap.aggressiveScore)} L:${Math.round(snap.limitScore)}`
+            : (snap.subLabel || `AGG ${Math.round(snap.aggressiveScore)} · LMT ${Math.round(snap.limitScore)}`);
 
         const hasDualBadge = Boolean(snap.isAbsorption || snap.isConflict);
-        const dualText =
-            snap.regime === 'ABSORPTION_BULL'
+        const dualText = compact
+            ? (snap.regime === 'ABSORPTION_BULL'
+                ? '⚡ BUY ABS'
+                : snap.regime === 'ABSORPTION_BEAR'
+                    ? '⚡ SELL ABS'
+                    : '⚡ FIGHT')
+            : (snap.regime === 'ABSORPTION_BULL'
                 ? '⚡ BUY ABSORB'
                 : snap.regime === 'ABSORPTION_BEAR'
                     ? '⚡ SELL ABSORB'
-                    : '⚡ FIGHT';
+                    : '⚡ FIGHT');
 
         // Optional v2 Pre-Breakout & Candle Psychology pill (avoid duplicating ABSORB text)
         const psych = showPreBreakout ? snap.psychology : null;
@@ -198,10 +233,16 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
 
             if (isRedundantAbsorb) {
                 if (psych.preBreakoutDirection !== 'neutral') {
-                    psychBadgeText = psych.preBreakoutLabel;
+                    psychBadgeText = compact
+                        ? (psych.preBreakoutDirection === 'up'
+                            ? `BRK ${psych.breakoutUpProb}%`
+                            : `BKD ${psych.breakdownDownProb}%`)
+                        : psych.preBreakoutLabel;
                     psychTone = psych.preBreakoutDirection === 'up' ? 'bull' : 'bear';
                 } else if (psych.wallAction !== 'BALANCED' && psych.wallActionLabel) {
-                    psychBadgeText = psych.wallActionLabel;
+                    psychBadgeText = compact
+                        ? psych.wallActionLabel.slice(0, 12)
+                        : psych.wallActionLabel;
                     psychTone =
                         psych.wallAction === 'ASK_PULLING' || psych.wallAction === 'BID_RELOADING'
                             ? 'bull'
@@ -219,24 +260,51 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                                 : psych.psychologyState === 'ABSORBING_BULL' || psych.psychologyState === 'ABSORBING_BEAR'
                                     ? '◈'
                                     : '◇';
+                const shortPsychLabel = compact
+                    ? (psych.psychologyState === 'IGNITION_BULL' || psych.psychologyState === 'IGNITION_BEAR'
+                        ? 'IGNIT'
+                        : psych.psychologyState === 'TRAPPED_SELLERS' || psych.psychologyState === 'TRAPPED_BUYERS'
+                            ? 'TRAP'
+                            : psych.psychologyState === 'ABSORBING_BULL' || psych.psychologyState === 'ABSORBING_BEAR'
+                                ? 'ABS'
+                                : psych.psychologyLabel.slice(0, 8))
+                    : psych.psychologyLabel;
                 if (psych.preBreakoutDirection === 'up') {
-                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · BRK ${psych.breakoutUpProb}%`;
+                    psychBadgeText = compact
+                        ? `${safeGlyph} ${shortPsychLabel}·${psych.breakoutUpProb}%`
+                        : `${safeGlyph} ${shortPsychLabel} · BRK ${psych.breakoutUpProb}%`;
                 } else if (psych.preBreakoutDirection === 'down') {
-                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · BKD ${psych.breakdownDownProb}%`;
+                    psychBadgeText = compact
+                        ? `${safeGlyph} ${shortPsychLabel}·${psych.breakdownDownProb}%`
+                        : `${safeGlyph} ${shortPsychLabel} · BKD ${psych.breakdownDownProb}%`;
                 } else {
-                    psychBadgeText = `${safeGlyph} ${psych.psychologyLabel} · ${psych.breakoutUpProb}%`;
+                    psychBadgeText = compact
+                        ? `${safeGlyph} ${shortPsychLabel}·${psych.breakoutUpProb}%`
+                        : `${safeGlyph} ${shortPsychLabel} · ${psych.breakoutUpProb}%`;
                 }
             } else if (psych.preBreakoutDirection !== 'neutral') {
-                psychBadgeText = psych.preBreakoutLabel;
+                psychBadgeText = compact
+                    ? (psych.preBreakoutDirection === 'up'
+                        ? `BRK ${psych.breakoutUpProb}%`
+                        : `BKD ${psych.breakdownDownProb}%`)
+                    : psych.preBreakoutLabel;
                 psychTone = psych.preBreakoutDirection === 'up' ? 'bull' : 'bear';
             }
         }
         const hasPsychBadge = psychBadgeText.length > 0;
 
-        const primaryFont = '800 9.5px Inter, system-ui, sans-serif';
-        const subFont = '600 8px ui-monospace, SFMono-Regular, monospace';
-        const dualFont = '800 8.5px Inter, system-ui, sans-serif';
-        const psychFont = '800 8px Inter, system-ui, sans-serif';
+        const primaryFont = compact
+            ? '800 7.5px Inter, system-ui, sans-serif'
+            : '800 9.5px Inter, system-ui, sans-serif';
+        const subFont = compact
+            ? '600 6.5px ui-monospace, SFMono-Regular, monospace'
+            : '600 8px ui-monospace, SFMono-Regular, monospace';
+        const dualFont = compact
+            ? '800 6.8px Inter, system-ui, sans-serif'
+            : '800 8.5px Inter, system-ui, sans-serif';
+        const psychFont = compact
+            ? '800 6.8px Inter, system-ui, sans-serif'
+            : '800 8px Inter, system-ui, sans-serif';
 
         ctx.save();
         ctx.font = primaryFont;
@@ -244,38 +312,51 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         ctx.font = subFont;
         const subW = ctx.measureText(subText).width;
 
-        const emblemSize = 22;
-        const padLeft = 5;
-        const padRight = 8;
-        const gap = 6;
+        const emblemSize = compact ? 15 : 22;
+        const padLeft = compact ? 3.5 : 5;
+        const padRight = compact ? 5 : 8;
+        const gap = compact ? 4 : 6;
+        const rowGap = compact ? 2.5 : 4;
+        const pillRadius = compact ? 5 : 7;
+        const subPillRadius = compact ? 3.5 : 4.5;
+        const subPillPadX = compact ? 4.5 : 7;
         const textColW = Math.ceil(Math.max(primW, subW));
         const pillW = padLeft + emblemSize + gap + textColW + padRight;
-        const pillH = 29;
-        const dualH = 16;
-        const psychH = 16;
+        const pillH = compact ? 21 : 29;
+        const dualH = compact ? 12.5 : 16;
+        const psychH = compact ? 12.5 : 16;
         let psychW = 0;
         if (hasPsychBadge) {
             ctx.font = psychFont;
-            psychW = Math.min(Math.max(pillW + 24, 156), Math.ceil(ctx.measureText(psychBadgeText).width + 14));
+            const maxPsychW = compact ? Math.min(116, Math.max(76, width - 16)) : Math.max(pillW + 24, 156);
+            psychW = Math.min(maxPsychW, Math.ceil(ctx.measureText(psychBadgeText).width + subPillPadX * 2));
         }
         const stackMaxW = Math.max(pillW, psychW);
         const totalH =
             pillH +
-            (hasDualBadge ? 4 + dualH : 0) +
-            (hasPsychBadge ? 4 + psychH : 0);
+            (hasDualBadge ? rowGap + dualH : 0) +
+            (hasPsychBadge ? rowGap + psychH : 0);
 
         // Place cleanly to the right of the live candle; flip left or nudge if colliding with active Manual Trade pills
-        const preferRightX = candleX + 14;
-        const defaultDockRight = preferRightX + stackMaxW <= width - 8;
+        const anchorGap = compact ? 9 : 14;
+        const edgePad = compact ? 4 : 8;
+        const preferRightX = candleX + anchorGap;
+        const defaultDockRight = preferRightX + stackMaxW <= width - edgePad;
         const desiredPillX = defaultDockRight
             ? preferRightX
-            : clamp(candleX - stackMaxW - 14, 8, Math.max(8, width - stackMaxW - 8));
+            : clamp(candleX - stackMaxW - anchorGap, edgePad, Math.max(edgePad, width - stackMaxW - edgePad));
         const desiredTop = clamp(
             Math.round(candleY - pillH / 2),
-            10,
-            Math.max(10, height - totalH - 10)
+            edgePad,
+            Math.max(edgePad, height - totalH - edgePad)
         );
         const tradeBoxes = tradePillBoxesRef?.current ?? [];
+        const nowCheckMs = Date.now();
+        const sharedSnap = sharedIndicatorRectsRef?.current;
+        const sharedRects =
+            compact && sharedSnap && nowCheckMs - sharedSnap.updatedAtMs < 600
+                ? sharedSnap.rects
+                : undefined;
         const stackPlacement = resolveIndicatorPillPlacement({
             desiredX: desiredPillX,
             desiredCenterY: desiredTop + totalH / 2,
@@ -284,16 +365,25 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             canvasW: width,
             canvasH: height,
             tradeBoxes,
+            otherRects: sharedRects,
             preferredDodge: 'flip',
             anchorX: candleX,
-            flipGap: 14,
-            padX: 8,
-            padY: 4,
-            minX: 8,
-            maxX: Math.max(8, width - stackMaxW - 8),
-            minY: 10,
-            maxY: Math.max(10, height - 10),
+            flipGap: anchorGap,
+            padX: compact ? 5 : 8,
+            padY: compact ? 2.5 : 4,
+            minX: edgePad,
+            maxX: Math.max(edgePad, width - stackMaxW - edgePad),
+            minY: edgePad,
+            maxY: Math.max(edgePad, height - edgePad),
         });
+        if (compact && sharedIndicatorRectsRef) {
+            const cur = sharedIndicatorRectsRef.current;
+            const fresh = cur && nowCheckMs - cur.updatedAtMs < 600 ? cur.rects : [];
+            sharedIndicatorRectsRef.current = {
+                rects: [...fresh, stackPlacement.rect],
+                updatedAtMs: nowCheckMs,
+            };
+        }
         const dockRight = stackPlacement.x >= candleX;
         const pillX = dockRight
             ? stackPlacement.x
@@ -331,39 +421,46 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
         }
 
         // Glassmorphic main pill container
-        this._drawRoundedRect(ctx, pillX, pillTop, pillW, pillH, 7);
+        this._drawRoundedRect(ctx, pillX, pillTop, pillW, pillH, pillRadius);
         ctx.fillStyle = bgColor;
         ctx.fill();
         ctx.strokeStyle = borderRgba;
-        ctx.lineWidth = isStrong ? 1.35 : 1;
+        ctx.lineWidth = isStrong ? (compact ? 1.1 : 1.35) : (compact ? 0.85 : 1);
         ctx.stroke();
 
         // Vector arrow emblem squircle
         const emX = pillX + padLeft;
         const emY = pillTop + Math.round((pillH - emblemSize) / 2);
-        this._drawRoundedRect(ctx, emX, emY, emblemSize, emblemSize, 5);
+        this._drawRoundedRect(ctx, emX, emY, emblemSize, emblemSize, compact ? 3.5 : 5);
         ctx.fillStyle = emblemBg;
         ctx.fill();
         ctx.strokeStyle = borderRgba;
-        ctx.lineWidth = 0.8;
+        ctx.lineWidth = compact ? 0.7 : 0.8;
         ctx.stroke();
 
-        this._drawChevronVector(ctx, emX + emblemSize / 2, emY + emblemSize / 2, snap.arrowGlyph, accentBright);
+        this._drawChevronVector(
+            ctx,
+            emX + emblemSize / 2,
+            emY + emblemSize / 2,
+            snap.arrowGlyph,
+            accentBright,
+            compact ? 0.72 : 1
+        );
 
         // Primary label & micro AGG/LMT breakdown (crisp text halo over translucent glass pill)
         const textX = emX + emblemSize + gap;
         ctx.save();
         ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
-        ctx.shadowBlur = 3;
+        ctx.shadowBlur = compact ? 2 : 3;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = primaryFont;
         ctx.fillStyle = accentBright;
-        ctx.fillText(primaryText, textX, pillTop + 10.5);
+        ctx.fillText(primaryText, textX, pillTop + (compact ? 7.3 : 10.5));
 
         ctx.font = subFont;
         ctx.fillStyle = isDark ? 'rgba(226, 232, 240, 0.88)' : 'rgba(51, 65, 85, 0.92)';
-        ctx.fillText(subText, textX, pillTop + 21);
+        ctx.fillText(subText, textX, pillTop + (compact ? 15.2 : 21));
         ctx.restore();
 
         // Live source dot on top-right corner of main pill
@@ -375,15 +472,15 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                     : '#a78bfa';
         ctx.fillStyle = dotColor;
         ctx.beginPath();
-        ctx.arc(pillX + pillW - 5.5, pillTop + 5.5, 2, 0, Math.PI * 2);
+        ctx.arc(pillX + pillW - (compact ? 4 : 5.5), pillTop + (compact ? 4 : 5.5), compact ? 1.5 : 2, 0, Math.PI * 2);
         ctx.fill();
 
         // Dual Absorption / Fight Pill underneath primary badge
-        let nextRowY = pillTop + pillH + 4;
+        let nextRowY = pillTop + pillH + rowGap;
         if (hasDualBadge) {
             ctx.font = dualFont;
             const dualTextW = ctx.measureText(dualText).width;
-            const dualW = Math.min(pillW, Math.ceil(dualTextW + 14));
+            const dualW = Math.min(pillW, Math.ceil(dualTextW + subPillPadX * 2));
             const dualX = dockRight ? pillX : pillX + (pillW - dualW);
             const dualY = nextRowY;
 
@@ -405,26 +502,26 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                     ? (isDark ? '#fdba74' : '#c2410c')
                     : (isDark ? '#fde047' : '#a16207');
 
-            this._drawRoundedRect(ctx, dualX, dualY, dualW, dualH, 4.5);
+            this._drawRoundedRect(ctx, dualX, dualY, dualW, dualH, subPillRadius);
             ctx.fillStyle = dualBg;
             ctx.fill();
             ctx.strokeStyle = dualBorder;
-            ctx.lineWidth = 1;
+            ctx.lineWidth = compact ? 0.8 : 1;
             ctx.stroke();
 
             ctx.fillStyle = dualFg;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillText(dualText, dualX + 7, dualY + dualH / 2 + 0.5);
-            nextRowY += dualH + 4;
+            ctx.fillText(dualText, dualX + subPillPadX, dualY + dualH / 2 + 0.4);
+            nextRowY += dualH + rowGap;
         }
 
         // V2 Pre-Breakout & Candle Psychology Pill
         if (hasPsychBadge) {
             ctx.font = psychFont;
             const pX = dockRight
-                ? clamp(stackPlacement.x, 8, Math.max(8, width - psychW - 8))
-                : clamp(stackPlacement.x + (stackMaxW - psychW), 8, Math.max(8, width - psychW - 8));
+                ? clamp(stackPlacement.x, edgePad, Math.max(edgePad, width - psychW - edgePad))
+                : clamp(stackPlacement.x + (stackMaxW - psychW), edgePad, Math.max(edgePad, width - psychW - edgePad));
             const pY = nextRowY;
 
             const pBg = psychTone === 'bull'
@@ -449,22 +546,26 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                         ? (isDark ? '#fde68a' : '#b45309')
                         : (isDark ? '#e2e8f0' : '#334155');
 
-            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, 4.5);
+            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, subPillRadius);
             ctx.fillStyle = pBg;
             ctx.fill();
             ctx.strokeStyle = pBorder;
-            ctx.lineWidth = psychEarlyReady ? 1.4 : 1;
+            ctx.lineWidth = psychEarlyReady ? (compact ? 1.1 : 1.4) : (compact ? 0.8 : 1);
             ctx.stroke();
 
+            ctx.save();
+            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, subPillRadius);
+            ctx.clip();
             ctx.fillStyle = pFg;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillText(psychBadgeText, pX + 7, pY + psychH / 2 + 0.5);
+            ctx.fillText(psychBadgeText, pX + subPillPadX, pY + psychH / 2 + 0.4);
+            ctx.restore();
         }
 
         // Subtle direction bar along left edge of main pill
         ctx.fillStyle = accentColor;
-        this._drawRoundedRect(ctx, pillX, pillTop + 5, 2.5, pillH - 10, 1.5);
+        this._drawRoundedRect(ctx, pillX, pillTop + (compact ? 3.5 : 5), compact ? 2 : 2.5, pillH - (compact ? 7 : 10), 1.5);
         ctx.fill();
 
         ctx.restore();
@@ -495,8 +596,10 @@ class LiveOrderFlowForcePrimitive implements ISeriesPrimitive {
     candlesRef: React.MutableRefObject<any[]> | null = null;
     liveForceRef: React.MutableRefObject<LiveOrderFlowForceSnapshot | null> | null = null;
     tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
+    sharedIndicatorRectsRef: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }> | null = null;
     isDark: boolean = true;
     isThermalGuard: boolean = false;
+    isCompactPhone: boolean = false;
 
     private _requestUpdate?: () => void;
     private _paneView: LiveOrderFlowForcePaneView;
@@ -534,8 +637,10 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
     candlesRef,
     liveForceRef,
     tradePillBoxesRef,
+    sharedIndicatorRectsRef,
     isDark = true,
     isThermalGuard = false,
+    isCompactPhone = false,
     registerRedrawRef,
 }) => {
     const primitiveRef = useRef<LiveOrderFlowForcePrimitive | null>(null);
@@ -578,10 +683,12 @@ export const LiveOrderFlowForceRenderer: React.FC<LiveOrderFlowForceRendererProp
         primitive.candlesRef = candlesRef;
         primitive.liveForceRef = liveForceRef;
         primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
+        primitive.sharedIndicatorRectsRef = sharedIndicatorRectsRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
+        primitive.isCompactPhone = isCompactPhone;
         primitive.updateAllViews();
-    }, [chart, series, visible, showPreBreakout, candlesRef, liveForceRef, tradePillBoxesRef, isDark, isThermalGuard]);
+    }, [chart, series, visible, showPreBreakout, candlesRef, liveForceRef, tradePillBoxesRef, sharedIndicatorRectsRef, isDark, isThermalGuard, isCompactPhone]);
 
     return null;
 });

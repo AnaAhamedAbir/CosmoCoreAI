@@ -7,6 +7,7 @@ import type {
 export interface TradingZoneFootprintStripProps {
     verdict: FootprintBreakoutVerdict | null;
     isProUser?: boolean;
+    isCompactPhone?: boolean;
     formatPrice: (price: number) => string;
     onSnapPrice?: (price: number, label: string) => void;
 }
@@ -31,6 +32,7 @@ const formatPocPosition = (
 export const TradingZoneFootprintStrip: React.FC<TradingZoneFootprintStripProps> = React.memo(({
     verdict,
     isProUser = true,
+    isCompactPhone = false,
     formatPrice,
     onSnapPrice,
 }) => {
@@ -85,28 +87,28 @@ export const TradingZoneFootprintStrip: React.FC<TradingZoneFootprintStripProps>
     return (
         <div
             title={`Footprint X-Ray (${verdict.tradeCount} live ticks)${reasonsLine ? ` · ${reasonsLine}` : ''}`}
-            className="bg-slate-100/80 dark:bg-white/[0.035] border border-slate-200/70 dark:border-white/10 rounded-md px-2 py-1.5 flex flex-col gap-1"
+            className={`bg-slate-100/80 dark:bg-white/[0.035] border border-slate-200/70 dark:border-white/10 rounded-md ${isCompactPhone ? 'px-1.5 py-1 gap-0.5' : 'px-2 py-1.5 gap-1'} flex flex-col`}
         >
             {/* Header Row */}
             <div className="flex items-center justify-between gap-1">
                 <div className="flex items-center gap-1 min-w-0">
-                    <span className="text-[7.5px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-gray-300 shrink-0">
+                    <span className={`${isCompactPhone ? 'text-[6.8px]' : 'text-[7.5px]'} font-extrabold uppercase tracking-wider text-slate-600 dark:text-gray-300 shrink-0`}>
                         FP X-RAY
                     </span>
-                    <span className={`px-1.5 py-0.5 rounded text-[7.5px] font-mono font-extrabold border truncate ${badgeCls}`}>
+                    <span className={`${isCompactPhone ? 'px-1 py-0.5 text-[6.8px]' : 'px-1.5 py-0.5 text-[7.5px]'} rounded font-mono font-extrabold border leading-none truncate ${badgeCls}`}>
                         {verdict.badgeLabel}
                     </span>
                 </div>
-                <span className={`px-1.5 py-0.5 rounded text-[7.5px] font-mono font-bold shrink-0 ${deltaFinishCls}`}>
-                    Δ Finish {verdict.deltaFinishPct}%
+                <span className={`${isCompactPhone ? 'px-1 py-0.5 text-[6.8px]' : 'px-1.5 py-0.5 text-[7.5px]'} rounded font-mono font-bold leading-none shrink-0 ${deltaFinishCls}`}>
+                    Δ {isCompactPhone ? '' : 'Finish '}{verdict.deltaFinishPct}%
                 </span>
             </div>
 
             {/* Compact Micro-Metrics & Clickable Retest Anchor */}
-            <div className="flex items-center justify-between gap-1 font-mono text-[8px] flex-wrap">
-                <div className="flex items-center gap-1.5 min-w-0">
+            <div className={`flex items-center justify-between gap-1 font-mono ${isCompactPhone ? 'text-[7px]' : 'text-[8px]'} flex-wrap`}>
+                <div className="flex items-center gap-1 min-w-0">
                     <span className="text-slate-500 dark:text-gray-400">
-                        Stacked:{' '}
+                        {isCompactPhone ? 'Stk:' : 'Stacked:'}{' '}
                         <span className={`font-bold ${dominantStack.cls}`}>{dominantStack.label}</span>
                     </span>
                     <span className="text-slate-300 dark:text-white/15">·</span>
@@ -126,7 +128,7 @@ export const TradingZoneFootprintStrip: React.FC<TradingZoneFootprintStripProps>
                         title="Click to snap Footprint Imbalance / POC Retest Anchor to Manual Trade"
                         className="px-1 py-0.5 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 font-bold transition-colors cursor-pointer shrink-0"
                     >
-                        Anchor @ {formatPrice(verdict.retestAnchorPrice)}
+                        {isCompactPhone ? '@' : 'Anchor @'} {formatPrice(verdict.retestAnchorPrice)}
                     </button>
                 )}
             </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, GripVertical, Lock, RotateCcw, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
@@ -87,24 +87,33 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     onSnapPrice,
     onSyncToBot,
 }) => {
-    const [collapsed, setCollapsed] = useState(false);
+    const [collapsed, setCollapsed] = useState(() => isCompactPhone);
+
+    // Auto-collapse when switching into mobile portrait mode so the HUD never obscures candles
+    useEffect(() => {
+        if (isCompactPhone) {
+            setCollapsed(true);
+        }
+    }, [isCompactPhone]);
 
     const isActive = Boolean(visible && data);
-    const hudWidth = isCompactPhone ? 242 : 292;
-    const defaultTopOffset = trendFinderHudActive && isCompactPhone
-        ? Math.max(68, topOffset + 320)
+    const hudWidth = isCompactPhone ? (collapsed ? 192 : 206) : 292;
+    const defaultTopOffset = isCompactPhone
+        ? Math.max(46, topOffset + (trendFinderHudActive ? 54 : 36))
         : Math.max(68, topOffset + 88);
-    const defaultRightOffset = trendFinderHudActive && !isCompactPhone
-        ? Math.max(12, rightOffset + 364)
-        : Math.max(12, rightOffset + 76);
+    const defaultRightOffset = isCompactPhone
+        ? 6
+        : trendFinderHudActive
+            ? Math.max(12, rightOffset + 364)
+            : Math.max(12, rightOffset + 76);
 
     const { modalContainerRef, handleStartDrag, resetPosition, containerStyle } = useFloatingModalDrag({
         isOpen: isActive,
-        storageKey: `cosmo_trading_zone_hud_pos_${chartId}_v1`,
+        storageKey: `cosmo_trading_zone_hud_pos_${chartId}_${isCompactPhone ? 'mobile' : 'desk'}_v1`,
         defaultWidth: hudWidth,
-        defaultHeight: collapsed ? 58 : 350,
+        defaultHeight: collapsed ? (isCompactPhone ? 44 : 58) : (isCompactPhone ? 240 : 350),
         maxCapHeight: 480,
-        compactMaxCapHeight: 410,
+        compactMaxCapHeight: 280,
         initialPlacement: 'top-right',
         initialOffset: {
             top: defaultTopOffset,
@@ -220,11 +229,15 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
         ? data.breakoutTargets.invalidation
         : data.breakdownTargets.invalidation;
 
+    const chipSizeClass = isCompactPhone
+        ? 'px-1 py-0.5 rounded text-[7px] font-bold border leading-none'
+        : 'px-1.5 py-0.5 rounded text-[8px] font-bold border';
+
     return createPortal(
         <div
             ref={modalContainerRef}
             style={containerStyle}
-            className={`fixed ${isCompactPhone ? 'w-[242px]' : 'w-[292px]'} max-w-[calc(100vw-12px)] z-[100000] pointer-events-auto select-none rounded-xl border border-slate-200 dark:border-white/10 overflow-y-auto overscroll-contain touch-pan-y custom-scrollbar ${
+            className={`fixed ${isCompactPhone ? (collapsed ? 'w-[192px]' : 'w-[206px]') : 'w-[292px]'} max-w-[calc(100vw-10px)] z-[100000] pointer-events-auto select-none rounded-xl border border-slate-200 dark:border-white/10 overflow-y-auto overscroll-contain touch-pan-y custom-scrollbar ${
                 isThermalGuard ? 'bg-white/95 dark:bg-[#090b10]/95' : 'bg-white/92 dark:bg-[#090b10]/88 backdrop-blur-md'
             } shadow-xl text-slate-800 dark:text-gray-100`}
         >
@@ -235,23 +248,23 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                 onDoubleClick={resetPosition}
                 style={{ touchAction: 'none' }}
                 title="Drag header to move · Double-click to reset position"
-                className="flex items-center justify-between gap-1.5 px-2.5 py-2 sm:py-1.5 border-b border-slate-200/70 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03] cursor-grab active:cursor-grabbing sticky top-0 z-10 backdrop-blur-md"
+                className={`flex items-center justify-between gap-1 ${isCompactPhone ? 'px-1.5 py-1' : 'px-2.5 py-2 sm:py-1.5'} border-b border-slate-200/70 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03] cursor-grab active:cursor-grabbing sticky top-0 z-10 backdrop-blur-md`}
             >
                 <div className="flex items-center gap-1 min-w-0 pointer-events-none">
-                    <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-gray-500 shrink-0" />
-                    <span className="text-[10px] font-extrabold tracking-wider uppercase text-slate-700 dark:text-gray-200 truncate">
-                        Trading Zone
+                    <GripVertical className={`${isCompactPhone ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-gray-500 shrink-0`} />
+                    <span className={`${isCompactPhone ? 'text-[8.5px]' : 'text-[10px]'} font-extrabold tracking-wider uppercase text-slate-700 dark:text-gray-200 truncate`}>
+                        {isCompactPhone ? 'Zone' : 'Trading Zone'}
                     </span>
                     {symbol && (
-                        <span className="px-1 py-0.5 rounded text-[8px] font-mono font-bold bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-gray-300 shrink-0">
+                        <span className={`px-1 py-0.5 rounded ${isCompactPhone ? 'text-[7px]' : 'text-[8px]'} font-mono font-bold bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-gray-300 shrink-0`}>
                             {symbol.split(':')[0].replace('/USDT', '')}{interval ? `·${interval}` : ''}
                         </span>
                     )}
-                    <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 shrink-0">
+                    <span className={`px-1 py-0.5 rounded ${isCompactPhone ? 'text-[7px]' : 'text-[8px]'} font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 shrink-0`}>
                         Q{data.activeZone.qualityScore}
                     </span>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                     <button
                         type="button"
                         onClick={(e) => {
@@ -259,7 +272,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             resetPosition();
                         }}
                         title="Reset HUD position"
-                        className="p-1 rounded text-[9px] font-bold bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-gray-400 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                        className={`${isCompactPhone ? 'p-0.5' : 'p-1'} rounded text-[9px] font-bold bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-gray-400 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer`}
                     >
                         <RotateCcw className="w-2.5 h-2.5" />
                     </button>
@@ -270,7 +283,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             onToggleAlerts();
                         }}
                         title={alertsEnabled ? 'Mute Trading Zone Alerts' : 'Enable Sound & Toast Alerts'}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors cursor-pointer ${
+                        className={`${isCompactPhone ? 'px-1 py-0.5 text-[8px]' : 'px-1.5 py-0.5 text-[9px]'} rounded font-bold border transition-colors cursor-pointer ${
                             alertsEnabled
                                 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
                                 : 'bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-gray-400 border-transparent hover:border-slate-300 dark:hover:border-white/20'
@@ -285,7 +298,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             setCollapsed((c) => !c);
                         }}
                         title={collapsed ? 'Expand HUD' : 'Minimize HUD'}
-                        className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                        className={`${isCompactPhone ? 'px-1 py-0.5 text-[8px]' : 'px-1.5 py-0.5 text-[9px]'} rounded font-bold bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer`}
                     >
                         {collapsed ? '▾' : '▴'}
                     </button>
@@ -293,13 +306,13 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
             </div>
 
             {collapsed && (
-                <div className="px-2.5 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[8.5px] bg-slate-50/60 dark:bg-white/[0.02]">
+                <div className={`${isCompactPhone ? 'px-1.5 py-1 text-[7.5px]' : 'px-2.5 py-1.5 text-[8.5px]'} flex items-center justify-between gap-1 font-mono bg-slate-50/60 dark:bg-white/[0.02]`}>
                     <div className="flex items-center gap-1 min-w-0">
                         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotColor} ${isPulsingState ? 'animate-pulse' : ''}`} />
                         <span className="font-extrabold truncate text-slate-700 dark:text-gray-200">{displayStateLabel}</span>
-                        <span className="text-[8px] font-bold text-slate-400 shrink-0">{data.confirmationScore}%</span>
+                        <span className={`${isCompactPhone ? 'text-[7px]' : 'text-[8px]'} font-bold text-slate-400 shrink-0`}>{data.confirmationScore}%</span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                         <span className="text-emerald-600 dark:text-emerald-400 font-bold">▲{formatPrice(data.breakoutZone.triggerPrice)}</span>
                         <span className="text-rose-600 dark:text-rose-400 font-bold">▼{formatPrice(data.breakdownZone.triggerPrice)}</span>
                     </div>
@@ -307,46 +320,46 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
             )}
 
             {!collapsed && (
-                <div className="p-2 flex flex-col gap-1.5 text-[10px]">
+                <div className={`${isCompactPhone ? 'p-1.5 gap-1 text-[8.5px]' : 'p-2 gap-1.5 text-[10px]'} flex flex-col`}>
                     {/* Live State + Segmented Confidence Meter Row */}
-                    <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
-                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold border truncate ${stateBadgeClass}`}>
+                            <span className={`inline-flex items-center gap-1 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-0.5 text-[9px]'} rounded font-extrabold border truncate ${stateBadgeClass}`}>
                                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotColor} ${isPulsingState ? 'animate-pulse' : ''}`} />
                                 <span className="truncate">{displayStateLabel}</span>
                             </span>
                             {hasLivePreview && (
                                 <span
                                     title={`Forming candle preview: ${data.livePreviewState?.replace(/_/g, ' ')} (waiting for candle close)`}
-                                    className="px-1 py-0.5 rounded text-[7.5px] font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 shrink-0"
+                                    className={`px-1 py-0.5 rounded ${isCompactPhone ? 'text-[6.5px]' : 'text-[7.5px]'} font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 shrink-0`}
                                 >
                                     LIVE
                                 </span>
                             )}
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                            <div className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                        <div className="flex items-center gap-1 shrink-0">
+                            <div className={`${isCompactPhone ? 'w-8 h-1' : 'w-12 h-1.5'} rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden`}>
                                 <div
                                     className={`h-full rounded-full transition-all duration-300 ${scoreBarColor}`}
                                     style={{ width: `${Math.max(8, Math.min(100, data.confirmationScore))}%` }}
                                 />
                             </div>
-                            <span className="font-mono font-extrabold text-[9.5px] text-slate-700 dark:text-gray-200">
+                            <span className={`font-mono font-extrabold ${isCompactPhone ? 'text-[8px]' : 'text-[9.5px]'} text-slate-700 dark:text-gray-200`}>
                                 {data.confirmationScore}%
                             </span>
                         </div>
                     </div>
 
                     {/* Live Price Position Mini-Gauge ([BKD] ── [VAL ══ ◆POC ══ VAH] ── [BRK]) */}
-                    <div className="bg-slate-100/75 dark:bg-white/[0.035] border border-slate-200/60 dark:border-white/5 rounded-md px-2 py-1.5 flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[7.5px] font-mono font-bold uppercase tracking-wider">
+                    <div className={`bg-slate-100/75 dark:bg-white/[0.035] border border-slate-200/60 dark:border-white/5 rounded-md ${isCompactPhone ? 'px-1.5 py-1 gap-0.5' : 'px-2 py-1.5 gap-1'} flex flex-col`}>
+                        <div className={`flex items-center justify-between ${isCompactPhone ? 'text-[6.8px]' : 'text-[7.5px]'} font-mono font-bold uppercase tracking-wider`}>
                             <span className="text-rose-500/90 dark:text-rose-400/90">BKD</span>
                             <span className="text-slate-500 dark:text-gray-400">
                                 POS <span className="text-slate-700 dark:text-gray-200">{Math.round(data.pricePositionPct)}%</span> · VA
                             </span>
                             <span className="text-emerald-600/90 dark:text-emerald-400/90">BRK</span>
                         </div>
-                        <div className="relative h-2.5 flex items-center">
+                        <div className={`relative ${isCompactPhone ? 'h-2' : 'h-2.5'} flex items-center`}>
                             {/* Base track */}
                             <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-white/10" />
                             {/* Zone [0%..100%] core range */}
@@ -386,37 +399,37 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                     </div>
 
                     {/* 3-Column Quant Telemetry */}
-                    <div className="grid grid-cols-3 gap-1 font-mono bg-slate-100/80 dark:bg-white/[0.04] px-2 py-1 rounded-md text-[9px]">
+                    <div className={`grid grid-cols-3 gap-1 font-mono bg-slate-100/80 dark:bg-white/[0.04] ${isCompactPhone ? 'px-1.5 py-0.5 text-[7.5px]' : 'px-2 py-1 text-[9px]'} rounded-md`}>
                         <div>
-                            <div className="text-slate-400 text-[7.5px] uppercase">Range</div>
+                            <div className={`text-slate-400 ${isCompactPhone ? 'text-[6.5px]' : 'text-[7.5px]'} uppercase`}>Range</div>
                             <div className="font-bold text-slate-700 dark:text-gray-200">
-                                {data.activeZone.widthPct.toFixed(2)}%
-                                <span className="text-[8px] font-normal text-slate-400 ml-0.5">({data.activeZone.durationBars}b)</span>
+                                {data.activeZone.widthPct.toFixed(isCompactPhone ? 1 : 2)}%
+                                <span className={`${isCompactPhone ? 'text-[6.5px]' : 'text-[8px]'} font-normal text-slate-400 ml-0.5`}>({data.activeZone.durationBars}b)</span>
                             </div>
                         </div>
                         <div>
-                            <div className="text-slate-400 text-[7.5px] uppercase">Squeeze</div>
+                            <div className={`text-slate-400 ${isCompactPhone ? 'text-[6.5px]' : 'text-[7.5px]'} uppercase`}>Squeeze</div>
                             <div className={`font-bold ${data.isSqueezing ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-gray-200'}`}>
                                 {data.squeezeScore}%{data.isSqueezing ? ' ⚡' : ''}
                             </div>
                         </div>
                         <div>
-                            <div className="text-slate-400 text-[7.5px] uppercase">Vol / ER</div>
+                            <div className={`text-slate-400 ${isCompactPhone ? 'text-[6.5px]' : 'text-[7.5px]'} uppercase`}>Vol / ER</div>
                             <div className="font-bold text-slate-700 dark:text-gray-200">
                                 {data.volumeRatio.toFixed(1)}x
-                                <span className="text-[8px] font-normal text-slate-400 ml-0.5">{Math.round(data.efficiencyRatio * 100)}%</span>
+                                <span className={`${isCompactPhone ? 'text-[6.5px]' : 'text-[8px]'} font-normal text-slate-400 ml-0.5`}>{Math.round(data.efficiencyRatio * 100)}%</span>
                             </div>
                         </div>
                     </div>
 
                     {/* Directional Breakout Pressure Bar */}
                     <div className="flex flex-col gap-0.5">
-                        <div className="flex items-center justify-between text-[8.5px] font-bold">
+                        <div className={`flex items-center justify-between ${isCompactPhone ? 'text-[7.2px]' : 'text-[8.5px]'} font-bold`}>
                             <span className="text-emerald-600 dark:text-emerald-400">BULL {bullPct}%</span>
-                            <span className="text-slate-400 uppercase tracking-wider text-[7.5px]">Breakout Bias</span>
+                            <span className={`text-slate-400 uppercase tracking-wider ${isCompactPhone ? 'text-[6.5px]' : 'text-[7.5px]'}`}>{isCompactPhone ? 'Bias' : 'Breakout Bias'}</span>
                             <span className="text-rose-600 dark:text-rose-400">BEAR {bearPct}%</span>
                         </div>
-                        <div className="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-200 dark:bg-white/10">
+                        <div className={`w-full ${isCompactPhone ? 'h-1' : 'h-1.5'} rounded-full overflow-hidden flex bg-slate-200 dark:bg-white/10`}>
                             <div
                                 className="h-full bg-emerald-500 transition-all duration-300"
                                 style={{ width: `${bullPct}%` }}
@@ -435,6 +448,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             isProUser={isProUser}
                             isThermalGuard={isThermalGuard}
                             showPreBreakout={showPreBreakout}
+                            isCompactPhone={isCompactPhone}
                         />
                     )}
 
@@ -443,6 +457,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                         <TradingZoneSlMagnetBar
                             slClusterMap={slClusterMap}
                             isProUser={isProUser}
+                            isCompactPhone={isCompactPhone}
                             formatPrice={formatPrice}
                             onSnapPrice={onSnapPrice}
                         />
@@ -453,13 +468,14 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                         <TradingZoneFootprintStrip
                             verdict={footprintVerdict}
                             isProUser={isProUser}
+                            isCompactPhone={isCompactPhone}
                             formatPrice={formatPrice}
                             onSnapPrice={onSnapPrice}
                         />
                     )}
 
                     {/* Key Zone & Trigger Levels with R:R & SL (click any row to snap price into Manual Trade) */}
-                    <div className="flex flex-col gap-0.5 font-mono text-[9px] bg-slate-50 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/10 rounded-lg p-1.5">
+                    <div className={`flex flex-col gap-0.5 font-mono ${isCompactPhone ? 'text-[8px] p-1' : 'text-[9px] p-1.5'} bg-slate-50 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/10 rounded-lg`}>
                         <button
                             type="button"
                             onClick={(e) => {
@@ -469,11 +485,11 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             title={`Click to snap Breakout Trigger · TP1 ${formatPrice(data.breakoutTargets.tp1)} (${data.breakoutTargets.rrTp1.toFixed(1)}R) · TP2 ${formatPrice(data.breakoutTargets.tp2)} (${data.breakoutTargets.rrTp2.toFixed(1)}R)`}
                             className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-emerald-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">▲ Breakout</span>
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">{isCompactPhone ? '▲ BRK' : '▲ Breakout'}</span>
                             <span className="font-bold text-emerald-700 dark:text-emerald-300 truncate">
                                 {formatPrice(data.breakoutZone.triggerPrice)}
                                 {showTargets && (
-                                    <span className="text-[7.5px] text-emerald-600/80 dark:text-emerald-400/80 ml-1">
+                                    <span className={`${isCompactPhone ? 'text-[6.8px]' : 'text-[7.5px]'} text-emerald-600/80 dark:text-emerald-400/80 ml-1`}>
                                         {data.breakoutTargets.rrTp1.toFixed(1)}R
                                     </span>
                                 )}
@@ -488,10 +504,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             title="Click to snap Zone POC price to Manual Trade"
                             className="flex items-center justify-between w-full px-1 py-0.5 border-y border-slate-200/60 dark:border-white/5 hover:bg-amber-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">◆ Zone POC</span>
+                            <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">{isCompactPhone ? '◆ POC' : '◆ Zone POC'}</span>
                             <span className="text-slate-700 dark:text-gray-200 truncate">
                                 {formatPrice(data.activeZone.poc)}
-                                <span className="text-[8px] text-slate-400 ml-1">
+                                <span className={`${isCompactPhone ? 'text-[6.8px]' : 'text-[8px]'} text-slate-400 ml-1`}>
                                     ({data.activeZone.upperTouches}↑/{data.activeZone.lowerTouches}↓)
                                 </span>
                             </span>
@@ -505,17 +521,17 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             title={`Click to snap Breakdown Trigger · TP1 ${formatPrice(data.breakdownTargets.tp1)} (${data.breakdownTargets.rrTp1.toFixed(1)}R) · TP2 ${formatPrice(data.breakdownTargets.tp2)} (${data.breakdownTargets.rrTp2.toFixed(1)}R)`}
                             className="flex items-center justify-between w-full px-1 py-0.5 rounded hover:bg-rose-500/10 transition-colors cursor-pointer text-left gap-1"
                         >
-                            <span className="text-rose-600 dark:text-rose-400 font-bold shrink-0">▼ Breakdown</span>
+                            <span className="text-rose-600 dark:text-rose-400 font-bold shrink-0">{isCompactPhone ? '▼ BKD' : '▼ Breakdown'}</span>
                             <span className="font-bold text-rose-700 dark:text-rose-300 truncate">
                                 {formatPrice(data.breakdownZone.triggerPrice)}
                                 {showTargets && (
-                                    <span className="text-[7.5px] text-rose-600/80 dark:text-rose-400/80 ml-1">
+                                    <span className={`${isCompactPhone ? 'text-[6.8px]' : 'text-[7.5px]'} text-rose-600/80 dark:text-rose-400/80 ml-1`}>
                                         {data.breakdownTargets.rrTp1.toFixed(1)}R
                                     </span>
                                 )}
                             </span>
                         </button>
-                        <div className="flex items-center justify-between px-1 pt-1 mt-0.5 border-t border-slate-200/60 dark:border-white/5 text-[8px] text-slate-500 dark:text-gray-400">
+                        <div className={`flex items-center justify-between px-1 pt-1 mt-0.5 border-t border-slate-200/60 dark:border-white/5 ${isCompactPhone ? 'text-[7px]' : 'text-[8px]'} text-slate-500 dark:text-gray-400`}>
                             <button
                                 type="button"
                                 onClick={(e) => {
@@ -548,15 +564,15 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
 
                     {/* MTF, L2 Wall, & Opportunistic Order-Flow / Liquidation Chips */}
                     {(mtfBadge || data.l2Confluence.active || data.orderFlowFusion?.active) && (
-                        <div className="flex flex-wrap items-center gap-1">
+                        <div className={`flex flex-wrap items-center ${isCompactPhone ? 'gap-0.5' : 'gap-1'}`}>
                             {mtfBadge && (
-                                <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${mtfBadge.cls}`}>
+                                <span className={`${chipSizeClass} ${mtfBadge.cls}`}>
                                     {mtfBadge.text}
                                 </span>
                             )}
                             {data.l2Confluence.active && (
                                 <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    className={`${chipSizeClass} ${
                                         data.l2Confluence.biasLabel === 'BULLISH_WALLS'
                                             ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
                                             : data.l2Confluence.biasLabel === 'BEARISH_WALLS'
@@ -569,7 +585,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             )}
                             {data.orderFlowFusion?.cvdActive && (
                                 <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    className={`${chipSizeClass} ${
                                         data.orderFlowFusion.cvdStatus === 'ORGANIC_BULL'
                                             ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
                                             : data.orderFlowFusion.cvdStatus === 'ORGANIC_BEAR'
@@ -584,7 +600,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             )}
                             {data.orderFlowFusion?.liqActive && (
                                 <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    className={`${chipSizeClass} ${
                                         data.orderFlowFusion.liqFlag === 'LIQ_SWEEP_TRAP_RISK'
                                             ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
                                             : data.orderFlowFusion.liqFlag === 'SHORT_LIQ_MAGNET'
@@ -599,7 +615,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             )}
                             {data.orderFlowFusion?.liveForceActive && data.orderFlowFusion.liveForceLabel && (
                                 <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    className={`${chipSizeClass} ${
                                         data.orderFlowFusion.liveForceLabel.includes('TRAP') || data.orderFlowFusion.liveForceLabel.includes('FIGHT')
                                             ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
                                             : (data.orderFlowFusion.liveForceScoreAdj ?? 0) > 0
@@ -614,7 +630,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             )}
                             {data.orderFlowFusion?.latestSlSweepLabel && (
                                 <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    className={`${chipSizeClass} ${
                                         data.orderFlowFusion.latestSlSweepLabel.includes('TRAP') ||
                                         data.orderFlowFusion.latestSlSweepLabel.includes('STOP-HUNT')
                                             ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
@@ -632,7 +648,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                 data.orderFlowFusion.fpVerdict &&
                                 data.orderFlowFusion.fpVerdict !== 'FP_NEUTRAL' && (
                                     <span
-                                        className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                        className={`${chipSizeClass} ${
                                             data.orderFlowFusion.fpVerdict === 'FP_TRAP_BULL' ||
                                             data.orderFlowFusion.fpVerdict === 'FP_TRAP_BEAR'
                                                 ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
@@ -658,10 +674,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     e.stopPropagation();
                                     onCreatePriceAlert(data.breakoutZone.triggerPrice, 'Trading Zone Breakout');
                                 }}
-                                className="flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[8.5px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer`}
                             >
-                                <Bell className="w-2.5 h-2.5" />
-                                Alert BRK
+                                <Bell className="w-2.5 h-2.5 shrink-0" />
+                                {isCompactPhone ? 'BRK' : 'Alert BRK'}
                             </button>
                         )}
                         {onCreatePriceAlert && (
@@ -671,10 +687,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     e.stopPropagation();
                                     onCreatePriceAlert(data.breakdownZone.triggerPrice, 'Trading Zone Breakdown');
                                 }}
-                                className="flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[8.5px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors cursor-pointer"
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors cursor-pointer`}
                             >
-                                <Bell className="w-2.5 h-2.5" />
-                                Alert BKD
+                                <Bell className="w-2.5 h-2.5 shrink-0" />
+                                {isCompactPhone ? 'BKD' : 'Alert BKD'}
                             </button>
                         )}
                         {onSyncToBot && (
@@ -685,14 +701,14 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     handleBotSync();
                                 }}
                                 title={isProUser ? 'Sync Breakout/Breakdown trigger to WallHunter Bot' : 'Pro plan required for Bot Sync'}
-                                className={`flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[8.5px] font-bold shadow-sm transition-colors cursor-pointer ${
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold shadow-sm transition-colors cursor-pointer ${
                                     isProUser
                                         ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
                                         : 'bg-slate-200 dark:bg-white/10 text-slate-600 dark:text-gray-300 hover:bg-slate-300 dark:hover:bg-white/15'
                                 }`}
                             >
-                                {isProUser ? <Zap className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                                Sync Bot
+                                {isProUser ? <Zap className="w-2.5 h-2.5 shrink-0" /> : <Lock className="w-2.5 h-2.5 shrink-0" />}
+                                {isCompactPhone ? 'Sync' : 'Sync Bot'}
                             </button>
                         )}
                     </div>

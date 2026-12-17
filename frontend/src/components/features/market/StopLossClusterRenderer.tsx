@@ -27,8 +27,10 @@ export interface StopLossClusterRendererProps {
     candlesRef: React.MutableRefObject<any[]>;
     slClustersRef: React.MutableRefObject<StopLossClusterMap | null>;
     tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
+    sharedIndicatorRectsRef?: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }>;
     isDark?: boolean;
     isThermalGuard?: boolean;
+    isCompactPhone?: boolean;
     formatPrice?: (price: number) => string;
     registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
 }
@@ -172,8 +174,13 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
     }
 
     /** Crisp vector crosshair icon for Est. SL cluster pills (no emoji tofu boxes). */
-    private _drawTargetIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string) {
+    private _drawTargetIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string, scale: number = 1) {
         ctx.save();
+        if (scale !== 1) {
+            ctx.translate(cx, cy);
+            ctx.scale(scale, scale);
+            ctx.translate(-cx, -cy);
+        }
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
         ctx.lineWidth = 1.1;
@@ -202,9 +209,15 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
         cx: number,
         cy: number,
         classification: SweptStopLossEvent['classification'],
-        color: string
+        color: string,
+        scale: number = 1
     ) {
         ctx.save();
+        if (scale !== 1) {
+            ctx.translate(cx, cy);
+            ctx.scale(scale, scale);
+            ctx.translate(-cx, -cy);
+        }
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
         ctx.lineCap = 'round';
@@ -424,8 +437,20 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
     }
 
     private _drawContent(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const { chart, series, visible, candlesRef, slClustersRef, tradePillBoxesRef, isDark, isThermalGuard } = this._primitive;
+        const {
+            chart,
+            series,
+            visible,
+            candlesRef,
+            slClustersRef,
+            tradePillBoxesRef,
+            sharedIndicatorRectsRef,
+            isDark,
+            isThermalGuard,
+            isCompactPhone,
+        } = this._primitive;
         if (!chart || !series || !visible || !slClustersRef) return;
+        const compact = Boolean(isCompactPhone || (width < 430 && height > width));
 
         const map = slClustersRef.current;
         if (!map) return;
@@ -455,17 +480,48 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // Keep pills neatly offset left of the TradingZone target rail on wide viewports
-        const pillRightEdge = width >= 620 ? width - 148 : width - 10;
+        // Keep pills neatly offset left of the TradingZone target rail (desktop & compact mobile)
+        const pillRightEdge = compact
+            ? (width >= 260 ? width - 88 : width - 6)
+            : (width >= 620 ? width - 148 : width - 10);
         const tradeBoxes = tradePillBoxesRef?.current ?? [];
-        const placedPillRects: PillScreenRect[] = [];
+        const nowCheckMs = Date.now();
+        const sharedSnap = sharedIndicatorRectsRef?.current;
+        const placedPillRects: PillScreenRect[] =
+            compact && sharedSnap && nowCheckMs - sharedSnap.updatedAtMs < 600
+                ? [...sharedSnap.rects]
+                : [];
         const usedPillYs: number[] = [];
-        const hasPillConflict = (y: number, minGap = 20): boolean =>
+        const hasPillConflict = (y: number, minGap = compact ? 18 : 20): boolean =>
             usedPillYs.some((uy) => Math.abs(uy - y) < minGap);
 
-        const pillFont = '700 8.5px Inter, system-ui, sans-serif';
-        const sweepFont = '800 8.5px Inter, system-ui, sans-serif';
-        const buildupFont = '800 8px ui-monospace, SFMono-Regular, monospace';
+        // On compact mobile, keep all SL nebula bands visible but cap text pills to top 2 above + top 2 below
+        // (prioritizing approaching / live build-up / closest tactical pockets) so candles stay wide open.
+        const allowedMobilePillIds = new Set<string>();
+        if (compact) {
+            const pickTopPillIds = (list: StopLossClusterLevel[]) => {
+                const ranked = [...list].sort((a, b) => {
+                    const scoreA = (a.isApproaching ? 1000 : 0) + ((a.liveBuildupUsd || 0) >= 1000 ? 300 : 0) + (a.tier === 'tactical' ? 100 : 0) - a.distPct * 20;
+                    const scoreB = (b.isApproaching ? 1000 : 0) + ((b.liveBuildupUsd || 0) >= 1000 ? 300 : 0) + (b.tier === 'tactical' ? 100 : 0) - b.distPct * 20;
+                    return scoreB - scoreA;
+                });
+                for (let k = 0; k < Math.min(2, ranked.length); k++) {
+                    allowedMobilePillIds.add(ranked[k].id);
+                }
+            };
+            pickTopPillIds(map.aboveClusters || []);
+            pickTopPillIds(map.belowClusters || []);
+        }
+
+        const pillFont = compact
+            ? '700 7px Inter, system-ui, sans-serif'
+            : '700 8.5px Inter, system-ui, sans-serif';
+        const sweepFont = compact
+            ? '800 7px Inter, system-ui, sans-serif'
+            : '800 8.5px Inter, system-ui, sans-serif';
+        const buildupFont = compact
+            ? '800 6.5px ui-monospace, SFMono-Regular, monospace'
+            : '800 8px ui-monospace, SFMono-Regular, monospace';
 
         ctx.save();
 
@@ -482,7 +538,9 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             const yBotRaw = series.priceToCoordinate(c.bandBottom);
             const bandTop = yTopRaw !== null ? clamp(yTopRaw, 0, height) : clamp(yCenter - 6, 0, height);
             const bandBot = yBotRaw !== null ? clamp(yBotRaw, 0, height) : clamp(yCenter + 6, 0, height);
-            const bandH = Math.max(9, Math.min(30, Math.abs(bandBot - bandTop)));
+            const bandH = compact
+                ? Math.max(6, Math.min(18, Math.abs(bandBot - bandTop)))
+                : Math.max(9, Math.min(30, Math.abs(bandBot - bandTop)));
             const bandY = Math.round(yCenter - bandH / 2);
 
             const normInt = clamp((c.intensity || 25) / 100, 0.22, 1);
@@ -491,8 +549,13 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             const approachPulse = isApproaching
                 ? 0.5 + 0.5 * Math.sin((clusterNowMs / 280) * Math.PI)
                 : 0;
-            const maxBandW = Math.min(290, width * 0.50);
-            const bandW = clamp(88 + normInt * (maxBandW - 88) + (isApproaching ? 18 : 0), 84, maxBandW);
+            const maxBandW = compact ? Math.min(125, width * 0.34) : Math.min(290, width * 0.50);
+            const minBandBase = compact ? 48 : 88;
+            const bandW = clamp(
+                minBandBase + normInt * (maxBandW - minBandBase) + (isApproaching ? (compact ? 10 : 18) : 0),
+                compact ? 44 : 84,
+                maxBandW
+            );
             const bandX1 = Math.max(4, width - 4 - bandW);
             const bandX2 = width - 4;
             const bw = bandX2 - bandX1;
@@ -613,23 +676,34 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             ctx.restore();
 
             // Frosted Glassmorphic Est. SL Pill with Vector Target Emblem & Micro-Intensity Bar
-            if (!hasPillConflict(yCenter, 21)) {
-                const mainText = c.label;
-                const buildupText = isApproaching
-                    ? (c.buildupLabel ? `⚡ ${c.buildupLabel}` : '⚡ IN RANGE')
-                    : (c.buildupLabel || '');
+            const allowClusterPill = !compact || allowedMobilePillIds.has(c.id);
+            if (allowClusterPill && !hasPillConflict(yCenter, compact ? 18 : 21)) {
+                const mainText = compact
+                    ? `${isShortSl ? 'S-SL' : 'L-SL'} ${formatCompactUsd(c.estimatedUsd)}`
+                    : c.label;
+                const compactBuildRaw = c.buildupLabel ? c.buildupLabel.replace(/\s+/g, '') : '';
+                const buildupText = compact
+                    ? (isApproaching
+                        ? (compactBuildRaw ? `⚡${compactBuildRaw}` : '⚡NEAR')
+                        : compactBuildRaw)
+                    : (isApproaching
+                        ? (c.buildupLabel ? `⚡ ${c.buildupLabel}` : '⚡ IN RANGE')
+                        : (c.buildupLabel || ''));
 
                 ctx.font = pillFont;
-                const iconSlotW = 16;
-                const mainW = Math.ceil(iconSlotW + ctx.measureText(mainText).width + 13);
+                const iconSlotW = compact ? 11 : 16;
+                const mainW = Math.ceil(iconSlotW + ctx.measureText(mainText).width + (compact ? 8 : 13));
                 let buildW = 0;
                 if (buildupText) {
                     ctx.font = buildupFont;
-                    buildW = Math.ceil(ctx.measureText(buildupText).width + 15);
+                    buildW = Math.ceil(ctx.measureText(buildupText).width + (compact ? 10 : 15));
                 }
-                const totalPillW = mainW + (buildW > 0 ? 4 + buildW : 0);
-                const pillH = 19;
-                const desiredPx = clamp(pillRightEdge - totalPillW, 8, Math.max(8, width - totalPillW - 8));
+                const buildGap = compact ? 2.5 : 4;
+                const totalPillW = mainW + (buildW > 0 ? buildGap + buildW : 0);
+                const pillH = compact ? 13.5 : 19;
+                const pillR = compact ? 3.5 : 5;
+                const edgePad = compact ? 4 : 8;
+                const desiredPx = clamp(pillRightEdge - totalPillW, edgePad, Math.max(edgePad, width - totalPillW - edgePad));
                 const placement = resolveIndicatorPillPlacement({
                     desiredX: desiredPx,
                     desiredCenterY: yCenter,
@@ -640,12 +714,12 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     tradeBoxes,
                     otherRects: placedPillRects,
                     preferredDodge: 'left',
-                    padX: 8,
-                    padY: 4,
-                    minX: 8,
-                    maxX: Math.max(8, width - totalPillW - 8),
-                    minY: 12,
-                    maxY: Math.max(12, height - 12),
+                    padX: compact ? 5 : 8,
+                    padY: compact ? 2.5 : 4,
+                    minX: edgePad,
+                    maxX: Math.max(edgePad, width - totalPillW - edgePad),
+                    minY: 10,
+                    maxY: Math.max(10, height - 10),
                 });
                 const px = placement.x;
                 const pillCenterY = placement.centerY;
@@ -700,7 +774,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                         : `rgba(${priRgb}, 0.28)`;
                     ctx.shadowBlur = isApproaching ? 12 + approachPulse * 5 : 8;
                 }
-                this._drawRoundedRect(ctx, px, py, mainW, pillH, 5);
+                this._drawRoundedRect(ctx, px, py, mainW, pillH, pillR);
                 ctx.fillStyle = glassGrad;
                 ctx.fill();
                 ctx.shadowBlur = 0;
@@ -716,41 +790,41 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     `rgba(${secRgb}, ${(isApproaching ? 0.78 : isDark ? 0.42 : 0.38).toFixed(2)})`
                 );
                 ctx.strokeStyle = borderGrad;
-                ctx.lineWidth = isApproaching ? 1.45 : 1;
+                ctx.lineWidth = isApproaching ? (compact ? 1.15 : 1.45) : (compact ? 0.8 : 1);
                 ctx.stroke();
 
                 // Left vertical neon accent rail + bottom micro-intensity bar (clipped cleanly)
                 ctx.save();
-                this._drawRoundedRect(ctx, px, py, mainW, pillH, 5);
+                this._drawRoundedRect(ctx, px, py, mainW, pillH, pillR);
                 ctx.clip();
                 ctx.fillStyle = `rgba(${priRgb}, 0.92)`;
-                ctx.fillRect(px, py, 2.5, pillH);
+                ctx.fillRect(px, py, compact ? 2 : 2.5, pillH);
 
                 // Bottom micro-intensity fill bar proportional to cluster heat
-                const meterW = Math.max(8, Math.round((mainW - 3) * normInt));
+                const meterW = Math.max(6, Math.round((mainW - 3) * normInt));
                 const meterGrad = ctx.createLinearGradient(px + 3, 0, px + 3 + meterW, 0);
                 meterGrad.addColorStop(0, `rgba(${priRgb}, 0.85)`);
                 meterGrad.addColorStop(1, `rgba(${secRgb}, 0.35)`);
                 ctx.fillStyle = meterGrad;
-                ctx.fillRect(px + 2.5, py + pillH - 1.8, meterW, 1.8);
+                ctx.fillRect(px + (compact ? 2 : 2.5), py + pillH - (compact ? 1.4 : 1.8), meterW, compact ? 1.4 : 1.8);
                 ctx.restore();
 
                 // Crisp Vector Crosshair Icon + Label with subtle text halo over translucent pill
-                this._drawTargetIcon(ctx, px + 11.5, pillCenterY - 0.3, iconCol);
+                this._drawTargetIcon(ctx, px + (compact ? 8 : 11.5), pillCenterY - 0.2, iconCol, compact ? 0.72 : 1);
 
                 ctx.save();
                 ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
-                ctx.shadowBlur = 3;
+                ctx.shadowBlur = compact ? 2 : 3;
                 ctx.font = pillFont;
                 ctx.fillStyle = pillFg;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(mainText, px + 20, pillCenterY);
+                ctx.fillText(mainText, px + (compact ? 14 : 20), pillCenterY);
                 ctx.restore();
 
                 // Frosted See-Through Live Build-Up Chip (`+$120k ↑`) with glowing live pulse dot
                 if (buildW > 0) {
-                    const bx = px + mainW + 4;
+                    const bx = px + mainW + buildGap;
                     const bGrad = ctx.createLinearGradient(bx, py, bx, py + pillH);
                     if (isDark) {
                         bGrad.addColorStop(0, isShortSl ? 'rgba(66, 28, 8, 0.50)' : 'rgba(6, 46, 36, 0.50)');
@@ -767,22 +841,22 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                         : (isDark ? '#6ee7b7' : '#047857');
                     const dotCol = isShortSl ? '#fbbf24' : '#34d399';
 
-                    this._drawRoundedRect(ctx, bx, py, buildW, pillH, 5);
+                    this._drawRoundedRect(ctx, bx, py, buildW, pillH, pillR);
                     ctx.fillStyle = bGrad;
                     ctx.fill();
                     ctx.strokeStyle = bBorder;
-                    ctx.lineWidth = 1;
+                    ctx.lineWidth = compact ? 0.8 : 1;
                     ctx.stroke();
 
                     // Live pulsing dot
                     ctx.fillStyle = dotCol;
                     ctx.beginPath();
-                    ctx.arc(bx + 6, pillCenterY, 2.1, 0, Math.PI * 2);
+                    ctx.arc(bx + (compact ? 4.2 : 6), pillCenterY, compact ? 1.5 : 2.1, 0, Math.PI * 2);
                     ctx.fill();
 
                     ctx.font = buildupFont;
                     ctx.fillStyle = bFg;
-                    ctx.fillText(buildupText, bx + 11, pillCenterY);
+                    ctx.fillText(buildupText, bx + (compact ? 7.5 : 11), pillCenterY);
                 }
 
                 ctx.restore();
@@ -791,8 +865,9 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
 
         // 2. Draw Live Animated Stop-Hunt / Squeeze Blast Fireworks & Shimmering Glassmorphic Pills
         const nowMs = Date.now();
+        const maxSweepPills = compact ? 1 : 2;
         let drawnSweeps = 0;
-        for (let i = sweeps.length - 1; i >= 0 && drawnSweeps < 2; i--) {
+        for (let i = sweeps.length - 1; i >= 0 && drawnSweeps < maxSweepPills; i--) {
             const sw = sweeps[i];
             if (!sw || !Number.isFinite(sw.price)) continue;
             const ageMs = nowMs - sw.sweptAtMs;
@@ -855,21 +930,34 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
             }
 
             // C. Shimmering Glassmorphic Pill with Custom Crisp Vector Emblem (Zero Tofu Boxes!)
-            if (!hasPillConflict(sy, 22)) {
-                const sideWord = sw.side === 'short_sl' ? 'SHORT SL' : 'LONG SL';
+            if (!hasPillConflict(sy, compact ? 16 : 22)) {
+                const sideWord = compact
+                    ? (sw.side === 'short_sl' ? 'S-SL' : 'L-SL')
+                    : (sw.side === 'short_sl' ? 'SHORT SL' : 'LONG SL');
                 const usdStr = formatCompactUsd(sw.estimatedUsd);
-                const labelText = isTrap
-                    ? `STOP-HUNT · ${sideWord} ${usdStr}`
-                    : isSqueeze
-                        ? `SQUEEZE · ${sideWord} ${usdStr}`
-                        : `${sideWord} SWEPT · ${usdStr}`;
+                const labelText = compact
+                    ? (isTrap
+                        ? `HUNT·${sideWord} ${usdStr}`
+                        : isSqueeze
+                            ? `SQZ·${sideWord} ${usdStr}`
+                            : `${sideWord} ${usdStr}`)
+                    : (isTrap
+                        ? `STOP-HUNT · ${sideWord} ${usdStr}`
+                        : isSqueeze
+                            ? `SQUEEZE · ${sideWord} ${usdStr}`
+                            : `${sideWord} SWEPT · ${usdStr}`);
 
                 ctx.font = sweepFont;
-                const emblemBox = 15;
+                const emblemBox = compact ? 11 : 15;
                 const textW = ctx.measureText(labelText).width;
-                const pillW = Math.min(width - 20, Math.ceil(6 + emblemBox + 6 + textW + 9));
-                const pillH = 21;
-                const desiredSx = clamp(pillRightEdge - pillW, 8, Math.max(8, width - pillW - 8));
+                const edgePad = compact ? 4 : 8;
+                const pillW = Math.min(
+                    width - edgePad * 2,
+                    Math.ceil((compact ? 4 : 6) + emblemBox + (compact ? 4 : 6) + textW + (compact ? 6 : 9))
+                );
+                const pillH = compact ? 15 : 21;
+                const pillR = compact ? 4 : 6;
+                const desiredSx = clamp(pillRightEdge - pillW, edgePad, Math.max(edgePad, width - pillW - edgePad));
                 const sweepPlacement = resolveIndicatorPillPlacement({
                     desiredX: desiredSx,
                     desiredCenterY: sy,
@@ -880,12 +968,12 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     tradeBoxes,
                     otherRects: placedPillRects,
                     preferredDodge: 'left',
-                    padX: 8,
-                    padY: 4,
-                    minX: 8,
-                    maxX: Math.max(8, width - pillW - 8),
-                    minY: 14,
-                    maxY: Math.max(14, height - 14),
+                    padX: compact ? 5 : 8,
+                    padY: compact ? 2.5 : 4,
+                    minX: edgePad,
+                    maxX: Math.max(edgePad, width - pillW - edgePad),
+                    minY: 12,
+                    maxY: Math.max(12, height - 12),
                 });
                 const sx = sweepPlacement.x;
                 const sweepCy = sweepPlacement.centerY;
@@ -909,23 +997,23 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     ctx.shadowBlur = ageMs < 2400 ? 14 : 7 + freshBoost * 4;
                 }
 
-                this._drawRoundedRect(ctx, sx, py, pillW, pillH, 6);
+                this._drawRoundedRect(ctx, sx, py, pillW, pillH, pillR);
                 ctx.fillStyle = isDark ? palette.bgDark : palette.bgLight;
                 ctx.fill();
 
                 ctx.shadowBlur = 0;
                 ctx.strokeStyle = `rgba(${palette.primaryRgb}, ${(0.72 + freshBoost * 0.25).toFixed(2)})`;
-                ctx.lineWidth = ageMs < 2400 ? 1.45 : 1.15;
+                ctx.lineWidth = ageMs < 2400 ? (compact ? 1.15 : 1.45) : (compact ? 0.9 : 1.15);
                 ctx.stroke();
 
                 // Left accent bar glow + emblem squircle
-                const emX = sx + 4;
-                const emY = py + 3;
-                this._drawRoundedRect(ctx, emX, emY, emblemBox, emblemBox, 4);
+                const emX = sx + (compact ? 3 : 4);
+                const emY = py + (compact ? 2 : 3);
+                this._drawRoundedRect(ctx, emX, emY, emblemBox, emblemBox, compact ? 3 : 4);
                 ctx.fillStyle = isDark ? palette.emblemBgDark : palette.emblemBgLight;
                 ctx.fill();
                 ctx.strokeStyle = `rgba(${palette.primaryRgb}, 0.55)`;
-                ctx.lineWidth = 0.85;
+                ctx.lineWidth = compact ? 0.7 : 0.85;
                 ctx.stroke();
 
                 const iconColor = isDark
@@ -935,12 +1023,19 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                         : isSqueeze
                             ? '#047857'
                             : '#b45309';
-                this._drawSweepEmblemIcon(ctx, emX + emblemBox / 2, emY + emblemBox / 2, sw.classification, iconColor);
+                this._drawSweepEmblemIcon(
+                    ctx,
+                    emX + emblemBox / 2,
+                    emY + emblemBox / 2,
+                    sw.classification,
+                    iconColor,
+                    compact ? 0.72 : 1
+                );
 
                 // Label text with crisp halo over translucent glass pill
                 ctx.save();
                 ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.88)';
-                ctx.shadowBlur = 3;
+                ctx.shadowBlur = compact ? 2 : 3;
                 ctx.font = sweepFont;
                 ctx.fillStyle = isDark
                     ? palette.fgHex
@@ -951,7 +1046,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                             : '#92400e';
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(labelText, emX + emblemBox + 6, sweepCy + 0.5);
+                ctx.fillText(labelText, emX + emblemBox + (compact ? 4 : 6), sweepCy + 0.4);
                 ctx.restore();
 
                 // Diagonal light shimmer sweeping across the pill (0..1600ms, repeats once at 1600..3200ms)
@@ -959,7 +1054,7 @@ class StopLossClusterPaneRenderer implements IPrimitivePaneRenderer {
                     const shimCycle = (ageMs % 1600) / 1600;
                     const shimX = sx - 24 + shimCycle * (pillW + 48);
                     ctx.save();
-                    this._drawRoundedRect(ctx, sx, py, pillW, pillH, 6);
+                    this._drawRoundedRect(ctx, sx, py, pillW, pillH, pillR);
                     ctx.clip();
                     const shimGrad = ctx.createLinearGradient(shimX - 18, py, shimX + 18, py + pillH);
                     shimGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
@@ -1004,8 +1099,10 @@ class StopLossClusterPrimitive implements ISeriesPrimitive {
     candlesRef: React.MutableRefObject<any[]> | null = null;
     slClustersRef: React.MutableRefObject<StopLossClusterMap | null> | null = null;
     tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
+    sharedIndicatorRectsRef: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }> | null = null;
     isDark: boolean = true;
     isThermalGuard: boolean = false;
+    isCompactPhone: boolean = false;
     formatPrice: (price: number) => string = defaultFormatPrice;
 
     private _requestUpdate?: () => void;
@@ -1043,8 +1140,10 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
     candlesRef,
     slClustersRef,
     tradePillBoxesRef,
+    sharedIndicatorRectsRef,
     isDark = true,
     isThermalGuard = false,
+    isCompactPhone = false,
     formatPrice = defaultFormatPrice,
     registerRedrawRef,
 }) => {
@@ -1062,8 +1161,10 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
         primitive.candlesRef = candlesRef;
         primitive.slClustersRef = slClustersRef;
         primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
+        primitive.sharedIndicatorRectsRef = sharedIndicatorRectsRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
+        primitive.isCompactPhone = isCompactPhone;
         primitive.formatPrice = formatPrice;
         primitiveRef.current = primitive;
 
@@ -1173,11 +1274,13 @@ export const StopLossClusterRenderer: React.FC<StopLossClusterRendererProps> = R
         primitive.candlesRef = candlesRef;
         primitive.slClustersRef = slClustersRef;
         primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
+        primitive.sharedIndicatorRectsRef = sharedIndicatorRectsRef ?? null;
         primitive.isDark = isDark;
         primitive.isThermalGuard = isThermalGuard;
+        primitive.isCompactPhone = isCompactPhone;
         primitive.formatPrice = formatPrice;
         primitive.requestUpdate();
-    }, [visible, candlesRef, slClustersRef, tradePillBoxesRef, isDark, isThermalGuard, formatPrice]);
+    }, [visible, candlesRef, slClustersRef, tradePillBoxesRef, sharedIndicatorRectsRef, isDark, isThermalGuard, isCompactPhone, formatPrice]);
 
     return null;
 });

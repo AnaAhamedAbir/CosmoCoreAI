@@ -31,9 +31,11 @@ interface TradingZoneRendererProps {
     showHud?: boolean;
     visualStyle?: TradingZoneVisualStyle;
     isThermalGuard?: boolean;
+    isCompactPhone?: boolean;
     topOffset?: number;
     formatPrice?: (price: number) => string;
     tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
+    sharedIndicatorRectsRef?: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }>;
     registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
 }
 
@@ -123,39 +125,41 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         borderColor: string,
         textColor: string,
         font: string = '700 9px Inter, system-ui, sans-serif',
-        isDark: boolean = true
+        isDark: boolean = true,
+        compact: boolean = false
     ) {
         ctx.save();
         ctx.font = font;
         const tw = ctx.measureText(text).width;
-        const padX = 7;
-        const h = 17;
+        const padX = compact ? 4.5 : 7;
+        const h = compact ? 13 : 17;
+        const radius = compact ? 4 : 5.5;
         const w = Math.ceil(tw + padX * 2);
         const top = y - h / 2;
 
         // Light translucent glass fill so candles behind stay clearly visible
-        this._drawRoundedRect(ctx, x, top, w, h, 5.5);
+        this._drawRoundedRect(ctx, x, top, w, h, radius);
         ctx.fillStyle = bgColor;
         ctx.fill();
 
         // Subtle top glass sheen highlight
         ctx.save();
-        this._drawRoundedRect(ctx, x, top, w, h, 5.5);
+        this._drawRoundedRect(ctx, x, top, w, h, radius);
         ctx.clip();
         ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.35)';
         ctx.fillRect(x, top, w, h * 0.45);
         ctx.restore();
 
         ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 0.9;
+        ctx.lineWidth = compact ? 0.75 : 0.9;
         ctx.stroke();
 
         // Crisp readable text with subtle backdrop halo over candles
         ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.85)' : 'rgba(255, 255, 255, 0.85)';
-        ctx.shadowBlur = 3;
+        ctx.shadowBlur = compact ? 2 : 3;
         ctx.fillStyle = textColor;
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, x + padX, y + 0.5);
+        ctx.fillText(text, x + padX, y + 0.4);
         ctx.restore();
         return w;
     }
@@ -212,15 +216,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         textColor: string,
         font: string,
         alpha: number = 1,
-        isDark: boolean = true
+        isDark: boolean = true,
+        compact: boolean = false
     ) {
         ctx.save();
         if (alpha < 1) ctx.globalAlpha = alpha;
-        const padLeft = 9;
-        const padRight = 7;
-        const h = 18;
+        const padLeft = compact ? 5.5 : 9;
+        const padRight = compact ? 4.5 : 7;
+        const h = compact ? 13 : 18;
         const top = y - h / 2;
-        const r = 6;
+        const r = compact ? 4 : 6;
 
         // Translucent frosted glass capsule (candles remain clearly visible underneath)
         this._drawRoundedRect(ctx, x, top, w, h, r);
@@ -234,31 +239,40 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.35)';
         ctx.fillRect(x, top, w, h * 0.44);
         ctx.fillStyle = borderColor;
-        ctx.fillRect(x, top, 2.6, h);
+        ctx.fillRect(x, top, compact ? 2 : 2.6, h);
         ctx.restore();
 
         // Crisp hairline rim border
         this._drawRoundedRect(ctx, x, top, w, h, r);
         ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 0.9;
+        ctx.lineWidth = compact ? 0.75 : 0.9;
         ctx.stroke();
 
         // Subtle text shadow keeps title & price razor-sharp even over bright candles
         ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.88)' : 'rgba(255, 255, 255, 0.90)';
-        ctx.shadowBlur = 3;
+        ctx.shadowBlur = compact ? 2 : 3;
         ctx.textBaseline = 'middle';
 
-        // Left: sleek human-friendly label
-        ctx.font = '700 8.5px Inter, system-ui, sans-serif';
-        ctx.fillStyle = textColor;
-        ctx.textAlign = 'left';
-        ctx.fillText(title, x + padLeft, y + 0.3);
-
-        // Right: high-contrast tabular price
+        // Right: high-contrast tabular price (measured first so title never collides on long decimals)
         ctx.font = font;
+        const priceW = ctx.measureText(priceText).width;
         ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
         ctx.textAlign = 'right';
         ctx.fillText(priceText, x + w - padRight, y + 0.3);
+
+        // Left: sleek human-friendly label (safely clipped to remaining width before price)
+        const availTitleW = Math.max(8, w - padLeft - padRight - priceW - (compact ? 3 : 5));
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + padLeft, top, availTitleW, h);
+        ctx.clip();
+        ctx.font = compact
+            ? '700 6.8px Inter, system-ui, sans-serif'
+            : '700 8.5px Inter, system-ui, sans-serif';
+        ctx.fillStyle = textColor;
+        ctx.textAlign = 'left';
+        ctx.fillText(title, x + padLeft, y + 0.3);
+        ctx.restore();
 
         ctx.restore();
     }
@@ -276,14 +290,22 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             showHud,
             visualStyle,
             isThermalGuard,
+            isCompactPhone,
             topOffset,
             isDark,
             formatPrice,
+            sharedIndicatorRectsRef,
         } = this._primitive;
 
-        if (!chart || !series || !visible || !data) return;
+        if (!chart || !series || !visible || !data) {
+            if (sharedIndicatorRectsRef) {
+                sharedIndicatorRectsRef.current = { rects: [], updatedAtMs: Date.now() };
+            }
+            return;
+        }
         const isMinimal = visualStyle === 'minimal';
         const isProVisual = visualStyle === 'pro';
+        const isMobileCompact = Boolean(isCompactPhone || (width < 430 && height > width));
 
         const timeScale = chart.timeScale();
         if (!timeScale) return;
@@ -343,15 +365,19 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.strokeRect(x1, yTop, x2 - x1, boxH);
                 ctx.restore();
 
-                if (x2 - x1 >= 52 && boxH >= 16) {
-                    const tag = isBrk ? 'HIST · BRK ▲' : 'HIST · BKD ▼';
-                    ctx.font = '700 8.5px Inter, system-ui, sans-serif';
+                if (x2 - x1 >= (isMobileCompact ? 38 : 52) && boxH >= (isMobileCompact ? 13 : 16)) {
+                    const tag = isMobileCompact
+                        ? (isBrk ? 'H·BRK▲' : 'H·BKD▼')
+                        : (isBrk ? 'HIST · BRK ▲' : 'HIST · BKD ▼');
+                    ctx.font = isMobileCompact
+                        ? '700 7px Inter, system-ui, sans-serif'
+                        : '700 8.5px Inter, system-ui, sans-serif';
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'alphabetic';
                     ctx.fillStyle = isBrk
                         ? (isDark ? 'rgba(52, 211, 153, 0.7)' : 'rgba(5, 150, 105, 0.75)')
                         : (isDark ? 'rgba(251, 113, 133, 0.7)' : 'rgba(225, 29, 72, 0.75)');
-                    ctx.fillText(tag, x1 + 5, yTop + 11);
+                    ctx.fillText(tag, x1 + (isMobileCompact ? 3 : 5), yTop + (isMobileCompact ? 9 : 11));
                 }
             }
         }
@@ -547,22 +573,28 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
         // Zone Header Pill inside top-left of Trading Zone
         let headerPillY: number | null = null;
-        let headerPillRight = xStart + 6;
-        if (boxW >= 120 && boxH >= 24 && yZoneTop + 12 >= 6 && yZoneTop + 12 <= height - 6) {
-            const zoneTitle = `TRADING ZONE · ${az.widthPct.toFixed(2)}% · ${az.durationBars}b`;
-            headerPillY = yZoneTop + 12;
+        let headerPillRight = xStart + (isMobileCompact ? 4 : 6);
+        const headerMinW = isMobileCompact ? 76 : 120;
+        const headerMinH = isMobileCompact ? 18 : 24;
+        const headerInsetY = isMobileCompact ? 9 : 12;
+        if (boxW >= headerMinW && boxH >= headerMinH && yZoneTop + headerInsetY >= 6 && yZoneTop + headerInsetY <= height - 6) {
+            const zoneTitle = isMobileCompact
+                ? `ZONE · ${az.widthPct.toFixed(1)}% · ${az.durationBars}b`
+                : `TRADING ZONE · ${az.widthPct.toFixed(2)}% · ${az.durationBars}b`;
+            headerPillY = yZoneTop + headerInsetY;
             const pw = this._drawPill(
                 ctx,
-                xStart + 6,
+                xStart + (isMobileCompact ? 4 : 6),
                 headerPillY,
                 zoneTitle,
                 isDark ? 'rgba(15, 23, 42, 0.48)' : 'rgba(255, 255, 255, 0.66)',
                 zoneBorder,
                 isDark ? '#e0e7ff' : '#3730a3',
-                '700 8.5px Inter, system-ui, sans-serif',
-                isDark
+                isMobileCompact ? '700 7px Inter, system-ui, sans-serif' : '700 8.5px Inter, system-ui, sans-serif',
+                isDark,
+                isMobileCompact
             );
-            headerPillRight = xStart + 6 + pw;
+            headerPillRight = xStart + (isMobileCompact ? 4 : 6) + pw;
         }
 
         // 3. Breakout Zone Corridor (Above Active Zone)
@@ -612,7 +644,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     rawY: yBrkTrigger,
                     drawY: yBrkTrigger,
                     priority: 1,
-                    title: '▲ BREAKOUT',
+                    title: isMobileCompact ? '▲ BRK' : '▲ BREAKOUT',
                     priceText: formatPrice(data.breakoutZone.triggerPrice),
                     bg: isDark ? 'rgba(6, 52, 40, 0.52)' : 'rgba(236, 253, 245, 0.72)',
                     border: isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(5, 150, 105, 0.68)',
@@ -668,7 +700,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     rawY: yBkdTrigger,
                     drawY: yBkdTrigger,
                     priority: 1,
-                    title: '▼ BREAKDOWN',
+                    title: isMobileCompact ? '▼ BKD' : '▼ BREAKDOWN',
                     priceText: formatPrice(data.breakdownZone.triggerPrice),
                     bg: isDark ? 'rgba(76, 12, 32, 0.52)' : 'rgba(255, 241, 242, 0.72)',
                     border: isDark ? 'rgba(251, 113, 133, 0.78)' : 'rgba(225, 29, 72, 0.68)',
@@ -687,12 +719,12 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             const isUpperGuide = isCeilingBlock || isBearOpposed;
             const htfLevel = isUpperGuide ? mtfConfluence.zoneTop : mtfConfluence.zoneBottom;
             const htfTag = isCeilingBlock
-                ? 'CEILING'
+                ? (isMobileCompact ? 'CEIL' : 'CEILING')
                 : isFloorBlock
-                    ? 'FLOOR'
+                    ? (isMobileCompact ? 'FLR' : 'FLOOR')
                     : isBearOpposed
-                        ? 'BEAR OPPOSED'
-                        : 'BULL OPPOSED';
+                        ? (isMobileCompact ? 'BEAR' : 'BEAR OPPOSED')
+                        : (isMobileCompact ? 'BULL' : 'BULL OPPOSED');
             const yHtf = series.priceToCoordinate(htfLevel);
             if (yHtf !== null && yHtf > 10 && yHtf < height - 10) {
                 ctx.save();
@@ -705,25 +737,30 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.stroke();
                 ctx.restore();
 
-                let htfPillX = xStart + 6;
-                let htfPillY = clampY(isUpperGuide ? yHtf - 11 : yHtf + 11, 12, height - 12);
-                if (headerPillY !== null && Math.abs(htfPillY - headerPillY) < 18) {
-                    if (headerPillRight + 135 < xRight) {
-                        htfPillX = headerPillRight + 6;
+                const htfStepY = isMobileCompact ? 15 : 19;
+                const htfOffsetY = isMobileCompact ? 8.5 : 11;
+                let htfPillX = xStart + (isMobileCompact ? 4 : 6);
+                let htfPillY = clampY(isUpperGuide ? yHtf - htfOffsetY : yHtf + htfOffsetY, 10, height - 10);
+                if (headerPillY !== null && Math.abs(htfPillY - headerPillY) < (isMobileCompact ? 14 : 18)) {
+                    if (headerPillRight + (isMobileCompact ? 80 : 135) < xRight) {
+                        htfPillX = headerPillRight + 4;
                     } else {
-                        htfPillY = clampY(isUpperGuide ? Math.min(yHtf - 11, headerPillY - 19) : headerPillY + 19, 12, height - 12);
+                        htfPillY = clampY(isUpperGuide ? Math.min(yHtf - htfOffsetY, headerPillY - htfStepY) : headerPillY + htfStepY, 10, height - 10);
                     }
                 }
                 this._drawPill(
                     ctx,
                     htfPillX,
                     htfPillY,
-                    `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${htfTag}`,
+                    isMobileCompact
+                        ? `⚠ ${mtfConfluence.timeframe.toUpperCase()} ${htfTag}`
+                        : `⚠ HTF ${mtfConfluence.timeframe.toUpperCase()} ${htfTag}`,
                     isDark ? 'rgba(66, 32, 6, 0.54)' : 'rgba(254, 243, 199, 0.72)',
                     isDark ? 'rgba(251, 191, 36, 0.72)' : 'rgba(217, 119, 6, 0.65)',
                     isDark ? '#fde68a' : '#92400e',
-                    '700 8px Inter, system-ui, sans-serif',
-                    isDark
+                    isMobileCompact ? '700 6.8px Inter, system-ui, sans-serif' : '700 8px Inter, system-ui, sans-serif',
+                    isDark,
+                    isMobileCompact
                 );
             }
         }
@@ -801,10 +838,34 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 }
             }
 
-            addTargetToLeftRail(data.breakoutTargets.tp1, `TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 4 : 5);
-            addTargetToLeftRail(data.breakoutTargets.tp2, `TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`, 'bull', emphasizeBull, emphasizeBull ? 5 : 6);
-            addTargetToLeftRail(data.breakdownTargets.tp1, `TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 4 : 5);
-            addTargetToLeftRail(data.breakdownTargets.tp2, `TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`, 'bear', emphasizeBear, emphasizeBear ? 5 : 6);
+            addTargetToLeftRail(
+                data.breakoutTargets.tp1,
+                isMobileCompact ? `T1·${data.breakoutTargets.rrTp1.toFixed(1)}R` : `TP1 · ${data.breakoutTargets.rrTp1.toFixed(1)}R`,
+                'bull',
+                emphasizeBull,
+                emphasizeBull ? 4 : 5
+            );
+            addTargetToLeftRail(
+                data.breakoutTargets.tp2,
+                isMobileCompact ? `T2·${data.breakoutTargets.rrTp2.toFixed(1)}R` : `TP2 · ${data.breakoutTargets.rrTp2.toFixed(1)}R`,
+                'bull',
+                emphasizeBull,
+                emphasizeBull ? 5 : 6
+            );
+            addTargetToLeftRail(
+                data.breakdownTargets.tp1,
+                isMobileCompact ? `T1·${data.breakdownTargets.rrTp1.toFixed(1)}R` : `TP1 · ${data.breakdownTargets.rrTp1.toFixed(1)}R`,
+                'bear',
+                emphasizeBear,
+                emphasizeBear ? 4 : 5
+            );
+            addTargetToLeftRail(
+                data.breakdownTargets.tp2,
+                isMobileCompact ? `T2·${data.breakdownTargets.rrTp2.toFixed(1)}R` : `TP2 · ${data.breakdownTargets.rrTp2.toFixed(1)}R`,
+                'bear',
+                emphasizeBear,
+                emphasizeBear ? 5 : 6
+            );
         }
 
         // 6. On-Chart Event Markers: minimal wick glyphs on bars + Trap title queued into unified outside rail
@@ -869,7 +930,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 rawY: latestVisibleTrap.y,
                 drawY: latestVisibleTrap.y,
                 priority: 3,
-                title: `⚠ ${latestVisibleTrap.label}`,
+                title: isMobileCompact
+                    ? (latestVisibleTrap.kind === 'FAKEOUT_BULL_TRAP' ? '⚠ B-TRAP' : '⚠ S-TRAP')
+                    : `⚠ ${latestVisibleTrap.label}`,
                 priceText: formatPrice(latestVisibleTrap.price),
                 bg: isDark ? 'rgba(59, 15, 96, 0.54)' : 'rgba(243, 232, 255, 0.72)',
                 border: isDark ? 'rgba(192, 132, 252, 0.80)' : 'rgba(147, 51, 234, 0.65)',
@@ -880,6 +943,15 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
         const tradeBoxes = this._primitive.tradePillBoxesRef?.current ?? [];
         const placedZoneRects: PillScreenRect[] = [];
+        if (headerPillY !== null) {
+            const hdrH = isMobileCompact ? 13 : 17;
+            placedZoneRects.push({
+                x1: xStart + (isMobileCompact ? 4 : 6),
+                x2: headerPillRight,
+                y1: headerPillY - hdrH / 2,
+                y2: headerPillY + hdrH / 2,
+            });
+        }
 
         // 6B. Footprint X-Ray Breakout/Breakdown Mini-Tag (lightly translucent frosted glass pill, BMP-safe)
         const fpVerdict = data.orderFlowFusion?.fpActive ? data.orderFlowFusion.fpVerdict : undefined;
@@ -934,14 +1006,21 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
 
             if (fpAnchorX !== null && fpAnchorY !== null) {
-                const fpFont = '700 8.5px Inter, system-ui, sans-serif';
-                const fpTagText =
-                    data.orderFlowFusion?.fpShortCanvasLabel ||
-                    (fpVerdict === 'FP_TRAP_BULL' || fpVerdict === 'FP_TRAP_BEAR'
-                        ? '⚠ TRAPPED POC'
+                const fpFont = isMobileCompact
+                    ? '700 7px Inter, system-ui, sans-serif'
+                    : '700 8.5px Inter, system-ui, sans-serif';
+                const fpTagText = isMobileCompact
+                    ? (fpVerdict === 'FP_TRAP_BULL' || fpVerdict === 'FP_TRAP_BEAR'
+                        ? '⚠ TRAP POC'
                         : fpVerdict === 'FP_WEAK'
                             ? '◇ FP WEAK'
-                            : '◆ FP VERIFIED');
+                            : '◆ FP OK')
+                    : (data.orderFlowFusion?.fpShortCanvasLabel ||
+                        (fpVerdict === 'FP_TRAP_BULL' || fpVerdict === 'FP_TRAP_BEAR'
+                            ? '⚠ TRAPPED POC'
+                            : fpVerdict === 'FP_WEAK'
+                                ? '◇ FP WEAK'
+                                : '◆ FP VERIFIED'));
 
                 let fpBg: string;
                 let fpBorder: string;
@@ -964,51 +1043,65 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     fpFg = isDark ? '#fde68a' : '#92400e';
                 }
 
+                const fpPillH = isMobileCompact ? 13 : 18;
                 ctx.save();
                 ctx.font = fpFont;
-                const fpPillW = Math.ceil(ctx.measureText(fpTagText).width + 14);
+                const fpPillW = Math.ceil(ctx.measureText(fpTagText).width + (isMobileCompact ? 9 : 14));
                 ctx.restore();
 
                 const desiredFpX = clampY(
                     Math.round(fpAnchorX - fpPillW / 2),
-                    8,
-                    Math.max(8, width - fpPillW - 8)
+                    6,
+                    Math.max(6, width - fpPillW - 6)
                 );
-                const desiredFpY = clampY(fpIsUp ? fpAnchorY - 22 : fpAnchorY + 22, 14, Math.max(14, height - 14));
+                const fpOffsetY = isMobileCompact ? 16 : 22;
+                const desiredFpY = clampY(fpIsUp ? fpAnchorY - fpOffsetY : fpAnchorY + fpOffsetY, 12, Math.max(12, height - 12));
                 const fpPlaced =
                     tradeBoxes.length > 0
                         ? resolveIndicatorPillPlacement({
                             desiredX: desiredFpX,
                             desiredCenterY: desiredFpY,
                             pillW: fpPillW,
-                            pillH: 18,
+                            pillH: fpPillH,
                             canvasW: width,
                             canvasH: height,
                             tradeBoxes,
                             otherRects: placedZoneRects,
                             preferredDodge: 'left',
-                            padX: 6,
-                            padY: 3,
-                            minX: 8,
-                            maxX: Math.max(8, width - fpPillW - 8),
-                            minY: 14,
-                            maxY: Math.max(14, height - 14),
+                            padX: isMobileCompact ? 4 : 6,
+                            padY: isMobileCompact ? 2 : 3,
+                            minX: 6,
+                            maxX: Math.max(6, width - fpPillW - 6),
+                            minY: 12,
+                            maxY: Math.max(12, height - 12),
                         })
                         : null;
                 const fpPillX = fpPlaced ? fpPlaced.x : desiredFpX;
                 const fpPillY = fpPlaced ? fpPlaced.centerY : desiredFpY;
-                if (fpPlaced) placedZoneRects.push(fpPlaced.rect);
-                this._drawPill(ctx, fpPillX, fpPillY, fpTagText, fpBg, fpBorder, fpFg, fpFont, isDark);
+                placedZoneRects.push(
+                    fpPlaced
+                        ? fpPlaced.rect
+                        : {
+                            x1: fpPillX,
+                            x2: fpPillX + fpPillW,
+                            y1: fpPillY - fpPillH / 2,
+                            y2: fpPillY + fpPillH / 2,
+                        }
+                );
+                this._drawPill(ctx, fpPillX, fpPillY, fpTagText, fpBg, fpBorder, fpFg, fpFont, isDark, isMobileCompact);
             }
         }
 
         // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles or active Manual Trade pills)
         if (railItems.length > 0) {
-            const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
+            const railFont = isMobileCompact
+                ? '700 7px ui-monospace, SFMono-Regular, monospace'
+                : '700 9px ui-monospace, SFMono-Regular, monospace';
+            const railPillH = isMobileCompact ? 13 : 18;
             ctx.font = railFont;
-            const minGap = 19;
-            const topBound = Math.min(Math.max(12, topOffset + 8), Math.max(12, height - 24));
-            const botBound = Math.max(topBound + minGap, height - 12);
+            const minGap = isMobileCompact ? 14.5 : 19;
+            const topBound = Math.min(Math.max(10, topOffset + (isMobileCompact ? 6 : 8)), Math.max(10, height - 20));
+            const botBound = Math.max(topBound + minGap, height - 10);
             const maxSlots = Math.max(1, Math.floor((botBound - topBound) / minGap) + 1);
 
             // Drop lowest-priority labels cleanly on short chart heights instead of stacking into a blob
@@ -1019,17 +1112,27 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     .slice(0, maxSlots);
             }
 
-            let maxColW = 114;
+            let maxColW = isMobileCompact ? 68 : 114;
+            const railPadExtra = isMobileCompact ? 13 : 18;
             for (const item of visibleRailItems) {
-                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 18;
+                const w = ctx.measureText(`${item.title} ${item.priceText}`).width + railPadExtra;
                 if (w > maxColW) maxColW = w;
             }
-            const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
-            const rightDockX = xRight + 10;
-            const canDockRight = rightDockX + colWidth <= width - 6;
-            const leftDockX = xStart - colWidth - 10;
+            const colWidth = Math.ceil(
+                Math.min(
+                    maxColW,
+                    isMobileCompact
+                        ? Math.max(68, Math.floor(width * 0.31))
+                        : Math.max(100, width - 16)
+                )
+            );
+            const dockMargin = isMobileCompact ? 6 : 10;
+            const edgePad = isMobileCompact ? 4 : 6;
+            const rightDockX = xRight + dockMargin;
+            const canDockRight = rightDockX + colWidth <= width - edgePad;
+            const leftDockX = xStart - colWidth - dockMargin;
             // Reserve left-outside slot for TP1/TP2 targets when targets are visible
-            const canDockLeft = !canDockRight && leftTargetRailItems.length === 0 && leftDockX >= 6;
+            const canDockLeft = !canDockRight && leftTargetRailItems.length === 0 && leftDockX >= edgePad;
 
             // Choose cleanest rail side: right margin -> left outside box -> translucent right-edge fallback
             const railPlacement: 'right' | 'left' | 'overlay' = canDockRight
@@ -1042,8 +1145,8 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     ? rightDockX
                     : railPlacement === 'left'
                         ? leftDockX
-                        : Math.max(6, width - colWidth - 6);
-            const pillAlpha = railPlacement === 'overlay' ? 0.76 : 1;
+                        : Math.max(edgePad, width - colWidth - edgePad);
+            const pillAlpha = railPlacement === 'overlay' ? (isMobileCompact ? 0.72 : 0.76) : 1;
 
             // Sort top-to-bottom and resolve vertical overlaps (minGap = 19px)
             visibleRailItems.sort((a, b) => a.rawY - b.rawY);
@@ -1081,16 +1184,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         desiredX: labelColX,
                         desiredCenterY: item.drawY,
                         pillW: colWidth,
-                        pillH: 18,
+                        pillH: railPillH,
                         canvasW: width,
                         canvasH: height,
                         tradeBoxes,
                         otherRects: placedZoneRects,
                         preferredDodge: 'left',
-                        padX: 8,
-                        padY: 3,
-                        minX: 6,
-                        maxX: Math.max(6, width - colWidth - 6),
+                        padX: isMobileCompact ? 5 : 8,
+                        padY: isMobileCompact ? 2 : 3,
+                        minX: edgePad,
+                        maxX: Math.max(edgePad, width - colWidth - edgePad),
                         minY: topBound,
                         maxY: botBound,
                     });
@@ -1098,6 +1201,13 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     drawY = placed.centerY;
                     dodgedMode = placed.dodged;
                     placedZoneRects.push(placed.rect);
+                } else {
+                    placedZoneRects.push({
+                        x1: drawX,
+                        x2: drawX + colWidth,
+                        y1: drawY - railPillH / 2,
+                        y2: drawY + railPillH / 2,
+                    });
                 }
 
                 if (railPlacement === 'right' && dodgedMode === 'none') {
@@ -1172,18 +1282,22 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.fg,
                     railFont,
                     pillAlpha,
-                    isDark
+                    isDark,
+                    isMobileCompact
                 );
             }
         }
 
         // 7B. Dedicated Left-Side TP1 / TP2 Target Rail (always anchored to the LEFT side of the zone)
         if (leftTargetRailItems.length > 0) {
-            const railFont = '700 9px ui-monospace, SFMono-Regular, monospace';
+            const railFont = isMobileCompact
+                ? '700 7px ui-monospace, SFMono-Regular, monospace'
+                : '700 9px ui-monospace, SFMono-Regular, monospace';
+            const railPillH = isMobileCompact ? 13 : 18;
             ctx.font = railFont;
-            const minGap = 21;
-            const topBound = Math.min(Math.max(12, topOffset + 8), Math.max(12, height - 24));
-            const botBound = Math.max(topBound + minGap, height - 12);
+            const minGap = isMobileCompact ? 15 : 21;
+            const topBound = Math.min(Math.max(10, topOffset + (isMobileCompact ? 6 : 8)), Math.max(10, height - 20));
+            const botBound = Math.max(topBound + minGap, height - 10);
             const maxSlots = Math.max(1, Math.floor((botBound - topBound) / minGap) + 1);
 
             let visibleTargets = leftTargetRailItems;
@@ -1193,16 +1307,27 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     .slice(0, maxSlots);
             }
 
-            let maxColW = 114;
+            let maxColW = isMobileCompact ? 64 : 114;
+            const targetPadExtra = isMobileCompact ? 13 : 20;
             for (const item of visibleTargets) {
-                const w = ctx.measureText(`${item.title}  ${item.priceText}`).width + 20;
+                const w = ctx.measureText(`${item.title} ${item.priceText}`).width + targetPadExtra;
                 if (w > maxColW) maxColW = w;
             }
-            const colWidth = Math.ceil(Math.min(maxColW, Math.max(100, width - 16)));
-            const outsideLeftX = xStart - colWidth - 10;
-            const dockedOutsideLeft = outsideLeftX >= 6;
-            const targetColX = dockedOutsideLeft ? outsideLeftX : Math.max(8, xStart + 6);
-            const targetPillAlpha = dockedOutsideLeft ? 0.96 : 0.88;
+            const colWidth = Math.ceil(
+                Math.min(
+                    maxColW,
+                    isMobileCompact
+                        ? Math.max(64, Math.floor(width * 0.28))
+                        : Math.max(100, width - 16)
+                )
+            );
+            const edgePad = isMobileCompact ? 4 : 6;
+            const outsideLeftX = xStart - colWidth - (isMobileCompact ? 6 : 10);
+            const dockedOutsideLeft = outsideLeftX >= edgePad;
+            const targetColX = dockedOutsideLeft ? outsideLeftX : Math.max(edgePad, xStart + (isMobileCompact ? 4 : 6));
+            const targetPillAlpha = dockedOutsideLeft
+                ? (isMobileCompact ? 0.88 : 0.96)
+                : (isMobileCompact ? 0.72 : 0.88);
 
             visibleTargets.sort((a, b) => a.rawY - b.rawY);
             for (let i = 0; i < visibleTargets.length; i++) {
@@ -1234,22 +1359,29 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                         desiredX: targetColX,
                         desiredCenterY: item.drawY,
                         pillW: colWidth,
-                        pillH: 18,
+                        pillH: railPillH,
                         canvasW: width,
                         canvasH: height,
                         tradeBoxes,
                         otherRects: placedZoneRects,
                         preferredDodge: 'left',
-                        padX: 8,
-                        padY: 3,
-                        minX: 6,
-                        maxX: Math.max(6, width - colWidth - 6),
+                        padX: isMobileCompact ? 5 : 8,
+                        padY: isMobileCompact ? 2 : 3,
+                        minX: edgePad,
+                        maxX: Math.max(edgePad, width - colWidth - edgePad),
                         minY: topBound,
                         maxY: botBound,
                     });
                     drawX = placed.x;
                     drawY = placed.centerY;
                     placedZoneRects.push(placed.rect);
+                } else {
+                    placedZoneRects.push({
+                        x1: drawX,
+                        x2: drawX + colWidth,
+                        y1: drawY - railPillH / 2,
+                        y2: drawY + railPillH / 2,
+                    });
                 }
 
                 if (dockedOutsideLeft) {
@@ -1284,19 +1416,24 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                     item.fg,
                     railFont,
                     targetPillAlpha,
-                    isDark
+                    isDark,
+                    isMobileCompact
                 );
             }
         }
 
         // 7. Minimal Fallback Corner Pill when floating HUD is disabled (width-clamped for split/mobile panels)
         if (!showHud) {
-            const pillFont = '700 9.5px Inter, system-ui, sans-serif';
+            const pillFont = isMobileCompact
+                ? '700 7.2px Inter, system-ui, sans-serif'
+                : '700 9.5px Inter, system-ui, sans-serif';
             const displayState = !showFakeouts && (data.state === 'FAKEOUT_BULL_TRAP' || data.state === 'FAKEOUT_BEAR_TRAP')
                 ? 'ACTIVE RANGE'
                 : data.stateLabel;
-            let text = `ZONE · ${displayState} · ${data.biasDirection.toUpperCase()} ${data.biasPct}% · SQZ ${data.squeezeScore}%`;
-            const maxTextW = Math.max(60, width - 36);
+            let text = isMobileCompact
+                ? `ZONE · ${displayState} · ${data.biasPct}%`
+                : `ZONE · ${displayState} · ${data.biasDirection.toUpperCase()} ${data.biasPct}% · SQZ ${data.squeezeScore}%`;
+            const maxTextW = Math.max(54, width - (isMobileCompact ? 20 : 36));
             ctx.save();
             ctx.font = pillFont;
             if (ctx.measureText(text).width > maxTextW) {
@@ -1311,14 +1448,23 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             ctx.restore();
             this._drawPill(
                 ctx,
-                12,
-                Math.max(16, topOffset + 12),
+                isMobileCompact ? 6 : 12,
+                Math.max(isMobileCompact ? 12 : 16, topOffset + (isMobileCompact ? 9 : 12)),
                 text,
                 isDark ? 'rgba(10, 14, 23, 0.88)' : 'rgba(255, 255, 255, 0.94)',
                 zoneBorder,
                 isDark ? '#e2e8f0' : '#1e293b',
-                pillFont
+                pillFont,
+                isDark,
+                isMobileCompact
             );
+        }
+
+        if (sharedIndicatorRectsRef) {
+            sharedIndicatorRectsRef.current = {
+                rects: placedZoneRects,
+                updatedAtMs: Date.now(),
+            };
         }
 
         ctx.restore();
@@ -1357,10 +1503,12 @@ class TradingZonePrimitive implements ISeriesPrimitive {
     showHud: boolean = true;
     visualStyle: TradingZoneVisualStyle = 'pro';
     isThermalGuard: boolean = false;
+    isCompactPhone: boolean = false;
     topOffset: number = 8;
     isDark: boolean = true;
     formatPrice: (price: number) => string = defaultFormatPrice;
     tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
+    sharedIndicatorRectsRef: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }> | null = null;
 
     private _requestUpdate?: () => void;
     private _paneView: TradingZonePaneView;
@@ -1402,9 +1550,11 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
     showHud = true,
     visualStyle = 'pro',
     isThermalGuard = false,
+    isCompactPhone = false,
     topOffset = 8,
     formatPrice = defaultFormatPrice,
     tradePillBoxesRef,
+    sharedIndicatorRectsRef,
     registerRedrawRef,
 }) => {
     const { theme } = useTheme();
@@ -1430,6 +1580,9 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         }
 
         return () => {
+            if (sharedIndicatorRectsRef) {
+                sharedIndicatorRectsRef.current = { rects: [], updatedAtMs: Date.now() };
+            }
             if (registerRedrawRef) {
                 registerRedrawRef.current = null;
             }
@@ -1453,10 +1606,12 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         primitive.showHud = showHud;
         primitive.visualStyle = visualStyle;
         primitive.isThermalGuard = isThermalGuard;
+        primitive.isCompactPhone = isCompactPhone;
         primitive.topOffset = topOffset;
         primitive.isDark = isDark;
         primitive.formatPrice = formatPrice;
         primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
+        primitive.sharedIndicatorRectsRef = sharedIndicatorRectsRef ?? null;
         primitive.updateAllViews();
     }, [
         chart,
@@ -1470,10 +1625,12 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         showHud,
         visualStyle,
         isThermalGuard,
+        isCompactPhone,
         topOffset,
         isDark,
         formatPrice,
         tradePillBoxesRef,
+        sharedIndicatorRectsRef,
     ]);
 
     return null;

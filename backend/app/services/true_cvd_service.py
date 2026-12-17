@@ -85,8 +85,17 @@ class TrueCVDService:
         if callback in self._callbacks:
             self._callbacks.remove(callback)
 
+    @staticmethod
+    def _is_exchange_closed(exchange: Optional[ccxtpro.Exchange]) -> bool:
+        if exchange is None:
+            return True
+        if getattr(exchange, "closed_by_user", False):
+            return True
+        session = getattr(exchange, "session", None)
+        return bool(session is not None and getattr(session, "closed", False))
+
     async def _init_exchange(self, ex_id: str = "binance"):
-        if self.exchange is None:
+        if self.exchange is None or self._is_exchange_closed(self.exchange):
             ex_class = getattr(ccxtpro, ex_id)
             default_type = "linear" if ex_id == "bybit" else "swap"
             self.exchange = ex_class({
@@ -95,6 +104,18 @@ class TrueCVDService:
                 "options": {"defaultType": default_type},
             })
         return self.exchange
+
+    async def _recreate_exchange(self, ex_id: str, failed_exchange: Optional[ccxtpro.Exchange]):
+        if self.exchange is not None and self.exchange is not failed_exchange and not self._is_exchange_closed(self.exchange):
+            return self.exchange
+        if self.exchange is failed_exchange:
+            self.exchange = None
+        if failed_exchange is not None:
+            try:
+                await failed_exchange.close()
+            except Exception:
+                pass
+        return await self._init_exchange(ex_id)
 
     async def _resolve_exchange_symbol(self, exchange: ccxtpro.Exchange, symbol: str) -> str:
         try:
@@ -648,10 +669,20 @@ class TrueCVDService:
                     self.ingest_trade(price, amount, side, ts_sec=trade_sec)
 
             except NetworkError as e:
+                if not self._running:
+                    break
                 logger.warning(f"TrueCVD network err: {e}")
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(self.exchange_id, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
             except Exception as e:
+                if not self._running:
+                    break
                 logger.debug(f"TrueCVD watch_trades err: {e}")
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(self.exchange_id, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
 
     async def _analyze_absorption_loop(self):
@@ -703,17 +734,22 @@ class TrueCVDService:
 
     async def stop(self):
         self._running = False
-        for task in self._active_tasks:
-            task.cancel()
+        tasks = list(self._active_tasks)
+        self._active_tasks.clear()
+        ex = self.exchange
+        self.exchange = None
 
-        if self.exchange:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        if ex:
             try:
-                await self.exchange.close()
+                await ex.close()
             except Exception:
                 pass
-            self.exchange = None
 
-        self._active_tasks.clear()
         self._trade_history.clear()
         self._active_bar = None
         self._completed_bars.clear()

@@ -213,9 +213,11 @@ class GodModeRunner:
     async def _schedule_idle_stop(self):
         try:
             await asyncio.sleep(5)
+            # Detach before entering stop() so a concurrent register_callback()
+            # cannot cancel stop() mid-teardown and leave half-closed exchange sessions.
+            self._idle_stop_task = None
             if not self._callbacks and self._running:
-                logger.info(f"GodMode[{self.symbol}/{self.primary_exchange}]: No active subscribers; stopping.")
-                await self.stop()
+                await asyncio.shield(self.stop(only_if_idle=True))
         except asyncio.CancelledError:
             pass
 
@@ -280,20 +282,44 @@ class GodModeRunner:
                     self.remove_callback(cb)
             await asyncio.sleep(0.5)
 
+    @staticmethod
+    def _is_exchange_closed(exchange: Optional[ccxtpro.Exchange]) -> bool:
+        if exchange is None:
+            return True
+        if getattr(exchange, "closed_by_user", False):
+            return True
+        session = getattr(exchange, "session", None)
+        return bool(session is not None and getattr(session, "closed", False))
+
     async def _init_exchange(self, ex_id: str) -> ccxtpro.Exchange:
-        if ex_id not in self.exchanges:
-            options = {}
-            if ex_id in ["binance", "okx", "bitget"]:
-                options["defaultType"] = "swap"
-            elif ex_id == "bybit":
-                options["defaultType"] = "linear"
-            ex_class = getattr(ccxtpro, ex_id)
-            self.exchanges[ex_id] = ex_class({
-                "enableRateLimit": True,
-                "newUpdates": True,
-                "options": options,
-            })
+        existing = self.exchanges.get(ex_id)
+        if existing is not None and not self._is_exchange_closed(existing):
+            return existing
+        options = {}
+        if ex_id in ["binance", "okx", "bitget"]:
+            options["defaultType"] = "swap"
+        elif ex_id == "bybit":
+            options["defaultType"] = "linear"
+        ex_class = getattr(ccxtpro, ex_id)
+        self.exchanges[ex_id] = ex_class({
+            "enableRateLimit": True,
+            "newUpdates": True,
+            "options": options,
+        })
         return self.exchanges[ex_id]
+
+    async def _recreate_exchange(self, ex_id: str, failed_exchange: Optional[ccxtpro.Exchange]) -> ccxtpro.Exchange:
+        current = self.exchanges.get(ex_id)
+        if current is not None and current is not failed_exchange and not self._is_exchange_closed(current):
+            return current
+        if current is failed_exchange:
+            self.exchanges.pop(ex_id, None)
+        if failed_exchange is not None:
+            try:
+                await failed_exchange.close()
+            except Exception:
+                pass
+        return await self._init_exchange(ex_id)
 
     async def _resolve_exchange_symbol(self, exchange: ccxtpro.Exchange, symbol: str) -> str:
         try:
@@ -395,10 +421,20 @@ class GodModeRunner:
                 for liq in liquidations:
                     await self._process_liquidation(ex_id, liq)
             except NetworkError as e:
+                if not self._running:
+                    break
                 logger.warning(f"GodMode network err {ex_id}: {e}")
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(ex_id, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
             except Exception as e:
+                if not self._running:
+                    break
                 logger.debug(f"GodMode watch_liq err {ex_id}: {e}")
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(ex_id, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
 
     async def _watch_ticker_for_arb(self, ex_id: str):
@@ -417,7 +453,12 @@ class GodModeRunner:
                             pools, summary = self.pool_engine.get_cached(self.pool_horizon)
                             self.state["liquidation_pools"] = pools
                             self.state["liquidation_pool_summary"] = summary
-            except Exception:
+            except Exception as e:
+                if not self._running:
+                    break
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(ex_id, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
 
     async def _process_liquidation(self, ex_id: str, liq: dict):
@@ -463,43 +504,54 @@ class GodModeRunner:
         exchange = await self._init_exchange("binance")
 
         async def _keep_tickers_updated():
+            nonlocal exchange
             while self._running:
                 try:
                     await exchange.watch_tickers()
-                except Exception:
+                except Exception as e:
+                    if not self._running:
+                        break
+                    if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                        exchange = await self._recreate_exchange("binance", exchange)
                     await asyncio.sleep(5)
 
+        if not self._running:
+            return
         ticker_task = asyncio.create_task(_keep_tickers_updated())
         self._active_tasks.append(ticker_task)
 
-        while self._running:
-            try:
-                tickers = exchange.tickers
-                if not tickers:
-                    await asyncio.sleep(5)
-                    continue
+        try:
+            while self._running:
+                try:
+                    tickers = exchange.tickers
+                    if not tickers:
+                        await asyncio.sleep(5)
+                        continue
 
-                candidates = []
-                for sym, data in tickers.items():
-                    if ("USDT" in sym) and data.get("percentage") is not None:
-                        base_coin = sym.split("/")[0].replace(":USDT", "")
-                        pct_change = abs(data["percentage"])
-                        quote_vol = float(data.get("quoteVolume", 0))
-                        if quote_vol > 50_000_000 and base_coin not in ["USDC", "FDUSD", "TUSD", "USDT"]:
-                            raw_pct = float(data["percentage"])
-                            candidates.append({
-                                "coin": base_coin,
-                                "risk": min(99, round(pct_change * 4.5)),
-                                "est_liq": round((quote_vol * (pct_change / 100)) / 10_000_000, 1),
-                                "side": "SHORTS" if raw_pct > 0 else "LONGS",
-                            })
+                    candidates = []
+                    for sym, data in tickers.items():
+                        if ("USDT" in sym) and data.get("percentage") is not None:
+                            base_coin = sym.split("/")[0].replace(":USDT", "")
+                            pct_change = abs(data["percentage"])
+                            quote_vol = float(data.get("quoteVolume", 0))
+                            if quote_vol > 50_000_000 and base_coin not in ["USDC", "FDUSD", "TUSD", "USDT"]:
+                                raw_pct = float(data["percentage"])
+                                candidates.append({
+                                    "coin": base_coin,
+                                    "risk": min(99, round(pct_change * 4.5)),
+                                    "est_liq": round((quote_vol * (pct_change / 100)) / 10_000_000, 1),
+                                    "side": "SHORTS" if raw_pct > 0 else "LONGS",
+                                })
 
-                candidates.sort(key=lambda x: x["risk"], reverse=True)
-                if candidates:
-                    self.state["vulnerability"] = candidates[:7]
-            except Exception as e:
-                logger.error(f"Global vulnerability scan error: {e}")
-            await asyncio.sleep(60)
+                    candidates.sort(key=lambda x: x["risk"], reverse=True)
+                    if candidates:
+                        self.state["vulnerability"] = candidates[:7]
+                except Exception as e:
+                    logger.error(f"Global vulnerability scan error: {e}")
+                await asyncio.sleep(60)
+        finally:
+            if not ticker_task.done():
+                ticker_task.cancel()
 
     async def _watch_orderbook_loop(self):
         exchange = await self._init_exchange(self.primary_exchange)
@@ -725,10 +777,20 @@ class GodModeRunner:
                     self.state["ai_trajectory"] = trajectory
                     self.state["smart_trajectory"] = smart_trajectory
                     self.state["orderbook_depth"] = orderbook_depth
-            except NetworkError:
+            except NetworkError as e:
+                if not self._running:
+                    break
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(self.primary_exchange, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
             except Exception as e:
+                if not self._running:
+                    break
                 logger.debug(f"GodMode orderbook err ({self.symbol}): {e}")
+                if self._is_exchange_closed(exchange) or "session is closed" in str(e).lower():
+                    exchange = await self._recreate_exchange(self.primary_exchange, exchange)
+                    ex_symbol = await self._resolve_exchange_symbol(exchange, self.symbol)
                 await asyncio.sleep(5)
 
     async def _calculate_heuristics_loop(self):
@@ -829,52 +891,67 @@ class GodModeRunner:
             self.gex_options_service.register_callback(self._handle_gex_event)
             self._active_tasks.append(asyncio.create_task(self.gex_options_service.start(self.symbol)))
 
-    async def stop(self):
+            # If the client disconnected before start() acquired _lock, schedule idle teardown
+            if not self._callbacks and (self._idle_stop_task is None or self._idle_stop_task.done()):
+                self._idle_stop_task = asyncio.create_task(self._schedule_idle_stop())
+
+    async def stop(self, only_if_idle: bool = False):
         async with self._lock:
+            if only_if_idle and (self._callbacks or not self._running):
+                return
+            if only_if_idle:
+                logger.info(f"GodMode[{self.symbol}/{self.primary_exchange}]: No active subscribers; stopping.")
+            current_task = asyncio.current_task()
+            if self._idle_stop_task and self._idle_stop_task is not current_task and not self._idle_stop_task.done():
+                self._idle_stop_task.cancel()
+                self._idle_stop_task = None
             self._running = False
             tasks = list(self._active_tasks)
             self._active_tasks.clear()
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-            for name, ex in list(self.exchanges.items()):
-                try:
-                    await ex.close()
-                except Exception as e:
-                    logger.debug(f"GodMode exchange close err ({name}): {e}")
+            exchanges_to_close = list(self.exchanges.items())
             self.exchanges.clear()
 
             try:
-                await self.true_cvd_service.stop()
-            except Exception:
-                pass
-            self.true_cvd_service.remove_callback(self._handle_true_cvd_event)
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
-            try:
-                await self.gex_options_service.stop()
-            except Exception:
-                pass
-            self.gex_options_service.remove_callback(self._handle_gex_event)
+                for name, ex in exchanges_to_close:
+                    try:
+                        await ex.close()
+                    except Exception as e:
+                        logger.debug(f"GodMode exchange close err ({name}): {e}")
 
-            try:
-                await self.bookmap_store.flush_latest()
-            except Exception:
-                pass
+                try:
+                    await self.true_cvd_service.stop()
+                except Exception:
+                    pass
+                self.true_cvd_service.remove_callback(self._handle_true_cvd_event)
 
-            self.smart_trajectory_service.reset()
-            self.pool_engine.reset()
-            self.deep_l2_aggregator.reset()
-            self._active_horizons = {self.pool_horizon}
-            self._liq_history_1m = []
-            self._smoothed_zones_dict = {}
-            self._max_volumes = {}
-            self._trailing_long = 0.0
-            self._trailing_short = 0.0
-            self._last_prices = {"binance": 0.0, "bybit": 0.0, "okx": 0.0, "bitget": 0.0}
-            self._funding_rate = 0.0
-            self.state = self._initial_state(self.symbol, self.primary_exchange)
+                try:
+                    await self.gex_options_service.stop()
+                except Exception:
+                    pass
+                self.gex_options_service.remove_callback(self._handle_gex_event)
+
+                try:
+                    await self.bookmap_store.flush_latest()
+                except Exception:
+                    pass
+            finally:
+                self.smart_trajectory_service.reset()
+                self.pool_engine.reset()
+                self.deep_l2_aggregator.reset()
+                self._active_horizons = {self.pool_horizon}
+                self._liq_history_1m = []
+                self._smoothed_zones_dict = {}
+                self._max_volumes = {}
+                self._trailing_long = 0.0
+                self._trailing_short = 0.0
+                self._last_prices = {"binance": 0.0, "bybit": 0.0, "okx": 0.0, "bitget": 0.0}
+                self._funding_rate = 0.0
+                self.state = self._initial_state(self.symbol, self.primary_exchange)
 
 
 class GodModeService:

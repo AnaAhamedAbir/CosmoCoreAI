@@ -25,8 +25,8 @@ from app.services.sentinel.indicators import Candle, TIMEFRAME_MS
 logger = logging.getLogger(__name__)
 
 SPOT_REST_BASES = (
-    "https://api.binance.com",
     "https://data-api.binance.vision",
+    "https://api.binance.com",
 )
 FUTURES_REST_BASES = (
     "https://fapi.binance.com",
@@ -117,7 +117,7 @@ class SentinelMarketFeed:
     def _get_http(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
             self._http = httpx.AsyncClient(
-                timeout=httpx.Timeout(12.0, connect=6.0),
+                timeout=httpx.Timeout(30.0, connect=10.0),
                 headers={"User-Agent": "CosmoQuantAI-Sentinel/1.0"},
             )
         return self._http
@@ -147,17 +147,26 @@ class SentinelMarketFeed:
         self._http = None
         logger.info("🛑 Sentinel live market feed stopped.")
 
-    async def _rest_get_json(self, bases: Tuple[str, ...], path: str, params: Optional[dict] = None) -> Any:
+    async def _rest_get_json(
+        self,
+        bases: Tuple[str, ...],
+        path: str,
+        params: Optional[dict] = None,
+        retries: int = 2,
+    ) -> Any:
         client = self._get_http()
         last_err: Optional[Exception] = None
-        for base in bases:
-            try:
-                resp = await client.get(f"{base}{path}", params=params)
-                if resp.status_code == 200:
-                    return resp.json()
-                last_err = RuntimeError(f"HTTP {resp.status_code} from {base}{path}")
-            except Exception as exc:
-                last_err = exc
+        for attempt in range(retries + 1):
+            for base in bases:
+                try:
+                    resp = await client.get(f"{base}{path}", params=params)
+                    if resp.status_code == 200:
+                        return resp.json()
+                    last_err = RuntimeError(f"HTTP {resp.status_code} from {base}{path}")
+                except Exception as exc:
+                    last_err = exc
+            if attempt < retries and self._running:
+                await asyncio.sleep(1.5 * (attempt + 1))
         if last_err:
             raise last_err
         return None
@@ -194,7 +203,8 @@ class SentinelMarketFeed:
                 self._catalog_loaded_at[market] = time.time()
                 logger.info(f"✅ Sentinel catalog loaded: {len(parsed)} {market} symbols.")
         except Exception as exc:
-            logger.warning(f"⚠️ Sentinel {market} exchangeInfo load failed: {exc}")
+            err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            logger.warning(f"⚠️ Sentinel {market} exchangeInfo load failed: {err_msg}")
 
     async def _seed_tickers_rest(self, market: str) -> None:
         try:
@@ -243,10 +253,15 @@ class SentinelMarketFeed:
                     self.last_futures_tick_at = now
                 logger.info(f"✅ Sentinel seeded {count} live {market} 24h tickers.")
         except Exception as exc:
-            logger.warning(f"⚠️ Sentinel {market} REST ticker seed failed: {exc}")
+            err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            logger.warning(f"⚠️ Sentinel {market} REST ticker seed failed: {err_msg}")
 
     async def _bootstrap_and_refresh_catalog(self) -> None:
-        # Initial load + seed both Spot and Futures in parallel
+        # Short stagger so startup CCXT pre-warming and WS handshakes don't saturate local sockets
+        await asyncio.sleep(3.0)
+        if not self._running:
+            return
+        # Initial load + seed both Spot and Futures
         await asyncio.gather(
             self._load_catalog("spot"),
             self._load_catalog("futures"),
@@ -258,7 +273,9 @@ class SentinelMarketFeed:
             return_exceptions=True,
         )
         while self._running:
-            await asyncio.sleep(6 * 3600)
+            catalog_incomplete = not self._catalog["spot"] or not self._catalog["futures"]
+            sleep_seconds = 30.0 if catalog_incomplete else 6 * 3600
+            await asyncio.sleep(sleep_seconds)
             if not self._running:
                 break
             await asyncio.gather(
@@ -266,6 +283,12 @@ class SentinelMarketFeed:
                 self._load_catalog("futures"),
                 return_exceptions=True,
             )
+            if catalog_incomplete:
+                await asyncio.gather(
+                    self._seed_tickers_rest("spot"),
+                    self._seed_tickers_rest("futures"),
+                    return_exceptions=True,
+                )
 
     async def _ws_loop(self, market: str, urls: Tuple[str, ...]) -> None:
         reconnect_delay = 1.5

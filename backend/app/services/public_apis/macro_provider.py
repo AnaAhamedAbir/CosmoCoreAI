@@ -39,6 +39,7 @@ class MacroProvider:
     FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
     FRANKFURTER_BASE = "https://api.frankfurter.app"
     MARKETSTACK_EOD_URL = "https://api.marketstack.com/v2/eod/latest"
+    YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
     FINNHUB_CAL_URL = "https://finnhub.io/api/v1/calendar/economic"
     FF_CAL_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
@@ -566,35 +567,107 @@ class MacroProvider:
 
         return []
 
+    async def _fetch_tradfi_yahoo_fallback(
+        self, label_map: Dict[str, str]
+    ) -> Dict[str, Any]:
+        """
+        Real live/EOD fallback via Yahoo Finance v8 public chart API (cached 15m in Redis)
+        when Marketstack is unconfigured or hits its monthly usage quota.
+        """
+        symbols = list(label_map.keys())
+
+        async def _fetch_one(sym: str) -> Optional[Dict[str, Any]]:
+            data = await public_http.fetch_json(
+                self.YAHOO_CHART_URL.format(symbol=sym),
+                provider="yahoo_finance",
+                cache_key=f"public:yahoo:tradfi:{sym}",
+                ttl_seconds=900,
+                params={"interval": "1d", "range": "5d"},
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                timeout=10.0,
+            )
+            try:
+                result = (data or {}).get("chart", {}).get("result", [])[0]
+                timestamps = result.get("timestamp") or []
+                quote = (result.get("indicators", {}).get("quote") or [{}])[0]
+                closes = quote.get("close") or []
+                opens = quote.get("open") or []
+                highs = quote.get("high") or []
+                lows = quote.get("low") or []
+                vols = quote.get("volume") or []
+                # Pick latest non-null close entry
+                idx = None
+                for i in range(len(closes) - 1, -1, -1):
+                    if closes[i] is not None and float(closes[i]) > 0:
+                        idx = i
+                        break
+                if idx is None:
+                    return None
+                close_p = float(closes[idx])
+                open_p = float(opens[idx]) if idx < len(opens) and opens[idx] is not None else close_p
+                high_p = float(highs[idx]) if idx < len(highs) and highs[idx] is not None else close_p
+                low_p = float(lows[idx]) if idx < len(lows) and lows[idx] is not None else close_p
+                vol = int(float(vols[idx])) if idx < len(vols) and vols[idx] is not None else 0
+                ts = timestamps[idx] if idx < len(timestamps) else None
+                date_str = (
+                    datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+                    if ts
+                    else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                )
+                day_chg_pct = ((close_p - open_p) / open_p) * 100.0 if open_p > 0 else 0.0
+                return {
+                    "symbol": sym,
+                    "name": label_map.get(sym, sym),
+                    "close": round(close_p, 2),
+                    "open": round(open_p, 2),
+                    "high": round(high_p, 2),
+                    "low": round(low_p, 2),
+                    "change_pct": round(day_chg_pct, 2),
+                    "volume": vol,
+                    "date": date_str,
+                }
+            except Exception:
+                return None
+
+        results = await asyncio.gather(*(_fetch_one(s) for s in symbols), return_exceptions=True)
+        tickers = [r for r in results if isinstance(r, dict)]
+        return {
+            "available": bool(tickers),
+            "tickers": tickers,
+            "source": "Yahoo Finance EOD",
+        }
+
     async def get_tradfi_equities(self) -> Dict[str, Any]:
         """
         Fetch real TradFi Risk-On / Crypto-Proxy Equity Benchmarks (SPY, QQQ, GLD, COIN)
-        via Marketstack v2 HTTPS API (cached 6h in Redis to preserve monthly quota).
+        via Marketstack v2 HTTPS API (cached 6h in Redis to preserve monthly quota),
+        with automatic Yahoo Finance EOD fallback if Marketstack quota is exhausted.
         """
-        if not _has_key(settings.MARKETSTACK_API_KEY):
-            return {"available": False, "tickers": [], "source": "Marketstack"}
-
-        data = await public_http.fetch_json(
-            self.MARKETSTACK_EOD_URL,
-            provider="marketstack",
-            cache_key="public:marketstack:tradfi_eod",
-            ttl_seconds=3600 * 6,
-            params={
-                "access_key": settings.MARKETSTACK_API_KEY,
-                "symbols": "SPY,QQQ,GLD,COIN",
-            },
-            timeout=10.0,
-        )
-        rows = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(rows, list) or not rows:
-            return {"available": False, "tickers": [], "source": "Marketstack"}
-
         label_map = {
             "SPY": "S&P 500 ETF",
             "QQQ": "NASDAQ-100 ETF",
             "GLD": "Gold ETF",
             "COIN": "Coinbase (Crypto Proxy)",
         }
+
+        rows = None
+        if _has_key(settings.MARKETSTACK_API_KEY):
+            data = await public_http.fetch_json(
+                self.MARKETSTACK_EOD_URL,
+                provider="marketstack",
+                cache_key="public:marketstack:tradfi_eod",
+                ttl_seconds=3600 * 6,
+                params={
+                    "access_key": settings.MARKETSTACK_API_KEY,
+                    "symbols": "SPY,QQQ,GLD,COIN",
+                },
+                timeout=10.0,
+            )
+            rows = data.get("data") if isinstance(data, dict) else None
+
+        if not isinstance(rows, list) or not rows:
+            return await self._fetch_tradfi_yahoo_fallback(label_map)
+
         tickers: List[Dict[str, Any]] = []
         for row in rows:
             sym = str(row.get("symbol") or "").upper()
@@ -688,7 +761,8 @@ class MacroProvider:
         if dxy_data.get("available"):
             sources_used.append("Frankfurter (ECB FX / DXY)")
         if tradfi_data.get("available"):
-            sources_used.append("Marketstack (SPY/QQQ/GLD/COIN)")
+            tradfi_src = tradfi_data.get("source") or "Marketstack"
+            sources_used.append(f"{tradfi_src} (SPY/QQQ/GLD/COIN)")
         if cal_events:
             sources_used.append(cal_events[0].get("source", "Live Calendar"))
 

@@ -44,9 +44,45 @@ class CachedPublicHTTPClient:
         until = self._cooldowns.get(provider, 0.0)
         return time.monotonic() < until
 
-    def set_cooldown(self, provider: str, seconds: int = 300) -> None:
-        self._cooldowns[provider] = time.monotonic() + max(30, seconds)
-        logger.warning(f"[PublicAPI:{provider}] Rate-limit cooldown enabled for {seconds}s.")
+    async def is_in_cooldown_async(self, provider: str) -> bool:
+        if self.is_in_cooldown(provider):
+            return True
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                ttl = await redis.ttl(f"public:cooldown:{provider}")
+                if ttl and ttl > 0:
+                    self._cooldowns[provider] = time.monotonic() + float(ttl)
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def set_cooldown(self, provider: str, seconds: int = 300, *, quiet: bool = False, reason: str = "") -> None:
+        duration = max(30, int(seconds))
+        self._cooldowns[provider] = time.monotonic() + duration
+        suffix = f" ({reason})" if reason else ""
+        if quiet:
+            logger.info(f"[PublicAPI:{provider}] Cooldown enabled for {duration}s{suffix}.")
+        else:
+            logger.warning(f"[PublicAPI:{provider}] Rate-limit cooldown enabled for {duration}s{suffix}.")
+
+    async def set_cooldown_async(
+        self,
+        provider: str,
+        seconds: int = 300,
+        *,
+        quiet: bool = False,
+        reason: str = "",
+    ) -> None:
+        duration = max(30, int(seconds))
+        self.set_cooldown(provider, duration, quiet=quiet, reason=reason)
+        redis = redis_manager.get_redis()
+        if redis:
+            try:
+                await redis.setex(f"public:cooldown:{provider}", duration, reason or "1")
+            except Exception:
+                pass
 
     async def get_cached(self, cache_key: str, allow_stale: bool = False) -> Optional[Any]:
         now = time.monotonic()
@@ -106,7 +142,7 @@ class CachedPublicHTTPClient:
         if cached is not None:
             return cached
 
-        if self.is_in_cooldown(provider):
+        if await self.is_in_cooldown_async(provider):
             return await self.get_cached(cache_key, allow_stale=True)
 
         req_headers = {
@@ -125,19 +161,29 @@ class CachedPublicHTTPClient:
                 resp = await client.get(url, params=params)
 
                 if resp.status_code == 429:
+                    body_lower = (resp.text or "")[:400].lower()
+                    if "usage_limit_reached" in body_lower or "monthly usage limit" in body_lower:
+                        await self.set_cooldown_async(
+                            provider,
+                            max(cooldown_on_429, 21600),
+                            quiet=True,
+                            reason="monthly quota reached; using fallback/cache",
+                        )
+                        return await self.get_cached(cache_key, allow_stale=True)
+
                     retry_after = resp.headers.get("Retry-After")
                     cooldown = (
                         max(int(retry_after), cooldown_on_429)
                         if retry_after and retry_after.isdigit()
                         else cooldown_on_429
                     )
-                    self.set_cooldown(provider, cooldown)
+                    await self.set_cooldown_async(provider, cooldown)
                     return await self.get_cached(cache_key, allow_stale=True)
 
                 if resp.status_code in (401, 403, 404):
                     cooldown = 1800 if provider in ("reddit", "reddit_rss") else min(cooldown_on_429, 600)
                     logger.debug(f"[PublicAPI:{provider}] HTTP {resp.status_code} -> cooldown {cooldown}s")
-                    self.set_cooldown(provider, cooldown)
+                    await self.set_cooldown_async(provider, cooldown, quiet=True, reason=f"HTTP {resp.status_code}")
                     return await self.get_cached(cache_key, allow_stale=True)
 
                 resp.raise_for_status()
@@ -166,7 +212,7 @@ class CachedPublicHTTPClient:
         if isinstance(cached, str):
             return cached
 
-        if self.is_in_cooldown(provider):
+        if await self.is_in_cooldown_async(provider):
             stale = await self.get_cached(cache_key, allow_stale=True)
             return stale if isinstance(stale, str) else None
 
@@ -183,7 +229,7 @@ class CachedPublicHTTPClient:
                 resp = await client.get(url, params=params)
                 if resp.status_code in (401, 403, 404, 429):
                     cooldown = 1800 if provider in ("reddit", "reddit_rss") else 300
-                    self.set_cooldown(provider, cooldown)
+                    await self.set_cooldown_async(provider, cooldown, quiet=(resp.status_code != 429))
                     stale = await self.get_cached(cache_key, allow_stale=True)
                     return stale if isinstance(stale, str) else None
                 resp.raise_for_status()

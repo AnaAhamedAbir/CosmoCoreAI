@@ -13,7 +13,10 @@ logger = logging.getLogger(__name__)
 
 class NewsScraper:
     COINTELEGRAPH_RSS = "https://cointelegraph.com/rss"
-    COINDESK_RSS = "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    COINDESK_RSS = "https://feeds.feedburner.com/CoinDesk"
+    COINDESK_GOOGLE_FALLBACK_RSS = (
+        "https://news.google.com/rss/search?q=site:coindesk.com+when:2d&hl=en-US&gl=US&ceid=US:en"
+    )
     # CryptoPanic Endpoints
     CRYPTOPANIC_RSS = "https://cryptopanic.com/news/rss/"
     CRYPTOPANIC_API_URL = "https://cryptopanic.com/api/v1/posts/?auth_token={token}&public=true"
@@ -174,12 +177,36 @@ class NewsScraper:
         except Exception as exc:
             logger.debug(f"CryptoPanic RSS cooldown Redis write failed: {exc}")
 
+    def _redis_is_source_rss_rate_limited(self, source_name: str) -> bool:
+        """Check whether a per-source RSS cooldown key is alive in Redis."""
+        try:
+            r = self._get_redis()
+            if not r:
+                return False
+            slug = source_name.lower().replace(" ", "_")
+            return r.exists(f"news:rss_cooldown:{slug}") == 1
+        except Exception:
+            return False
+
+    def _redis_set_source_rss_cooldown(self, source_name: str, cooldown_minutes: int):
+        """Persist a per-source RSS cooldown in Redis so rate-limited feeds aren't hammered."""
+        try:
+            r = self._get_redis()
+            if r:
+                slug = source_name.lower().replace(" ", "_")
+                r.setex(f"news:rss_cooldown:{slug}", cooldown_minutes * 60, "1")
+        except Exception as exc:
+            logger.debug(f"RSS cooldown Redis write failed for {source_name}: {exc}")
+
     def fetch_rss_feed(self, url: str, source_name: str) -> list[dict]:
         """
         Generic RSS fetcher and parser with improved headers to mimic a modern browser.
         Log status issues as WARNING to avoid triggering automated 'Server Alerts'.
         """
         news_items = []
+        if self._redis_is_source_rss_rate_limited(source_name):
+            logger.info(f"Skipping {source_name} RSS (rate-limit cooldown active).")
+            return []
         try:
             # Modernized headers (Chrome 123) to bypass basic bot detection architectures
             headers = {
@@ -203,6 +230,13 @@ class NewsScraper:
                     self._redis_set_rss_rate_limit_cooldown(max(self._RSS_COOLDOWN_MINUTES, 60))
                     logger.info(
                         f"Skipping {source_name} ({url}) due to HTTP {response.status_code} (cooldown active)."
+                    )
+                    return []
+
+                if response.status_code in (403, 429):
+                    self._redis_set_source_rss_cooldown(source_name, self._RSS_COOLDOWN_MINUTES)
+                    logger.info(
+                        f"RSS {source_name} returned HTTP {response.status_code}; cooling down for {self._RSS_COOLDOWN_MINUTES}m."
                     )
                     return []
 
@@ -464,6 +498,13 @@ class NewsScraper:
         logger.info("CryptoPanic: using public RSS fallback.")
         return self.fetch_rss_feed(self.CRYPTOPANIC_RSS, "CryptoPanic (RSS)")
 
+    def fetch_coindesk_news(self) -> list[dict]:
+        """Fetch CoinDesk via FeedBurner RSS with Google News CoinDesk RSS fallback."""
+        items = self.fetch_rss_feed(self.COINDESK_RSS, "CoinDesk")
+        if items:
+            return items
+        return self.fetch_rss_feed(self.COINDESK_GOOGLE_FALLBACK_RSS, "CoinDesk (Google RSS)")
+
     async def get_crypto_news(self) -> list[dict]:
         """
         Aggregates news from all sources asynchronously.
@@ -476,8 +517,8 @@ class NewsScraper:
         # 2. CoinTelegraph
         tasks.append(asyncio.to_thread(self.fetch_rss_feed, self.COINTELEGRAPH_RSS, "CoinTelegraph"))
 
-        # 3. CoinDesk
-        tasks.append(asyncio.to_thread(self.fetch_rss_feed, self.COINDESK_RSS, "CoinDesk"))
+        # 3. CoinDesk (FeedBurner primary + Google RSS fallback)
+        tasks.append(asyncio.to_thread(self.fetch_coindesk_news))
 
         # 4. CryptoPanic — always go through the smart cached fetcher
         tasks.append(asyncio.to_thread(self.fetch_cryptopanic_api))

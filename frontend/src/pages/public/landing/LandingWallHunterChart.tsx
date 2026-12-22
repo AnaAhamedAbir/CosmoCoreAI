@@ -481,12 +481,26 @@ export const LandingWallHunterChart: React.FC<LandingWallHunterChartProps> = ({
             if (simTimer !== null) window.clearInterval(simTimer);
             if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
             if (ws) {
+                const closingSocket = ws;
                 try {
-                    ws.onopen = null;
-                    ws.onmessage = null;
-                    ws.onerror = null;
-                    ws.onclose = null;
-                    ws.close();
+                    closingSocket.onmessage = null;
+                    closingSocket.onerror = null;
+                    closingSocket.onclose = null;
+                    if (closingSocket.readyState === WebSocket.CONNECTING) {
+                        // Avoid Chrome's "WebSocket is closed before the connection is established" console error
+                        closingSocket.onopen = () => {
+                            try {
+                                closingSocket.close();
+                            } catch {
+                                // ignore
+                            }
+                        };
+                    } else {
+                        closingSocket.onopen = null;
+                        if (closingSocket.readyState === WebSocket.OPEN) {
+                            closingSocket.close();
+                        }
+                    }
                 } catch {
                     // ignore
                 }

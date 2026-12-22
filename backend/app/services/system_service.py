@@ -371,7 +371,7 @@ class SystemService:
             t0 = time.perf_counter()
             try:
                 if session is not None:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=2.5)) as resp:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=4.5)) as resp:
                         await resp.read()
                         if 200 <= resp.status < 400:
                             return round((time.perf_counter() - t0) * 1000.0, 1)
@@ -380,7 +380,7 @@ class SystemService:
 
                     def _sync_get() -> int:
                         req = urllib.request.Request(url, method="GET")
-                        with urllib.request.urlopen(req, timeout=2.5) as r:
+                        with urllib.request.urlopen(req, timeout=4.5) as r:
                             return getattr(r, "status", 200)
 
                     status = await asyncio.to_thread(_sync_get)
@@ -390,19 +390,24 @@ class SystemService:
                 return None
             return None
 
-        async def _probe_http(url: str) -> Optional[float]:
+        async def _probe_http(url: str, fallback_url: Optional[str] = None) -> Optional[float]:
             now_m = time.monotonic()
             was_warm = (now_m - cls._probe_last_warm_ts.get(url, 0.0)) < 40.0
             first_ms = await _single_http_get(url)
+            active_url = url
+            if first_ms is None and fallback_url:
+                first_ms = await _single_http_get(fallback_url)
+                if first_ms is not None:
+                    active_url = fallback_url
             if first_ms is None:
                 return None
-            cls._probe_last_warm_ts[url] = time.monotonic()
+            cls._probe_last_warm_ts[active_url] = time.monotonic()
             # If the keep-alive socket was cold (or paid a 3-RTT TCP+TLS handshake > 200ms),
             # measure 1 immediate warm ping over the established keep-alive connection.
             if (not was_warm or first_ms > 200.0) and session is not None:
-                second_ms = await _single_http_get(url)
+                second_ms = await _single_http_get(active_url)
                 if second_ms is not None:
-                    cls._probe_last_warm_ts[url] = time.monotonic()
+                    cls._probe_last_warm_ts[active_url] = time.monotonic()
                     return min(first_ms, second_ms)
             return first_ms
 
@@ -424,7 +429,7 @@ class SystemService:
                 try:
                     _, writer = await asyncio.wait_for(
                         asyncio.open_connection(target_host, port),
-                        timeout=2.5,
+                        timeout=4.5,
                     )
                     return round((time.perf_counter() - t0) * 1000.0, 1)
                 except Exception:
@@ -445,7 +450,7 @@ class SystemService:
             return m1
 
         return await asyncio.gather(
-            _probe_http("https://api.binance.com/api/v3/ping"),
+            _probe_http("https://api.binance.com/api/v3/ping", fallback_url="https://data-api.binance.vision/api/v3/ping"),
             _probe_http("https://fapi.binance.com/fapi/v1/ping"),
             _probe_tcp("stream.binance.com", 9443),
         )
@@ -465,18 +470,22 @@ class SystemService:
         ):
             return {**cls._binance_latency_cache, "cached": True}
 
-        spot_ms: Optional[float] = None
-        futures_ms: Optional[float] = None
-        ws_ms: Optional[float] = None
+        async def _execute_probe_once() -> tuple[Optional[float], Optional[float], Optional[float]]:
+            try:
+                probe_loop = cls._ensure_probe_loop()
+                fut = asyncio.run_coroutine_threadsafe(cls._run_probes_coro(), probe_loop)
+                return await asyncio.wait_for(asyncio.wrap_future(fut), timeout=10.0)
+            except Exception:
+                return await cls._run_probes_coro()
 
-        try:
-            probe_loop = cls._ensure_probe_loop()
-            fut = asyncio.run_coroutine_threadsafe(cls._run_probes_coro(), probe_loop)
-            spot_ms, futures_ms, ws_ms = await asyncio.wait_for(asyncio.wrap_future(fut), timeout=6.0)
-        except Exception:
-            spot_ms, futures_ms, ws_ms = await cls._run_probes_coro()
-
+        spot_ms, futures_ms, ws_ms = await _execute_probe_once()
         samples = [v for v in (spot_ms, futures_ms, ws_ms) if v is not None]
+
+        # Avoid false-positive CRITICAL 'unreachable' alerts during cold startup / 1-second ISP blips
+        if not samples:
+            await asyncio.sleep(0.6)
+            spot_ms, futures_ms, ws_ms = await _execute_probe_once()
+            samples = [v for v in (spot_ms, futures_ms, ws_ms) if v is not None]
         if not samples:
             status = "unreachable"
         else:
@@ -652,10 +661,13 @@ class SystemService:
                 cls._last_published_latency_state = sev
                 return
 
+            def _fmt_ms(val: Any) -> str:
+                return f"{val} ms" if val is not None else "Unreachable"
+
             snippet = [
-                f"Spot REST: {network_data.get('binance_spot_ms')} ms",
-                f"Futures REST: {network_data.get('binance_futures_ms')} ms",
-                f"Binance WS: {network_data.get('binance_ws_ms')} ms",
+                f"Spot REST: {_fmt_ms(network_data.get('binance_spot_ms'))}",
+                f"Futures REST: {_fmt_ms(network_data.get('binance_futures_ms'))}",
+                f"Binance WS: {_fmt_ms(network_data.get('binance_ws_ms'))}",
                 f"Status: {network_data.get('status')}",
             ]
             payload_dict = {

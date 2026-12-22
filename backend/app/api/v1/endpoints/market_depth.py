@@ -122,8 +122,14 @@ async def get_ohlcv(
     before: Optional[int] = Query(None, description="Fetch historical candles strictly before this Unix timestamp (sec or ms)"),
 ) -> Any:
     """Get OHLCV data for chart (supports left-edge historical pagination via `before`)."""
+    import ccxt.pro as ccxt
+
     try:
         return await market_depth_service.fetch_ohlcv(symbol, exchange, timeframe, limit, before=before)
+    except ValueError as val_e:
+        raise HTTPException(status_code=400, detail=str(val_e))
+    except (ccxt.NetworkError, ccxt.RequestTimeout, ccxt.ExchangeNotAvailable, asyncio.TimeoutError, TimeoutError, OSError) as net_e:
+        raise HTTPException(status_code=503, detail=f"Upstream exchange temporarily unavailable: {net_e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -533,8 +533,37 @@ class MarketDepthService:
         tf_ms: int = self._timeframe_to_seconds(timeframe) * 1000
         anchor_end_ms: int = int(end_ms) if (end_ms and end_ms > 0) else int(_time.time() * 1000)
 
+        transient_errors = (
+            ccxt.NetworkError,
+            ccxt.RequestTimeout,
+            ccxt.ExchangeNotAvailable,
+            asyncio.TimeoutError,
+            TimeoutError,
+            OSError,
+        )
+
+        async def _call_fetch_ohlcv_with_retry(**kwargs: Any) -> List[List[float]]:
+            last_err: Optional[Exception] = None
+            for attempt in range(3):
+                try:
+                    return await exchange.fetch_ohlcv(symbol, timeframe, **kwargs) or []
+                except transient_errors as err:
+                    last_err = err
+                    if attempt < 2:
+                        delay = 0.35 if attempt == 0 else 0.85
+                        logger.warning(
+                            f"[OHLCV] Transient network error for {symbol} on {ex_id} ({timeframe}), "
+                            f"retry {attempt + 1}/2 in {delay}s: {err}"
+                        )
+                        await asyncio.sleep(delay)
+                    else:
+                        raise
+            if last_err:
+                raise last_err
+            return []
+
         if fetch_limit <= BATCH_SIZE and not end_ms:
-            all_ohlcv = await exchange.fetch_ohlcv(symbol, timeframe, limit=fetch_limit)
+            all_ohlcv = await _call_fetch_ohlcv_with_retry(limit=fetch_limit)
         else:
             max_chunks = 6 if BATCH_SIZE >= 500 else 8
             # Cap effective_limit BEFORE computing since_ms so the most recent bars up to anchor_end_ms are ALWAYS included
@@ -552,7 +581,7 @@ class MarketDepthService:
 
             async def _fetch_chunk(start_ms: int, lim: int) -> List[List[float]]:
                 try:
-                    return await exchange.fetch_ohlcv(symbol, timeframe, since=start_ms, limit=lim) or []
+                    return await _call_fetch_ohlcv_with_retry(since=start_ms, limit=lim)
                 except Exception as chunk_err:
                     logger.debug(f"[OHLCV] Parallel chunk fetch skipped ({symbol} {timeframe} since={start_ms}): {chunk_err}")
                     return []
@@ -733,8 +762,10 @@ class MarketDepthService:
         # Separate live-head cache from historical scrollback pages & isolate raw vs pattern-decorated payloads
         if before_ms > 0:
             cache_key = f"ohlcv_hist:{internal_ex}:{symbol}:{timeframe}:{before_ms // 1000}:{limit}:{pat_tag}"
+            stale_cache_key: Optional[str] = None
         else:
             cache_key = f"ohlcv:{internal_ex}:{symbol}:{timeframe}:{pat_tag}"
+            stale_cache_key = f"ohlcv_stale:{internal_ex}:{symbol}:{timeframe}:{pat_tag}"
         redis = redis_manager.get_redis()
 
         lock = self._get_ohlcv_lock(internal_ex, symbol, f"{timeframe}_{before_ms // 1000 if before_ms > 0 else 'head'}")
@@ -1000,11 +1031,33 @@ class MarketDepthService:
                         "candles": formatted_data,
                         "exhausted": len(formatted_data) < max(1, int(fetch_limit * 0.9)),
                     }
-                    await redis.setex(cache_key, cache_ttl, json.dumps(cache_payload))
+                    serialized_payload = json.dumps(cache_payload)
+                    await redis.setex(cache_key, cache_ttl, serialized_payload)
+                    if stale_cache_key:
+                        await redis.setex(stale_cache_key, 600, serialized_payload)
 
                 return formatted_data[-limit:]
 
             except Exception as e:
+                # Serve last-known stale candles on transient upstream exchange blips so SaaS charts never break
+                if redis and stale_cache_key:
+                    try:
+                        stale_raw = await redis.get(stale_cache_key)
+                        if stale_raw:
+                            stale_parsed = json.loads(stale_raw)
+                            stale_candles = (
+                                stale_parsed.get("candles")
+                                if isinstance(stale_parsed, dict)
+                                else stale_parsed
+                            )
+                            if isinstance(stale_candles, list) and stale_candles:
+                                logger.warning(
+                                    f"[OHLCV] Upstream fetch failed for {symbol} on {base_ex} ({timeframe}): {e}. "
+                                    f"Serving {len(stale_candles[-limit:])} stale cached candles."
+                                )
+                                return stale_candles[-limit:]
+                    except Exception:
+                        pass
                 logger.error(f"Error fetching OHLCV for {symbol} on {base_ex} ({timeframe}): {e}")
                 raise e
 

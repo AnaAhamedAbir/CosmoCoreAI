@@ -30,6 +30,7 @@ import {
     ChevronRight,
     Flame,
     GripVertical,
+    Loader2,
     SlidersHorizontal,
     Zap,
     X,
@@ -87,6 +88,7 @@ const OrderFlowHeatmap: React.FC = () => {
 
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
     const [isEmergencySelling, setIsEmergencySelling] = useState(false); // NEW STATE
+    const [isStoppingHudBot, setIsStoppingHudBot] = useState(false);
     const [isFloatingToolbarOpen, setIsFloatingToolbarOpen] = useState(false);
     const [hasDiscoveredFloatingTools, setHasDiscoveredFloatingTools] = useState<boolean>(() => {
         try {
@@ -95,6 +97,112 @@ const OrderFlowHeatmap: React.FC = () => {
             return false;
         }
     });
+    const FLOATING_DOCK_POS_KEY = 'cosmo_wallhunter_floating_tools_pos_v1';
+    const [floatingDockOffset, setFloatingDockOffset] = useState<{ x: number; y: number }>(() => {
+        try {
+            const raw = localStorage.getItem(FLOATING_DOCK_POS_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+                    return { x: parsed.x, y: parsed.y };
+                }
+            }
+        } catch {}
+        return { x: 0, y: 0 };
+    });
+    const [isDraggingDock, setIsDraggingDock] = useState(false);
+    const dockContainerRef = useRef<HTMLDivElement>(null);
+    const dockOffsetRef = useRef(floatingDockOffset);
+    dockOffsetRef.current = floatingDockOffset;
+
+    const clampDockOffset = useCallback((x: number, y: number) => {
+        if (typeof window === 'undefined') return { x, y };
+        const vw = window.visualViewport?.width || window.innerWidth;
+        const vh = window.visualViewport?.height || window.innerHeight;
+        const dockW = dockContainerRef.current?.offsetWidth || 220;
+        const dockH = dockContainerRef.current?.offsetHeight || 52;
+        const minX = -Math.max(0, vw - dockW - 28);
+        const minY = -Math.max(0, vh - dockH - 84);
+        return {
+            x: Math.round(Math.max(minX, Math.min(0, x))),
+            y: Math.round(Math.max(minY, Math.min(0, y))),
+        };
+    }, []);
+
+    useEffect(() => {
+        const handleResize = () => {
+            setFloatingDockOffset((prev) => {
+                const clamped = clampDockOffset(prev.x, prev.y);
+                return clamped.x !== prev.x || clamped.y !== prev.y ? clamped : prev;
+            });
+        };
+        window.addEventListener('resize', handleResize);
+        return () => window.removeEventListener('resize', handleResize);
+    }, [clampDockOffset]);
+
+    // Re-clamp dock offset when expanding/collapsing so drawer never clips off the left edge
+    useEffect(() => {
+        const rafId = requestAnimationFrame(() => {
+            setFloatingDockOffset((prev) => {
+                const clamped = clampDockOffset(prev.x, prev.y);
+                return clamped.x !== prev.x || clamped.y !== prev.y ? clamped : prev;
+            });
+        });
+        return () => cancelAnimationFrame(rafId);
+    }, [isFloatingToolbarOpen, clampDockOffset]);
+
+    const handleStartDockDrag = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const startClientX = e.clientX;
+        const startClientY = e.clientY;
+        const originX = dockOffsetRef.current.x;
+        const originY = dockOffsetRef.current.y;
+        let currentX = originX;
+        let currentY = originY;
+
+        setIsDraggingDock(true);
+        beginFloatingModalDrag(dockContainerRef.current);
+
+        const onPointerMove = (mv: PointerEvent) => {
+            const next = clampDockOffset(
+                originX + (mv.clientX - startClientX),
+                originY + (mv.clientY - startClientY)
+            );
+            if (next.x === currentX && next.y === currentY) return;
+            currentX = next.x;
+            currentY = next.y;
+            if (dockContainerRef.current) {
+                dockContainerRef.current.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+            }
+        };
+
+        const cleanup = () => {
+            setIsDraggingDock(false);
+            endFloatingModalDrag(dockContainerRef.current);
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerUp);
+            window.removeEventListener('blur', onPointerUp);
+        };
+
+        const onPointerUp = () => {
+            cleanup();
+            const finalPos = { x: currentX, y: currentY };
+            setFloatingDockOffset(finalPos);
+            try {
+                localStorage.setItem(FLOATING_DOCK_POS_KEY, JSON.stringify(finalPos));
+            } catch {}
+        };
+
+        window.addEventListener('pointermove', onPointerMove, { passive: true });
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+        window.addEventListener('blur', onPointerUp);
+    }, [clampDockOffset]);
+
     const handleToggleFloatingTools = useCallback(() => {
         setIsFloatingToolbarOpen(prev => !prev);
         if (!hasDiscoveredFloatingTools) {
@@ -600,10 +708,25 @@ const OrderFlowHeatmap: React.FC = () => {
         }
     };
 
+    const floatingToolsCount = selectedHudBotId ? 9 : 8;
+    const openFloatingToolsCount = [
+        isIndicatorModalOpen,
+        isTopTokensModalOpen,
+        isOrderBookModalOpen,
+        isAIDeploymentModalOpen,
+        isManualTradeOpen,
+        isWallHunterOpen,
+    ].filter(Boolean).length;
+
     const floatingToolsNode = (
         <>
-            {/* FLOATING TRADING COMMAND RAIL */}
+            {/* FLOATING TRADING COMMAND DOCK (Draggable & Viewport-Clamped) */}
             <div
+                ref={dockContainerRef}
+                style={{
+                    transform: `translate3d(${floatingDockOffset.x}px, ${floatingDockOffset.y}px, 0)`,
+                    willChange: isDraggingDock ? 'transform' : undefined,
+                }}
                 className="fixed bottom-4 right-3 sm:bottom-6 sm:right-6 z-[999] flex flex-col sm:flex-row items-end gap-2 pointer-events-none max-w-[calc(100vw-24px)]"
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
@@ -615,78 +738,105 @@ const OrderFlowHeatmap: React.FC = () => {
                     animate={
                         isFloatingToolbarOpen
                             ? { opacity: 1, x: 0, y: 0, scale: 1 }
-                            : { opacity: 0, x: 24, y: 6, scale: 0.96 }
+                            : { opacity: 0, x: 20, y: 6, scale: 0.96 }
                     }
-                    transition={deviceProfile.isThermalGuardActive ? { duration: 0.14 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                    transition={deviceProfile.isThermalGuardActive ? { duration: 0.14 } : { duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                     style={{ pointerEvents: isFloatingToolbarOpen ? 'auto' : 'none' }}
                     aria-hidden={!isFloatingToolbarOpen}
+                    inert={!isFloatingToolbarOpen}
                     className={`flex flex-wrap sm:flex-nowrap items-end justify-end transition-shadow ${
                         deviceProfile.isThermalGuardActive || !isFloatingToolbarOpen ? '' : 'backdrop-blur-2xl'
                     } ${
                         isFloatingToolbarOpen
-                            ? 'gap-2 sm:gap-2.5 px-2.5 py-2 rounded-2xl border bg-white/95 dark:bg-[#070b14]/95 border-slate-300/80 dark:border-cyan-500/35 shadow-[0_12px_32px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.85),0_0_24px_rgba(6,182,212,0.18)]'
+                            ? 'gap-2.5 sm:gap-3 px-3.5 py-2.5 rounded-2xl border bg-white/95 dark:bg-[#080C15]/95 border-slate-200/90 dark:border-white/[0.12] shadow-[0_18px_48px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_22px_56px_-8px_rgba(0,0,0,0.92),0_0_0_1px_rgba(255,255,255,0.05),inset_0_1px_0_rgba(255,255,255,0.08)]'
                             : 'invisible w-0 h-0 p-0 m-0 border-0 overflow-hidden'
                     }`}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => e.stopPropagation()}
                 >
                     {/* GROUP 1: INTEL & INDICATORS */}
-                    <div className="flex items-end gap-2 sm:pr-2 sm:border-r border-slate-200 dark:border-white/10">
+                    <div className="flex items-end gap-2.5 sm:pr-3 sm:border-r border-slate-200/80 dark:border-white/[0.08]">
                         {/* TECHNICAL INDICATORS */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
-                                onClick={() => setIsIndicatorModalOpen(true)}
-                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-teal-500 to-emerald-600 hover:from-teal-400 hover:to-emerald-500 border border-slate-900/15 dark:border-teal-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(20,184,166,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
-                                title="Technical Analysis Indicators"
+                                onClick={() => setIsIndicatorModalOpen((prev) => !prev)}
+                                className={`relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-teal-500 to-emerald-600 hover:from-teal-400 hover:to-emerald-500 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(20,184,166,0.35)] transition-all hover:scale-105 active:scale-95 focus:outline-none group cursor-pointer ${
+                                    isIndicatorModalOpen
+                                        ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                        : ''
+                                }`}
+                                title={isIndicatorModalOpen ? 'Close Technical Indicators' : 'Open Technical Analysis Indicators'}
                             >
-                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                {isIndicatorModalOpen && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
+                                )}
+                                <svg className="w-[18px] h-[18px] group-hover:scale-105 transition-transform bg-transparent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                                 </svg>
                             </button>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">TA Ind</span>
+                            <span className={`text-[9px] font-mono font-bold leading-none ${isIndicatorModalOpen ? 'text-teal-600 dark:text-teal-300' : 'text-slate-600 dark:text-slate-300'}`}>TA Ind</span>
                         </div>
 
-                        {/* TOP TOKENS DASHBOARD */}
+                        {/* TOP TOKENS DASHBOARD / MARKET SCANNER */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
-                                onClick={() => setIsTopTokensModalOpen(true)}
-                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 border border-slate-900/15 dark:border-orange-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(249,115,22,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
-                                title="Top Tokens Dashboard"
+                                onClick={() => setIsTopTokensModalOpen((prev) => !prev)}
+                                className={`relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(245,158,11,0.38)] transition-all hover:scale-105 active:scale-95 focus:outline-none group cursor-pointer ${
+                                    isTopTokensModalOpen
+                                        ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                        : ''
+                                }`}
+                                title={isTopTokensModalOpen ? 'Close Market Scanner' : 'Open Market Intelligence Scanner (Top Tokens)'}
                             >
-                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>
-                                </svg>
+                                {isTopTokensModalOpen && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
+                                )}
+                                <Flame className="w-[18px] h-[18px] group-hover:scale-105 transition-transform" />
                             </button>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Tokens</span>
+                            <span className={`text-[9px] font-mono font-bold leading-none ${isTopTokensModalOpen ? 'text-amber-600 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300'}`}>Scanner</span>
                         </div>
 
                         {/* LEVEL 2 ORDER BOOK */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
-                                onClick={() => setIsOrderBookModalOpen(true)}
-                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 border border-slate-900/15 dark:border-blue-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(59,130,246,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
-                                title="Level 2 Order Book"
+                                onClick={() => setIsOrderBookModalOpen((prev) => !prev)}
+                                className={`relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(14,165,233,0.38)] transition-all hover:scale-105 active:scale-95 focus:outline-none group cursor-pointer ${
+                                    isOrderBookModalOpen
+                                        ? 'ring-2 ring-cyan-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                        : ''
+                                }`}
+                                title={isOrderBookModalOpen ? 'Close Level 2 Order Book' : 'Open Level 2 Order Book'}
                             >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="group-hover:scale-110 transition-transform"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
+                                {isOrderBookModalOpen && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
+                                )}
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="group-hover:scale-105 transition-transform"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
                             </button>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">L2 Book</span>
+                            <span className={`text-[9px] font-mono font-bold leading-none ${isOrderBookModalOpen ? 'text-cyan-600 dark:text-cyan-300' : 'text-slate-600 dark:text-slate-300'}`}>L2 Book</span>
                         </div>
                     </div>
 
                     {/* GROUP 2: AI & ORDER FLOW CHARTS */}
-                    <div className="flex items-end gap-2 sm:pr-2 sm:border-r border-slate-200 dark:border-white/10">
+                    <div className="flex items-end gap-2.5 sm:pr-3 sm:border-r border-slate-200/80 dark:border-white/[0.08]">
                         {/* AI DEPLOYMENT */}
                         <div className="flex flex-col items-center gap-1">
                             <button
                                 type="button"
-                                onClick={() => setIsAIDeploymentModalOpen(true)}
-                                className="relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 border border-slate-900/15 dark:border-purple-400/30 text-white shadow-md dark:shadow-[0_0_12px_rgba(168,85,247,0.45)] transition-all hover:scale-110 active:scale-95 focus:outline-none group cursor-pointer"
-                                title="Deploy AI Trading Model"
+                                onClick={() => setIsAIDeploymentModalOpen((prev) => !prev)}
+                                className={`relative shrink-0 w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-fuchsia-600 to-purple-700 hover:from-fuchsia-500 hover:to-purple-600 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(192,38,211,0.38)] transition-all hover:scale-105 active:scale-95 focus:outline-none group cursor-pointer ${
+                                    isAIDeploymentModalOpen
+                                        ? 'ring-2 ring-fuchsia-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                        : ''
+                                }`}
+                                title={isAIDeploymentModalOpen ? 'Close AI Model Deployment' : 'Deploy AI Trading Model'}
                             >
-                                <svg className="w-4.5 h-4.5 group-hover:scale-110 transition-transform bg-transparent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                {isAIDeploymentModalOpen && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
+                                )}
+                                <svg className="w-[18px] h-[18px] group-hover:scale-105 transition-transform bg-transparent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
                                     <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
                                     <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
@@ -698,7 +848,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     <path d="M19.967 17.484A4 4 0 0 1 18 18"/>
                                 </svg>
                             </button>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">AI Bot</span>
+                            <span className={`text-[9px] font-mono font-bold leading-none ${isAIDeploymentModalOpen ? 'text-fuchsia-600 dark:text-fuchsia-300' : 'text-slate-600 dark:text-slate-300'}`}>AI Bot</span>
                         </div>
 
                         {/* ALGO PREDICTOR MODAL */}
@@ -714,25 +864,25 @@ const OrderFlowHeatmap: React.FC = () => {
                                     onToggleCrosshairAIPredict={handleToggleCrosshairAIPredict}
                                 />
                             </Suspense>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Predict</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-slate-300 leading-none">Predict</span>
                         </div>
 
                         {/* FLOATING ORDER FLOW CHART */}
                         <div className="flex flex-col items-center gap-1">
-                            <div className="w-[42px] h-[42px] relative shrink-0 flex items-center justify-center">
+                            <div className="w-[40px] h-[40px] relative shrink-0 flex items-center justify-center">
                                 {(isFloatingToolbarOpen || !deviceProfile.isThermalGuardActive) && (
                                     <FloatingTVChartButton size="sm" symbol={activeChart?.symbol || symbol} exchange={activeChart?.exchange || exchange} />
                                 )}
                             </div>
-                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-gray-300 leading-none">Chart</span>
+                            <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-slate-300 leading-none">Chart</span>
                         </div>
                     </div>
 
                     {/* GROUP 3: EXECUTION & BOTS */}
-                    <div className="flex items-end gap-2">
+                    <div className="flex items-end gap-2.5">
                         {/* MANUAL TRADE TERMINAL */}
                         <div className="flex flex-col items-center gap-1">
-                            <div className="w-[42px] h-[42px] relative shrink-0 flex items-center justify-center">
+                            <div className="w-[40px] h-[40px] relative shrink-0 flex items-center justify-center">
                                 <Suspense fallback={null}>
                                     <ManualTradeModal
                                         buttonSize="sm"
@@ -753,7 +903,7 @@ const OrderFlowHeatmap: React.FC = () => {
                                     />
                                 </Suspense>
                             </div>
-                            <span className="text-[9px] font-mono font-extrabold text-cyan-600 dark:text-cyan-300 leading-none">Trade</span>
+                            <span className={`text-[9px] font-mono font-extrabold leading-none ${isManualTradeOpen ? 'text-emerald-600 dark:text-emerald-300' : 'text-cyan-600 dark:text-cyan-300'}`}>Trade</span>
                         </div>
 
                         {/* WALLHUNTER BOT CONTROLS */}
@@ -762,26 +912,30 @@ const OrderFlowHeatmap: React.FC = () => {
                                 <div className="flex flex-col items-center gap-1">
                                     <button
                                         type="button"
-                                        onClick={() => setIsWallHunterOpen(true)}
-                                        className="group relative w-[42px] h-[42px] shrink-0"
+                                        onClick={() => setIsWallHunterOpen((prev) => !prev)}
+                                        className={`group relative w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-indigo-500 to-violet-600 hover:from-indigo-400 hover:to-violet-500 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(99,102,241,0.42)] transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0 ${
+                                            isWallHunterOpen
+                                                ? 'ring-2 ring-indigo-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                                : ''
+                                        }`}
                                         title="Update WallHunter Config"
                                     >
-                                        {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
-                                            <div className="absolute inset-0 bg-indigo-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
+                                        {isWallHunterOpen && (
+                                            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
                                         )}
-                                        <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-indigo-500 to-purple-600 rounded-full flex items-center justify-center border border-slate-900/15 dark:border-white/20 shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)] group-hover:scale-110 transition-transform cursor-pointer">
-                                            <svg className="w-4.5 h-4.5 text-white group-hover:rotate-90 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                                            </svg>
-                                        </div>
+                                        <svg className="w-[18px] h-[18px] group-hover:rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                                        </svg>
                                     </button>
                                     <span className="text-[9px] font-mono font-extrabold text-indigo-600 dark:text-indigo-300 leading-none">Edit Bot</span>
                                 </div>
                                 <div className="flex flex-col items-center gap-1">
                                     <button
                                         type="button"
+                                        disabled={isStoppingHudBot}
                                         onClick={async () => {
-                                            if (!selectedHudBotId) return;
+                                            if (!selectedHudBotId || isStoppingHudBot) return;
+                                            setIsStoppingHudBot(true);
                                             const finalizeStop = async (options?: { liquidatePositions?: boolean; cancelExchangeOrders?: boolean }) => {
                                                 await botService.controlBot(selectedHudBotId, 'stop', options);
                                                 const chartsWithBot = Object.entries(activeBotsByChartId).filter(([, bId]) => bId === selectedHudBotId).map(([cId]) => cId);
@@ -789,53 +943,58 @@ const OrderFlowHeatmap: React.FC = () => {
                                                 if (activeWallHunterId === selectedHudBotId) {
                                                     setActiveWallHunterId(null);
                                                 }
+                                                toast.success(`WallHunter Bot #${selectedHudBotId} stopped`);
                                             };
                                             try {
-                                                const liveState = await botService.getBotLiveState(selectedHudBotId);
-                                                if (liveState?.has_open_position) {
-                                                    setHudSmartStop({ botId: selectedHudBotId, liveState });
-                                                    return;
+                                                try {
+                                                    const liveState = await botService.getBotLiveState(selectedHudBotId);
+                                                    if (liveState?.has_open_position) {
+                                                        setHudSmartStop({ botId: selectedHudBotId, liveState });
+                                                        return;
+                                                    }
+                                                } catch {
+                                                    // Fallback to direct stop if live-state check fails
                                                 }
-                                            } catch {
-                                                // Fallback to direct stop if live-state check fails
-                                            }
-                                            try {
                                                 await finalizeStop();
-                                            } catch (err) {
-                                                console.error("Failed to stop WallHunter bot", err);
+                                            } catch (err: any) {
+                                                console.error('Failed to stop WallHunter bot', err);
+                                                toast.error(err?.response?.data?.detail || err?.message || 'Failed to stop WallHunter bot');
+                                            } finally {
+                                                setIsStoppingHudBot(false);
                                             }
                                         }}
-                                        className="group relative w-[42px] h-[42px] shrink-0"
-                                        title="Stop WallHunter Bot"
+                                        className="group relative w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(244,63,94,0.42)] transition-all hover:scale-105 active:scale-95 disabled:opacity-50 disabled:cursor-wait cursor-pointer shrink-0"
+                                        title={isStoppingHudBot ? 'Stopping WallHunter Bot...' : 'Stop WallHunter Bot'}
                                     >
-                                        {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
-                                            <div className="absolute inset-0 bg-red-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
-                                        )}
-                                        <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-red-500 to-red-700 rounded-full flex items-center justify-center border-2 border-slate-900/15 dark:border-white/20 shadow-md dark:shadow-[0_0_12px_rgba(239,68,68,0.5)] group-hover:scale-110 transition-transform cursor-pointer">
-                                            <svg className="w-5 h-5 text-white group-hover:rotate-180 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        {isStoppingHudBot ? (
+                                            <Loader2 className="w-[18px] h-[18px] animate-spin" />
+                                        ) : (
+                                            <svg className="w-[18px] h-[18px] group-hover:rotate-90 transition-transform duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
                                             </svg>
-                                        </div>
+                                        )}
                                     </button>
-                                    <span className="text-[9px] font-mono font-extrabold text-rose-600 dark:text-rose-400 leading-none">Stop Bot</span>
+                                    <span className="text-[9px] font-mono font-extrabold text-rose-600 dark:text-rose-400 leading-none">
+                                        {isStoppingHudBot ? 'Stopping' : 'Stop Bot'}
+                                    </span>
                                 </div>
                             </>
                         ) : (
                             <div className="flex flex-col items-center gap-1">
                                 <button
                                     type="button"
-                                    onClick={() => setIsWallHunterOpen(true)}
-                                    className="relative w-[42px] h-[42px] shrink-0 group opacity-100 transition-opacity duration-300"
-                                    title="Deploy WallHunter"
+                                    onClick={() => setIsWallHunterOpen((prev) => !prev)}
+                                    className={`relative w-[40px] h-[40px] rounded-full flex items-center justify-center bg-gradient-to-br from-yellow-400 via-amber-500 to-orange-600 hover:from-yellow-300 hover:to-orange-500 text-white border border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_4px_14px_rgba(245,158,11,0.42)] transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0 group ${
+                                        isWallHunterOpen
+                                            ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-[#080C15]'
+                                            : ''
+                                    }`}
+                                    title="Deploy WallHunter Bot"
                                 >
-                                    {!deviceProfile.isThermalGuardActive && isFloatingToolbarOpen && (
-                                        <div className="absolute inset-0 bg-yellow-500 rounded-full blur-sm opacity-25 dark:opacity-40 group-hover:opacity-100 transition-opacity animate-pulse" />
+                                    {isWallHunterOpen && (
+                                        <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white dark:border-[#080C15]" />
                                     )}
-                                    <div className="relative w-[42px] h-[42px] bg-gradient-to-br from-yellow-400 to-orange-600 rounded-full flex items-center justify-center border-2 border-slate-900/15 dark:border-white/20 shadow-md group-hover:scale-110 transition-transform cursor-pointer">
-                                        <svg className="w-5 h-5 text-white group-hover:rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                                        </svg>
-                                    </div>
+                                    <Zap className="w-[18px] h-[18px] group-hover:rotate-12 transition-transform" />
                                 </button>
                                 <span className="text-[9px] font-mono font-extrabold text-amber-600 dark:text-amber-300 leading-none">WallBot</span>
                             </div>
@@ -843,72 +1002,95 @@ const OrderFlowHeatmap: React.FC = () => {
                     </div>
                 </motion.div>
 
-                {/* PRO SAAS COMMAND LAUNCHER PILL / COLLAPSE BUTTON */}
-                <button
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        handleToggleFloatingTools();
-                    }}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    style={{ pointerEvents: 'auto' }}
-                    className={`relative shrink-0 rounded-full flex items-center gap-2 transition-all duration-200 active:scale-95 group cursor-pointer ${
-                        deviceProfile.isThermalGuardActive ? '' : 'backdrop-blur-xl'
-                    } ${
-                        isFloatingToolbarOpen
-                            ? 'px-3 py-2 bg-white/95 dark:bg-[#0b1120]/95 hover:bg-slate-100 dark:hover:bg-[#141d34] border border-cyan-500/45 text-cyan-700 dark:text-cyan-300 shadow-lg dark:shadow-[0_0_18px_rgba(6,182,212,0.3)]'
-                            : 'pl-1.5 pr-3 py-1.5 bg-white/95 dark:bg-[#070b14]/95 hover:bg-slate-50 dark:hover:bg-[#0e1628] border border-cyan-500/50 dark:border-cyan-400/55 text-slate-900 dark:text-white shadow-[0_8px_24px_rgba(15,23,42,0.18)] dark:shadow-[0_8px_28px_rgba(0,0,0,0.85),0_0_22px_rgba(6,182,212,0.28)] hover:scale-[1.03]'
-                    }`}
-                    title={isFloatingToolbarOpen ? "Hide Trading & Bot Tools Dock" : "Open Trading & Bot Tools (Manual Trade, WallHunter Bot, AI & Indicators)"}
-                >
-                    {!isFloatingToolbarOpen && !hasDiscoveredFloatingTools && (
-                        <span className="absolute -top-1 -right-1 flex h-3 w-3 pointer-events-none">
-                            {!deviceProfile.isThermalGuardActive && (
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-80" />
-                            )}
-                            <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500 border border-white dark:border-[#070b14]" />
-                        </span>
-                    )}
+                {/* PRO SAAS COMMAND LAUNCHER PILL + DRAG GRIP */}
+                <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+                    <button
+                        type="button"
+                        onPointerDown={handleStartDockDrag}
+                        onDoubleClick={() => {
+                            setFloatingDockOffset({ x: 0, y: 0 });
+                            try {
+                                localStorage.removeItem(FLOATING_DOCK_POS_KEY);
+                            } catch {}
+                        }}
+                        style={{ touchAction: 'none' }}
+                        title="Drag Command Dock (double-click to reset)"
+                        className={`p-2 rounded-full bg-white/95 dark:bg-[#080C15]/95 border border-slate-200/90 dark:border-white/[0.14] text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-300 shadow-lg dark:shadow-[0_10px_28px_rgba(0,0,0,0.85)] transition-colors ${
+                            isDraggingDock ? 'cursor-grabbing text-cyan-500' : 'cursor-grab'
+                        }`}
+                    >
+                        <GripVertical className="w-3.5 h-3.5" />
+                    </button>
 
-                    {isFloatingToolbarOpen ? (
-                        <>
-                            <X className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
-                            <span className="text-[11px] font-mono font-bold uppercase tracking-wider">Hide Tools</span>
-                            <ChevronRight className="w-3.5 h-3.5 opacity-80" />
-                        </>
-                    ) : (
-                        <>
-                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-[0_0_12px_rgba(6,182,212,0.45)] shrink-0">
-                                {selectedHudBotId ? (
-                                    <Zap className={`w-4 h-4 fill-amber-300 text-amber-300 ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`} />
-                                ) : (
-                                    <SlidersHorizontal className="w-4 h-4 group-hover:rotate-12 transition-transform" />
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            handleToggleFloatingTools();
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className={`relative shrink-0 rounded-full flex items-center gap-2 transition-all duration-200 active:scale-95 group cursor-pointer ${
+                            deviceProfile.isThermalGuardActive ? '' : 'backdrop-blur-2xl'
+                        } ${
+                            isFloatingToolbarOpen
+                                ? 'px-3.5 py-2 bg-white/95 dark:bg-[#080C15]/95 hover:bg-slate-50 dark:hover:bg-[#111827] border border-slate-200/90 dark:border-white/[0.15] text-slate-800 dark:text-slate-100 shadow-lg dark:shadow-[0_12px_32px_rgba(0,0,0,0.88)]'
+                                : 'pl-1.5 pr-3.5 py-1.5 bg-white/95 dark:bg-[#080C15]/95 hover:bg-slate-50 dark:hover:bg-[#111827] border border-slate-300/90 dark:border-cyan-400/40 text-slate-900 dark:text-white shadow-[0_10px_28px_rgba(15,23,42,0.16)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.9),0_0_20px_rgba(6,182,212,0.2)] hover:scale-[1.02]'
+                        }`}
+                        title={isFloatingToolbarOpen ? 'Hide Trading & Bot Command Dock' : 'Show Floating Trading & Bot Tools'}
+                    >
+                        {!isFloatingToolbarOpen && !hasDiscoveredFloatingTools && (
+                            <span className="absolute -top-1 -right-1 flex h-3 w-3 pointer-events-none">
+                                {!deviceProfile.isThermalGuardActive && (
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-80" />
                                 )}
-                            </div>
-                            <div className="flex flex-col text-left min-w-0 leading-tight">
-                                <div className="flex items-center gap-1.5">
-                                    <span className="text-[11.5px] font-bold tracking-tight whitespace-nowrap">
-                                        Trade & Bot Tools
-                                    </span>
+                                <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500 border border-white dark:border-[#080C15]" />
+                            </span>
+                        )}
+
+                        {isFloatingToolbarOpen ? (
+                            <>
+                                <X className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                                <span className="text-[11px] font-mono font-bold uppercase tracking-wider">Hide Tools</span>
+                                <ChevronRight className="w-3.5 h-3.5 opacity-75" />
+                            </>
+                        ) : (
+                            <>
+                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-slate-900 to-slate-700 dark:from-cyan-500 dark:to-blue-600 flex items-center justify-center text-white shadow-sm shrink-0">
                                     {selectedHudBotId ? (
-                                        <span className={`px-1.5 py-[2px] rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-600 dark:text-emerald-300 text-[8.5px] font-mono font-bold uppercase leading-none ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`}>
-                                            BOT LIVE
-                                        </span>
+                                        <Zap className={`w-4 h-4 fill-amber-300 text-amber-300 ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`} />
                                     ) : (
-                                        <span className="px-1.5 py-[2px] rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[9px] font-mono font-bold leading-none">
-                                            9
-                                        </span>
+                                        <SlidersHorizontal className="w-4 h-4 group-hover:rotate-12 transition-transform" />
                                     )}
                                 </div>
-                                <span className="text-[9px] font-mono text-slate-500 dark:text-gray-400 whitespace-nowrap">
-                                    Trade • WallBot • AI • L2
-                                </span>
-                            </div>
-                            <ChevronLeft className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0 group-hover:-translate-x-0.5 transition-transform" />
-                        </>
-                    )}
-                </button>
+                                <div className="flex flex-col text-left min-w-0 leading-tight">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-[11.5px] font-bold tracking-tight whitespace-nowrap">
+                                            Trade & Bot Tools
+                                        </span>
+                                        {selectedHudBotId ? (
+                                            <span className={`px-1.5 py-[2px] rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-mono font-bold uppercase leading-none ${deviceProfile.isThermalGuardActive ? '' : 'animate-pulse'}`}>
+                                                BOT LIVE
+                                            </span>
+                                        ) : openFloatingToolsCount > 0 ? (
+                                            <span className="px-1.5 py-[2px] rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[9px] font-mono font-bold leading-none">
+                                                {openFloatingToolsCount} ON
+                                            </span>
+                                        ) : (
+                                            <span className="px-1.5 py-[2px] rounded bg-slate-200/80 dark:bg-cyan-500/15 border border-slate-300/80 dark:border-cyan-500/30 text-slate-700 dark:text-cyan-300 text-[9px] font-mono font-bold leading-none">
+                                                {floatingToolsCount}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <span className="text-[9px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                        Scanner • Trade • WallBot • L2
+                                    </span>
+                                </div>
+                                <ChevronLeft className="w-4 h-4 text-slate-400 dark:text-cyan-400 shrink-0 group-hover:-translate-x-0.5 transition-transform" />
+                            </>
+                        )}
+                    </button>
+                </div>
             </div>
         </>
     );
@@ -1313,8 +1495,12 @@ const OrderFlowHeatmap: React.FC = () => {
 
                             <button
                                 type="button"
-                                onClick={() => setIsTopTokensModalOpen(true)}
-                                className="inline-flex items-center justify-center gap-1 px-1 py-1 rounded-lg border bg-slate-50 dark:bg-[#050810] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 text-[9.5px] font-mono font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
+                                onClick={() => setIsTopTokensModalOpen((v) => !v)}
+                                className={`inline-flex items-center justify-center gap-1 px-1 py-1 rounded-lg border text-[9.5px] font-mono font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap ${
+                                    isTopTokensModalOpen
+                                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 dark:border-slate-100'
+                                        : 'bg-slate-50 dark:bg-[#050810] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                                }`}
                             >
                                 <Flame className="w-2.5 h-2.5 text-amber-500 dark:text-amber-400 shrink-0" />
                                 <span>Scanner</span>
@@ -1559,9 +1745,13 @@ const OrderFlowHeatmap: React.FC = () => {
 
                             <button
                                 type="button"
-                                onClick={() => setIsTopTokensModalOpen(true)}
-                                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-mono font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap"
-                                title="Open Top Tokens & Volatility Scanner"
+                                onClick={() => setIsTopTokensModalOpen((v) => !v)}
+                                className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-mono font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                                    isTopTokensModalOpen
+                                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/[0.06]'
+                                }`}
+                                title={isTopTokensModalOpen ? 'Close Market Intelligence Scanner' : 'Open Market Intelligence Scanner (Top Tokens)'}
                             >
                                 <Flame className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
                                 <span>Scanner</span>
@@ -2045,13 +2235,6 @@ const OrderFlowHeatmap: React.FC = () => {
                         />
                     )}
 
-                    {isTopTokensModalOpen && (
-                        <TopTokensModal 
-                            isOpen={isTopTokensModalOpen} 
-                            onClose={() => setIsTopTokensModalOpen(false)} 
-                        />
-                    )}
-
                     {isIndicatorModalOpen && (
                         <TechnicalIndicatorModal
                             isOpen={isIndicatorModalOpen}
@@ -2146,6 +2329,22 @@ const OrderFlowHeatmap: React.FC = () => {
                     </div>
                 </Suspense>,
                 document.body
+            )}
+
+            {/* Top Tokens Market Intelligence Scanner (self-portals once to document.body) */}
+            {isTopTokensModalOpen && (
+                <Suspense fallback={null}>
+                    <TopTokensModal
+                        isOpen={isTopTokensModalOpen}
+                        onClose={() => setIsTopTokensModalOpen(false)}
+                        activeSymbol={activeChart?.symbol || symbol}
+                        targetChartLabel={allCharts.length > 1 ? activeChartLabel : undefined}
+                        onSelectSymbol={(nextSym) => {
+                            updateChart(activeChartId, { symbol: nextSym });
+                            toast.success(`Loaded ${nextSym} on ${activeChartLabel} chart`);
+                        }}
+                    />
+                </Suspense>
             )}
         </div >
     );

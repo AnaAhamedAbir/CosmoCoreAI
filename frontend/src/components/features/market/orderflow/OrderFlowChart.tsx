@@ -92,7 +92,7 @@ import { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
 import { CandlestickTooltip, TooltipCandleData } from '@/components/features/market/CandlestickTooltip';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { alignCandleBucketSec, alignCandleBucketMs, getNextCandleCloseMs, sanitizeAndSortCandles } from '@/utils/candleTime';
-import { CandleCountdown } from './CandleCountdown';
+import { CandleCountdownPriceAxisPrimitive } from './CandleCountdown';
 import { parseIntervalToMs, formatDisplayPrice, startStaggeredInterval, ChartDragBracketEntry, chartDragBracketRegistry } from './orderFlowHelpers';
 
 import { useChartStructureIndicators } from './hooks/useChartStructureIndicators';
@@ -163,6 +163,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const askLineRef = useRef<any>(null);
     const markLineRef = useRef<any>(null);
     const spreadCorridorPrimitiveRef = useRef<SpreadCorridorPrimitive | null>(null);
+    const countdownPrimitiveRef = useRef<CandleCountdownPriceAxisPrimitive | null>(null);
     const lastPriceLineRenderedRef = useRef<{ price: number; side: 'buy' | 'sell' | null; title: string; lineWidth: number }>({
         price: 0,
         side: null,
@@ -987,11 +988,47 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         const spreadCorridorPrimitive = new SpreadCorridorPrimitive(showBidAskRef.current);
         candlestickSeries.attachPrimitive(spreadCorridorPrimitive);
         spreadCorridorPrimitiveRef.current = spreadCorridorPrimitive;
+        const countdownPrimitive = new CandleCountdownPriceAxisPrimitive(interval);
+        candlestickSeries.attachPrimitive(countdownPrimitive);
+        countdownPrimitiveRef.current = countdownPrimitive;
+
+        const syncCountdownAxis = (forceRepaint = false) => {
+            const prim = countdownPrimitiveRef.current;
+            if (!prim) return;
+            const liveBar = lastCandleRef.current as any;
+            const anchorPrice =
+                (lastPriceLineRenderedRef.current.price > 0 ? lastPriceLineRenderedRef.current.price : 0) ||
+                (liveBar && Number.isFinite(Number(liveBar.close)) ? Number(liveBar.close) : 0) ||
+                (currentPriceLiveRef.current > 0 ? currentPriceLiveRef.current : 0);
+            const side: 'buy' | 'sell' =
+                lastPriceLineRenderedRef.current.side ||
+                (liveBar && Number.isFinite(Number(liveBar.close)) && Number.isFinite(Number(liveBar.open))
+                    ? (Number(liveBar.close) >= Number(liveBar.open) ? 'buy' : 'sell')
+                    : lastTradeSideRef.current);
+            const candleStartSec = liveBar && Number.isFinite(Number(liveBar.time)) ? Number(liveBar.time) : null;
+            prim.setConfig({
+                interval,
+                anchorPrice: anchorPrice > 0 ? anchorPrice : null,
+                candleStartSec,
+                side,
+            });
+            prim.tick(Date.now(), forceRepaint);
+        };
+        const countdownTickTimer = window.setInterval(() => syncCountdownAxis(false), 250);
+        const handleCountdownVisibility = () => {
+            if (!document.hidden) syncCountdownAxis(true);
+        };
+        document.addEventListener('visibilitychange', handleCountdownVisibility);
+
         const handleScaleCollisionCheck = () => {
             reconcileAxisLabelCollisionsRef.current();
+            countdownPrimitiveRef.current?.tick(Date.now(), true);
         };
         const handlePriceAxisGesture = () => {
-            requestAnimationFrame(() => reconcileAxisLabelCollisionsRef.current());
+            requestAnimationFrame(() => {
+                reconcileAxisLabelCollisionsRef.current();
+                countdownPrimitiveRef.current?.tick(Date.now(), true);
+            });
         };
         const containerEl = chartContainerRef.current;
         chart.timeScale().subscribeVisibleLogicalRangeChange(handleScaleCollisionCheck);
@@ -1689,6 +1726,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             if (utBotPrimitiveRef.current && candlestickSeriesRef.current) {
                 try { candlestickSeriesRef.current.detachPrimitive(utBotPrimitiveRef.current); } catch {}
             }
+            window.clearInterval(countdownTickTimer);
+            document.removeEventListener('visibilitychange', handleCountdownVisibility);
+            if (countdownPrimitiveRef.current && candlestickSeriesRef.current) {
+                try { candlestickSeriesRef.current.detachPrimitive(countdownPrimitiveRef.current); } catch {}
+            }
             if (spreadCorridorPrimitiveRef.current && candlestickSeriesRef.current) {
                 try { candlestickSeriesRef.current.detachPrimitive(spreadCorridorPrimitiveRef.current); } catch {}
             }
@@ -1708,6 +1750,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             askLineRef.current = null;
             markLineRef.current = null;
             spreadCorridorPrimitiveRef.current = null;
+            countdownPrimitiveRef.current = null;
             lastPriceLineRenderedRef.current = { price: 0, side: null, title: '', lineWidth: 1 };
             lastBidPriceRenderedRef.current = 0;
             lastAskPriceRenderedRef.current = 0;
@@ -2000,6 +2043,15 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     ) => {
         const series = candlestickSeriesRef.current;
         if (!series) return;
+
+        if (Number.isFinite(price) && price > 0) {
+            const liveBar = lastCandleRef.current as any;
+            countdownPrimitiveRef.current?.setConfig({
+                anchorPrice: price,
+                side,
+                candleStartSec: liveBar && Number.isFinite(Number(liveBar.time)) ? Number(liveBar.time) : null,
+            });
+        }
 
         if (!showLastPriceLineRef.current) {
             if (currentPriceLineRef.current) {
@@ -3584,7 +3636,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         compact={deviceProfile.isPhoneMobileUI}
                         isThermalGuard={isThermalGuard}
                     />
-                    <CandleCountdown interval={interval} lastCandleRef={lastCandleRef} compact={deviceProfile.isPhoneMobileUI} />
                     </div>
             </div>
             {showFootprint && orderFlowConfig.showBottomMatrix && (

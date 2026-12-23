@@ -86,8 +86,9 @@ export function alignCandleBucketMs(tsMsInput: number, interval: string): number
 
 /**
  * Compute the exact close timestamp (in Unix ms) of the candle that started at `candleStartMs`.
- * Handles variable month lengths on '1M' and rolls forward cleanly past `nowMs`
- * so the countdown timer never freezes at 00:00 during quiet periods.
+ * Handles variable month lengths on '1M', guards against stale candle timestamps from a previous
+ * timeframe or minor client clock skew, and rolls forward cleanly past `nowMs` so the countdown
+ * timer never freezes at 00:00 during quiet periods.
  */
 export function getNextCandleCloseMs(
     candleStartMs: number | null | undefined,
@@ -95,21 +96,32 @@ export function getNextCandleCloseMs(
     nowMs: number = Date.now()
 ): number {
     const raw = String(interval || '1m').trim();
+    const nowBucketMs = alignCandleBucketMs(nowMs, raw);
+
     const validStart =
         candleStartMs !== null &&
         candleStartMs !== undefined &&
         Number.isFinite(candleStartMs) &&
         candleStartMs > 0;
-    const startMs = validStart
-        ? (candleStartMs! > 10_000_000_000 ? candleStartMs! : candleStartMs! * 1000)
-        : alignCandleBucketMs(nowMs, raw);
+
+    let startMs = nowBucketMs;
+    if (validStart) {
+        const normalizedStartMs =
+            candleStartMs! > 10_000_000_000 ? candleStartMs! : candleStartMs! * 1000;
+        const alignedStartMs = alignCandleBucketMs(normalizedStartMs, raw);
+        // Only trust the candle's open timestamp if it aligns to the active interval and is not
+        // ahead of local clock (prevents wrong countdown during timeframe switch or clock skew).
+        if (alignedStartMs === normalizedStartMs && normalizedStartMs <= nowMs) {
+            startMs = normalizedStartMs;
+        }
+    }
 
     const match = raw.match(/^(\d+)([a-zA-Z]+)$/);
     const value = match ? Math.max(1, parseInt(match[1], 10) || 1) : 1;
     const unit = match ? match[2] : 'm';
 
     if (unit === 'M') {
-        const base = new Date(Math.max(startMs, alignCandleBucketMs(nowMs, raw)));
+        const base = new Date(Math.max(startMs, nowBucketMs));
         const nextMonth = base.getUTCMonth() + value;
         return Date.UTC(base.getUTCFullYear(), nextMonth, 1, 0, 0, 0);
     }

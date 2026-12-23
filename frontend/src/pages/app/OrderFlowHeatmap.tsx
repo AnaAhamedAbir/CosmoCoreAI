@@ -487,6 +487,41 @@ const OrderFlowHeatmap: React.FC = () => {
     });
     const [isResizingDockedDom, setIsResizingDockedDom] = useState(false);
     const [domHoverInfo, setDomHoverInfo] = useState<{ price: number; side: 'buy' | 'sell' } | null>(null);
+    const handleDomPriceHover = useCallback(
+        (info: { price: number; side: 'buy' | 'sell' } | null) => {
+            setDomHoverInfo((prev) => {
+                if (!info && !prev) return prev;
+                if (info && prev && prev.price === info.price && prev.side === info.side) return prev;
+                return info;
+            });
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                    new CustomEvent('cosmo:dom-hover-price', {
+                        detail: info
+                            ? { symbol, price: info.price, side: info.side }
+                            : { symbol, price: null },
+                    })
+                );
+            }
+        },
+        [symbol]
+    );
+    useEffect(() => {
+        if (!isDockedDomOpen) {
+            handleDomPriceHover(null);
+        }
+    }, [isDockedDomOpen, handleDomPriceHover]);
+    useEffect(() => {
+        return () => {
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                    new CustomEvent('cosmo:dom-hover-price', {
+                        detail: { symbol, price: null },
+                    })
+                );
+            }
+        };
+    }, [symbol]);
     const [workspacePreset, setWorkspacePreset] = useState<HeatmapWorkspacePreset>(() => {
         try {
             const saved = localStorage.getItem('cosmo_orderflow_workspace_preset_v1');

@@ -497,12 +497,40 @@ class L2HeatmapRecorder:
                 "levels": agg_levels,
             })
 
+        # Build compact fine-grained Bookmap ribbon slices (recent 5s/15s raw snapshots)
+        # so Bookmap Ribbon & Candle Mini-Ribbon hydrate immediately on page reload or symbol switch.
+        bookmap_slices: List[Dict[str, Any]] = []
+        max_bm_slices = 140
+        max_bm_levels_per_side = 24
+        for snap in raw_snaps[-max_bm_slices:]:
+            ts_s = int(snap.get("time") or 0)
+            if ts_s <= 0:
+                continue
+            unpacked = self._unpack_levels(snap.get("levels", []))
+            if not unpacked:
+                continue
+            bm_bids = sorted(
+                (lv for lv in unpacked if lv.get("type") == "bid"),
+                key=lambda lv: float(lv.get("price") or 0.0),
+                reverse=True,
+            )[:max_bm_levels_per_side]
+            bm_asks = sorted(
+                (lv for lv in unpacked if lv.get("type") == "ask"),
+                key=lambda lv: float(lv.get("price") or 0.0),
+            )[:max_bm_levels_per_side]
+            if bm_bids or bm_asks:
+                bookmap_slices.append({
+                    "time_ms": ts_s * 1000,
+                    "levels": bm_bids + bm_asks,
+                })
+
         return {
             "symbol": norm_sym,
             "exchange": base_ex,
             "interval": interval,
             "bucket_size": latest_bucket_size,
             "snapshots": ordered_snaps,
+            "bookmap_slices": bookmap_slices,
         }
 
 

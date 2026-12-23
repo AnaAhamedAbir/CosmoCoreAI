@@ -20,10 +20,16 @@ export interface HeatmapDataPoint {
     levels: HeatmapLevel[];
 }
 
+export interface BookmapSlice {
+    tsMs: number;
+    levels: HeatmapLevel[];
+}
+
 interface LiquidityHeatmapRendererProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     data: HeatmapDataPoint[];
+    bookmapSlices?: BookmapSlice[];
     liveLevels?: HeatmapLevel[];
     bucketSize?: number;
     palette?: HeatmapPalette;
@@ -58,6 +64,7 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
     chart,
     series,
     data,
+    bookmapSlices,
     liveLevels,
     bucketSize = 0,
     palette = 'emerald-amber',
@@ -88,6 +95,7 @@ export const LiquidityHeatmapRenderer: React.FC<LiquidityHeatmapRendererProps> =
             chart={chart}
             series={series}
             data={data}
+            bookmapSlices={bookmapSlices}
             liveLevels={liveLevels}
             bucketSize={bucketSize}
             palette={palette}

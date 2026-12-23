@@ -21,6 +21,7 @@ export interface OrderBookProps {
     volumeThreshold: number;
     volumeMode?: 'base' | 'quote';
     onPriceSelect?: (price: number, side?: 'buy' | 'sell') => void;
+    onPriceHover?: (info: { price: number; side: 'buy' | 'sell' } | null) => void;
 }
 
 export const OrderBook: React.FC<OrderBookProps> = ({
@@ -31,6 +32,7 @@ export const OrderBook: React.FC<OrderBookProps> = ({
     volumeThreshold,
     volumeMode = 'base',
     onPriceSelect,
+    onPriceHover,
 }) => {
     const [view, setView] = useState<'book' | 'depth'>('book');
     const [bucket, setBucket] = useState<number>(0);
@@ -342,13 +344,17 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                             <div className="w-[30%] text-right">Cum. Total</div>
                         </div>
 
-                        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col-reverse">
+                        <div
+                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col-reverse"
+                            onMouseLeave={() => onPriceHover?.(null)}
+                        >
                             {displayAsks.map((ask: any, i: number) => {
                                 const isWall = ask.size * ask.price >= sigSize;
                                 return (
                                     <div
                                         key={i}
                                         onClick={() => onPriceSelect?.(ask.price, 'sell')}
+                                        onMouseEnter={() => onPriceHover?.({ price: ask.price, side: 'sell' })}
                                         title={`Click to snap Manual Trade to Ask @ $${formatPrice(ask.price)}`}
                                         className={`flex items-center px-2.5 py-[2px] leading-tight relative hover:bg-rose-500/10 cursor-pointer shrink-0 transition-colors font-mono tabular-nums ${isWall ? 'ring-1 ring-inset ring-rose-500/35 bg-rose-500/[0.06]' : ''}`}
                                     >
@@ -393,13 +399,17 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                             </div>
                         </div>
 
-                        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                        <div
+                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+                            onMouseLeave={() => onPriceHover?.(null)}
+                        >
                             {displayBids.map((bid: any, i: number) => {
                                 const isWall = bid.size * bid.price >= sigSize;
                                 return (
                                     <div
                                         key={i}
                                         onClick={() => onPriceSelect?.(bid.price, 'buy')}
+                                        onMouseEnter={() => onPriceHover?.({ price: bid.price, side: 'buy' })}
                                         title={`Click to snap Manual Trade to Bid @ $${formatPrice(bid.price)}`}
                                         className={`flex items-center px-2.5 py-[2px] leading-tight relative hover:bg-emerald-500/10 cursor-pointer transition-colors font-mono tabular-nums ${isWall ? 'ring-1 ring-inset ring-emerald-500/35 bg-emerald-500/[0.06]' : ''}`}
                                     >
@@ -441,7 +451,10 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                             <button type="button" onClick={() => setEvents([])} className="text-[9px] text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors uppercase font-semibold tracking-wider cursor-pointer">clear</button>
                         )}
                     </div>
-                    <div className="h-[68px] overflow-y-auto custom-scrollbar bg-white dark:bg-[#090D16]">
+                    <div
+                        className="h-[68px] overflow-y-auto custom-scrollbar bg-white dark:bg-[#090D16]"
+                        onMouseLeave={() => onPriceHover?.(null)}
+                    >
                         {events.length === 0 ? (
                             <div className="text-center text-[10px] text-slate-500 dark:text-slate-400 py-6">Monitoring L2 depth for Whale Walls, Absorption & Spoofing...</div>
                         ) : events.map(ev => {
@@ -450,6 +463,7 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                                 <div
                                     key={ev.id}
                                     onClick={() => onPriceSelect?.(ev.price, ev.side === 'bid' ? 'buy' : 'sell')}
+                                    onMouseEnter={() => onPriceHover?.({ price: ev.price, side: ev.side === 'bid' ? 'buy' : 'sell' })}
                                     title={`Click to snap Manual Trade to ${cfg.label} @ $${formatPrice(ev.price)}`}
                                     className="flex items-center gap-2 px-2.5 py-[3px] hover:bg-slate-100/80 dark:hover:bg-white/[0.04] border-b border-slate-200/60 dark:border-white/[0.05] last:border-0 transition-colors cursor-pointer font-mono tabular-nums"
                                 >

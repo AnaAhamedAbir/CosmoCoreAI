@@ -7,7 +7,7 @@ import { HeatmapSymbolSelector } from '@/components/features/market/HeatmapSymbo
 import { LiveChangeBadge } from '@/components/features/market/LiveChangeBadge';
 import { TimeframeSelector } from '@/components/features/market/TimeframeSelector';
 import { IndicatorSelector, IndicatorSettings } from '@/components/features/market/IndicatorSelector';
-import { HeatmapSubNav } from '@/components/features/market/HeatmapSubNav';
+import { HeatmapSubNav, HeatmapWorkspacePreset } from '@/components/features/market/HeatmapSubNav';
 import type { BotLiveStateSnapshot } from '@/services/botService';
 import { OrderbookWall } from '@/utils/liquidityWallMagnet';
 import { FloatingTVChartButton } from '@/components/features/market/FloatingTVChartButton';
@@ -471,6 +471,61 @@ const OrderFlowHeatmap: React.FC = () => {
     }, [activeChartId, handleResetChartIndicators]);
 
     const [isOrderBookModalOpen, setIsOrderBookModalOpen] = useState(false);
+    const [isDockedDomOpen, setIsDockedDomOpen] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cosmo_orderflow_docked_dom_v1') === 'true';
+        } catch {
+            return false;
+        }
+    });
+    const [dockedDomWidth, setDockedDomWidth] = useState<number>(() => {
+        try {
+            const saved = Number(localStorage.getItem('cosmo_orderflow_docked_dom_width_v1'));
+            if (Number.isFinite(saved) && saved >= 232 && saved <= 440) return saved;
+        } catch {}
+        return 288;
+    });
+    const [isResizingDockedDom, setIsResizingDockedDom] = useState(false);
+    const [domHoverInfo, setDomHoverInfo] = useState<{ price: number; side: 'buy' | 'sell' } | null>(null);
+    const [workspacePreset, setWorkspacePreset] = useState<HeatmapWorkspacePreset>(() => {
+        try {
+            const saved = localStorage.getItem('cosmo_orderflow_workspace_preset_v1');
+            if (saved === 'scalping' || saved === 'wallhunter' || saved === 'clean') return saved;
+        } catch {}
+        return 'custom';
+    });
+    const handleToggleDockedDom = useCallback(() => {
+        setIsDockedDomOpen((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('cosmo_orderflow_docked_dom_v1', String(next));
+            } catch {}
+            if (next) setIsOrderBookModalOpen(false);
+            return next;
+        });
+    }, []);
+    const handleStartDomResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startWidth = dockedDomWidth;
+        setIsResizingDockedDom(true);
+        const onPointerMove = (moveEvent: PointerEvent) => {
+            const nextWidth = Math.max(232, Math.min(440, Math.round(startWidth + (startX - moveEvent.clientX))));
+            setDockedDomWidth(nextWidth);
+        };
+        const onPointerUp = (upEvent: PointerEvent) => {
+            const finalWidth = Math.max(232, Math.min(440, Math.round(startWidth + (startX - upEvent.clientX))));
+            setDockedDomWidth(finalWidth);
+            try {
+                localStorage.setItem('cosmo_orderflow_docked_dom_width_v1', String(finalWidth));
+            } catch {}
+            setIsResizingDockedDom(false);
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+        };
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+    }, [dockedDomWidth]);
     const [isBotLogsModalOpen, setIsBotLogsModalOpen] = useState(false);
     const [isIndicatorModalOpen, setIsIndicatorModalOpen] = useState(false);
     const [isAIDeploymentModalOpen, setIsAIDeploymentModalOpen] = useState(false);
@@ -687,11 +742,97 @@ const OrderFlowHeatmap: React.FC = () => {
 
 
     const maxTotal = useMemo(() => {
-        if (deviceProfile.isThermalGuardActive && !isOrderBookModalOpen) return 1;
+        if (deviceProfile.isThermalGuardActive && !isOrderBookModalOpen && !isDockedDomOpen) return 1;
         const maxBid = bids.length > 0 ? bids[bids.length - 1].total : 0;
         const maxAsk = asks.length > 0 ? asks[asks.length - 1].total : 0;
         return Math.max(maxBid, maxAsk, 1); // Avoid division by zero
-    }, [bids, asks, deviceProfile.isThermalGuardActive, isOrderBookModalOpen]);
+    }, [bids, asks, deviceProfile.isThermalGuardActive, isOrderBookModalOpen, isDockedDomOpen]);
+
+    const handleApplyWorkspacePreset = useCallback(
+        (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => {
+            setWorkspacePreset(preset);
+            try {
+                localStorage.setItem('cosmo_orderflow_workspace_preset_v1', preset);
+            } catch {}
+
+            if (preset === 'scalping') {
+                handleActiveChartSettingsChange({
+                    ...activeChartSettings,
+                    showHeatmap: true,
+                    showFootprint: false,
+                    showVPVR: false,
+                    showCVD: true,
+                });
+                onAdvancedMetricsChange({
+                    showTradeBubbles: true,
+                    showSpoofingDetection: false,
+                });
+                setShowLastPriceLine(true);
+                setShowBidAsk(true);
+                setShowCrosshairDelta(true);
+                try {
+                    localStorage.setItem('orderflow_show_last_price_line', 'true');
+                    localStorage.setItem('orderflow_show_bid_ask', 'true');
+                    localStorage.setItem('orderflow_show_crosshair_delta', 'true');
+                } catch {}
+                if (!deviceProfile.isPhoneMobileUI) {
+                    setIsDockedDomOpen(true);
+                    setIsOrderBookModalOpen(false);
+                    try {
+                        localStorage.setItem('cosmo_orderflow_docked_dom_v1', 'true');
+                    } catch {}
+                }
+                toast.success('Scalping Mode: L2 Heatmap + Trade Bubbles + CVD + Docked DOM');
+            } else if (preset === 'wallhunter') {
+                handleActiveChartSettingsChange({
+                    ...activeChartSettings,
+                    showHeatmap: true,
+                    showVPVR: true,
+                    showFootprint: false,
+                    showCVD: false,
+                });
+                onAdvancedMetricsChange({
+                    showTradeBubbles: true,
+                    showSpoofingDetection: true,
+                });
+                setShowLastPriceLine(true);
+                setShowCrosshairDelta(true);
+                setIsDockedDomOpen(false);
+                try {
+                    localStorage.setItem('orderflow_show_last_price_line', 'true');
+                    localStorage.setItem('orderflow_show_crosshair_delta', 'true');
+                    localStorage.setItem('cosmo_orderflow_docked_dom_v1', 'false');
+                } catch {}
+                toast.success('WallHunter Mode: L2 Heatmap + VPVR + Trade Bubbles + Spoofing Radar');
+            } else {
+                handleActiveChartSettingsChange({
+                    ...activeChartSettings,
+                    showHeatmap: false,
+                    showVPVR: false,
+                    showFootprint: false,
+                    showCVD: false,
+                });
+                onAdvancedMetricsChange({
+                    showTradeBubbles: false,
+                    showSpoofingDetection: false,
+                });
+                setShowBidAsk(false);
+                setIsDockedDomOpen(false);
+                setIsOrderBookModalOpen(false);
+                try {
+                    localStorage.setItem('orderflow_show_bid_ask', 'false');
+                    localStorage.setItem('cosmo_orderflow_docked_dom_v1', 'false');
+                } catch {}
+                toast.success('Clean Chart Mode: Unobstructed price action');
+            }
+        },
+        [
+            activeChartSettings,
+            deviceProfile.isPhoneMobileUI,
+            handleActiveChartSettingsChange,
+            onAdvancedMetricsChange,
+        ]
+    );
 
     // Emergency Sell Handler
     const handleEmergencySell = async (type: 'market' | 'limit') => {
@@ -1785,34 +1926,46 @@ const OrderFlowHeatmap: React.FC = () => {
                     showBidAsk={showBidAsk}
                     showMarkPrice={showMarkPrice}
                     showCrosshairDelta={showCrosshairDelta}
-                    onToggleFootprint={() =>
+                    onToggleFootprint={() => {
+                        setWorkspacePreset('custom');
+                        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
                         handleActiveChartSettingsChange({
                             ...activeChartSettings,
                             showFootprint: !activeChartSettings.showFootprint,
-                        })
-                    }
-                    onToggleCVD={() =>
+                        });
+                    }}
+                    onToggleCVD={() => {
+                        setWorkspacePreset('custom');
+                        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
                         handleActiveChartSettingsChange({
                             ...activeChartSettings,
                             showCVD: !activeChartSettings.showCVD,
-                        })
-                    }
-                    onToggleHeatmap={() =>
+                        });
+                    }}
+                    onToggleHeatmap={() => {
+                        setWorkspacePreset('custom');
+                        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
                         handleActiveChartSettingsChange({
                             ...activeChartSettings,
                             showHeatmap: !activeChartSettings.showHeatmap,
-                        })
-                    }
-                    onToggleVPVR={() =>
+                        });
+                    }}
+                    onToggleVPVR={() => {
+                        setWorkspacePreset('custom');
+                        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
                         handleActiveChartSettingsChange({
                             ...activeChartSettings,
                             showVPVR: !activeChartSettings.showVPVR,
-                        })
-                    }
+                        });
+                    }}
                     onToggleLastPriceLine={handleToggleLastPriceLine}
                     onToggleBidAsk={handleToggleBidAsk}
                     onToggleMarkPrice={allCharts.some(c => c.symbol.includes(':')) ? handleToggleMarkPrice : undefined}
                     onToggleCrosshairDelta={handleToggleCrosshairDelta}
+                    workspacePreset={workspacePreset}
+                    onApplyWorkspacePreset={handleApplyWorkspacePreset}
+                    isDockedDomOpen={isDockedDomOpen}
+                    onToggleDockedDom={handleToggleDockedDom}
                 />
             </div>
             </div>
@@ -1841,9 +1994,9 @@ const OrderFlowHeatmap: React.FC = () => {
             )}
 
 
-            <div className={`cosmo-heatmap-grid-wrap flex-1 min-h-0 flex flex-col ${isPhoneMobileUI ? 'p-1' : 'p-2.5 laptop:p-2'} overflow-y-auto hide-scrollbar relative bg-slate-100 dark:bg-[#05070B]`}>
+            <div className={`cosmo-heatmap-grid-wrap flex-1 min-h-0 flex flex-row gap-2 ${isPhoneMobileUI ? 'p-1' : 'p-2.5 laptop:p-2'} overflow-hidden relative bg-slate-100 dark:bg-[#05070B]`}>
                 {/* RENDER GRID OF CHARTS */}
-                <div className={`flex-1 w-full grid gap-3 ${allCharts.length === 1 ? 'grid-cols-1' : allCharts.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 grid-rows-2'}`}>
+                <div className={`flex-1 min-w-0 min-h-0 overflow-y-auto hide-scrollbar w-full grid gap-3 ${allCharts.length === 1 ? 'grid-cols-1' : allCharts.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 grid-rows-2'}`}>
                     {allCharts.map((c, idx) => {
                         const chartSettings = c.id === 'main'
                             ? indicatorSettings
@@ -1896,7 +2049,110 @@ const OrderFlowHeatmap: React.FC = () => {
                             />
                         );
                     })}
-                    </div>
+                </div>
+
+                {/* COLLAPSIBLE & RESIZABLE DOCKED L2 DOM SIDE PANEL (Desktop) */}
+                {!isPhoneMobileUI && (
+                    isDockedDomOpen ? (
+                        <div className="hidden lg:flex items-stretch shrink-0 min-h-0 h-full">
+                            {/* Drag-to-Resize Handle (Double-click resets width to 288px) */}
+                            <div
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label="Resize Docked L2 DOM panel"
+                                onPointerDown={handleStartDomResize}
+                                onDoubleClick={() => {
+                                    setDockedDomWidth(288);
+                                    try { localStorage.setItem('cosmo_orderflow_docked_dom_width_v1', '288'); } catch {}
+                                }}
+                                title="Drag to resize DOM width (double-click to reset)"
+                                className={`w-1.5 -ml-1 mr-1 cursor-col-resize rounded-full transition-colors flex items-center justify-center group ${
+                                    isResizingDockedDom
+                                        ? 'bg-cyan-500/70'
+                                        : 'bg-transparent hover:bg-cyan-500/35'
+                                }`}
+                            >
+                                <span className={`w-[2px] h-10 rounded-full transition-colors ${
+                                    isResizingDockedDom
+                                        ? 'bg-cyan-300'
+                                        : 'bg-slate-300 dark:bg-white/15 group-hover:bg-cyan-400'
+                                }`} />
+                            </div>
+                            <aside
+                                style={{ width: `${dockedDomWidth}px` }}
+                                className={`flex flex-col shrink-0 min-h-0 h-full rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#090D16] overflow-hidden shadow-sm ${
+                                    isResizingDockedDom ? 'select-none ring-1 ring-cyan-500/40' : ''
+                                }`}
+                            >
+                                <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] shrink-0 gap-1">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse shrink-0" />
+                                        <span className="text-[10.5px] font-mono font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide truncate">
+                                            L2 DOM · {symbol.replace(':USDT', '').replace(':USDC', '')}
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        {domHoverInfo ? (
+                                            <span
+                                                className={`px-1.5 py-[1px] rounded text-[9px] font-mono font-bold tabular-nums ${
+                                                    domHoverInfo.side === 'buy'
+                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                                }`}
+                                            >
+                                                ${formatDisplayPrice(domHoverInfo.price)}
+                                                {currentPrice > 0
+                                                    ? ` (${domHoverInfo.price >= currentPrice ? '+' : ''}${(((domHoverInfo.price - currentPrice) / currentPrice) * 100).toFixed(2)}%)`
+                                                    : ''}
+                                            </span>
+                                        ) : (
+                                            <span className="text-[9px] font-mono text-slate-400 hidden xl:inline">Click → Trade</span>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={handleToggleDockedDom}
+                                            className="p-1 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                            title="Collapse Docked DOM Side Panel [D]"
+                                        >
+                                            <ChevronRight className="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="flex-1 min-h-0 overflow-hidden">
+                                    <OrderBook
+                                        symbol={symbol}
+                                        bids={bids}
+                                        asks={asks}
+                                        maxTotal={maxTotal}
+                                        volumeThreshold={volumeThreshold}
+                                        volumeMode={volumeMode}
+                                        onPriceHover={handleDomPriceHover}
+                                        onPriceSelect={(px) => {
+                                            handleManualTradeClick(activeChartId, activeChart?.symbol || symbol, px);
+                                            setManualTradeTrigger(Date.now());
+                                            toast.success(`Snapped L2 price $${formatDisplayPrice(px)} to Manual Trade`);
+                                        }}
+                                    />
+                                </div>
+                            </aside>
+                        </div>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={handleToggleDockedDom}
+                            className="hidden lg:flex flex-col items-center justify-center gap-2 w-5 shrink-0 h-full rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white/80 dark:bg-[#090D16]/80 hover:bg-slate-50 dark:hover:bg-[#0E1422] text-slate-400 hover:text-cyan-500 transition-colors cursor-pointer"
+                            title="Expand Docked L2 DOM Side Panel [D]"
+                        >
+                            <ChevronLeft className="w-3 h-3" />
+                            <span
+                                className="text-[9px] font-mono font-bold tracking-widest uppercase select-none"
+                                style={{ writingMode: 'vertical-rl' }}
+                            >
+                                DOM
+                            </span>
+                        </button>
+                    )
+                )}
 
 
                 {/* ACTIVE WALLHUNTER BOT INSTITUTIONAL TELEMETRY HUD — DRAGGABLE */}

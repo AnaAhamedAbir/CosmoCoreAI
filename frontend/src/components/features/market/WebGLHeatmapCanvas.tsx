@@ -7,7 +7,7 @@ import { safeDetachPrimitive } from '@/utils/chartLifecycle';
 import { subscribeLiveTradeBatch } from '@/services/liveMarketHub';
 import { alignCandleBucketSec, intervalToSec } from '../../../utils/candleTime';
 import type { HeatmapHistoryMode, HeatmapMode, HeatmapPalette, HeatmapRenderEngine } from '../../../types/orderflow';
-import type { HeatmapDataPoint, HeatmapLevel } from './LiquidityHeatmapRenderer';
+import type { BookmapSlice, HeatmapDataPoint, HeatmapLevel } from './LiquidityHeatmapRenderer';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import {
     computeBidAskDominance,
@@ -22,6 +22,7 @@ interface WebGLHeatmapCanvasProps {
     chart: IChartApi | null;
     series: ISeriesApi<'Candlestick'> | null;
     data: HeatmapDataPoint[];
+    bookmapSlices?: BookmapSlice[];
     liveLevels?: HeatmapLevel[];
     bucketSize?: number;
     palette?: HeatmapPalette;
@@ -44,11 +45,6 @@ interface WebGLHeatmapCanvasProps {
     interval?: string;
     showColorbar?: boolean;
     onFallback2D?: () => void;
-}
-
-interface BookmapSlice {
-    tsMs: number;
-    levels: HeatmapLevel[];
 }
 
 interface VolumeDotBubble {
@@ -148,6 +144,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     chart,
     series,
     data,
+    bookmapSlices,
     liveLevels,
     bucketSize = 0,
     palette = 'emerald-amber',
@@ -261,15 +258,44 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
     // Continuous Sub-Second Bookmap / Candle Mini-Ribbon timeline + Trade Volume Dots + Live Pulse tracker
     const bookmapSlicesRef = useRef<BookmapSlice[]>([]);
     const candleMiniSlicesRef = useRef<BookmapSlice[]>([]);
+    const bookmapFallbackSeededRef = useRef<boolean>(false);
+    const bookmapBackendHydratedRef = useRef<boolean>(false);
+    const lastRepaintAtRef = useRef<number>(0);
+    const repaintCapTimerRef = useRef<number | null>(null);
     const bubblesRef = useRef<VolumeDotBubble[]>([]);
     const pulseTrackerRef = useRef<LadderPulseTracker>(new LadderPulseTracker());
     const pulseDecayTimerRef = useRef<number | null>(null);
     const haloDecayTimerRef = useRef<number | null>(null);
 
+    const requestCappedRepaint = useCallback(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const minFrameMs = isThermalGuardActive() ? 34 : 16.6;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const elapsed = now - lastRepaintAtRef.current;
+        if (elapsed >= minFrameMs) {
+            lastRepaintAtRef.current = now;
+            primitiveRef.current?.requestUpdate();
+            dotsPrimitiveRef.current?.requestUpdate();
+            return;
+        }
+        if (repaintCapTimerRef.current === null && typeof window !== 'undefined') {
+            repaintCapTimerRef.current = window.setTimeout(() => {
+                repaintCapTimerRef.current = null;
+                lastRepaintAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                if (typeof document === 'undefined' || !document.hidden) {
+                    primitiveRef.current?.requestUpdate();
+                    dotsPrimitiveRef.current?.requestUpdate();
+                }
+            }, Math.max(1, Math.ceil(minFrameMs - elapsed)));
+        }
+    }, []);
+
     // Clear history ONLY when switching trading symbol/exchange (and reset stale bar layout on interval change)
     useEffect(() => {
         bookmapSlicesRef.current = [];
         candleMiniSlicesRef.current = [];
+        bookmapFallbackSeededRef.current = false;
+        bookmapBackendHydratedRef.current = false;
         bubblesRef.current = [];
         pulseTrackerRef.current.reset();
         layoutMetaRef.current = {
@@ -285,6 +311,46 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
             coalescedLadder: [],
         };
     }, [symbol, exchange]);
+
+    // Pre-load persisted backend Bookmap slices on mount / reload / symbol switch so the ribbon never starts blank.
+    // Candle `data` can seed immediately as a fast placeholder without blocking richer backend `bookmapSlices` arrival.
+    useEffect(() => {
+        if (bookmapBackendHydratedRef.current) return;
+        const hasBackendSlices = Boolean(bookmapSlices && bookmapSlices.length > 0);
+        if (!hasBackendSlices && bookmapFallbackSeededRef.current) return;
+
+        const sourceSlices: BookmapSlice[] = hasBackendSlices
+            ? bookmapSlices!
+            : data.length > 1
+              ? data
+                    .filter((pt) => pt.levels && pt.levels.length > 0)
+                    .map((pt) => ({ tsMs: pt.time * 1000, levels: pt.levels }))
+              : [];
+        if (sourceSlices.length === 0) return;
+
+        const thermal = isThermalGuardActive();
+        const maxBookmapSlices = thermal ? 85 : 220;
+        const maxMiniSlices = thermal ? 28 : 52;
+
+        const existingBm = bookmapSlicesRef.current;
+        const lastHistTs = sourceSlices[sourceSlices.length - 1].tsMs;
+        const liveTailBm = existingBm.filter((s) => s.tsMs > lastHistTs);
+        const mergedBm = [...sourceSlices, ...liveTailBm].slice(-maxBookmapSlices);
+        bookmapSlicesRef.current = mergedBm;
+
+        const existingMini = candleMiniSlicesRef.current;
+        const liveTailMini = existingMini.filter((s) => s.tsMs > lastHistTs);
+        const mergedMini = [...sourceSlices.slice(-maxMiniSlices), ...liveTailMini].slice(-maxMiniSlices);
+        candleMiniSlicesRef.current = mergedMini;
+
+        if (hasBackendSlices && sourceSlices.length >= 2) {
+            bookmapBackendHydratedRef.current = true;
+            bookmapFallbackSeededRef.current = true;
+        } else if (sourceSlices.length >= 2) {
+            bookmapFallbackSeededRef.current = true;
+        }
+        requestCappedRepaint();
+    }, [bookmapSlices, data, symbol, exchange, requestCappedRepaint]);
 
     useEffect(() => {
         layoutMetaRef.current.latestBarSec = 0;
@@ -1523,12 +1589,12 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         };
     }, [chart, series, drawInsideTarget, drawDotsOverlayTarget]);
 
-    // Trigger Lightweight Charts repaint whenever Heatmap data or UX toggles update
+    // Trigger Lightweight Charts repaint whenever Heatmap data or UX toggles update (60 FPS frame-capped)
     useEffect(() => {
-        primitiveRef.current?.requestUpdate();
-        dotsPrimitiveRef.current?.requestUpdate();
+        requestCappedRepaint();
     }, [
         data,
+        bookmapSlices,
         liveLevels,
         bucketSize,
         palette,
@@ -1550,7 +1616,17 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         isDark,
         showColorbar,
         glReady,
+        requestCappedRepaint,
     ]);
+
+    useEffect(() => {
+        return () => {
+            if (repaintCapTimerRef.current !== null && typeof window !== 'undefined') {
+                window.clearTimeout(repaintCapTimerRef.current);
+                repaintCapTimerRef.current = null;
+            }
+        };
+    }, []);
 
     // Primitive draws directly into Lightweight Charts' pane canvas — zero separate DOM overlay needed!
     return null;

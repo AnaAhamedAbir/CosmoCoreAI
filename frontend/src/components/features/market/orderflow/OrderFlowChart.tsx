@@ -329,7 +329,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     cvdDataRef.current = cvdData;
     const cvdMetaRef = useRef(cvdMeta);
     cvdMetaRef.current = cvdMeta;
-    const { heatmapData: realHeatmapData, bucketSize: heatmapBucketSize } = useHeatmapData(
+    const { heatmapData: realHeatmapData, bookmapSlices, bucketSize: heatmapBucketSize } = useHeatmapData(
         symbol,
         exchange,
         showHeatmapOverlay,
@@ -2653,6 +2653,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         chart={chartRef.current}
                         series={candlestickSeriesRef.current}
                         data={realHeatmapData}
+                        bookmapSlices={bookmapSlices}
                         bucketSize={heatmapBucketSize}
                         palette={orderFlowConfig.heatmapPalette}
                         leftAxisOffset={axisOffsets.left}

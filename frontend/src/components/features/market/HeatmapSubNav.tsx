@@ -1,9 +1,11 @@
 import React from 'react';
-import { Plus } from 'lucide-react';
+import { Crosshair, PanelRightClose, PanelRightOpen, Plus, Sparkles, Zap } from 'lucide-react';
 import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
 import { AdvancedMetricsSettings } from '../../../hooks/useAdvancedMetricsSettings';
+
+export type HeatmapWorkspacePreset = 'scalping' | 'wallhunter' | 'clean' | 'custom';
 
 interface HeatmapSubNavProps {
     activeTab: 'heatmap' | 'bot_settings' | 'bot_logs';
@@ -36,6 +38,10 @@ interface HeatmapSubNavProps {
     onToggleBidAsk?: () => void;
     onToggleMarkPrice?: () => void;
     onToggleCrosshairDelta?: () => void;
+    workspacePreset?: HeatmapWorkspacePreset;
+    onApplyWorkspacePreset?: (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => void;
+    isDockedDomOpen?: boolean;
+    onToggleDockedDom?: () => void;
     isPhoneMobileUI?: boolean;
 }
 
@@ -68,6 +74,10 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     onToggleBidAsk,
     onToggleMarkPrice,
     onToggleCrosshairDelta,
+    workspacePreset = 'custom',
+    onApplyWorkspacePreset,
+    isDockedDomOpen = false,
+    onToggleDockedDom,
     isPhoneMobileUI = false,
 }) => {
     const isHeatmapOn = showHeatmap !== undefined ? showHeatmap : showVPVR;
@@ -79,6 +89,54 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     const overlayIdleClass =
         'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/50 dark:hover:bg-white/[0.04]';
 
+    const workspacePresetBar = onApplyWorkspacePreset ? (
+        <div
+            className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] shrink-0"
+            role="group"
+            aria-label="Workspace Layout Presets"
+        >
+            <button
+                type="button"
+                onClick={() => onApplyWorkspacePreset('scalping')}
+                className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    workspacePreset === 'scalping'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                        : overlayIdleClass
+                }`}
+                title="Scalping Mode [1]: L2 Heatmap + Trade Bubbles + CVD + BBO + Docked DOM Ladder"
+            >
+                <Zap className="w-3 h-3 shrink-0" />
+                <span>Scalp</span>
+            </button>
+            <button
+                type="button"
+                onClick={() => onApplyWorkspacePreset('wallhunter')}
+                className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    workspacePreset === 'wallhunter'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                        : overlayIdleClass
+                }`}
+                title="WallHunter Mode [2]: L2 Heatmap + VPVR + Trade Bubbles + Spoofing Radar"
+            >
+                <Crosshair className="w-3 h-3 shrink-0" />
+                <span>WallHunter</span>
+            </button>
+            <button
+                type="button"
+                onClick={() => onApplyWorkspacePreset('clean')}
+                className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    workspacePreset === 'clean'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                        : overlayIdleClass
+                }`}
+                title="Clean Chart Mode [3]: Distraction-free price action with collapsed panels"
+            >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>Clean</span>
+            </button>
+        </div>
+    ) : null;
+
     const overlayPills = (
         <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 overflow-x-auto hide-scrollbar">
             {handleHeatmapClick && (
@@ -88,7 +146,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                     className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10.5px] font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                         isHeatmapOn ? overlayActiveClass : overlayIdleClass
                     }`}
-                    title="Toggle L2 Liquidity Heatmap (250-Level Bookmap)"
+                    title="Toggle L2 Liquidity Heatmap [H] (250-Level Bookmap)"
                 >
                     <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -230,8 +288,11 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     if (isPhoneMobileUI) {
         return (
             <div className="cosmo-heatmap-subnav flex flex-col gap-1.5 bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-2 py-1.5">
-                {/* Row A: Horizontally scrollable single-line overlay toggles */}
-                {overlayPills}
+                {/* Row A: Workspace Presets + Horizontally scrollable single-line overlay toggles */}
+                <div className="flex items-center gap-1 min-w-0 overflow-x-auto hide-scrollbar">
+                    {workspacePresetBar}
+                    {overlayPills}
+                </div>
 
                 {/* Row B: 2-Column Pro Suite & ML Indicators (Portal-rendered so never clipped) */}
                 <div className="grid grid-cols-2 gap-1">
@@ -283,8 +344,9 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
 
     return (
         <div className="cosmo-heatmap-subnav flex flex-nowrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
-            {/* Left: 1-Click Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
+            {/* Left: 1-Click Workspace Presets + Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
             <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
+                {workspacePresetBar}
                 {overlayPills}
 
                 <div className="shrink-0">
@@ -303,7 +365,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                 </div>
             </div>
 
-            {/* Right: Whale Wall Threshold Filter + Multi-Chart Grid Split */}
+            {/* Right: Whale Wall Threshold Filter + Docked DOM Panel + Multi-Chart Grid Split */}
             <div className="flex flex-nowrap items-center gap-2 shrink-0">
                 <VolumeFilterControl
                     threshold={volumeThreshold}
@@ -311,6 +373,30 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                     mode={volumeMode}
                     onModeChange={setVolumeMode}
                 />
+
+                {onToggleDockedDom && (
+                    <button
+                        type="button"
+                        onClick={onToggleDockedDom}
+                        className={`hidden lg:inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-1.5 rounded-xl border transition-colors cursor-pointer ${
+                            isDockedDomOpen
+                                ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/35'
+                                : 'bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/20 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                        title={
+                            isDockedDomOpen
+                                ? 'Collapse Docked L2 DOM Side Panel [D]'
+                                : 'Expand Docked L2 DOM Side Panel [D] (Click price to snap Manual Trade)'
+                        }
+                    >
+                        {isDockedDomOpen ? (
+                            <PanelRightClose className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                            <PanelRightOpen className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>DOM</span>
+                    </button>
+                )}
 
                 {onAddChart && (
                     <button

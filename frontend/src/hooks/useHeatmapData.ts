@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { marketDepthService } from '../services/marketDepthService';
-import { HeatmapDataPoint } from '../components/features/market/LiquidityHeatmapRenderer';
+import { BookmapSlice, HeatmapDataPoint } from '../components/features/market/LiquidityHeatmapRenderer';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { OrderBookLevel, PreBucketedHeatmapLevel } from '@/services/liveMarketHub';
 import {
@@ -65,6 +65,7 @@ export const useHeatmapData = (
     liveHeatmapBucketSize?: number
 ) => {
     const [heatmapData, setHeatmapData] = useState<HeatmapDataPoint[]>([]);
+    const [bookmapSlices, setBookmapSlices] = useState<BookmapSlice[]>([]);
     const [bucketSize, setBucketSize] = useState<number>(0);
     const [loading, setLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
@@ -76,6 +77,7 @@ export const useHeatmapData = (
     useEffect(() => {
         let isMounted = true;
         setHeatmapData([]);
+        setBookmapSlices([]);
         setBucketSize(0);
         bucketSizeRef.current = 0;
 
@@ -118,6 +120,23 @@ export const useHeatmapData = (
                             type: lv.type === 'bid' ? 'bid' : 'ask',
                         })),
                     }));
+
+                const rawBmSlices = Array.isArray(res?.bookmap_slices) ? res.bookmap_slices : [];
+                const parsedBmSlices: BookmapSlice[] = rawBmSlices
+                    .filter((s: any) => s && Number.isFinite(Number(s.time_ms)) && Array.isArray(s.levels))
+                    .map((s: any) => ({
+                        tsMs: Number(s.time_ms),
+                        levels: s.levels.map((lv: any) => ({
+                            price: Number(lv.price),
+                            volume: Number(lv.volume),
+                            notional: Number(lv.notional || Number(lv.price) * Number(lv.volume)),
+                            type: lv.type === 'bid' ? 'bid' : 'ask',
+                        })),
+                    }))
+                    .filter((s: BookmapSlice) => s.tsMs > 0 && s.levels.length > 0);
+                if (parsedBmSlices.length > 0) {
+                    setBookmapSlices(parsedBmSlices);
+                }
 
                 if (parsed.length > 0) {
                     setHeatmapData((prev) => {
@@ -254,5 +273,5 @@ export const useHeatmapData = (
         });
     }, [enabled, symbol, exchange, interval, liveBids, liveAsks, liveHeatmapLevels, liveHeatmapBucketSize]);
 
-    return { heatmapData, bucketSize, loading, error };
+    return { heatmapData, bookmapSlices, bucketSize, loading, error };
 };

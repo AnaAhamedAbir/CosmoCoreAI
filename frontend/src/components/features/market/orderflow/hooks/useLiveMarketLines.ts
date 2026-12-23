@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect } from 'react';
-import { LineStyle, type CandlestickData, type ISeriesApi } from 'lightweight-charts';
+import { LineStyle, type CandlestickData, type IPriceLine, type ISeriesApi } from 'lightweight-charts';
 import { subscribeLiveBbo, subscribeLiveMarkPrice, getLatestLiveBbo, getLatestLiveTick, getLatestMarkPrice } from '@/hooks/useLevel2MarketData';
 import type { FastPositionResponse } from '@/services/manualTradeService';
 import { SpreadCorridorPrimitive } from '@/components/features/market/SpreadCorridorPrimitive';
@@ -350,6 +350,70 @@ export function useLiveMarketLines({
             unsubMark();
         };
     }, [showMarkPrice, symbol, exchange, interval, candlesReadyTick, reconcileAxisLabelCollisions]);
+
+    // Docked L2 DOM hover price preview line (zero React re-renders via CustomEvent)
+    useEffect(() => {
+        const series = candlestickSeriesRef.current;
+        if (!series || typeof window === 'undefined') return;
+        let domHoverLine: IPriceLine | null = null;
+        let lastPrice = 0;
+        let lastSide: 'buy' | 'sell' | null = null;
+
+        const clearLine = () => {
+            if (domHoverLine && candlestickSeriesRef.current) {
+                try { candlestickSeriesRef.current.removePriceLine(domHoverLine); } catch {}
+            }
+            domHoverLine = null;
+            lastPrice = 0;
+            lastSide = null;
+        };
+
+        const handleDomHover = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ symbol?: string; price?: number | null; side?: 'buy' | 'sell' }>).detail;
+            if (!detail || (detail.symbol && detail.symbol !== symbol)) return;
+            const px = Number(detail.price || 0);
+            const side = detail.side === 'sell' ? 'sell' : 'buy';
+            if (!Number.isFinite(px) || px <= 0 || !candlestickSeriesRef.current) {
+                clearLine();
+                return;
+            }
+            if (domHoverLine && lastPrice === px && lastSide === side) return;
+            const color = side === 'buy' ? 'rgba(16, 185, 129, 0.9)' : 'rgba(244, 63, 94, 0.9)';
+            const labelBg = side === 'buy' ? '#059669' : '#e11d48';
+            const title = side === 'buy' ? 'DOM BID' : 'DOM ASK';
+            try {
+                if (!domHoverLine) {
+                    domHoverLine = candlestickSeriesRef.current.createPriceLine({
+                        price: px,
+                        color,
+                        lineWidth: 1,
+                        lineStyle: LineStyle.Dashed,
+                        axisLabelVisible: true,
+                        title,
+                        axisLabelColor: labelBg,
+                        axisLabelTextColor: '#ffffff',
+                    });
+                } else {
+                    domHoverLine.applyOptions({
+                        price: px,
+                        color,
+                        title,
+                        axisLabelColor: labelBg,
+                    });
+                }
+                lastPrice = px;
+                lastSide = side;
+            } catch {
+                clearLine();
+            }
+        };
+
+        window.addEventListener('cosmo:dom-hover-price', handleDomHover as EventListener);
+        return () => {
+            window.removeEventListener('cosmo:dom-hover-price', handleDomHover as EventListener);
+            clearLine();
+        };
+    }, [symbol, interval, candlesReadyTick]);
 
     // Update Trade & Absorption Markers
     useEffect(() => {

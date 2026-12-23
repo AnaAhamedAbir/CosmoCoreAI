@@ -3,6 +3,7 @@ import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { Bell, Crosshair, Lock, X, Zap } from 'lucide-react';
 import { TradeBubbleRow, TradeBubblesMeta } from '@/hooks/useTradeBubbles';
 import { formatCompactOrderflowNumber } from '@/utils/orderflowMath';
+import { isThermalGuardActive } from '@/utils/deviceProfile';
 
 export interface TradeBubbleBotSyncAction {
     targetPrice: number;
@@ -12,6 +13,8 @@ export interface TradeBubbleBotSyncAction {
     tier: string;
     bias: 'long' | 'short' | 'auto';
 }
+
+type BubbleNoiseFilterMode = 'auto' | 'whale' | 'all';
 
 interface TradeBubbleChartRendererProps {
     chart: IChartApi | null;
@@ -37,6 +40,7 @@ interface PlacedBubble {
     x: number;
     y: number;
     radius: number;
+    mergedCount?: number;
 }
 
 interface InteractiveBubbleHit extends PlacedBubble {
@@ -46,6 +50,12 @@ interface InteractiveBubbleHit extends PlacedBubble {
     paneH: number;
 }
 
+const TIER_RANK: Record<string, number> = {
+    whale: 3,
+    institutional: 2,
+    block: 1,
+};
+
 const formatCompactUsd = (val: number): string => {
     const abs = Math.abs(val);
     const sign = val < 0 ? '-' : '';
@@ -53,6 +63,12 @@ const formatCompactUsd = (val: number): string => {
     if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`;
     return `${sign}$${abs.toFixed(0)}`;
 };
+
+function computePercentile(sortedAsc: number[], pct: number): number {
+    if (sortedAsc.length === 0) return 0;
+    const idx = Math.min(sortedAsc.length - 1, Math.max(0, Math.floor((sortedAsc.length - 1) * pct)));
+    return sortedAsc[idx];
+}
 
 export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> = ({
     chart,
@@ -74,6 +90,8 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
 }) => {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rafIdRef = useRef<number | null>(null);
+    const frameCapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastDrawAtRef = useRef<number>(0);
     const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const dataRef = useRef<TradeBubbleRow[] | undefined>(data);
     const isDarkRef = useRef<boolean>(true);
@@ -82,6 +100,32 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
     const scaleRef = useRef<number>(bubbleScale);
     const showLabelsRef = useRef<boolean>(showLabels);
     const hoveredBubbleKeyRef = useRef<string | null>(null);
+
+    const [lodEnabled, setLodEnabled] = useState<boolean>(() => {
+        try {
+            const saved = localStorage.getItem('cosmo_trade_bubble_lod_v1');
+            return saved !== 'false';
+        } catch {
+            return true;
+        }
+    });
+    const [noiseFilterMode, setNoiseFilterMode] = useState<BubbleNoiseFilterMode>(() => {
+        try {
+            const saved = localStorage.getItem('cosmo_trade_bubble_filter_v1');
+            if (saved === 'auto' || saved === 'whale' || saved === 'all') return saved;
+        } catch {}
+        return 'auto';
+    });
+    const [lodStats, setLodStats] = useState<{ raw: number; shown: number; merged: boolean }>({
+        raw: 0,
+        shown: 0,
+        merged: false,
+    });
+    const lodEnabledRef = useRef<boolean>(lodEnabled);
+    lodEnabledRef.current = lodEnabled;
+    const noiseFilterModeRef = useRef<BubbleNoiseFilterMode>(noiseFilterMode);
+    noiseFilterModeRef.current = noiseFilterMode;
+    const lastLodStatsRef = useRef<string>('0:0:0');
 
     const hitCacheRef = useRef<{
         bubbles: PlacedBubble[];
@@ -185,9 +229,9 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
                 : cssW - 6;
             const dark = isDarkRef.current;
             const userScale = scaleRef.current;
+            const nowMs = Date.now();
 
             const rawVisible: { row: TradeBubbleRow; x: number; y: number; metric: number }[] = [];
-            let visibleMaxMetric = 0;
             for (let i = 0; i < rows.length; i++) {
                 const row = rows[i];
                 const rawX = timeScale.timeToCoordinate(row.time as any);
@@ -199,15 +243,142 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
                 if (x < plotLeft - 36 || x > plotRight + 36 || y < -36 || y > cssH + 36) continue;
 
                 const metric = row.notional_usd > 0 ? row.notional_usd : row.volume;
-                if (metric > visibleMaxMetric) visibleMaxMetric = metric;
                 rawVisible.push({ row, x, y, metric });
             }
 
+            // 1. Auto-Dynamic Volume Threshold (suppresses low-impact noise while preserving Whales & fresh live prints)
+            const activeFilter = noiseFilterModeRef.current;
+            let filteredVisible = rawVisible;
+            if (activeFilter !== 'all' && rawVisible.length > 16) {
+                const sortedMetrics = rawVisible.map((v) => v.metric).sort((a, b) => a - b);
+                const pct =
+                    activeFilter === 'whale'
+                        ? 0.72
+                        : rawVisible.length > 65
+                          ? 0.55
+                          : rawVisible.length > 28
+                            ? 0.38
+                            : 0;
+                if (pct > 0) {
+                    const floor = computePercentile(sortedMetrics, pct);
+                    filteredVisible = rawVisible.filter((v) => {
+                        if (v.row.tier === 'whale' || v.row.tier === 'institutional') return true;
+                        if (v.row.live_detected_at && nowMs - v.row.live_detected_at < 5000) return true;
+                        return v.metric >= floor;
+                    });
+                }
+            }
+
+            // 2. Dynamic LOD (spatial clustering when zoomed out or dense; full granular detail when zoomed in)
+            let visibleBars = 80;
+            try {
+                const lr = timeScale.getVisibleLogicalRange();
+                if (lr && Number.isFinite(lr.from) && Number.isFinite(lr.to)) {
+                    visibleBars = Math.max(1, lr.to - lr.from);
+                }
+            } catch {}
+
+            const thermal = isThermalGuardActive();
+            const shouldCluster =
+                lodEnabledRef.current &&
+                (visibleBars > (thermal ? 45 : 65) || filteredVisible.length > (thermal ? 28 : 42));
+            const mergeDistPx = shouldCluster
+                ? Math.min(28, Math.max(12, Math.round((visibleBars - 50) * 0.14 + (filteredVisible.length > 60 ? 6 : 0))))
+                : 0;
+            const mergeDistSq = mergeDistPx * mergeDistPx;
+
+            interface WorkingBubble {
+                row: TradeBubbleRow;
+                x: number;
+                y: number;
+                metric: number;
+                mergedCount: number;
+            }
+
+            let working: WorkingBubble[];
+            if (mergeDistPx > 0 && filteredVisible.length > 1) {
+                // Seed clusters from highest-notional bubbles first so whale anchors stay centered
+                const sortedDesc = [...filteredVisible].sort((a, b) => b.metric - a.metric);
+                const clusters: WorkingBubble[] = [];
+                for (let i = 0; i < sortedDesc.length; i++) {
+                    const item = sortedDesc[i];
+                    let target: WorkingBubble | null = null;
+                    for (let c = 0; c < clusters.length; c++) {
+                        const cl = clusters[c];
+                        if (cl.row.side !== item.row.side) continue;
+                        const dx = cl.x - item.x;
+                        const dy = cl.y - item.y;
+                        if (dx * dx + dy * dy <= mergeDistSq) {
+                            target = cl;
+                            break;
+                        }
+                    }
+                    if (!target) {
+                        clusters.push({
+                            row: { ...item.row },
+                            x: item.x,
+                            y: item.y,
+                            metric: item.metric,
+                            mergedCount: 1,
+                        });
+                    } else {
+                        const totalVol = target.row.volume + item.row.volume;
+                        const totalNotional = target.row.notional_usd + item.row.notional_usd;
+                        const weightA = Math.max(1e-9, target.metric);
+                        const weightB = Math.max(1e-9, item.metric);
+                        const totalWeight = weightA + weightB;
+                        const vwapPrice =
+                            totalVol > 0
+                                ? (target.row.price * target.row.volume + item.row.price * item.row.volume) / totalVol
+                                : target.row.price;
+                        const nextTier =
+                            (TIER_RANK[item.row.tier || 'block'] || 1) > (TIER_RANK[target.row.tier || 'block'] || 1)
+                                ? item.row.tier
+                                : target.row.tier;
+                        target.x = (target.x * weightA + item.x * weightB) / totalWeight;
+                        target.y = (target.y * weightA + item.y * weightB) / totalWeight;
+                        target.metric = totalNotional > 0 ? totalNotional : totalVol;
+                        target.mergedCount += 1;
+                        target.row = {
+                            ...target.row,
+                            price: vwapPrice,
+                            volume: totalVol,
+                            notional_usd: totalNotional,
+                            print_count: (target.row.print_count || 1) + (item.row.print_count || 1),
+                            tier: nextTier,
+                            z_score: Math.max(target.row.z_score || 0, item.row.z_score || 0),
+                            trade_time_ms: Math.max(target.row.trade_time_ms || 0, item.row.trade_time_ms || 0),
+                            live_detected_at:
+                                target.row.live_detected_at && item.row.live_detected_at
+                                    ? Math.max(target.row.live_detected_at, item.row.live_detected_at)
+                                    : target.row.live_detected_at || item.row.live_detected_at,
+                        };
+                    }
+                }
+                working = clusters;
+            } else {
+                working = filteredVisible.map((v) => ({ ...v, mergedCount: 1 }));
+            }
+
+            const statsKey = `${rawVisible.length}:${working.length}:${mergeDistPx > 0 && working.length < filteredVisible.length ? 1 : 0}`;
+            if (lastLodStatsRef.current !== statsKey) {
+                lastLodStatsRef.current = statsKey;
+                setLodStats({
+                    raw: rawVisible.length,
+                    shown: working.length,
+                    merged: mergeDistPx > 0 && working.length < filteredVisible.length,
+                });
+            }
+
+            let visibleMaxMetric = 0;
+            for (let i = 0; i < working.length; i++) {
+                if (working[i].metric > visibleMaxMetric) visibleMaxMetric = working[i].metric;
+            }
             const maxMetric = Math.max(1, visibleMaxMetric);
-            const placed: PlacedBubble[] = rawVisible.map(({ row, x, y, metric }) => {
+            const placed: PlacedBubble[] = working.map(({ row, x, y, metric, mergedCount }) => {
                 const sqrtNorm = Math.sqrt(Math.max(0, metric) / maxMetric);
                 const radius = Math.max(7, Math.min(34, (7 + sqrtNorm * 26) * userScale));
-                return { row, x, y, radius };
+                return { row, x, y, radius, mergedCount };
             });
 
             // Draw smallest bubbles first so largest whales stay prominent on top
@@ -218,7 +389,6 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
             ctx.rect(plotLeft, 0, Math.max(10, plotRight - plotLeft), cssH);
             ctx.clip();
 
-            const nowMs = Date.now();
             let hasActivePulse = false;
 
             for (let i = 0; i < placed.length; i++) {
@@ -335,12 +505,54 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
     }, [chart, series, visible]);
 
     const requestDraw = useCallback(() => {
-        if (rafIdRef.current !== null) return;
-        rafIdRef.current = requestAnimationFrame(() => {
-            rafIdRef.current = null;
-            drawBubbles();
-        });
+        const minFrameMs = isThermalGuardActive() ? 34 : 16.6;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const elapsed = now - lastDrawAtRef.current;
+
+        const scheduleRaf = () => {
+            if (rafIdRef.current !== null) return;
+            rafIdRef.current = requestAnimationFrame(() => {
+                rafIdRef.current = null;
+                lastDrawAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                drawBubbles();
+            });
+        };
+
+        if (elapsed >= minFrameMs) {
+            scheduleRaf();
+        } else if (frameCapTimerRef.current === null) {
+            frameCapTimerRef.current = setTimeout(() => {
+                frameCapTimerRef.current = null;
+                scheduleRaf();
+            }, Math.max(1, Math.ceil(minFrameMs - elapsed)));
+        }
     }, [drawBubbles]);
+
+    const handleToggleLod = useCallback(() => {
+        hoveredBubbleKeyRef.current = null;
+        setHoveredHit(null);
+        setSelectedHit(null);
+        setLodEnabled((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('cosmo_trade_bubble_lod_v1', String(next));
+            } catch {}
+            return next;
+        });
+    }, []);
+
+    const handleCycleNoiseFilter = useCallback(() => {
+        hoveredBubbleKeyRef.current = null;
+        setHoveredHit(null);
+        setSelectedHit(null);
+        setNoiseFilterMode((prev) => {
+            const next: BubbleNoiseFilterMode = prev === 'auto' ? 'whale' : prev === 'whale' ? 'all' : 'auto';
+            try {
+                localStorage.setItem('cosmo_trade_bubble_filter_v1', next);
+            } catch {}
+            return next;
+        });
+    }, []);
 
     useEffect(() => {
         requestDraw();
@@ -353,6 +565,8 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
         deltaProfileDockedRight,
         bubbleScale,
         showLabels,
+        lodEnabled,
+        noiseFilterMode,
         requestDraw,
     ]);
 
@@ -471,6 +685,10 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
                 cancelAnimationFrame(rafIdRef.current);
                 rafIdRef.current = null;
             }
+            if (frameCapTimerRef.current !== null) {
+                clearTimeout(frameCapTimerRef.current);
+                frameCapTimerRef.current = null;
+            }
             if (pulseTimerRef.current !== null) {
                 clearTimeout(pulseTimerRef.current);
                 pulseTimerRef.current = null;
@@ -493,7 +711,7 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
             <div
                 onClick={(e) => e.stopPropagation()}
                 onPointerMove={(e) => e.stopPropagation()}
-                className={`absolute ${pillBottomClass} right-2 z-20 pointer-events-auto flex items-center gap-2 px-2 py-1 rounded-lg border text-[10px] font-mono shadow-sm ${
+                className={`absolute ${pillBottomClass} right-2 z-20 pointer-events-auto flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono shadow-sm ${
                     isDark
                         ? 'bg-slate-950/90 border-white/10 text-slate-200'
                         : 'bg-white/95 border-slate-200 text-slate-800'
@@ -525,9 +743,40 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
                                 {meta?.whale_count} WHALE
                             </span>
                         )}
-                        <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 text-[9px] font-bold uppercase">
-                            {meta?.live_ticks_merged ? 'LIVE' : `p${Math.round(meta?.percentile || 95)}`}
-                        </span>
+                        <button
+                            type="button"
+                            onClick={handleCycleNoiseFilter}
+                            className={`px-1 py-0.2 rounded text-[9px] font-bold uppercase transition-colors cursor-pointer ${
+                                noiseFilterMode === 'auto'
+                                    ? 'bg-cyan-500/15 text-cyan-400 hover:bg-cyan-500/25'
+                                    : noiseFilterMode === 'whale'
+                                      ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                                      : 'bg-slate-500/15 text-slate-400 hover:bg-slate-500/25'
+                            }`}
+                            title="Cycle Volume Threshold Filter: AUTO (adaptive noise floor) → WHALE (high-impact only) → ALL"
+                        >
+                            {noiseFilterMode === 'auto' ? 'THR:AUTO' : noiseFilterMode === 'whale' ? 'THR:WHALE' : 'THR:ALL'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleToggleLod}
+                            className={`px-1 py-0.2 rounded text-[9px] font-bold uppercase transition-colors cursor-pointer ${
+                                lodEnabled
+                                    ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                                    : 'bg-slate-500/15 text-slate-400 hover:bg-slate-500/25'
+                            }`}
+                            title={
+                                lodEnabled
+                                    ? 'Dynamic LOD ON: merges nearby bubbles when zoomed out, full detail on zoom in. Click for RAW.'
+                                    : 'Dynamic LOD OFF (RAW): showing every unmerged bubble. Click to enable Dynamic LOD.'
+                            }
+                        >
+                            {lodEnabled
+                                ? lodStats.merged
+                                    ? `LOD ${lodStats.raw}→${lodStats.shown}`
+                                    : 'LOD:ON'
+                                : 'LOD:RAW'}
+                        </button>
                         {!isProUser && (
                             <span
                                 className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-amber-500/15 text-amber-400 text-[9px] font-bold"
@@ -561,11 +810,15 @@ export const TradeBubbleChartRenderer: React.FC<TradeBubbleChartRendererProps> =
                         <span className={`font-bold ${hoveredHit.row.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {hoveredHit.row.side === 'buy' ? 'Aggressive Buy' : 'Aggressive Sell'} · {(hoveredHit.row.tier || 'block').toUpperCase()}
                         </span>
-                        {(hoveredHit.row.print_count || 1) >= 2 && (
+                        {(hoveredHit.mergedCount || 1) >= 2 ? (
+                            <span className="px-1 rounded bg-cyan-500/20 text-cyan-300 font-bold">
+                                LOD ×{hoveredHit.mergedCount}
+                            </span>
+                        ) : (hoveredHit.row.print_count || 1) >= 2 ? (
                             <span className="px-1 rounded bg-purple-500/20 text-purple-300 font-bold">
                                 ×{hoveredHit.row.print_count} Sweep
                             </span>
-                        )}
+                        ) : null}
                     </div>
                     <div className="flex items-center justify-between gap-4">
                         <span className="font-bold text-slate-200">{formatCompactUsd(hoveredHit.row.notional_usd)}</span>

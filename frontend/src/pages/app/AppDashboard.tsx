@@ -942,8 +942,12 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
     const viewToRender = modalView ? prevViewRef.current : currentView;
     const isPhoneWallHunterCompact =
         isPhoneMobileUI &&
-        (viewToRender === AppView.ORDER_FLOW_HEATMAP || viewToRender === AppView.MODEL_TRAINING_STUDIO);
-    const isPhoneWallHunterPage = isPhoneMobileUI && viewToRender === AppView.ORDER_FLOW_HEATMAP;
+        (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
+            viewToRender === AppView.MODEL_TRAINING_STUDIO ||
+            viewToRender === AppView.DASHBOARD);
+    const isPhoneAppShellFullBleed =
+        isPhoneMobileUI &&
+        (viewToRender === AppView.ORDER_FLOW_HEATMAP || viewToRender === AppView.DASHBOARD);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {
@@ -1004,7 +1008,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                         </div>
 
                                         <div className="flex items-center gap-1 shrink-0">
-                                            {isPhoneWallHunterPage && (
+                                            {isPhoneAppShellFullBleed && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setIsPhoneUtilityBarOpen((v) => !v)}
@@ -1042,8 +1046,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                             <ThemeToggle />
                                         </div>
                                     </div>
-                                    {/* Mobile Row 2: Market Switcher + Telemetry + Panic + Wallet (Collapsible on Wallhunter_Bot to maximize chart height) */}
-                                    {(!isPhoneWallHunterPage || isPhoneUtilityBarOpen) && (
+                                    {/* Mobile Row 2: Market Switcher + Telemetry + Panic + Wallet (Collapsible on Wallhunter_Bot & Dashboard to maximize workspace height) */}
+                                    {(!isPhoneAppShellFullBleed || isPhoneUtilityBarOpen) && (
                                     <div className={`flex items-center justify-between gap-1.5 border-t border-slate-100 dark:border-slate-800/60 overflow-x-auto hide-scrollbar ${isPhoneWallHunterCompact ? 'px-2 py-0.5' : 'px-3 py-1.5'}`}>
                                         <div className="shrink-0">
                                             <MarketSwitcher />
@@ -1169,7 +1173,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                 </div>
                             )}
                         </header>
-                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain relative ${isPhoneWallHunterPage ? 'p-0' : isPhoneWallHunterCompact ? 'p-1' : isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`}>
+                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 ${isPhoneAppShellFullBleed ? 'overflow-hidden p-0' : `overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain ${isPhoneWallHunterCompact ? 'p-1' : isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`} relative`}>
                             <Suspense fallback={<div className="flex items-center justify-center h-full min-h-[240px] text-slate-400 text-xs">Loading module...</div>}>
                                 <DashboardContentRouter
                                     viewToRender={viewToRender}

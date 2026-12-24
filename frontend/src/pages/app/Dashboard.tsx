@@ -59,6 +59,7 @@ import MarketStatusWidget from '@/components/features/market/MarketStatusWidget'
 import EconomicCalendarWidget from '@/components/features/market/EconomicCalendarWidget';
 import LiveMarketPulseBar from '@/components/features/dashboard/LiveMarketPulseBar';
 import SaasQuotaAndActivityPanel from '@/components/features/dashboard/SaasQuotaAndActivityPanel';
+import MobileDashboardShell from '@/components/features/dashboard/MobileDashboardShell';
 import AccountRiskGuardPanel from '@/components/features/settings/AccountRiskGuardPanel';
 import { useMarketStore } from '@/store/marketStore';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
@@ -856,12 +857,19 @@ const Dashboard: React.FC = () => {
     ];
 
     if (isLoading && !dashboardData) {
-        return <DashboardSkeleton />;
+        return isPhoneMobileUI ? (
+            <div className="h-full overflow-y-auto p-3">
+                <DashboardSkeleton />
+            </div>
+        ) : (
+            <DashboardSkeleton />
+        );
     }
 
     if (loadError && !dashboardData) {
         return (
-            <div className="rounded-2xl bg-white dark:bg-[#070b14] border border-rose-500/35 p-6 sm:p-8 text-center space-y-3 shadow-sm">
+            <div className={isPhoneMobileUI ? 'h-full overflow-y-auto p-3 flex items-center justify-center' : ''}>
+            <div className="w-full rounded-2xl bg-white dark:bg-[#070b14] border border-rose-500/35 p-6 sm:p-8 text-center space-y-3 shadow-sm">
                 <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
                     <ShieldAlert className="w-5 h-5" />
                 </div>
@@ -881,6 +889,102 @@ const Dashboard: React.FC = () => {
                     <span>{isRefreshing ? 'Retrying...' : 'Retry Now'}</span>
                 </button>
             </div>
+            </div>
+        );
+    }
+
+    if (isPhoneMobileUI) {
+        return (
+            <>
+                <MobileDashboardShell
+                    displayName={displayName}
+                    wsStatus={wsStatus}
+                    equitySource={equitySource}
+                    equitySourceBadge={equitySourceBadge}
+                    pulseInfo={pulseInfo}
+                    planTier={userProfile?.plan_tier}
+                    isSuperuser={userProfile?.is_superuser}
+                    connectedKeysCount={connectedKeysCount}
+                    isRefreshing={isRefreshing}
+                    isSyncingExchanges={isSyncingExchanges}
+                    loadError={loadError}
+                    onRefresh={() => fetchDashboard(true, false)}
+                    onSyncExchanges={() => fetchDashboard(true, true)}
+                    goToView={goToView}
+                    setGlobalSymbol={setGlobalSymbol}
+                    activeMarket={activeMarket}
+                    dashboardData={dashboardData}
+                    analyticsData={analyticsData}
+                    totalPortfolioValue={totalPortfolioValue}
+                    profit24h={profit24h}
+                    equityChange24h={equityChange24h}
+                    totalBots={totalBots}
+                    totalBotsConfigured={totalBotsConfigured}
+                    winRate={winRate}
+                    bots={bots}
+                    filteredBots={filteredBots}
+                    botFilter={botFilter}
+                    setBotFilter={setBotFilter}
+                    togglingBotKey={togglingBotKey}
+                    onToggleBot={handleToggleBot}
+                    isStoppingAll={isStoppingAll}
+                    onStopAllBots={handleStopAllBots}
+                    recentTrades={recentTrades}
+                    activeMonitors={activeMonitors}
+                    recentBacktests={recentBacktests}
+                    activityTab={activityTab}
+                    setActivityTab={setActivityTab}
+                    portfolioValueData={portfolioValueData}
+                    portfolioAllocationData={portfolioAllocationData}
+                    activeTimeframe={activeTimeframe}
+                    setActiveTimeframe={setActiveTimeframe}
+                    curveDeltaPct={curveDeltaPct}
+                    onboardingSteps={onboardingSteps}
+                    completedOnboarding={completedOnboarding}
+                    showOnboarding={showOnboarding}
+                    axisColor={axisColor}
+                    gridColor={gridColor}
+                    tooltipStyle={tooltipStyle}
+                    formatCurrencyValue={formatCurrencyValue}
+                    engineMeta={ENGINE_META}
+                />
+                <SmartStopBotModal
+                    isOpen={Boolean(smartStopTarget)}
+                    botName={smartStopTarget?.bot.name || 'Trading Bot'}
+                    symbol={smartStopTarget?.liveState.symbol || smartStopTarget?.bot.market}
+                    isPaperTrading={smartStopTarget?.liveState.is_paper_trading ?? smartStopTarget?.bot.is_paper_trading}
+                    tradingMode={smartStopTarget?.liveState.trading_mode}
+                    position={smartStopTarget?.liveState.position}
+                    isSubmitting={isSmartStopping}
+                    onClose={() => !isSmartStopping && setSmartStopTarget(null)}
+                    onConfirmKeepPosition={async () => {
+                        if (!smartStopTarget) return;
+                        setIsSmartStopping(true);
+                        try {
+                            await executeUnifiedBotAction(smartStopTarget.bot, 'stop', {
+                                liquidatePositions: false,
+                                cancelExchangeOrders: false,
+                            });
+                            setSmartStopTarget(null);
+                        } finally {
+                            setIsSmartStopping(false);
+                        }
+                    }}
+                    onConfirmClosePosition={async () => {
+                        if (!smartStopTarget) return;
+                        setIsSmartStopping(true);
+                        try {
+                            await executeUnifiedBotAction(smartStopTarget.bot, 'stop', {
+                                liquidatePositions: true,
+                                cancelExchangeOrders: true,
+                            });
+                            setSmartStopTarget(null);
+                        } finally {
+                            setIsSmartStopping(false);
+                        }
+                    }}
+                />
+            </>
         );
     }
 

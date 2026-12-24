@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
     Activity,
     ChevronDown,
@@ -28,6 +29,7 @@ import {
 } from '@/constants';
 import type { Trade, Exchange, Timeframe } from '@/types';
 import SmartOrderForm from '@/components/features/trading/SmartOrderForm';
+import MobileLiveMarketShell from '@/components/features/market/MobileLiveMarketShell';
 import { getThermalProfile, isThermalGuardActive } from '@/utils/deviceProfile';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useViewportProfile } from '@/hooks/useViewportProfile';
@@ -400,6 +402,7 @@ const ConnectExchangeModal: React.FC<{
     onSetActive: (id: string) => void;
     activeExchangeId: string;
     thermalGuard: boolean;
+    isPhoneMobileUI: boolean;
 }> = ({
     isOpen,
     onClose,
@@ -408,6 +411,7 @@ const ConnectExchangeModal: React.FC<{
     onSetActive,
     activeExchangeId,
     thermalGuard,
+    isPhoneMobileUI,
 }) => {
     const [apiKey, setApiKey] = useState('');
     const [apiSecret, setApiSecret] = useState('');
@@ -424,7 +428,7 @@ const ConnectExchangeModal: React.FC<{
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [isOpen, onClose]);
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
     const handleConnect = async (exchangeId: string) => {
         setIsTesting(true);
@@ -445,18 +449,25 @@ const ConnectExchangeModal: React.FC<{
         }
     };
 
-    return (
+    return createPortal(
         <div
-            className={`fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 ${
-                thermalGuard ? '' : 'backdrop-blur-md'
-            }`}
+            className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99985] flex ${
+                isPhoneMobileUI ? 'items-end justify-center p-0' : 'items-center justify-center p-4'
+            } bg-slate-950/75 ${thermalGuard ? '' : 'backdrop-blur-md'}`}
             onClick={onClose}
         >
             <div
-                className="relative w-full max-w-xl rounded-2xl bg-white dark:bg-[#070b14] shadow-2xl border border-slate-200 dark:border-cyan-500/30 flex flex-col overflow-hidden"
+                className={`cosmo-phone-glass-sheet relative w-full max-w-xl ${
+                    isPhoneMobileUI ? 'rounded-t-3xl rounded-b-none max-h-[86dvh]' : 'rounded-2xl'
+                } bg-white dark:bg-[#070b14] shadow-2xl border border-slate-200 dark:border-cyan-500/30 flex flex-col overflow-hidden`}
                 onClick={(e) => e.stopPropagation()}
             >
-                <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400" />
+                <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 shrink-0" />
+                {isPhoneMobileUI && (
+                    <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25" />
+                    </div>
+                )}
                 <header className="flex justify-between items-center px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02]">
                     <div className="flex items-center gap-2.5">
                         <div className="p-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-600 dark:text-cyan-300">
@@ -480,7 +491,7 @@ const ConnectExchangeModal: React.FC<{
                     </button>
                 </header>
 
-                <div className="p-4 sm:p-5 space-y-2.5 overflow-y-auto max-h-[65vh]">
+                <div className={`p-4 sm:p-5 space-y-2.5 overflow-y-auto ${isPhoneMobileUI ? 'flex-1 min-h-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'max-h-[65vh]'}`}>
                     {exchanges.map((exchange) => {
                         const isActive = activeExchangeId === exchange.id;
                         const isExpanded = selectedExchangeId === exchange.id && !exchange.isConnected;
@@ -592,7 +603,8 @@ const ConnectExchangeModal: React.FC<{
                     })}
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };
 
@@ -1222,7 +1234,11 @@ const Market: React.FC = () => {
         <div
             data-viewport-lock={!stackMarketVertically ? 'true' : undefined}
             className={`flex flex-col ${
-                stackMarketVertically ? 'min-h-full gap-3 overflow-y-auto pb-6' : 'h-full gap-3 overflow-hidden'
+                isPhoneMobileUI
+                    ? 'h-full overflow-hidden'
+                    : stackMarketVertically
+                        ? 'min-h-full gap-3 overflow-y-auto pb-6'
+                        : 'h-full gap-3 overflow-hidden'
             }`}
         >
             {isModalOpen && (
@@ -1234,9 +1250,66 @@ const Market: React.FC = () => {
                     onSetActive={handleSetActive}
                     activeExchangeId={activeExchangeId}
                     thermalGuard={thermalGuard}
+                    isPhoneMobileUI={isPhoneMobileUI}
                 />
             )}
 
+            {isPhoneMobileUI ? (
+                <MobileLiveMarketShell
+                    activeMarket={activeMarket}
+                    activePair={activePair}
+                    setActivePair={setActivePair}
+                    baseCoin={baseCoin}
+                    quoteCoin={quoteCoin}
+                    activeTimeframe={activeTimeframe}
+                    setActiveTimeframe={setActiveTimeframe}
+                    activeExchange={activeExchange}
+                    wsConnected={wsConnected}
+                    thermalGuard={thermalGuard}
+                    lastPrice={lastPrice}
+                    priceUpdateStatus={priceUpdateStatus}
+                    change24h={change24h}
+                    changePercent24h={changePercent24h}
+                    isPositive={isPositive}
+                    high24h={high24h}
+                    low24h={low24h}
+                    volume24h={volume24h}
+                    bids={bids}
+                    asks={asks}
+                    spread={spread}
+                    spreadPercent={spreadPercent}
+                    recentTrades={recentTrades}
+                    watchlist={currentWatchlist}
+                    watchlistSearch={watchlistSearch}
+                    setWatchlistSearch={setWatchlistSearch}
+                    widgetKey={widgetKey}
+                    isChartFullScreen={isChartFullScreen}
+                    onToggleFullScreen={toggleFullScreen}
+                    onOpenExchangeModal={() => setIsModalOpen(true)}
+                    activeOrderFormTab={activeOrderFormTab}
+                    setActiveOrderFormTab={setActiveOrderFormTab}
+                    activeOrderType={activeOrderType}
+                    setActiveOrderType={setActiveOrderType}
+                    isSmartOrderMode={isSmartOrderMode}
+                    setIsSmartOrderMode={setIsSmartOrderMode}
+                    orderAmount={orderAmount}
+                    setOrderAmount={setOrderAmount}
+                    orderPrice={orderPrice}
+                    setOrderPrice={setOrderPrice}
+                    orderAmountSlider={orderAmountSlider}
+                    setOrderAmountSlider={setOrderAmountSlider}
+                    onPercentChange={handlePercentChange}
+                    walletBalance={walletBalance}
+                    hasMatchingApiKey={Boolean(matchingApiKey?.id)}
+                    isLoadingBalance={isLoadingBalance}
+                    onRefreshBalance={() => fetchWalletBalance(true)}
+                    estOrderNotional={estOrderNotional}
+                    estFeeUsd={estFeeUsd}
+                    isSubmittingOrder={isSubmittingOrder}
+                    onSubmitOrder={handleSubmitOrder}
+                />
+            ) : (
+            <>
             {/* Breaking News Wire */}
             <NewsTickerBar thermalGuard={thermalGuard} />
 
@@ -1877,10 +1950,12 @@ const Market: React.FC = () => {
                     </div>
                 </div>
             </div>
+            </>
+            )}
 
-            {/* Fullscreen Chart Modal */}
-            {isChartFullScreen && (
-                <div className="fixed inset-0 z-[100] bg-white dark:bg-[#070b14] p-0">
+            {/* Fullscreen Chart Modal (Portaled to document.body to prevent any header overlap) */}
+            {isChartFullScreen && typeof document !== 'undefined' && createPortal(
+                <div className="fixed inset-0 z-[99990] bg-white dark:bg-[#070b14] p-0">
                     <div
                         id={`tv_chart_container_fullscreen_${widgetKey}`}
                         className="w-full h-full"
@@ -1888,12 +1963,17 @@ const Market: React.FC = () => {
                     <button
                         type="button"
                         onClick={toggleFullScreen}
-                        className="fixed top-4 right-4 z-20 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/90 text-white border border-white/15 text-xs font-mono font-bold cursor-pointer hover:bg-slate-800"
+                        className={`fixed ${
+                            isPhoneMobileUI
+                                ? 'bottom-[max(1rem,env(safe-area-inset-bottom))] right-3 z-[99995]'
+                                : 'top-4 right-4 z-20'
+                        } inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/90 text-white border border-white/15 text-xs font-mono font-bold cursor-pointer hover:bg-slate-800 shadow-lg`}
                     >
                         <CollapseIcon />
                         <span>Exit Fullscreen</span>
                     </button>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

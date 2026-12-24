@@ -947,7 +947,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.DASHBOARD ||
             viewToRender === AppView.CUSTOM_ML_MODELS ||
             viewToRender === AppView.BACKTESTER ||
-            viewToRender === AppView.PORTFOLIO);
+            viewToRender === AppView.PORTFOLIO ||
+            viewToRender === AppView.MARKET);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
@@ -955,7 +956,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.MODEL_TRAINING_STUDIO ||
             viewToRender === AppView.CUSTOM_ML_MODELS ||
             viewToRender === AppView.BACKTESTER ||
-            viewToRender === AppView.PORTFOLIO);
+            viewToRender === AppView.PORTFOLIO ||
+            viewToRender === AppView.MARKET);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {
@@ -1173,7 +1175,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                     </div>
                                 </div>
                             )}
-                            {viewToRender === AppView.MARKET && (
+                            {viewToRender === AppView.MARKET && !isPhoneMobileUI && (
                                 <div className="border-t border-slate-200 dark:border-slate-800/80">
                                     <MarketTicker
                                         onCoinClick={(coinSym) => useMarketStore.getState().setGlobalSymbol(`${coinSym}/USDT`)}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import EnsembleBuilder from '@/components/ml/EnsembleBuilder';
 import { BrainCircuit, Play, Settings, Activity, Layers, Target, Cpu, CheckCircle2, XCircle, Loader2, Globe, Terminal, Database } from 'lucide-react';
@@ -1318,7 +1319,8 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                 )}
             </div>
 
-            {/* Live Execution Terminal Modal */}
+            {/* Live Execution Terminal Modal (Portaled to document.body to prevent any header/dock z-index overlap) */}
+            {typeof document !== 'undefined' && createPortal(
             <AnimatePresence>
                 {showTerminal && (
                     <motion.div 
@@ -1326,11 +1328,11 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                         animate={{ opacity: 1, scale: 1 }}
                         exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                         onClick={isPhoneMobileUI ? () => setShowTerminal(false) : undefined}
-                        className={`fixed inset-0 z-[100] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
+                        className={`fixed inset-0 z-[99985] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
                     >
                         <div
                             onClick={(e) => e.stopPropagation()}
-                            className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[88dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
+                            className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[72dvh] max-h-[600px]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
                         >
                             {!isPhoneMobileUI && (
                                 <button 
@@ -1348,20 +1350,38 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                     </div>
                                 )}
                                 {/* Header */}
-                                <div className={`${isPhoneMobileUI ? 'px-3 py-2.5' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between flex-shrink-0 gap-2`}>
-                                    <div className="flex items-center gap-2 min-w-0">
-                                        <Terminal className={`${isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} text-cyan-400 shrink-0`} />
-                                        <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} font-mono text-cyan-100 tracking-wider font-bold truncate`}>LIVE_CONSOLE_OUTPUT</span>
+                                <div className={`${isPhoneMobileUI ? 'px-3 py-2' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between flex-shrink-0 gap-2`}>
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                        <Terminal className={`${isPhoneMobileUI ? 'w-3.5 h-3.5' : 'w-5 h-5'} text-cyan-400 shrink-0`} />
+                                        <span className={`${isPhoneMobileUI ? 'text-[11px]' : 'text-sm'} font-mono text-cyan-100 tracking-wider font-bold truncate`}>
+                                            {isPhoneMobileUI ? 'LIVE CONSOLE' : 'LIVE_CONSOLE_OUTPUT'}
+                                        </span>
+                                        {isPhoneMobileUI && activeJob && (
+                                            <span className="px-1.5 py-0.5 rounded bg-teal-500/20 border border-teal-400/35 text-[9.5px] font-mono font-bold text-teal-200 shrink-0">
+                                                {Math.floor(activeJob.progress || 0)}%
+                                            </span>
+                                        )}
                                     </div>
                                     {isPhoneMobileUI ? (
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowTerminal(false)}
-                                            className="p-1 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer shrink-0"
-                                            aria-label="Close terminal"
-                                        >
-                                            <XCircle className="w-5 h-5" />
-                                        </button>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                            {isTraining && (
+                                                <button
+                                                    type="button"
+                                                    onClick={handleCancelTraining}
+                                                    className="h-7 px-2 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[9.5px] font-mono font-bold cursor-pointer"
+                                                >
+                                                    Stop
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowTerminal(false)}
+                                                className="w-7 h-7 rounded-lg bg-white/10 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                                                aria-label="Close terminal"
+                                            >
+                                                <XCircle className="w-4 h-4" />
+                                            </button>
+                                        </div>
                                     ) : (
                                         <div className="flex gap-2">
                                             <div className="w-3.5 h-3.5 rounded-full bg-red-500/50 border border-red-400 shadow-[0_0_10px_#ef4444]"></div>
@@ -1504,7 +1524,9 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                         </div>
                     </motion.div>
                 )}
-            </AnimatePresence>
+            </AnimatePresence>,
+            document.body
+            )}
         </>
     );
 };

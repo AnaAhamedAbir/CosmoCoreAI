@@ -269,8 +269,8 @@ export const ForexModelCard: React.FC<ForexModelCardProps> = ({
 
             {/* Signal Settings & Progress Modal */}
             {showSettingsModal && ReactDOM.createPortal(
-                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={(e) => e.stopPropagation()}>
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/50 rounded-2xl w-full max-w-md p-6 shadow-2xl relative overflow-hidden" onClick={e => e.stopPropagation()}>
+                <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={(e) => e.stopPropagation()}>
+                    <div className="cosmo-phone-glass-sheet bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/50 rounded-2xl w-full max-w-md p-6 shadow-2xl relative overflow-hidden" onClick={e => e.stopPropagation()}>
                         <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-amber-500 to-orange-500"></div>
 
                         <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2 tracking-tight flex items-center gap-2">

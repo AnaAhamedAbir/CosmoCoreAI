@@ -19,6 +19,7 @@ import { Download, Database, Play, Rocket, RotateCcw, Sliders, Sparkles } from '
 import { mlModelsService } from '@/services/mlModelsService';
 import { trainingStudioToolsService } from '@/services/trainingStudioToolsService';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { OptunaTrialsChart } from '@/components/ml/OptunaTrialsChart';
 import { PaperReplayPreview } from '@/components/ml/PaperReplayPreview';
 
@@ -58,6 +59,7 @@ function isRLArchitecture(algorithm?: string): boolean {
 
 export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = ({ data, algorithm }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const tooltipStyle = {
         backgroundColor: isDark ? '#111827' : '#ffffff',
@@ -139,13 +141,24 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
 
             {/* 1. Feature Importance */}
             {hasFeatureImportance && (
-                <div className="bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-xl p-5">
+                <div className={`bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-xl ${isPhoneMobileUI ? 'p-3' : 'p-5'}`}>
                     <h3 className="text-sm font-bold text-slate-700 dark:text-gray-300 mb-4">Feature Importance</h3>
                     <div className="h-64">
                         <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={data.featureImportance} layout="vertical" margin={{ top: 5, right: 30, left: 40, bottom: 5 }}>
+                            <BarChart
+                                data={data.featureImportance}
+                                layout="vertical"
+                                margin={isPhoneMobileUI ? { top: 4, right: 10, left: 4, bottom: 4 } : { top: 5, right: 30, left: 40, bottom: 5 }}
+                            >
                                 <XAxis type="number" hide />
-                                <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} tick={{ fill: isDark ? '#9CA3AF' : '#475569', fontSize: 12 }} width={130} />
+                                <YAxis
+                                    dataKey="name"
+                                    type="category"
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tick={{ fill: isDark ? '#9CA3AF' : '#475569', fontSize: isPhoneMobileUI ? 10 : 12 }}
+                                    width={isPhoneMobileUI ? 90 : 130}
+                                />
                                 <RechartsTooltip cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)' }} contentStyle={tooltipStyle} />
                                 <Bar dataKey="value" radius={[0, 4, 4, 0]}>
                                     {data.featureImportance.map((_: any, index: number) => (
@@ -252,7 +265,7 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                                     const dots = data.shapSummary.filter((s: any) => String(s.feature) === feature);
                                     return (
                                         <div key={feature} className="flex items-center gap-2">
-                                            <div className="w-32 text-[10px] text-slate-600 dark:text-gray-400 truncate text-right font-bold" title={feature}>
+                                            <div className={`${isPhoneMobileUI ? 'w-24' : 'w-32'} text-[10px] text-slate-600 dark:text-gray-400 truncate text-right font-bold`} title={feature}>
                                                 {feature}
                                             </div>
                                             <div className="flex-1 relative h-6 bg-slate-200 dark:bg-white/5 rounded">
@@ -433,6 +446,7 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
     onRetrainSuccess,
 }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const [config, setConfig] = useState<any>(null);
     const [explainData, setExplainData] = useState<any>(null);
@@ -509,40 +523,60 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
     ];
 
     return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 animate-backdrop-fade-in" onClick={onClose}>
-            <div className="absolute inset-0 bg-slate-900/55 dark:bg-black/70 backdrop-blur-md"></div>
+        <div className={`fixed inset-0 z-[100] flex ${isPhoneMobileUI ? 'items-end p-0' : 'items-center justify-center p-4'} animate-backdrop-fade-in`} onClick={onClose}>
+            <div className="cosmo-phone-glass-backdrop absolute inset-0 bg-slate-900/55 dark:bg-black/70 backdrop-blur-md"></div>
 
             <div
-                className="w-full max-w-5xl max-h-[90vh] rounded-3xl flex flex-col overflow-hidden relative animate-modal-content-slide-down z-10"
-                style={{
-                    background: isDark
-                        ? 'linear-gradient(145deg, rgba(15,20,30,0.97) 0%, rgba(5,10,15,0.99) 100%)'
-                        : 'linear-gradient(145deg, rgba(255,255,255,0.99) 0%, rgba(248,250,252,0.99) 100%)',
-                    boxShadow: isDark
-                        ? '0 0 0 1px rgba(255,255,255,0.08), 0 30px 60px -10px rgba(0,0,0,0.85)'
-                        : '0 0 0 1px rgba(15,23,42,0.08), 0 25px 50px -10px rgba(15,23,42,0.2)',
-                }}
+                className={`cosmo-phone-glass-sheet w-full max-w-5xl ${isPhoneMobileUI ? 'h-[92dvh] rounded-t-3xl rounded-b-none border-t border-slate-200 dark:border-white/[0.14]' : 'max-h-[90vh] rounded-3xl'} flex flex-col overflow-hidden relative animate-modal-content-slide-down z-10`}
+                style={
+                    isPhoneMobileUI
+                        ? undefined
+                        : {
+                              background: isDark
+                                  ? 'linear-gradient(145deg, rgba(15,20,30,0.97) 0%, rgba(5,10,15,0.99) 100%)'
+                                  : 'linear-gradient(145deg, rgba(255,255,255,0.99) 0%, rgba(248,250,252,0.99) 100%)',
+                              boxShadow: isDark
+                                  ? '0 0 0 1px rgba(255,255,255,0.08), 0 30px 60px -10px rgba(0,0,0,0.85)'
+                                  : '0 0 0 1px rgba(15,23,42,0.08), 0 25px 50px -10px rgba(15,23,42,0.2)',
+                          }
+                }
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 shrink-0"></div>
+                {isPhoneMobileUI && (
+                    <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25" />
+                    </div>
+                )}
 
                 {/* Header */}
-                <div className="p-5 md:p-6 flex flex-wrap justify-between items-center gap-4 border-b border-slate-200 dark:border-white/10 shrink-0">
-                    <div>
-                        <h2 className="text-xl md:text-2xl font-black tracking-tight text-slate-900 dark:text-white">
-                            {modelName}
-                        </h2>
-                        <p className="text-xs text-slate-500 dark:text-gray-400 font-mono mt-0.5">
-                            Model ID: {modelId} {config?.symbol && config.symbol !== 'N/A' ? `• ${config.symbol} (${config.timeframe})` : ''}
-                        </p>
+                <div className={`${isPhoneMobileUI ? 'px-3.5 py-2.5 space-y-2' : 'p-5 md:p-6 flex flex-wrap justify-between items-center gap-4'} border-b border-slate-200 dark:border-white/10 shrink-0`}>
+                    <div className={isPhoneMobileUI ? 'flex items-start justify-between gap-2' : ''}>
+                        <div className="min-w-0">
+                            <h2 className={`${isPhoneMobileUI ? 'text-base' : 'text-xl md:text-2xl'} font-black tracking-tight text-slate-900 dark:text-white truncate`}>
+                                {modelName}
+                            </h2>
+                            <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-gray-400 font-mono mt-0.5 truncate">
+                                ID: {modelId} {config?.symbol && config.symbol !== 'N/A' ? `• ${config.symbol} (${config.timeframe})` : ''}
+                            </p>
+                        </div>
+                        {isPhoneMobileUI && (
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-gray-300 shrink-0"
+                            >
+                                &times;
+                            </button>
+                        )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className={`${isPhoneMobileUI ? 'flex items-center gap-1.5 overflow-x-auto hide-scrollbar pb-0.5' : 'flex flex-wrap items-center gap-2'}`}>
                         {onDeployModel && (
                             <button
                                 type="button"
                                 onClick={() => onDeployModel(modelId, config?.symbol !== 'N/A' ? config?.symbol : undefined, config?.timeframe !== 'N/A' ? config?.timeframe : undefined)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md hover:opacity-95"
+                                className={`shrink-0 inline-flex items-center gap-1.5 ${isPhoneMobileUI ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3.5 py-2 text-xs'} rounded-xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md hover:opacity-95`}
                             >
                                 <Rocket className="w-3.5 h-3.5" />
                                 Deploy Bot
@@ -553,7 +587,7 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
                             type="button"
                             onClick={handleQuickRetrain}
                             disabled={isQuickRetraining}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-purple-500/35 bg-purple-500/10 text-purple-700 dark:text-purple-300 hover:bg-purple-500/20 disabled:opacity-50"
+                            className={`shrink-0 inline-flex items-center gap-1.5 ${isPhoneMobileUI ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-2 text-xs'} rounded-xl font-bold border border-purple-500/35 bg-purple-500/10 text-purple-700 dark:text-purple-300 hover:bg-purple-500/20 disabled:opacity-50`}
                         >
                             <RotateCcw className={`w-3.5 h-3.5 ${isQuickRetraining ? 'animate-spin' : ''}`} />
                             {isQuickRetraining ? 'Queuing...' : '1-Click Retrain'}
@@ -563,7 +597,7 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
                             type="button"
                             onClick={handleDownloadDataset}
                             disabled={isDownloadingData}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-50"
+                            className={`shrink-0 inline-flex items-center gap-1.5 ${isPhoneMobileUI ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-2 text-xs'} rounded-xl font-bold border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-50`}
                         >
                             <Database className="w-3.5 h-3.5" />
                             {isDownloadingData ? 'Downloading...' : 'Dataset'}
@@ -573,24 +607,26 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
                             type="button"
                             onClick={handleDownloadBundle}
                             disabled={isDownloading}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                            className={`shrink-0 inline-flex items-center gap-1.5 ${isPhoneMobileUI ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-2 text-xs'} rounded-xl font-bold border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50`}
                         >
                             <Download className="w-3.5 h-3.5" />
                             {isDownloading ? 'Zipping...' : 'Bundle (.zip)'}
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 flex items-center justify-center text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white transition-all"
-                        >
-                            &times;
-                        </button>
+                        {!isPhoneMobileUI && (
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 flex items-center justify-center text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white transition-all"
+                            >
+                                &times;
+                            </button>
+                        )}
                     </div>
                 </div>
 
                 {/* 4-Tab Bar */}
-                <div className="px-6 pt-4 shrink-0">
+                <div className={`${isPhoneMobileUI ? 'px-3 pt-2.5' : 'px-6 pt-4'} shrink-0`}>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 bg-slate-100 dark:bg-black/40 rounded-2xl border border-slate-200 dark:border-white/10">
                         {TABS.map((t) => {
                             const active = activeTab === t.key;
@@ -599,14 +635,14 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
                                     key={t.key}
                                     type="button"
                                     onClick={() => setActiveTab(t.key)}
-                                    className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                    className={`${isPhoneMobileUI ? 'py-1.5 px-2 text-[10.5px]' : 'py-2 px-3 text-xs'} rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all ${
                                         active
                                             ? 'bg-white dark:bg-white/10 text-slate-900 dark:text-white shadow-sm'
                                             : 'text-slate-500 dark:text-gray-400 hover:text-slate-800 dark:hover:text-white'
                                     }`}
                                 >
                                     {t.icon}
-                                    {t.label}
+                                    <span className="truncate">{t.label}</span>
                                 </button>
                             );
                         })}
@@ -614,7 +650,7 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
                 </div>
 
                 {/* Scrollable Body */}
-                <div className="p-6 overflow-y-auto flex-1 custom-scrollbar">
+                <div className={`${isPhoneMobileUI ? 'p-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'p-6'} overflow-y-auto flex-1 min-h-0 custom-scrollbar`}>
                     {activeTab === 'replay' ? (
                         <PaperReplayPreview modelId={modelId} />
                     ) : activeTab === 'optuna' ? (

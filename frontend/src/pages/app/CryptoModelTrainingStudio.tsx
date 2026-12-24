@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { BrainCircuit, Play, Square, Settings, Database, Activity, Terminal, CheckCircle2, XCircle, Loader2, Trash2, Zap, Layers, Check, Target, Cpu, GitCompare, Bookmark, Rocket } from 'lucide-react';
 import { mlTrainingService, TrainingJob } from '@/services/mlTrainingService';
@@ -345,6 +346,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
     const [showPresetsModal, setShowPresetsModal] = useState(false);
     const [showDeployModal, setShowDeployModal] = useState(false);
     const [showMobileToolsSheet, setShowMobileToolsSheet] = useState(false);
+    const [mobileTvChartTrigger, setMobileTvChartTrigger] = useState(0);
     const [deployModelId, setDeployModelId] = useState<string | null>(null);
     const { isPhoneMobileUI } = useDeviceProfile();
     const [mobileColumnTab, setMobileColumnTab] = useState<'all' | 'core' | 'neural' | 'data'>(() =>
@@ -976,8 +978,8 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             });
             setCurrentJob(job);
 
-            // Auto-open visualizer for live scraping, hybrid, hybrid_deep, but not for RL training
-            if (!algorithm.includes('-RL') && (isDeepTraining || dataSource === 'hybrid' || dataSource === 'l2_orderbook' || dataSource === 'hybrid_deep')) {
+            // Auto-open visualizer on Desktop/Tablet only (on phones avoid stacking two modals over Live Console)
+            if (!isPhoneMobileUI && !algorithm.includes('-RL') && (isDeepTraining || dataSource === 'hybrid' || dataSource === 'l2_orderbook' || dataSource === 'hybrid_deep')) {
                 setShowVisualizer(true);
             }
         } catch (error) {
@@ -3388,11 +3390,21 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 setShowDeployModal(true);
                             }}
                             onOpenVisualizer={() => setShowVisualizer(true)}
+                            onOpenChart={() => setMobileTvChartTrigger((n) => n + 1)}
                         />
+                        <div className="hidden" aria-hidden="true">
+                            <FloatingTVChartButton
+                                symbol={symbol}
+                                exchange={exchange}
+                                size="sm"
+                                externalOpenTrigger={mobileTvChartTrigger}
+                            />
+                        </div>
                     </>
                 )}
 
-                {/* Live Execution Terminal Modal */}
+                {/* Live Execution Terminal Modal (Portaled to document.body to prevent any header/dock z-index overlap) */}
+                {typeof document !== 'undefined' && createPortal(
                 <AnimatePresence>
                     {showTerminal && (
                         <motion.div 
@@ -3400,11 +3412,11 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             animate={{ opacity: 1, scale: 1 }}
                             exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                             onClick={isPhoneMobileUI ? () => setShowTerminal(false) : undefined}
-                            className={`fixed inset-0 z-[100] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
+                            className={`fixed inset-0 z-[99985] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
                         >
                             <div
                                 onClick={(e) => e.stopPropagation()}
-                                className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[88dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
+                                className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[72dvh] max-h-[600px]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
                             >
                                 {!isPhoneMobileUI && (
                                     <button 
@@ -3429,21 +3441,43 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                         </div>
                                     )}
                                     {/* Header */}
-                        <div className={`${isPhoneMobileUI ? 'px-3 py-2.5' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between gap-2`}>
-                            <div className="flex items-center gap-2 min-w-0">
-                                <Terminal className={`${isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} text-cyan-400 shrink-0`} />
-                                <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} font-mono text-cyan-100 tracking-wider font-bold truncate`}>LIVE_CONSOLE_OUTPUT</span>
+                        <div className={`${isPhoneMobileUI ? 'px-3 py-2' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between gap-2 shrink-0`}>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <Terminal className={`${isPhoneMobileUI ? 'w-3.5 h-3.5' : 'w-5 h-5'} text-cyan-400 shrink-0`} />
+                                <span className={`${isPhoneMobileUI ? 'text-[11px]' : 'text-sm'} font-mono text-cyan-100 tracking-wider font-bold truncate`}>
+                                    {isPhoneMobileUI ? 'LIVE CONSOLE' : 'LIVE_CONSOLE_OUTPUT'}
+                                </span>
+                                {isPhoneMobileUI && currentJob && (
+                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/35 text-[9.5px] font-mono font-bold text-cyan-200 shrink-0">
+                                        {currentJob.progress.toFixed(0)}%
+                                    </span>
+                                )}
                             </div>
                             {isPhoneMobileUI ? (
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                    <FloatingTVChartButton symbol={symbol} exchange={exchange} size="sm" />
+                                <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowVisualizer(true)}
+                                        className="h-7 px-2 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                        <Activity className="w-3 h-3" /> Viz
+                                    </button>
+                                    {isTraining && (
+                                        <button
+                                            type="button"
+                                            onClick={handleCancelTraining}
+                                            className="h-7 px-2 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[9.5px] font-mono font-bold cursor-pointer"
+                                        >
+                                            Stop
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => setShowTerminal(false)}
-                                        className="p-1 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer shrink-0"
+                                        className="w-7 h-7 rounded-lg bg-white/10 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
                                         aria-label="Close terminal"
                                     >
-                                        <XCircle className="w-5 h-5" />
+                                        <XCircle className="w-4 h-4" />
                                     </button>
                                 </div>
                             ) : (
@@ -3649,7 +3683,9 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             </div>
                         </motion.div>
                     )}
-                </AnimatePresence>
+                </AnimatePresence>,
+                document.body
+                )}
             </div>
 
             {/* Visualizer Floating Modal */}

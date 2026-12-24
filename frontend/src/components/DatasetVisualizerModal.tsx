@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createChart, IChartApi, ISeriesApi, Time, CandlestickSeries, HistogramSeries, LineSeries } from 'lightweight-charts';
 import { X, Maximize2, Minimize2, Activity } from 'lucide-react';
@@ -283,19 +284,19 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
         };
     }, [isOpen, symbol]);
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
-    return (
+    return createPortal(
         <AnimatePresence>
             <motion.div
                 initial={{ opacity: 0, y: 50, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 50, scale: 0.95 }}
-                className={`fixed z-[9999] bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-2xl overflow-hidden flex flex-col ${
+                className={`fixed z-[99992] bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-2xl overflow-hidden flex flex-col ${
                     isPhoneMobileUI
                         ? isExpanded
                             ? 'inset-2 rounded-2xl cosmo-phone-glass-sheet'
-                            : 'inset-x-2 bottom-2 h-[70dvh] rounded-2xl cosmo-phone-glass-sheet'
+                            : 'inset-x-2 bottom-2 h-[66dvh] rounded-2xl cosmo-phone-glass-sheet'
                         : isExpanded 
                             ? 'inset-4 rounded-xl' 
                             : 'bottom-6 right-6 w-[500px] h-[350px] rounded-lg'
@@ -345,6 +346,7 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
                     <div ref={chartContainerRef} className="absolute inset-0" />
                 </div>
             </motion.div>
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
     );
 };

@@ -4,6 +4,7 @@ import {
     Activity,
     Bookmark,
     BrainCircuit,
+    ChevronLeft,
     ChevronRight,
     Cpu,
     Database,
@@ -170,48 +171,70 @@ export const MobileStudioBottomDock: React.FC<MobileStudioBottomDockProps> = ({
     onOpenTools,
 }) => {
     const isCrypto = variant === 'crypto';
+    const prevStageMap: Record<StudioMobileStage, { id: StudioMobileStage; label: string } | null> = {
+        core: null,
+        neural: { id: 'core', label: 'Core' },
+        data: { id: 'neural', label: 'Neural' },
+    };
     const nextStageMap: Record<StudioMobileStage, { id: StudioMobileStage; label: string } | null> = {
-        core: { id: 'neural', label: 'Neural' },
-        neural: { id: 'data', label: dataLabel },
+        core: { id: 'neural', label: '02 · Neural' },
+        neural: { id: 'data', label: `03 · ${dataLabel}` },
         data: null,
     };
+    const prevStage = prevStageMap[activeStage];
     const nextStage = nextStageMap[activeStage];
+    const isFinalStage = activeStage === 'data';
 
     return (
         <div className="cosmo-mobile-bottom-dock shrink-0 z-30 bg-white dark:bg-[#080C15] border-t border-slate-200 dark:border-white/[0.1] px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] space-y-1.5">
-            {/* Action Strip: Next Step + Primary Launch / Live Console + Stop */}
+            {/* Smart Step-by-Step Action Strip: Next on Stages 1-2, Launch ONLY on Final Stage 3 (or Live Console + Stop while training) */}
             <div className="flex items-center gap-1.5">
                 {!isTraining ? (
                     <>
-                        {nextStage && (
+                        {prevStage && (
+                            <button
+                                type="button"
+                                onClick={() => onSelectStage(prevStage.id)}
+                                className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-200 text-[10px] font-mono font-bold inline-flex items-center gap-0.5 shrink-0 cursor-pointer active:scale-95"
+                            >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                                <span>{prevStage.label}</span>
+                            </button>
+                        )}
+                        {!isFinalStage && nextStage ? (
                             <button
                                 type="button"
                                 onClick={() => onSelectStage(nextStage.id)}
-                                className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-200 text-[10px] font-mono font-bold inline-flex items-center gap-0.5 shrink-0 cursor-pointer active:scale-95"
+                                className={`flex-1 h-9 px-3 rounded-xl text-[11px] font-mono font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-colors cursor-pointer ${
+                                    isCrypto
+                                        ? 'bg-gradient-to-r from-cyan-600/90 to-indigo-600/90 text-white border border-cyan-400/30'
+                                        : 'bg-gradient-to-r from-teal-600/90 to-emerald-600/90 text-white border border-teal-400/30'
+                                }`}
                             >
-                                <span>Next: {nextStage.label}</span>
-                                <ChevronRight className="w-3.5 h-3.5" />
+                                <span>Continue to {nextStage.label}</span>
+                                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={onLaunch}
+                                disabled={isLaunchDisabled}
+                                className={`flex-1 h-9 px-3 rounded-xl text-[11px] font-mono font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition-colors cursor-pointer ${
+                                    isLaunchDisabled
+                                        ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-500'
+                                        : isRetrainMode
+                                            ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white border border-purple-400/30'
+                                            : isCrypto
+                                                ? 'bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white border border-cyan-400/30'
+                                                : 'bg-gradient-to-r from-teal-600 via-cyan-600 to-indigo-600 text-white border border-teal-400/30'
+                                }`}
+                            >
+                                <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                                <span className="truncate">
+                                    {isRetrainMode ? 'Launch Fine-Tune' : isCrypto ? 'Launch Training' : 'Launch TradFi'}
+                                </span>
                             </button>
                         )}
-                        <button
-                            type="button"
-                            onClick={onLaunch}
-                            disabled={isLaunchDisabled}
-                            className={`flex-1 h-9 px-3 rounded-xl text-[11px] font-mono font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition-colors cursor-pointer ${
-                                isLaunchDisabled
-                                    ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-500'
-                                    : isRetrainMode
-                                        ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white border border-purple-400/30'
-                                        : isCrypto
-                                            ? 'bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white border border-cyan-400/30'
-                                            : 'bg-gradient-to-r from-teal-600 via-cyan-600 to-indigo-600 text-white border border-teal-400/30'
-                            }`}
-                        >
-                            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                            <span className="truncate">
-                                {isRetrainMode ? 'Launch Fine-Tune' : isCrypto ? 'Launch Training' : 'Launch TradFi'}
-                            </span>
-                        </button>
                     </>
                 ) : (
                     <>
@@ -302,6 +325,7 @@ interface MobileStudioToolsSheetProps {
     onOpenPresets?: () => void;
     onOpenDeploy?: () => void;
     onOpenVisualizer?: () => void;
+    onOpenChart?: () => void;
 }
 
 export const MobileStudioToolsSheet: React.FC<MobileStudioToolsSheetProps> = ({
@@ -316,6 +340,7 @@ export const MobileStudioToolsSheet: React.FC<MobileStudioToolsSheetProps> = ({
     onOpenPresets,
     onOpenDeploy,
     onOpenVisualizer,
+    onOpenChart,
 }) => {
     if (!isOpen || typeof document === 'undefined') return null;
 
@@ -448,12 +473,30 @@ export const MobileStudioToolsSheet: React.FC<MobileStudioToolsSheetProps> = ({
                                     onClose();
                                     onOpenVisualizer();
                                 }}
-                                className="col-span-2 p-3 rounded-xl bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 flex items-center justify-center gap-2 active:scale-95 cursor-pointer"
+                                className={`${onOpenChart ? '' : 'col-span-2'} p-3 rounded-xl bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 flex items-center gap-2 text-left active:scale-95 cursor-pointer`}
                             >
                                 <Activity className="w-4 h-4 shrink-0" />
-                                <span className="text-[11px] font-mono font-bold uppercase tracking-wider">
-                                    Open Dataset / RL Visualizer
-                                </span>
+                                <div>
+                                    <p className="text-[11px] font-mono font-bold">Visualizer</p>
+                                    <p className="text-[9.5px] opacity-75">Dataset / RL</p>
+                                </div>
+                            </button>
+                        )}
+
+                        {onOpenChart && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    onClose();
+                                    onOpenChart();
+                                }}
+                                className="p-3 rounded-xl bg-purple-500/12 border border-purple-500/30 text-purple-700 dark:text-purple-300 flex items-center gap-2 text-left active:scale-95 cursor-pointer"
+                            >
+                                <Activity className="w-4 h-4 shrink-0" />
+                                <div>
+                                    <p className="text-[11px] font-mono font-bold">Live Chart</p>
+                                    <p className="text-[9.5px] opacity-75">TV Mini Chart</p>
+                                </div>
                             </button>
                         )}
                     </div>

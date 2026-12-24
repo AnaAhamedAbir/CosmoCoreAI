@@ -24,7 +24,9 @@ import ModelInspectorModal, { InspectorTab } from '@/components/ml/ModelInspecto
 import RegistryHeader, { RegistryFilter, RegistrySort } from '@/components/ml/RegistryHeader';
 import RegistryTableView from '@/components/ml/RegistryTableView';
 import RLTrainingVisualizer from '@/components/ml/RLTrainingVisualizer';
+import MobileMLRegistryShell from '@/components/ml/MobileMLRegistryShell';
 import { AIModelDeploymentModal } from '@/components/features/market/AIModelDeploymentModal';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
     ArimaIcon,
     CheckCircleIcon,
@@ -153,30 +155,30 @@ const UploadModelModal: React.FC<{
 
     return (
         <div
-            className="fixed inset-0 bg-black/70 dark:bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-backdrop-fade-in"
+            className="cosmo-phone-glass-backdrop fixed inset-0 bg-black/70 dark:bg-black/80 backdrop-blur-sm z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 animate-backdrop-fade-in"
             onClick={onClose}
         >
             <div
-                className="bg-white dark:bg-[#050505] w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-800 flex flex-col overflow-hidden animate-modal-content-slide-down relative"
+                className="cosmo-phone-glass-sheet bg-white dark:bg-[#050505] w-full max-w-lg max-h-[88dvh] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-800 flex flex-col overflow-hidden animate-modal-content-slide-down relative"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-brand-primary via-purple-500 to-brand-primary" />
 
-                <div className="p-6 border-b border-slate-200 dark:border-gray-800 flex justify-between items-center">
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-brand-primary animate-pulse" />
-                        {isNewVersionMode ? `New Version: ${existingModel.name}` : 'Initialize New Model'}
+                <div className="p-4 sm:p-6 border-b border-slate-200 dark:border-gray-800 flex justify-between items-center shrink-0">
+                    <h2 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2 truncate">
+                        <span className="w-2 h-2 rounded-full bg-brand-primary animate-pulse shrink-0" />
+                        <span className="truncate">{isNewVersionMode ? `New Version: ${existingModel.name}` : 'Initialize New Model'}</span>
                     </h2>
                     <button
                         type="button"
                         onClick={onClose}
-                        className="text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors text-xl leading-none"
+                        className="text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors text-xl leading-none px-1"
                     >
                         &times;
                     </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-5">
+                <form onSubmit={handleSubmit} className="p-4 sm:p-6 md:p-8 space-y-4 sm:space-y-5 overflow-y-auto flex-1 min-h-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                     {!isNewVersionMode && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div>
@@ -359,6 +361,7 @@ export const SignalModal: React.FC<{
     onClose: () => void;
 }> = ({ result, modelName, onClose }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const cfgMap = {
         BUY: {
@@ -414,15 +417,23 @@ export const SignalModal: React.FC<{
 
     return (
         <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4"
-            style={{ backgroundColor: isDark ? 'rgba(0,0,0,0.75)' : 'rgba(15,23,42,0.55)', backdropFilter: 'blur(12px)' }}
+            className="cosmo-phone-glass-backdrop fixed inset-0 z-[9999] flex items-center justify-center p-4"
+            style={
+                isPhoneMobileUI
+                    ? undefined
+                    : { backgroundColor: isDark ? 'rgba(0,0,0,0.75)' : 'rgba(15,23,42,0.55)', backdropFilter: 'blur(12px)' }
+            }
             onClick={onClose}
         >
             <div
-                className={`relative w-full max-w-xs rounded-3xl border ${cfg.border} shadow-2xl ${cfg.outerGlow} overflow-hidden`}
-                style={{
-                    background: isDark ? 'linear-gradient(135deg, #0a0a0a 60%, #111)' : 'linear-gradient(135deg, #ffffff 60%, #f8fafc)',
-                }}
+                className={`cosmo-phone-glass-sheet relative w-full max-w-xs rounded-3xl border ${cfg.border} shadow-2xl ${cfg.outerGlow} overflow-hidden`}
+                style={
+                    isPhoneMobileUI
+                        ? undefined
+                        : {
+                              background: isDark ? 'linear-gradient(135deg, #0a0a0a 60%, #111)' : 'linear-gradient(135deg, #ffffff 60%, #f8fafc)',
+                          }
+                }
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className={`h-1 w-full bg-gradient-to-r ${cfg.accent}`} />
@@ -548,9 +559,9 @@ const SignalSettingsModal: React.FC<{
     };
 
     return ReactDOM.createPortal(
-        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={onClose}>
+        <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={onClose}>
             <div
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/60 rounded-2xl w-full max-w-md p-6 shadow-2xl relative overflow-hidden"
+                className="cosmo-phone-glass-sheet bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/60 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl relative overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-amber-500 to-orange-500" />
@@ -1161,6 +1172,7 @@ const ActiveTrainingJobsSection: React.FC<{
 
 const CustomMLModels: React.FC<{ onNavigate?: (view: AppView, section?: string) => void }> = ({ onNavigate }) => {
     const queryClient = useQueryClient();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const folderInputRef = useRef<HTMLInputElement>(null);
 
     const [modalState, setModalState] = useState<{ isOpen: boolean; modelToUpdate?: CustomMLModel }>({ isOpen: false });
@@ -1550,8 +1562,8 @@ const CustomMLModels: React.FC<{ onNavigate?: (view: AppView, section?: string) 
     };
 
     return (
-        <div className="relative min-h-full">
-            <NeuralMeshBackground />
+        <div className={isPhoneMobileUI ? 'relative h-full min-h-0 overflow-hidden' : 'relative min-h-full'}>
+            {!isPhoneMobileUI && <NeuralMeshBackground />}
 
             {/* Hidden Folder Input */}
             <input
@@ -1648,11 +1660,11 @@ const CustomMLModels: React.FC<{ onNavigate?: (view: AppView, section?: string) 
             {deleteTarget &&
                 ReactDOM.createPortal(
                     <div
-                        className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+                        className="cosmo-phone-glass-backdrop fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
                         onClick={() => setDeleteTarget(null)}
                     >
                         <div
-                            className="bg-white dark:bg-[#0B1121] border border-slate-200 dark:border-rose-500/30 rounded-2xl max-w-md w-full p-6 shadow-2xl"
+                            className="cosmo-phone-glass-sheet bg-white dark:bg-[#0B1121] border border-slate-200 dark:border-rose-500/30 rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl"
                             onClick={(e) => e.stopPropagation()}
                         >
                             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Delete Registered Model?</h3>
@@ -1681,6 +1693,51 @@ const CustomMLModels: React.FC<{ onNavigate?: (view: AppView, section?: string) 
                     document.body,
                 )}
 
+            {isPhoneMobileUI ? (
+                <MobileMLRegistryShell
+                    models={models}
+                    filteredModels={filteredModels}
+                    compareMap={compareMap}
+                    telemetry={telemetry}
+                    pinnedModel={pinnedModel}
+                    activeJobs={activeJobs}
+                    isLoading={isLoading}
+                    isRefreshing={isFetchingModels}
+                    isUploadingFolder={uploadFolderMutation.isPending}
+                    retrainingModelId={retrainingModelId}
+                    searchQuery={searchQuery}
+                    onSearchChange={setSearchQuery}
+                    activeFilter={activeFilter}
+                    onFilterChange={setActiveFilter}
+                    sortBy={sortBy}
+                    onSortChange={setSortBy}
+                    onRefresh={() => {
+                        void refetchModels();
+                        void refetchCompare();
+                    }}
+                    onOpenCompare={() => setCompareOpen(true)}
+                    onTriggerFolderUpload={() => folderInputRef.current?.click()}
+                    onOpenNewModel={() => setModalState({ isOpen: true })}
+                    onUnpinModel={handleUnpin}
+                    onDeleteModel={(m) => setDeleteTarget(m)}
+                    onUploadVersion={(m) => setModalState({ isOpen: true, modelToUpdate: m })}
+                    onSetActiveVersion={(mId, vId) => setVersionMutation.mutate({ modelId: mId, versionId: vId })}
+                    onQuickRetrain={handleQuickRetrain}
+                    onRetrainStudio={handleRetrainStudio}
+                    onInspect={(id, name, tab = 'config') =>
+                        setInspectorState({ isOpen: true, modelId: id, modelName: name, tab })
+                    }
+                    onDownloadModel={handleDownloadModel}
+                    onDownloadDataset={handleDownloadDataset}
+                    onOpenSignal={(m) => setSignalTargetModel(m)}
+                    onPinToggle={(m) => handlePinToggle(m)}
+                    onDeploy={handleOpenDeploy}
+                    onCancelJob={(id) => cancelJobMutation.mutate(id)}
+                    onPauseJob={(id) => pauseJobMutation.mutate(id)}
+                    onResumeJob={(id) => resumeJobMutation.mutate(id)}
+                    onVisualizeJob={setVisualizingJob}
+                />
+            ) : (
             <div className="relative z-10 flex flex-col gap-6 pb-8">
                 <RegistryHeader
                     totalModels={models.length}
@@ -1831,6 +1888,7 @@ const CustomMLModels: React.FC<{ onNavigate?: (view: AppView, section?: string) 
                     </div>
                 )}
             </div>
+            )}
         </div>
     );
 };

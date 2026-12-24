@@ -944,12 +944,14 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
             viewToRender === AppView.MODEL_TRAINING_STUDIO ||
-            viewToRender === AppView.DASHBOARD);
+            viewToRender === AppView.DASHBOARD ||
+            viewToRender === AppView.CUSTOM_ML_MODELS);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
             viewToRender === AppView.DASHBOARD ||
-            viewToRender === AppView.MODEL_TRAINING_STUDIO);
+            viewToRender === AppView.MODEL_TRAINING_STUDIO ||
+            viewToRender === AppView.CUSTOM_ML_MODELS);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {

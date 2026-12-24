@@ -2194,6 +2194,15 @@ html.mobile-phone-ui .cosmo-mobile-command-deck > div:first-child button {
   height: 1.75rem;
 }
 
+/* Pro SaaS Mobile Wallhunter_Bot Workspace Polish (Strictly scoped to phones; zero PC/Tablet impact) */
+html.mobile-phone-ui .cosmo-mobile-wh-header button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.mobile-phone-ui .cosmo-mobile-bottom-dock button {
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* Dedicated 9:16 Portrait Phone polish for Model Training Studio (Zero effect on PC/Tablet) */
 html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-header {
   display: none !important;

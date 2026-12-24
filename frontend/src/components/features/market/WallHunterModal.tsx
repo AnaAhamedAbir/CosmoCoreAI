@@ -24,6 +24,7 @@ import { WallHunterTriggersTab } from './wallhunter/WallHunterTriggersTab';
 import { WallHunterRiskTab } from './wallhunter/WallHunterRiskTab';
 import { WallHunterAdvancedTab } from './wallhunter/WallHunterAdvancedTab';
 import { WallHunterFooterDock } from './wallhunter/WallHunterFooterDock';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 export const WallHunterModal: FC<{
     isOpen: boolean;
@@ -90,9 +91,21 @@ export const WallHunterModal: FC<{
         advArmedCount,
     } = useWallHunterModal({ isOpen, onClose, symbol, exchange, bids, asks, onDeploySuccess });
 
+    const { isPhoneMobileUI } = useDeviceProfile();
+
     if (!isOpen) return null;
 
+    const isPhoneSheet = isPhoneMobileUI && !isMinimized;
+
     return createPortal(
+        <>
+        {isPhoneSheet && (
+            <div
+                className="fixed inset-0 bg-slate-950/60 z-[99998]"
+                onClick={onClose}
+                aria-hidden="true"
+            />
+        )}
         <div
             ref={modalContainerRef}
             onAnimationEnd={(e) => {
@@ -101,29 +114,51 @@ export const WallHunterModal: FC<{
                     (e.currentTarget as HTMLElement).style.willChange = 'transform';
                 }
             }}
-            style={{
-                left: 0,
-                top: 0,
-                transform: `translate3d(${modalPos.x}px, ${modalPos.y}px, 0)`,
-                maxHeight: typeof window !== 'undefined'
-                    ? (() => {
-                        const vh = window.visualViewport?.height || window.innerHeight;
-                        const vw = window.visualViewport?.width || window.innerWidth;
-                        const isSmall = vh < 920 || vw < 1200;
-                        const cap = isSmall ? 720 : 778;
-                        return `${Math.max(300, Math.min(cap, Math.round(vh - (isSmall ? 14 : 24))))}px`;
-                    })()
-                    : '778px',
-                willChange: 'transform',
-                contain: 'layout paint style',
-                backfaceVisibility: 'hidden',
-            }}
-            className={`cosmo-theme-modal fixed ${isMinimized ? 'w-[456px]' : 'w-[610px]'} max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-[width,background-color,border-color] duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
+            style={
+                isPhoneSheet
+                    ? {
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        top: 'auto',
+                        transform: 'none',
+                        maxHeight: '88dvh',
+                        contain: 'layout paint style',
+                        backfaceVisibility: 'hidden',
+                    }
+                    : {
+                        left: 0,
+                        top: 0,
+                        transform: `translate3d(${modalPos.x}px, ${modalPos.y}px, 0)`,
+                        maxHeight: typeof window !== 'undefined'
+                            ? (() => {
+                                const vh = window.visualViewport?.height || window.innerHeight;
+                                const vw = window.visualViewport?.width || window.innerWidth;
+                                const isSmall = vh < 920 || vw < 1200;
+                                const cap = isSmall ? 720 : 778;
+                                return `${Math.max(300, Math.min(cap, Math.round(vh - (isSmall ? 14 : 24))))}px`;
+                            })()
+                            : '778px',
+                        willChange: 'transform',
+                        contain: 'layout paint style',
+                        backfaceVisibility: 'hidden',
+                    }
+            }
+            className={`cosmo-theme-modal fixed ${
+                isPhoneSheet
+                    ? 'w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
+                    : `${isMinimized ? 'w-[456px]' : 'w-[610px]'} max-w-[calc(100vw-12px)] rounded-2xl border`
+            } z-[99999] overflow-hidden transition-[width,background-color,border-color] duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
                 isThermalGuardActive
                     ? 'bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                     : 'bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
             }`}
         >
+            {isPhoneSheet && (
+                <div className="pt-2 pb-1 flex justify-center shrink-0">
+                    <span className="w-10 h-1 rounded-full bg-white/20" />
+                </div>
+            )}
             {/* Top Semantic Warm Amber Hairline Accent */}
             <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-amber-400/80 to-transparent shrink-0" />
 
@@ -291,13 +326,13 @@ export const WallHunterModal: FC<{
                 </div>
             ) : (
             <>
-            {/* Unified SaaS Bot Command Header (Draggable Handle) */}
+            {/* Unified SaaS Bot Command Header (Draggable Handle on Desktop/Tablet; fixed header in Phone Bottom Sheet) */}
             <div
-                onMouseDown={handleStartDrag}
-                onTouchStart={handleStartDrag}
-                style={{ touchAction: 'none' }}
-                className="flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] cursor-grab active:cursor-grabbing select-none shrink-0 gap-2"
-                title="Drag to move terminal"
+                onMouseDown={isPhoneSheet ? undefined : handleStartDrag}
+                onTouchStart={isPhoneSheet ? undefined : handleStartDrag}
+                style={{ touchAction: isPhoneSheet ? 'auto' : 'none' }}
+                className={`flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] ${isPhoneSheet ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0 gap-2`}
+                title={isPhoneSheet ? undefined : 'Drag to move terminal'}
             >
                 <div className="flex items-center gap-1.5 pointer-events-none min-w-0 flex-1 overflow-hidden">
                     <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -680,7 +715,8 @@ export const WallHunterModal: FC<{
                 />
             </>
             )}
-            </div>,
+            </div>
+        </>,
             document.body
         );
     };

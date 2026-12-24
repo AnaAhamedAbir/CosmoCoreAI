@@ -146,7 +146,7 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
     const [magnifier, setMagnifier] = useState<MagnifiedTarget | null>(null);
     const [watchlist, setWatchlist] = useState<string[]>(loadWatchlist);
 
-    const { isThermalGuardActive } = useDeviceProfile();
+    const { isThermalGuardActive, isPhoneMobileUI } = useDeviceProfile();
     const { modalContainerRef, handleStartDrag, resetPosition, containerStyle } = useFloatingModalDrag({
         isOpen,
         storageKey: 'cosmo_top_tokens_modal_pos_v1',
@@ -826,25 +826,53 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
 
     const modalContent = (
         <>
+            {isPhoneMobileUI && (
+                <div
+                    className="fixed inset-0 bg-slate-950/60 z-[99998]"
+                    onClick={onClose}
+                    aria-hidden="true"
+                />
+            )}
             <div
                 ref={modalContainerRef}
-                style={containerStyle}
-                className={`cosmo-theme-modal fixed w-[740px] max-w-[calc(100vw-12px)] h-[740px] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
+                style={
+                    isPhoneMobileUI
+                        ? {
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              top: 'auto',
+                              transform: 'none',
+                              height: '86dvh',
+                              maxHeight: '88dvh',
+                          }
+                        : containerStyle
+                }
+                className={`cosmo-theme-modal fixed ${
+                    isPhoneMobileUI
+                        ? 'w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
+                        : 'w-[740px] max-w-[calc(100vw-12px)] h-[740px] rounded-2xl border'
+                } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
                     isThermalGuardActive
                         ? 'bg-white dark:bg-[#090D16] border-slate-200 dark:border-white/[0.11] shadow-[0_14px_36px_rgba(0,0,0,0.85)]'
                         : 'bg-white/95 dark:bg-[#080C15]/95 dark:bg-gradient-to-b dark:from-[#101726]/95 dark:via-[#0a0f1b]/[0.98] dark:to-[#060911]/[0.99] border-slate-200 dark:border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
                 }`}
             >
+                {isPhoneMobileUI && (
+                    <div className="pt-2 pb-0.5 bg-slate-50/90 dark:bg-[#050810]/90 flex justify-center shrink-0">
+                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
+                    </div>
+                )}
                 {/* Institutional Hairline Sheen */}
                 <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-500/60 to-transparent shrink-0" />
 
                 {/* Draggable Header */}
                 <div
-                    onMouseDown={handleStartDrag}
-                    onTouchStart={handleStartDrag}
-                    style={{ touchAction: 'none' }}
-                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#050810]/90 cursor-grab active:cursor-grabbing select-none shrink-0"
-                    title="Drag to move Market Intelligence Scanner"
+                    onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
+                    onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
+                    style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#050810]/90 ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                    title={isPhoneMobileUI ? undefined : 'Drag to move Market Intelligence Scanner'}
                 >
                     <div className="flex items-center gap-2 pointer-events-none min-w-0">
                         <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />

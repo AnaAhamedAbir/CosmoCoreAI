@@ -49,7 +49,7 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
     const [pricePoint, setPricePoint] = useState<string>(currentPrice.toString());
     const [isLoading, setIsLoading] = useState(false);
     const [result, setResult] = useState<PredictionResult | null>(null);
-    const { isThermalGuardActive } = useDeviceProfile();
+    const { isThermalGuardActive, isPhoneMobileUI } = useDeviceProfile();
     const { modalContainerRef, handleStartDrag, containerStyle } = useFloatingModalDrag({
         isOpen,
         storageKey: 'cosmo_algo_predictor_modal_pos_v1',
@@ -134,25 +134,52 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
                 <BrainCircuit className={`${size === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform bg-transparent`} />
             </button>
 
-            {/* Floating Draggable Modal */}
+            {/* Floating Draggable Modal (Bottom Sheet on Phones; Draggable Window on Desktop/Tablet) */}
             {isOpen && typeof document !== 'undefined' && createPortal(
+                <>
+                {isPhoneMobileUI && (
+                    <div
+                        className="fixed inset-0 bg-slate-950/60 z-[99998]"
+                        onClick={() => setIsOpen(false)}
+                        aria-hidden="true"
+                    />
+                )}
                 <div
                     ref={modalContainerRef}
-                    style={containerStyle}
-                    className={`cosmo-theme-modal fixed w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
+                    style={
+                        isPhoneMobileUI
+                            ? {
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                top: 'auto',
+                                transform: 'none',
+                                maxHeight: '85dvh',
+                            }
+                            : containerStyle
+                    }
+                    className={`cosmo-theme-modal fixed ${
+                        isPhoneMobileUI
+                            ? 'w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
+                            : 'w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border'
+                    } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
                         isThermalGuardActive
                             ? 'bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                             : 'bg-white/95 dark:bg-[#080c15]/95 backdrop-blur-2xl border-slate-200 dark:border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)]'
                     }`}
                 >
-
+                    {isPhoneMobileUI && (
+                        <div className="pt-2 pb-0.5 bg-black/20 flex justify-center shrink-0">
+                            <span className="w-10 h-1 rounded-full bg-white/20" />
+                        </div>
+                    )}
                     {/* Header */}
                     <div
-                        onMouseDown={handleStartDrag}
-                        onTouchStart={handleStartDrag}
-                        style={{ touchAction: 'none' }}
-                        className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-black/20 backdrop-blur-md cursor-grab active:cursor-grabbing select-none shrink-0"
-                        title="Drag to move Algo Predictor"
+                        onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
+                        onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
+                        style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
+                        className={`flex items-center justify-between px-4 py-3 border-b border-white/10 bg-black/20 backdrop-blur-md ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                        title={isPhoneMobileUI ? undefined : 'Drag to move Algo Predictor'}
                     >
                         <div className="flex items-center gap-2.5 pointer-events-none min-w-0">
                             <GripVertical className="w-4 h-4 text-indigo-400/80 shrink-0" />
@@ -331,7 +358,8 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
                                     )}
                                 </AnimatePresence>
                             </div>
-                </div>,
+                </div>
+                </>,
                 document.body
             )}
         </>

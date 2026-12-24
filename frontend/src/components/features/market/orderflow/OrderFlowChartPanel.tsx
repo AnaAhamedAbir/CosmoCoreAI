@@ -28,7 +28,7 @@ import { useOpenOrders, OpenLimitOrder } from '@/hooks/useOpenOrders';
 import { useActivePosition } from '@/hooks/useActivePosition';
 import { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
 import { useAdvancedMetrics } from '@/hooks/useAdvancedMetrics';
-import { Activity, CandlestickChart, Layers, Maximize2, Minimize2, Zap, X } from 'lucide-react';
+import { Activity, CandlestickChart, Eye, EyeOff, Layers, Maximize2, Minimize2, Zap, X } from 'lucide-react';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { OrderFlowChart } from './OrderFlowChart';
 import { ChartConfig, formatDisplayPrice } from './orderFlowHelpers';
@@ -81,6 +81,12 @@ export const OrderFlowChartPanel = React.memo<{
     showBidAsk?: boolean;
     showMarkPrice?: boolean;
     showCrosshairDelta?: boolean;
+    hidePriceScale?: boolean;
+    onToggleHidePriceScale?: () => void;
+    hidePanelBarOnPhone?: boolean;
+    isTradingViewModeOverride?: boolean;
+    onTradingViewModeChange?: (isTv: boolean) => void;
+    externalFullscreenRequest?: number;
     renderFloatingTools?: React.ReactNode;
     onFullscreenChange?: (isFullscreen: boolean) => void;
     onWallsChange?: (chartId: string, walls: OrderbookWall[]) => void;
@@ -124,6 +130,12 @@ export const OrderFlowChartPanel = React.memo<{
     showBidAsk = false,
     showMarkPrice = true,
     showCrosshairDelta = true,
+    hidePriceScale = false,
+    onToggleHidePriceScale,
+    hidePanelBarOnPhone = false,
+    isTradingViewModeOverride,
+    onTradingViewModeChange,
+    externalFullscreenRequest = 0,
     renderFloatingTools,
     onFullscreenChange,
     onWallsChange
@@ -139,6 +151,14 @@ export const OrderFlowChartPanel = React.memo<{
         });
     }, [onFullscreenChange]);
 
+    const prevFsReqRef = React.useRef<number>(externalFullscreenRequest);
+    useEffect(() => {
+        if (externalFullscreenRequest > 0 && externalFullscreenRequest !== prevFsReqRef.current) {
+            prevFsReqRef.current = externalFullscreenRequest;
+            handleToggleFullscreen();
+        }
+    }, [externalFullscreenRequest, handleToggleFullscreen]);
+
     useEffect(() => {
         if (!isFullscreen) return;
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -150,7 +170,12 @@ export const OrderFlowChartPanel = React.memo<{
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [isFullscreen, onFullscreenChange]);
-    const [isTradingViewMode, setIsTradingViewMode] = useState(false);
+    const [internalTradingViewMode, setInternalTradingViewMode] = useState(false);
+    const isTradingViewMode = isTradingViewModeOverride !== undefined ? isTradingViewModeOverride : internalTradingViewMode;
+    const setIsTradingViewMode = useCallback((next: boolean) => {
+        setInternalTradingViewMode(next);
+        onTradingViewModeChange?.(next);
+    }, [onTradingViewModeChange]);
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
     const [panelSmartStop, setPanelSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
     const [isPanelSmartStopping, setIsPanelSmartStopping] = useState(false);
@@ -547,14 +572,15 @@ export const OrderFlowChartPanel = React.memo<{
         <div 
             className={isFullscreen 
                 ? 'fixed inset-0 z-[99999] flex flex-col bg-white dark:bg-[#050810] p-2 md:p-3 overflow-hidden w-screen h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)]' 
-                : `h-full w-full bg-white dark:bg-[#090D16] rounded-xl border ${panelDeviceProfile.isThermalGuardActive ? '' : 'transition-colors duration-150'} overflow-hidden shadow-sm dark:shadow-[0_8px_28px_rgba(0,0,0,0.45)] flex flex-col ${panelDeviceProfile.isPhoneMobileUI ? 'min-h-[380px]' : 'min-h-[240px]'} ${
+                : `h-full w-full bg-white dark:bg-[#090D16] ${panelDeviceProfile.isPhoneMobileUI ? 'rounded-none border-0 shadow-none min-h-0' : 'rounded-xl border shadow-sm dark:shadow-[0_8px_28px_rgba(0,0,0,0.45)] min-h-[240px]'} ${panelDeviceProfile.isThermalGuardActive ? '' : 'transition-colors duration-150'} overflow-hidden flex flex-col ${
                     isActive && allChartsCount > 1 
                         ? 'border-slate-400/70 dark:border-white/25 ring-1 ring-slate-400/50 dark:ring-white/25' 
                         : 'border-slate-200 dark:border-white/[0.08]'
                 }`
             }
         >
-            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] gap-1 min-h-[26px]' : 'px-2.5 py-1 gap-2 min-h-[34px]'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex flex-nowrap justify-between items-center`}>
+            {(!hidePanelBarOnPhone || !panelDeviceProfile.isPhoneMobileUI || isFullscreen || allChartsCount > 1) && (
+            <div className={`cosmo-heatmap-panel-bar ${panelDeviceProfile.isPhoneMobileUI ? 'px-1.5 py-[2px] gap-1 min-h-[28px]' : 'px-2.5 py-1 gap-2 min-h-[34px]'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex flex-nowrap justify-between items-center`}>
                 <div className="flex flex-nowrap overflow-x-auto hide-scrollbar gap-1.5 items-center min-w-0 flex-1">
                     {allChartsCount > 1 && (
                         <button
@@ -711,7 +737,40 @@ export const OrderFlowChartPanel = React.memo<{
                         </div>
                     )}
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                    {panelDeviceProfile.isPhoneMobileUI && isFullscreen && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onManualTradeClick(config.id, config.symbol, currentPrice || 0);
+                                setManualTradeTrigger(Date.now());
+                            }}
+                            className="px-2 py-[3px] rounded-md text-[10px] font-mono font-bold bg-emerald-600 text-white border border-emerald-500/40 flex items-center gap-1 cursor-pointer active:scale-95"
+                            title="Open Manual Trade"
+                        >
+                            <Zap className="w-3 h-3 shrink-0" />
+                            <span>Trade</span>
+                        </button>
+                    )}
+                    {panelDeviceProfile.isPhoneMobileUI && onToggleHidePriceScale && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleHidePriceScale();
+                            }}
+                            className={`px-2 py-[3px] rounded-md text-[10px] font-mono font-semibold transition-colors flex items-center gap-1 cursor-pointer border ${
+                                hidePriceScale
+                                    ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/35'
+                                    : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                            }`}
+                            title={hidePriceScale ? 'Show Price Axis Column' : 'Hide Price Axis Column'}
+                        >
+                            {hidePriceScale ? <Eye className="w-3 h-3 shrink-0" /> : <EyeOff className="w-3 h-3 shrink-0" />}
+                            <span>{hidePriceScale ? 'Show $' : 'Hide $'}</span>
+                        </button>
+                    )}
                     <button 
                         type="button"
                         onClick={handleToggleFullscreen}
@@ -737,13 +796,14 @@ export const OrderFlowChartPanel = React.memo<{
                     )}
                 </div>
             </div>
+            )}
             <div className="flex-1 relative min-h-0 bg-white dark:bg-[#000000]">
                 {isTradingViewMode ? (
                     <Suspense fallback={<div className="w-full h-full flex items-center justify-center text-xs font-mono text-slate-400">Loading TradingView...</div>}><TradingViewWidget symbol={config.symbol} interval={config.interval} exchange={config.exchange} /></Suspense>
                 ) : (
                     <OrderFlowChart 
                         chartId={config.id}
-                        exchange={config.exchange} symbol={config.symbol} interval={config.interval} walls={filteredWalls} bids={bids} asks={asks} heatmapLevels={heatmapLevels} heatmapBucketSize={heatmapBucketSize} currentPrice={currentPrice} showFootprint={showFootprint} showCVD={showCVD} showHeatmap={showHeatmap} showVPVR={showVPVR} indicatorSettings={indicatorSettings} tradeEvent={tradeEvent} botStatus={botStatus} openOrders={openOrders} activePosition={activePosition} advancedMetrics={advancedMetrics} advancedMetricsData={advancedMetricsData} selectedApiKeyId={selectedApiKeyId} predictionResult={predictionResult} activeMLModelId={activeMLModelId} showCrosshairAIPredict={showCrosshairAIPredict} bestBid={bestBid} bestAsk={bestAsk} showLastPriceLine={showLastPriceLine} showBidAsk={showBidAsk} showMarkPrice={showMarkPrice} showCrosshairDelta={showCrosshairDelta}
+                        exchange={config.exchange} symbol={config.symbol} interval={config.interval} walls={filteredWalls} bids={bids} asks={asks} heatmapLevels={heatmapLevels} heatmapBucketSize={heatmapBucketSize} currentPrice={currentPrice} showFootprint={showFootprint} showCVD={showCVD} showHeatmap={showHeatmap} showVPVR={showVPVR} indicatorSettings={indicatorSettings} tradeEvent={tradeEvent} botStatus={botStatus} openOrders={openOrders} activePosition={activePosition} advancedMetrics={advancedMetrics} advancedMetricsData={advancedMetricsData} selectedApiKeyId={selectedApiKeyId} predictionResult={predictionResult} activeMLModelId={activeMLModelId} showCrosshairAIPredict={showCrosshairAIPredict} bestBid={bestBid} bestAsk={bestAsk} showLastPriceLine={showLastPriceLine} showBidAsk={showBidAsk} showMarkPrice={showMarkPrice} showCrosshairDelta={showCrosshairDelta} hidePriceScale={hidePriceScale} onToggleHidePriceScale={onToggleHidePriceScale}
                         isActiveChart={isActive || allChartsCount === 1}
                         totalChartsCount={allChartsCount}
                         chartSlotIndex={chartSlotIndex}

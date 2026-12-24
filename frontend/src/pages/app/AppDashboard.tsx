@@ -943,6 +943,12 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
     const isPhoneWallHunterCompact =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP || viewToRender === AppView.MODEL_TRAINING_STUDIO);
+    const isPhoneWallHunterPage = isPhoneMobileUI && viewToRender === AppView.ORDER_FLOW_HEATMAP;
+    const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
+
+    useEffect(() => {
+        setIsPhoneUtilityBarOpen(false);
+    }, [viewToRender]);
 
     const handleSidebarToggle = useCallback(() => {
         userToggledSidebarRef.current = true;
@@ -998,6 +1004,22 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                         </div>
 
                                         <div className="flex items-center gap-1 shrink-0">
+                                            {isPhoneWallHunterPage && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setIsPhoneUtilityBarOpen((v) => !v)}
+                                                    title={isPhoneUtilityBarOpen ? 'Hide Market & Panic Bar' : 'Show Market Switcher & Emergency Panic'}
+                                                    aria-label="Toggle market and panic utility bar"
+                                                    className={`flex items-center gap-0.5 px-1.5 h-7 rounded-lg text-[9.5px] font-mono font-bold uppercase border cursor-pointer transition-colors ${
+                                                        isPhoneUtilityBarOpen
+                                                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35'
+                                                            : 'bg-slate-100 dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800/80'
+                                                    }`}
+                                                >
+                                                    <span>Desk+</span>
+                                                    <ChevronDownIcon className={`w-3 h-3 transition-transform duration-200 ${isPhoneUtilityBarOpen ? 'rotate-180' : ''}`} />
+                                                </button>
+                                            )}
                                             <button
                                                 type="button"
                                                 onClick={() => setPhoneViewMode('desktop')}
@@ -1020,7 +1042,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                             <ThemeToggle />
                                         </div>
                                     </div>
-                                    {/* Mobile Row 2: Market Switcher + Telemetry + Panic + Wallet */}
+                                    {/* Mobile Row 2: Market Switcher + Telemetry + Panic + Wallet (Collapsible on Wallhunter_Bot to maximize chart height) */}
+                                    {(!isPhoneWallHunterPage || isPhoneUtilityBarOpen) && (
                                     <div className={`flex items-center justify-between gap-1.5 border-t border-slate-100 dark:border-slate-800/60 overflow-x-auto hide-scrollbar ${isPhoneWallHunterCompact ? 'px-2 py-0.5' : 'px-3 py-1.5'}`}>
                                         <div className="shrink-0">
                                             <MarketSwitcher />
@@ -1051,6 +1074,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                             )}
                                         </div>
                                     </div>
+                                    )}
                                 </>
                             ) : (
                                 <div className="flex items-center justify-between gap-2 md:gap-3 px-3 md:px-6 laptop:px-4 h-14 laptop:h-12 min-w-0 overflow-x-auto hide-scrollbar">
@@ -1145,7 +1169,7 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
                                 </div>
                             )}
                         </header>
-                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain relative ${isPhoneWallHunterCompact ? 'p-1' : isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`}>
+                        <main className={`cosmo-adaptive-main flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain relative ${isPhoneWallHunterPage ? 'p-0' : isPhoneWallHunterCompact ? 'p-1' : isPhoneMobileUI ? 'p-3' : 'p-8 laptop:p-3 laptop-h:p-2.5'}`}>
                             <Suspense fallback={<div className="flex items-center justify-center h-full min-h-[240px] text-slate-400 text-xs">Loading module...</div>}>
                                 <DashboardContentRouter
                                     viewToRender={viewToRender}

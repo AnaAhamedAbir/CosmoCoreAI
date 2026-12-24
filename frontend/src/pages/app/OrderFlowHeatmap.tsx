@@ -41,6 +41,14 @@ import type { PredictionResult } from '@/components/features/market/ModelPredict
 import { OrderBook } from '@/components/features/market/orderflow/OrderBook';
 import { OrderFlowChartPanel } from '@/components/features/market/orderflow/OrderFlowChartPanel';
 import { ChartConfig, EXTRA_CHART_SLOTS, formatDisplayPrice, ChartDragBracketEntry, chartDragBracketRegistry } from '@/components/features/market/orderflow/orderFlowHelpers';
+import {
+    MobileWallHunterHeader,
+    MobileActiveBotStrip,
+    MobileSplitWorkspacePanel,
+    MobileBottomCommandBar,
+    MobileToolsBottomSheet,
+    MobileSplitTab,
+} from '@/components/features/market/orderflow/MobileWallHunterShell';
 
 // Lazy-loaded heavy modals to keep initial Wallhunter_Bot bundle fast
 const WallHunterModal = lazy(() =>
@@ -567,6 +575,84 @@ const OrderFlowHeatmap: React.FC = () => {
     const [hudSmartStop, setHudSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
     const [isHudSmartStopping, setIsHudSmartStopping] = useState(false);
     const deviceProfile = useDeviceProfile();
+    const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
+
+    // ── Dedicated Phone 9:16 SaaS Workspace State (Zero impact on Desktop/Tablet) ──
+    const [hidePriceScale, setHidePriceScale] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cosmo_mobile_hide_price_scale_v1') === 'true';
+        } catch {
+            return false;
+        }
+    });
+    const handleToggleHidePriceScale = useCallback(() => {
+        setHidePriceScale((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('cosmo_mobile_hide_price_scale_v1', String(next));
+            } catch {}
+            toast(next ? 'Price column hidden — tap Price to show' : 'Price column visible', {
+                id: 'mobile-price-scale-toast',
+                duration: 1600,
+            });
+            return next;
+        });
+    }, []);
+    const [isMobileSplitOpen, setIsMobileSplitOpen] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cosmo_mobile_split_open_v1') === 'true';
+        } catch {
+            return false;
+        }
+    });
+    const [mobileSplitTab, setMobileSplitTab] = useState<MobileSplitTab>('book');
+    const [showMobileRadarRibbon, setShowMobileRadarRibbon] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cosmo_mobile_radar_ribbon_v1') !== 'false';
+        } catch {
+            return true;
+        }
+    });
+    const [isMobileToolsSheetOpen, setIsMobileToolsSheetOpen] = useState(false);
+    const [mobileTradingViewMode, setMobileTradingViewMode] = useState(false);
+    const [mobileFullscreenReq, setMobileFullscreenReq] = useState(0);
+
+    const handleToggleMobileSplit = useCallback(() => {
+        setIsMobileSplitOpen((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('cosmo_mobile_split_open_v1', String(next));
+            } catch {}
+            return next;
+        });
+    }, []);
+
+    const handleOpenMobileSplitTab = useCallback((tab: MobileSplitTab) => {
+        setIsMobileSplitOpen((prevOpen) => {
+            if (prevOpen && mobileSplitTab === tab) {
+                try {
+                    localStorage.setItem('cosmo_mobile_split_open_v1', 'false');
+                } catch {}
+                return false;
+            }
+            setMobileSplitTab(tab);
+            try {
+                localStorage.setItem('cosmo_mobile_split_open_v1', 'true');
+            } catch {}
+            return true;
+        });
+    }, [mobileSplitTab]);
+
+    const handleToggleMobileRadarRibbon = useCallback(() => {
+        setShowMobileRadarRibbon((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('cosmo_mobile_radar_ribbon_v1', String(next));
+            } catch {}
+            return next;
+        });
+    }, []);
+
     const { bids, asks, walls, currentPrice, bestBid: liveBestBid, bestAsk: liveBestAsk, tradeEvent, heatmapLevels, heatmapBucketSize } = useLevel2MarketData(symbol, exchange);
     const { volumeThreshold, setVolumeThreshold, volumeMode, setVolumeMode } = useVolumeFilter(5000000);
     const mainChartBotId = activeBotsByChartId['main'] || null;
@@ -777,11 +863,12 @@ const OrderFlowHeatmap: React.FC = () => {
 
 
     const maxTotal = useMemo(() => {
-        if (deviceProfile.isThermalGuardActive && !isOrderBookModalOpen && !isDockedDomOpen) return 1;
+        const isMobileBookVisible = isPhoneMobileUI && isMobileSplitOpen && mobileSplitTab === 'book';
+        if (deviceProfile.isThermalGuardActive && !isOrderBookModalOpen && !isDockedDomOpen && !isMobileBookVisible) return 1;
         const maxBid = bids.length > 0 ? bids[bids.length - 1].total : 0;
         const maxAsk = asks.length > 0 ? asks[asks.length - 1].total : 0;
         return Math.max(maxBid, maxAsk, 1); // Avoid division by zero
-    }, [bids, asks, deviceProfile.isThermalGuardActive, isOrderBookModalOpen, isDockedDomOpen]);
+    }, [bids, asks, deviceProfile.isThermalGuardActive, isOrderBookModalOpen, isDockedDomOpen, isPhoneMobileUI, isMobileSplitOpen, mobileSplitTab]);
 
     const handleApplyWorkspacePreset = useCallback(
         (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => {
@@ -884,6 +971,39 @@ const OrderFlowHeatmap: React.FC = () => {
         }
     };
 
+    const handleStopSelectedHudBot = useCallback(async () => {
+        if (!selectedHudBotId || isStoppingHudBot) return;
+        setIsStoppingHudBot(true);
+        const finalizeStop = async (options?: { liquidatePositions?: boolean; cancelExchangeOrders?: boolean }) => {
+            await botService.controlBot(selectedHudBotId, 'stop', options);
+            const chartsWithBot = Object.entries(activeBotsByChartId)
+                .filter(([, bId]) => bId === selectedHudBotId)
+                .map(([cId]) => cId);
+            chartsWithBot.forEach((cId) => removeBotForChart(cId));
+            if (activeWallHunterId === selectedHudBotId) {
+                setActiveWallHunterId(null);
+            }
+            toast.success(`WallHunter Bot #${selectedHudBotId} stopped`);
+        };
+        try {
+            try {
+                const liveState = await botService.getBotLiveState(selectedHudBotId);
+                if (liveState?.has_open_position) {
+                    setHudSmartStop({ botId: selectedHudBotId, liveState });
+                    return;
+                }
+            } catch {
+                // Fallback to direct stop if live-state check fails
+            }
+            await finalizeStop();
+        } catch (err: any) {
+            console.error('Failed to stop WallHunter bot', err);
+            toast.error(err?.response?.data?.detail || err?.message || 'Failed to stop WallHunter bot');
+        } finally {
+            setIsStoppingHudBot(false);
+        }
+    }, [selectedHudBotId, isStoppingHudBot, activeBotsByChartId, removeBotForChart, activeWallHunterId, setActiveWallHunterId]);
+
     const floatingToolsCount = selectedHudBotId ? 9 : 8;
     const openFloatingToolsCount = [
         isIndicatorModalOpen,
@@ -894,7 +1014,41 @@ const OrderFlowHeatmap: React.FC = () => {
         isWallHunterOpen,
     ].filter(Boolean).length;
 
-    const floatingToolsNode = (
+    // On phones, keep stateful modals mounted without rendering the chart-overlapping floating dock pill
+    const phoneHeadlessToolsMount = isPhoneMobileUI ? (
+        <div className="hidden" aria-hidden="true">
+            <Suspense fallback={null}>
+                <ModelPredictorModal
+                    size="sm"
+                    currentPrice={modalCurrentPrice}
+                    onPrediction={setPredictionResult}
+                    externalPrice={externalAIPrice}
+                    externalOpenTrigger={externalAIOpenTrigger}
+                    showCrosshairAIPredict={showCrosshairAIPredict}
+                    onToggleCrosshairAIPredict={handleToggleCrosshairAIPredict}
+                />
+                <ManualTradeModal
+                    buttonSize="sm"
+                    symbol={manualTradeSymbol || activeChart?.symbol || symbol}
+                    activePairId={activeChart?.id || activeChartId}
+                    currentPrice={modalCurrentPrice}
+                    availablePairs={modalAvailablePairs}
+                    orderbookWalls={modalOrderbookWalls}
+                    onSelectPair={handleModalSelectPair}
+                    onApiKeyChange={setSelectedApiKeyId}
+                    clickedPrice={manualTradePrice}
+                    openTrigger={manualTradeTrigger}
+                    onClose={handleModalClose}
+                    onOpenChange={setIsManualTradeOpen}
+                    onChartDragBracketStart={handleModalDragBracketStart}
+                    onChartDragBracketMove={handleModalDragBracketMove}
+                    onChartDragBracketEnd={handleModalDragBracketEnd}
+                />
+            </Suspense>
+        </div>
+    ) : null;
+
+    const floatingToolsNode = isPhoneMobileUI ? phoneHeadlessToolsMount : (
         <>
             {/* FLOATING TRADING COMMAND DOCK (Draggable & Viewport-Clamped) */}
             <div
@@ -1271,8 +1425,6 @@ const OrderFlowHeatmap: React.FC = () => {
         </>
     );
 
-    const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
-
     // ── Live L2 Orderbook Imbalance & Nearest Whale Wall Radar Telemetry ──
     const activeDisplayPrice = useMemo(() => {
         if (activeChart && activeChart.id !== 'main') {
@@ -1281,10 +1433,14 @@ const OrderFlowHeatmap: React.FC = () => {
         return currentPrice || 0;
     }, [activeChart, chartPrices, currentPrice]);
 
+    const shouldComputeL2Radar = isPhoneMobileUI
+        ? showMobileRadarRibbon || (isMobileSplitOpen && mobileSplitTab === 'walls')
+        : showSubNav;
+
     // Decouple L2 Depth & Wall filtering/sorting from high-frequency currentPrice ticks
-    // and skip completely whenever the Command Deck is collapsed (default on phones).
+    // and skip completely whenever the radar/deck is hidden.
     const l2DepthAndWallsSummary = useMemo(() => {
-        if (!showSubNav) {
+        if (!shouldComputeL2Radar) {
             return {
                 bidDomPct: 50,
                 sortedBuyWalls: [] as { price: number; type: 'buy' | 'sell'; size?: number }[],
@@ -1332,9 +1488,9 @@ const OrderFlowHeatmap: React.FC = () => {
             sortedSellWalls,
             totalWalls: activeWallsList.length,
         };
-    }, [bids, asks, walls, activeChart, volumeThreshold, volumeMode, chartWallsTick, showSubNav]);
+    }, [bids, asks, walls, activeChart, volumeThreshold, volumeMode, chartWallsTick, shouldComputeL2Radar]);
 
-    // Under thermal guard (Redmi Pad 2 Pro), quantize reference price to 4 sig-figs so sub-tick jitters don't churn radar distances
+    // Under thermal guard (Redmi Pad 2 Pro / phones), quantize reference price to 4 sig-figs so sub-tick jitters don't churn radar distances
     const radarRefPrice = useMemo(() => {
         const raw = activeDisplayPrice || currentPrice || 0;
         if (!deviceProfile.isThermalGuardActive || raw <= 0) return raw;
@@ -1342,7 +1498,7 @@ const OrderFlowHeatmap: React.FC = () => {
     }, [activeDisplayPrice, currentPrice, deviceProfile.isThermalGuardActive]);
 
     const l2RadarTelemetry = useMemo(() => {
-        if (!showSubNav) {
+        if (!shouldComputeL2Radar) {
             return {
                 bidDomPct: 50,
                 nearestSupport: null,
@@ -1352,6 +1508,8 @@ const OrderFlowHeatmap: React.FC = () => {
                 supportDistPct: null,
                 resistDistPct: null,
                 totalWalls: 0,
+                sortedBuyWalls: [] as { price: number; type: 'buy' | 'sell'; size?: number }[],
+                sortedSellWalls: [] as { price: number; type: 'buy' | 'sell'; size?: number }[],
             };
         }
 
@@ -1385,29 +1543,103 @@ const OrderFlowHeatmap: React.FC = () => {
             supportDistPct,
             resistDistPct,
             totalWalls: l2DepthAndWallsSummary.totalWalls,
+            sortedBuyWalls: l2DepthAndWallsSummary.sortedBuyWalls,
+            sortedSellWalls: l2DepthAndWallsSummary.sortedSellWalls,
         };
-    }, [l2DepthAndWallsSummary, radarRefPrice, showSubNav]);
+    }, [l2DepthAndWallsSummary, radarRefPrice, shouldComputeL2Radar]);
+
+    const handleSnapPriceToManualTrade = useCallback(
+        (px: number, label?: string) => {
+            handleManualTradeClick(activeChartId, activeChart?.symbol || symbol, px);
+            setManualTradeTrigger(Date.now());
+            toast.success(
+                label
+                    ? `Snapped ${label} @ $${formatDisplayPrice(px)}`
+                    : `Snapped L2 price $${formatDisplayPrice(px)} to Manual Trade`
+            );
+        },
+        [activeChartId, activeChart?.symbol, symbol, handleManualTradeClick]
+    );
+
+    const handleToggleHeatmapSetting = useCallback(() => {
+        setWorkspacePreset('custom');
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        handleActiveChartSettingsChange({
+            ...activeChartSettings,
+            showHeatmap: !activeChartSettings.showHeatmap,
+        });
+    }, [activeChartSettings, handleActiveChartSettingsChange]);
+
+    const handleToggleVpvrSetting = useCallback(() => {
+        setWorkspacePreset('custom');
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        handleActiveChartSettingsChange({
+            ...activeChartSettings,
+            showVPVR: !activeChartSettings.showVPVR,
+        });
+    }, [activeChartSettings, handleActiveChartSettingsChange]);
+
+    const handleToggleFootprintSetting = useCallback(() => {
+        setWorkspacePreset('custom');
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        handleActiveChartSettingsChange({
+            ...activeChartSettings,
+            showFootprint: !activeChartSettings.showFootprint,
+        });
+    }, [activeChartSettings, handleActiveChartSettingsChange]);
+
+    const handleToggleCvdSetting = useCallback(() => {
+        setWorkspacePreset('custom');
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        handleActiveChartSettingsChange({
+            ...activeChartSettings,
+            showCVD: !activeChartSettings.showCVD,
+        });
+    }, [activeChartSettings, handleActiveChartSettingsChange]);
 
     return (
         <div
             data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined}
-            className={`relative flex flex-col h-full bg-slate-100 dark:bg-[#05070B] text-slate-900 dark:text-white overflow-hidden ${isPhoneMobileUI ? 'rounded-xl' : 'rounded-2xl'} border border-slate-200 dark:border-white/[0.08] shadow-sm`}
+            className={`relative flex flex-col h-full bg-slate-100 dark:bg-[#05070B] text-slate-900 dark:text-white overflow-hidden ${isPhoneMobileUI ? 'rounded-none border-0 shadow-none' : 'rounded-2xl border border-slate-200 dark:border-white/[0.08] shadow-sm'}`}
         >
-            {/* Click-away scrim when Floating Mobile Command Deck is open on phones */}
-            {isPhoneMobileUI && showSubNav && (
-                <div
-                    className="fixed inset-0 z-20 bg-black/25"
-                    onClick={() => {
-                        if (toolbarRef.current) {
-                            toolbarRef.current.style.overflow = 'hidden';
-                        }
-                        setShowSubNav(false);
-                        try { localStorage.setItem('heatmapSubNavVisiblePhone', 'false'); } catch {}
-                    }}
-                    aria-hidden="true"
+            {/* ── DEDICATED PRO SAAS MOBILE TOP HEADER & QUICK STRIP (Strictly Phone Only) ── */}
+            {isPhoneMobileUI ? (
+                <MobileWallHunterHeader
+                    symbol={activeChart?.symbol || symbol}
+                    exchange={activeChart?.exchange || exchange}
+                    interval={activeChart?.interval || interval}
+                    activeDisplayPrice={activeDisplayPrice}
+                    lastPriceSide={lastPriceSide}
+                    onSymbolChange={(nextSym) => updateChart(activeChartId, { symbol: nextSym })}
+                    onExchangeChange={(nextEx) => updateChart(activeChartId, { exchange: nextEx })}
+                    onIntervalChange={(nextTf) => updateChart(activeChartId, { interval: nextTf })}
+                    activeChartSettings={activeChartSettings}
+                    onActiveChartSettingsChange={handleActiveChartSettingsChange}
+                    onActiveChartReset={handleActiveChartReset}
+                    activeChartLabel={allCharts.length > 1 ? activeChartLabel : undefined}
+                    hidePriceScale={hidePriceScale}
+                    onToggleHidePriceScale={handleToggleHidePriceScale}
+                    isSplitOpen={isMobileSplitOpen}
+                    onToggleSplit={handleToggleMobileSplit}
+                    onRequestFullscreen={() => setMobileFullscreenReq((n) => n + 1)}
+                    isTradingViewMode={mobileTradingViewMode}
+                    onToggleTradingViewMode={setMobileTradingViewMode}
+                    showHeatmap={Boolean(activeChartSettings.showHeatmap)}
+                    showVPVR={Boolean(activeChartSettings.showVPVR)}
+                    showFootprint={Boolean(activeChartSettings.showFootprint)}
+                    showCVD={Boolean(activeChartSettings.showCVD)}
+                    showBidAsk={showBidAsk}
+                    onToggleHeatmap={handleToggleHeatmapSetting}
+                    onToggleVPVR={handleToggleVpvrSetting}
+                    onToggleFootprint={handleToggleFootprintSetting}
+                    onToggleCVD={handleToggleCvdSetting}
+                    onToggleBidAsk={handleToggleBidAsk}
+                    l2Radar={l2RadarTelemetry}
+                    showRadarRibbon={showMobileRadarRibbon}
+                    onToggleRadarRibbon={handleToggleMobileRadarRibbon}
+                    onSnapWallPrice={handleSnapPriceToManualTrade}
                 />
-            )}
-
+            ) : (
             <div className="relative shrink-0 z-30">
             {isPhoneMobileUI && (
                 <div className="cosmo-mobile-topbar flex items-center justify-between gap-1 px-2 py-1 min-h-[30px] bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
@@ -2004,6 +2236,7 @@ const OrderFlowHeatmap: React.FC = () => {
                 />
             </div>
             </div>
+            )}
 
             {/* ── Collapsible Command Deck Edge Handle ──────────────────────── */}
             {!isPhoneMobileUI && (
@@ -2029,9 +2262,9 @@ const OrderFlowHeatmap: React.FC = () => {
             )}
 
 
-            <div className={`cosmo-heatmap-grid-wrap flex-1 min-h-0 flex flex-row gap-2 ${isPhoneMobileUI ? 'p-1' : 'p-2.5 laptop:p-2'} overflow-hidden relative bg-slate-100 dark:bg-[#05070B]`}>
+            <div className={`cosmo-heatmap-grid-wrap flex-1 min-h-0 flex ${isPhoneMobileUI ? 'flex-col gap-0 p-0' : 'flex-row gap-2 p-2.5 laptop:p-2'} overflow-hidden relative bg-slate-100 dark:bg-[#05070B]`}>
                 {/* RENDER GRID OF CHARTS */}
-                <div className={`flex-1 min-w-0 min-h-0 overflow-y-auto hide-scrollbar w-full grid gap-3 ${allCharts.length === 1 ? 'grid-cols-1' : allCharts.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 grid-rows-2'}`}>
+                <div className={`flex-1 min-w-0 min-h-0 overflow-y-auto hide-scrollbar w-full grid ${isPhoneMobileUI ? 'gap-1' : 'gap-3'} ${allCharts.length === 1 ? 'grid-cols-1' : allCharts.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 grid-rows-2'}`}>
                     {allCharts.map((c, idx) => {
                         const chartSettings = c.id === 'main'
                             ? indicatorSettings
@@ -2078,7 +2311,13 @@ const OrderFlowHeatmap: React.FC = () => {
                                 showBidAsk={showBidAsk}
                                 showMarkPrice={showMarkPrice}
                                 showCrosshairDelta={showCrosshairDelta}
-                                renderFloatingTools={hasFullscreenChart ? floatingToolsNode : undefined}
+                                hidePriceScale={isPhoneMobileUI ? hidePriceScale : false}
+                                onToggleHidePriceScale={isPhoneMobileUI ? handleToggleHidePriceScale : undefined}
+                                hidePanelBarOnPhone={isPhoneMobileUI}
+                                isTradingViewModeOverride={isPhoneMobileUI && c.id === activeChartId ? mobileTradingViewMode : undefined}
+                                onTradingViewModeChange={isPhoneMobileUI && c.id === activeChartId ? setMobileTradingViewMode : undefined}
+                                externalFullscreenRequest={isPhoneMobileUI && c.id === activeChartId ? mobileFullscreenReq : 0}
+                                renderFloatingTools={!isPhoneMobileUI && hasFullscreenChart ? floatingToolsNode : undefined}
                                 onFullscreenChange={setHasFullscreenChart}
                                 onWallsChange={handleChartWallsChange}
                             />
@@ -2190,8 +2429,8 @@ const OrderFlowHeatmap: React.FC = () => {
                 )}
 
 
-                {/* ACTIVE WALLHUNTER BOT INSTITUTIONAL TELEMETRY HUD — DRAGGABLE */}
-                {selectedHudBotId && botStatus && (
+                {/* ACTIVE WALLHUNTER BOT INSTITUTIONAL TELEMETRY HUD — DRAGGABLE (Desktop/Tablet only; phones use non-overlapping MobileActiveBotStrip + Split Bot Tab) */}
+                {!isPhoneMobileUI && selectedHudBotId && botStatus && (
                     <div
                         ref={hudContainerRef}
                         className="cosmo-theme-modal"
@@ -2456,9 +2695,132 @@ const OrderFlowHeatmap: React.FC = () => {
                     </div>
                 )}
 
+                {/* PHONE ACTIVE BOT SLIM STRIP & PORTRAIT SPLIT WORKSPACE */}
+                {isPhoneMobileUI && selectedHudBotId && botStatus && !isMobileSplitOpen && (
+                    <MobileActiveBotStrip
+                        botId={selectedHudBotId}
+                        botStatus={botStatus}
+                        onOpenBotPanel={() => {
+                            setMobileSplitTab('bot');
+                            setIsMobileSplitOpen(true);
+                            try { localStorage.setItem('cosmo_mobile_split_open_v1', 'true'); } catch {}
+                        }}
+                        onQuickEmergencyClose={() => handleEmergencySell('market')}
+                        isEmergencySelling={isEmergencySelling}
+                    />
+                )}
+
+                {isPhoneMobileUI && isMobileSplitOpen && (
+                    <MobileSplitWorkspacePanel
+                        activeTab={mobileSplitTab}
+                        onSelectTab={setMobileSplitTab}
+                        onClose={() => {
+                            setIsMobileSplitOpen(false);
+                            try { localStorage.setItem('cosmo_mobile_split_open_v1', 'false'); } catch {}
+                        }}
+                        symbol={activeChart?.symbol || symbol}
+                        currentPrice={activeDisplayPrice}
+                        bids={bids}
+                        asks={asks}
+                        maxTotal={maxTotal}
+                        volumeThreshold={volumeThreshold}
+                        onVolumeThresholdChange={setVolumeThreshold}
+                        volumeMode={volumeMode}
+                        onVolumeModeChange={setVolumeMode}
+                        l2Radar={l2RadarTelemetry}
+                        onSnapPrice={handleSnapPriceToManualTrade}
+                        activeBotIds={activeBotIds}
+                        selectedHudBotId={selectedHudBotId}
+                        onSelectHudBotId={setSelectedHudBotId}
+                        botStatus={botStatus}
+                        onOpenWallHunterModal={() => setIsWallHunterOpen(true)}
+                        onStopHudBot={handleStopSelectedHudBot}
+                        isStoppingHudBot={isStoppingHudBot}
+                        onEmergencySell={handleEmergencySell}
+                        isEmergencySelling={isEmergencySelling}
+                    />
+                )}
+
             </div>
 
-            {!hasFullscreenChart && floatingToolsNode}
+            {/* PHONE THUMB-ZONE FIXED BOTTOM COMMAND BAR + PRO TOOLS SHEET */}
+            {isPhoneMobileUI && !hasFullscreenChart && (
+                <>
+                    <MobileBottomCommandBar
+                        isSplitOpen={isMobileSplitOpen}
+                        activeSplitTab={mobileSplitTab}
+                        onOpenSplitTab={handleOpenMobileSplitTab}
+                        totalWalls={l2RadarTelemetry.totalWalls || walls.length}
+                        selectedHudBotId={selectedHudBotId}
+                        isManualTradeOpen={isManualTradeOpen}
+                        onOpenManualTrade={() => {
+                            setManualTradePrice(null);
+                            setManualTradeTrigger(Date.now());
+                        }}
+                        onOpenWallBot={() => {
+                            if (selectedHudBotId) {
+                                handleOpenMobileSplitTab('bot');
+                            } else {
+                                setIsWallHunterOpen(true);
+                            }
+                        }}
+                        isToolsSheetOpen={isMobileToolsSheetOpen}
+                        onToggleToolsSheet={() => setIsMobileToolsSheetOpen((prev) => !prev)}
+                        activeToolsCount={openFloatingToolsCount}
+                    />
+
+                    <MobileToolsBottomSheet
+                        isOpen={isMobileToolsSheetOpen}
+                        onClose={() => setIsMobileToolsSheetOpen(false)}
+                        symbol={activeChart?.symbol || symbol}
+                        workspacePreset={workspacePreset}
+                        onApplyWorkspacePreset={handleApplyWorkspacePreset}
+                        hidePriceScale={hidePriceScale}
+                        onToggleHidePriceScale={handleToggleHidePriceScale}
+                        advancedMetrics={advancedMetrics}
+                        onAdvancedMetricsChange={onAdvancedMetricsChange}
+                        activeMLModelId={activeMLModelId}
+                        setActiveMLModelId={setActiveMLModelId}
+                        volumeThreshold={volumeThreshold}
+                        setVolumeThreshold={setVolumeThreshold}
+                        volumeMode={volumeMode}
+                        setVolumeMode={setVolumeMode}
+                        showHeatmap={Boolean(activeChartSettings.showHeatmap)}
+                        showVPVR={Boolean(activeChartSettings.showVPVR)}
+                        showFootprint={Boolean(activeChartSettings.showFootprint)}
+                        showCVD={Boolean(activeChartSettings.showCVD)}
+                        showLastPriceLine={showLastPriceLine}
+                        showBidAsk={showBidAsk}
+                        showMarkPrice={showMarkPrice}
+                        showCrosshairDelta={showCrosshairDelta}
+                        hasMarkPrice={allCharts.some((c) => c.symbol.includes(':'))}
+                        onToggleHeatmap={handleToggleHeatmapSetting}
+                        onToggleVPVR={handleToggleVpvrSetting}
+                        onToggleFootprint={handleToggleFootprintSetting}
+                        onToggleCVD={handleToggleCvdSetting}
+                        onToggleLastPriceLine={handleToggleLastPriceLine}
+                        onToggleBidAsk={handleToggleBidAsk}
+                        onToggleMarkPrice={handleToggleMarkPrice}
+                        onToggleCrosshairDelta={handleToggleCrosshairDelta}
+                        onOpenTAIndicators={() => setIsIndicatorModalOpen(true)}
+                        onOpenScanner={() => setIsTopTokensModalOpen(true)}
+                        onOpenAIBot={() => setIsAIDeploymentModalOpen(true)}
+                        onOpenPredict={() => setExternalAIOpenTrigger(Date.now())}
+                        onOpenLogs={() => {
+                            setMobileSplitTab('logs');
+                            setIsMobileSplitOpen(true);
+                            try { localStorage.setItem('cosmo_mobile_split_open_v1', 'true'); } catch {}
+                        }}
+                        onOpenOrderBookSheet={() => setIsOrderBookModalOpen(true)}
+                        onAddChart={addChart}
+                        isAddChartDisabled={additionalCharts.length >= 3}
+                        chartsCount={allCharts.length}
+                    />
+                </>
+            )}
+
+            {/* On phones keep headless modal hosts mounted unconditionally so fullscreen toggle never resets trade state */}
+            {isPhoneMobileUI ? phoneHeadlessToolsMount : (!hasFullscreenChart && floatingToolsNode)}
 
 
 

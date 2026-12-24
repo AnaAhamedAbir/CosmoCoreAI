@@ -33,7 +33,7 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
     const [timeframe, setTimeframe] = useState<string>(initialTimeframe || '15m');
     
     const { apiKeys } = useSettings();
-    const { isThermalGuardActive } = useDeviceProfile();
+    const { isThermalGuardActive, isPhoneMobileUI } = useDeviceProfile();
     const { confirmIfHighLatency } = useLatencyGuard();
     const { modalContainerRef, handleStartDrag, containerStyle } = useFloatingModalDrag({
         isOpen,
@@ -131,10 +131,33 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
     if (!isOpen || typeof document === 'undefined') return null;
 
     return createPortal(
+        <>
+        {isPhoneMobileUI && (
+            <div
+                className="fixed inset-0 bg-slate-950/60 z-[99998]"
+                onClick={onClose}
+                aria-hidden="true"
+            />
+        )}
         <div
             ref={modalContainerRef}
-            style={containerStyle}
-            className={`cosmo-theme-modal fixed w-[500px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
+            style={
+                isPhoneMobileUI
+                    ? {
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        top: 'auto',
+                        transform: 'none',
+                        maxHeight: '86dvh',
+                    }
+                    : containerStyle
+            }
+            className={`cosmo-theme-modal fixed ${
+                isPhoneMobileUI
+                    ? 'w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
+                    : 'w-[500px] max-w-[calc(100vw-12px)] rounded-2xl border'
+            } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
                 isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-purple'
             } ${
                 isThermalGuardActive
@@ -143,14 +166,19 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
             }`}
         >
             <FloatingModalCyberFX color="purple" isThermalGuard={isThermalGuardActive} />
+            {isPhoneMobileUI && (
+                <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                    <span className="w-10 h-1 rounded-full bg-white/20" />
+                </div>
+            )}
 
             {/* Header */}
             <div
-                onMouseDown={handleStartDrag}
-                onTouchStart={handleStartDrag}
-                style={{ touchAction: 'none' }}
-                className="p-4 border-b border-gray-200 dark:border-white/10 flex items-center justify-between bg-gradient-to-r from-brand-primary/10 to-transparent cursor-grab active:cursor-grabbing select-none shrink-0"
-                title="Drag to move modal"
+                onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
+                onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
+                style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
+                className={`p-4 border-b border-gray-200 dark:border-white/10 flex items-center justify-between bg-gradient-to-r from-brand-primary/10 to-transparent ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                title={isPhoneMobileUI ? undefined : 'Drag to move modal'}
             >
                 <div className="flex items-center gap-2.5 pointer-events-none min-w-0">
                     <GripVertical className="w-4 h-4 text-purple-400/80 shrink-0" />
@@ -292,7 +320,8 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
                     {isDeploying ? 'Deploying...' : 'Deploy AI Bot'}
                 </button>
             </div>
-        </div>,
+        </div>
+        </>,
         document.body
     );
 };

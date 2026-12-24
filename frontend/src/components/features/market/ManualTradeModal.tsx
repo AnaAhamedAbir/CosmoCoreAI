@@ -30,6 +30,7 @@ import { ManualTradeOrdersTab } from './manualTrade/ManualTradeOrdersTab';
 import { ManualTradeTradeTab } from './manualTrade/ManualTradeTradeTab';
 import { ManualTradeAiShieldTab } from './manualTrade/ManualTradeAiShieldTab';
 import { ManualTradeFooter } from './manualTrade/ManualTradeFooter';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import type { AvailablePair, ManualTradeModalProps } from './manualTrade/types';
 
 export type { AvailablePair };
@@ -37,6 +38,7 @@ export type { AvailablePair };
 const MotionButton = motion.button as any;
 
 const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const ctx = useManualTradeModal(props);
   const [isHudConfirmPending, setIsHudConfirmPending] = React.useState(false);
   const [isHudGhostMode, setIsHudGhostMode] = React.useState<boolean>(() => {
@@ -209,7 +211,7 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
           const activePeg = activeBrackets.find(b => b.status === 'pegging');
           const activeChase = activeBrackets.find(b => b.status === 'chasing');
           return (
-            <div className={`cosmo-theme-modal fixed bottom-[104px] right-24 z-[99998] flex items-center gap-3 px-3.5 py-2 rounded-2xl ${isThermalGuardActive ? 'bg-[#090d16]/95 border-amber-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]' : 'bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-amber-500/45 shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'} border animate-fade-in select-none`}>
+            <div className={`cosmo-theme-modal fixed ${isPhoneMobileUI ? 'bottom-[64px] inset-x-2 justify-between gap-2 px-3 py-2' : 'bottom-[104px] right-24 gap-3 px-3.5 py-2'} z-[99998] flex items-center rounded-2xl ${isThermalGuardActive ? 'bg-[#090d16]/95 border-amber-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]' : 'bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-amber-500/45 shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'} border animate-fade-in select-none`}>
               <span className="relative flex h-2.5 w-2.5 shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
@@ -271,8 +273,19 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
         document.body
       )}
 
-      {/* Glassmorphism Modal */}
+      {/* Glassmorphism Modal (Bottom Sheet on Phones when expanded; Draggable Window on Desktop/Tablet) */}
       {typeof document !== 'undefined' && createPortal(
+        <>
+        {isOpen && isPhoneMobileUI && !isMinimized && (
+          <div
+            className="fixed inset-0 bg-slate-950/60 z-[99998]"
+            onClick={() => {
+              setIsOpen(false);
+              props.onClose?.();
+            }}
+            aria-hidden="true"
+          />
+        )}
         <AnimatePresence>
           {isOpen && (
             <div
@@ -283,34 +296,56 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                   (e.currentTarget as HTMLElement).style.willChange = 'transform';
                 }
               }}
-              style={{
-                left: 0,
-                top: 0,
-                transform: `translate3d(${isMinimized ? hudPos.x : modalPos.x}px, ${isMinimized ? hudPos.y : modalPos.y}px, 0)`,
-                maxHeight: isMinimized
-                  ? undefined
-                  : typeof window !== 'undefined'
-                    ? (() => {
-                      const vh = window.visualViewport?.height || window.innerHeight;
-                      const vw = window.visualViewport?.width || window.innerWidth;
-                      const isSmall = vh < 920 || vw < 1200;
-                      const cap = isSmall ? 720 : 778;
-                      return `${Math.max(300, Math.min(cap, Math.round(vh - (isSmall ? 14 : 28))))}px`;
-                    })()
-                    : '778px',
-                willChange: 'transform',
-                contain: 'layout paint style',
-                backfaceVisibility: 'hidden',
-              }}
-              className={`cosmo-theme-modal fixed rounded-2xl animate-cosmo-modal-fast ${isMinimized
+              style={
+                isPhoneMobileUI && !isMinimized
+                  ? {
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      top: 'auto',
+                      transform: 'none',
+                      maxHeight: '88dvh',
+                      contain: 'layout paint style',
+                      backfaceVisibility: 'hidden',
+                    }
+                  : {
+                      left: 0,
+                      top: 0,
+                      transform: `translate3d(${isMinimized ? hudPos.x : modalPos.x}px, ${isMinimized ? hudPos.y : modalPos.y}px, 0)`,
+                      maxHeight: isMinimized
+                        ? undefined
+                        : typeof window !== 'undefined'
+                          ? (() => {
+                            const vh = window.visualViewport?.height || window.innerHeight;
+                            const vw = window.visualViewport?.width || window.innerWidth;
+                            const isSmall = vh < 920 || vw < 1200;
+                            const cap = isSmall ? 720 : 778;
+                            return `${Math.max(300, Math.min(cap, Math.round(vh - (isSmall ? 14 : 28))))}px`;
+                          })()
+                          : '778px',
+                      willChange: 'transform',
+                      contain: 'layout paint style',
+                      backfaceVisibility: 'hidden',
+                    }
+              }
+              className={`cosmo-theme-modal fixed ${
+                isPhoneMobileUI && !isMinimized ? 'rounded-t-3xl rounded-b-none' : 'rounded-2xl'
+              } animate-cosmo-modal-fast ${isMinimized
                   ? `${isHudGhostMode && !isHudConfirmPending && hudDrawer === 'none' && !isLatencyWarning && !aiRejectNotice && !activeBrackets.some(b => b.status === 'chasing' || b.status === 'pegging' || b?.anti_wick_state === 'holding_dwell' || b?.anti_wick_state === 'holding_candle') ? 'opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200' : ''} ${isThermalGuardActive
                     ? 'w-[456px] max-w-[calc(100vw-12px)] bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                     : 'w-[456px] max-w-[calc(100vw-12px)] bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'}`
+                  : isPhoneMobileUI
+                    ? 'w-full max-w-full flex flex-col bg-[#090d16]/98 border-t border-x-0 border-b-0 border-white/[0.12] shadow-[0_-16px_44px_rgba(0,0,0,0.85)]'
                   : isThermalGuardActive
                     ? 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
                     : 'w-[580px] max-w-[calc(100vw-12px)] flex flex-col bg-[#080c15]/95 bg-gradient-to-b from-[#111827]/90 via-[#0a0f1a]/[0.97] to-[#060911]/[0.99] border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
-                } border z-[99999] overflow-hidden select-none`}
+                } ${isPhoneMobileUI && !isMinimized ? '' : 'border'} z-[99999] overflow-hidden select-none`}
             >
+              {isPhoneMobileUI && !isMinimized && (
+                <div className="pt-2 pb-1 flex justify-center shrink-0">
+                  <span className="w-10 h-1 rounded-full bg-white/20" />
+                </div>
+              )}
               {isMinimized ? (
                 <ManualTradeMinimizedHud
                   ctx={ctx}
@@ -340,13 +375,13 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
                     {/* Dynamic Semantic Top Hairline Accent (matching ManualTradeMinimizedHud) */}
                     <div className={`h-[1.5px] w-full bg-gradient-to-r transition-colors duration-300 shrink-0 ${topHorizonGradient}`} />
 
-                    {/* Unified SaaS Command Header (Draggable Handle) */}
+                    {/* Unified SaaS Command Header (Draggable Handle on Desktop/Tablet; fixed header in Phone Bottom Sheet) */}
                     <div
-                      onMouseDown={handleStartDrag}
-                      onTouchStart={handleStartDrag}
-                      style={{ touchAction: 'none' }}
-                      className="flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] cursor-grab active:cursor-grabbing select-none shrink-0 gap-2"
-                      title="Drag to move terminal"
+                      onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
+                      onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
+                      style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
+                      className={`flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0 gap-2`}
+                      title={isPhoneMobileUI ? undefined : 'Drag to move terminal'}
                     >
                       <div className="flex items-center gap-1.5 pointer-events-none min-w-0 flex-1 overflow-hidden">
                         <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -880,7 +915,8 @@ const ManualTradeModalBase: React.FC<ManualTradeModalProps> = (props) => {
               })()}
             </div>
           )}
-        </AnimatePresence>,
+        </AnimatePresence>
+        </>,
         document.body
       )}
 

@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useMemo, useState, useCallback } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { createChart, ISeriesApi, CandlestickData, CandlestickSeries, LineSeries, HistogramSeries, createSeriesMarkers, LineStyle } from 'lightweight-charts';
 import { WickSRRenderer, WickSrBotSyncAction } from '@/components/features/market/WickSRRenderer';
 import { useSmartSR } from '@/hooks/useSmartSR';
@@ -116,7 +117,7 @@ const WatchlistScanner = lazy(() =>
     import('@/components/features/market/WatchlistScanner').then(m => ({ default: m.WatchlistScanner }))
 );
 
-export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleIchimokuAlerts?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void; onToggleTradingZoneAlerts?: () => void; onSyncTradingZoneToBot?: (payload: TradingZoneBotSyncPayload) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleIchimokuAlerts, onToggleSmcAlerts, onSyncSmcToBot, onToggleTradingZoneAlerts, onSyncTradingZoneToBot }) => {
+export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; symbol: string; interval: string; walls: { price: number, type: 'buy' | 'sell', size?: number }[]; bids?: any[]; asks?: any[]; heatmapLevels?: any[]; heatmapBucketSize?: number; currentPrice: number; showFootprint: boolean; showCVD: boolean; showHeatmap: boolean; showVPVR: boolean; indicatorSettings: IndicatorSettings; tradeEvent: any; botStatus: any; openOrders: OpenLimitOrder[]; activePosition?: FastPositionResponse | null; advancedMetrics: AdvancedMetricsSettings; advancedMetricsData: any; selectedApiKeyId: string | null; predictionResult: PredictionResult | null; activeMLModelId: string | null; onAIPredictClick?: (price: number) => void; onChartBackgroundClick?: (price: number) => void; showCrosshairAIPredict?: boolean; bestBid?: number; bestAsk?: number; showLastPriceLine?: boolean; showBidAsk?: boolean; showMarkPrice?: boolean; showCrosshairDelta?: boolean; hidePriceScale?: boolean; onToggleHidePriceScale?: () => void; isActiveChart?: boolean; totalChartsCount?: number; chartSlotIndex?: number; isProUser?: boolean; onVisibleTimeRangeChange?: (range: { from: number; to: number } | null) => void; onSyncDeltaProfileToBot?: (action: DeltaProfileBotSyncAction) => void; onSyncFootprintToBot?: (action: FootprintBotSyncAction) => void; onSyncTradeBubbleToBot?: (action: TradeBubbleBotSyncAction) => void; onSyncSpoofingToBot?: (action: SpoofingBotSyncAction) => void; onSyncAnchoredVwapToBot?: (action: AnchoredVwapBotSyncAction) => void; onSyncOibToBot?: (action: OibBotSyncAction) => void; onSyncTpoToBot?: (action: TpoBotSyncAction) => void; onSyncDeltaDivToBot?: (action: DeltaDivBotSyncAction) => void; onSyncWickSrToBot?: (action: WickSrBotSyncAction) => void; onPickAnchoredVwapTime?: (anchorTimeSec: number) => void; onCreateDeltaPriceAlert?: (price: number, levelLabel: string) => void; onToggleDeltaFlipWatch?: (price: number) => void; onToggleUTBotAlerts?: () => void; onSyncUTBotToBot?: () => void; onToggleTrendFinderAlerts?: () => void; onSyncTrendFinderToBot?: (detectedPeriod?: number) => void; onToggleAutoFiboAlerts?: () => void; onSyncAutoFiboToBot?: (targetLevel: number) => void; onToggleEmaAlerts?: () => void; onSyncEmaToBot?: () => void; onToggleIchimokuAlerts?: () => void; onToggleSmcAlerts?: () => void; onSyncSmcToBot?: (ctx?: { swingBias: 'bullish' | 'bearish' | 'neutral'; internalBias: 'bullish' | 'bearish' | 'neutral' }) => void; onToggleTradingZoneAlerts?: () => void; onSyncTradingZoneToBot?: (payload: TradingZoneBotSyncPayload) => void }>(({ chartId = 'main', exchange, symbol, interval, walls, bids = [], asks = [], heatmapLevels, heatmapBucketSize: liveHeatmapBucketSize, currentPrice, showFootprint, showCVD, showHeatmap, showVPVR, indicatorSettings, tradeEvent, botStatus, openOrders, activePosition = null, advancedMetrics, advancedMetricsData, selectedApiKeyId, predictionResult, activeMLModelId, onAIPredictClick, onChartBackgroundClick, showCrosshairAIPredict = false, bestBid = 0, bestAsk = 0, showLastPriceLine = true, showBidAsk = false, showMarkPrice = true, showCrosshairDelta = true, hidePriceScale = false, onToggleHidePriceScale, isActiveChart = true, totalChartsCount = 1, chartSlotIndex = 0, isProUser = false, onVisibleTimeRangeChange, onSyncDeltaProfileToBot, onSyncFootprintToBot, onSyncTradeBubbleToBot, onSyncSpoofingToBot, onSyncAnchoredVwapToBot, onSyncOibToBot, onSyncTpoToBot, onSyncDeltaDivToBot, onSyncWickSrToBot, onPickAnchoredVwapTime, onCreateDeltaPriceAlert, onToggleDeltaFlipWatch, onToggleUTBotAlerts, onSyncUTBotToBot, onToggleTrendFinderAlerts, onSyncTrendFinderToBot, onToggleAutoFiboAlerts, onSyncAutoFiboToBot, onToggleEmaAlerts, onSyncEmaToBot, onToggleIchimokuAlerts, onToggleSmcAlerts, onSyncSmcToBot, onToggleTradingZoneAlerts, onSyncTradingZoneToBot }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -179,6 +180,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const hasLiveBboRef = useRef<boolean>(false);
     const showLastPriceLineRef = useRef<boolean>(showLastPriceLine);
     showLastPriceLineRef.current = showLastPriceLine;
+    const hidePriceScaleRef = useRef<boolean>(Boolean(hidePriceScale));
+    hidePriceScaleRef.current = Boolean(hidePriceScale);
     const showBidAskRef = useRef<boolean>(showBidAsk);
     showBidAskRef.current = showBidAsk;
     const bestBidPropRef = useRef<number>(bestBid);
@@ -657,7 +660,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         );
     }, [showFootprint, orderFlowConfig.dimCandles, orderFlowConfig.footprintLayout]);
 
-    const [axisOffsets, setAxisOffsets] = useState<{ left: number; right: number }>({ left: 0, right: 64 });
+    const [axisOffsets, setAxisOffsets] = useState<{ left: number; right: number }>(() => ({
+        left: 0,
+        right: hidePriceScale ? 0 : 64,
+    }));
     const measureAxisOffsetsRef = useRef<() => void>(() => {});
     const showHeatmapOverlayRef = useRef<boolean>(showHeatmapOverlay);
     showHeatmapOverlayRef.current = showHeatmapOverlay;
@@ -753,7 +759,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 secondsVisible: interval.endsWith('s'),
             },
             rightPriceScale: {
-                visible: true,
+                visible: !hidePriceScaleRef.current,
                 borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.15)',
                 scaleMargins: { top: 0.1, bottom: 0.2 }, // Leave bottom 20% for RSI
             },
@@ -1531,7 +1537,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         const measureAxisOffsets = () => {
             try {
                 const leftW = Math.round(chart.priceScale('left')?.width?.() || 0);
-                const rightW = Math.max(54, Math.round(chart.priceScale('right')?.width?.() || 64));
+                const rightW = hidePriceScaleRef.current
+                    ? 0
+                    : Math.max(54, Math.round(chart.priceScale('right')?.width?.() || 64));
                 setAxisOffsets((prev) =>
                     prev.left === leftW && prev.right === rightW ? prev : { left: leftW, right: rightW }
                 );
@@ -1815,6 +1823,23 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         if (bbMiddleSeriesRef.current) bbMiddleSeriesRef.current.applyOptions({ color: isDark ? '#3b82f6' : '#2563eb' });
         if (bbLowerSeriesRef.current) bbLowerSeriesRef.current.applyOptions({ color: isDark ? '#ef4444' : '#dc2626' });
     }, [isDark, showHeatmapOverlay]);
+
+    // Sync mobile right price-scale column visibility (hide / unhide price axis dynamically)
+    useEffect(() => {
+        hidePriceScaleRef.current = Boolean(hidePriceScale);
+        if (!chartRef.current) return;
+        try {
+            chartRef.current.applyOptions({
+                rightPriceScale: {
+                    visible: !hidePriceScale,
+                },
+            });
+        } catch {}
+        const rafId = requestAnimationFrame(() => {
+            measureAxisOffsetsRef.current();
+        });
+        return () => cancelAnimationFrame(rafId);
+    }, [hidePriceScale]);
 
     // Keep showCrosshairAIPredictRef in sync and cleanup crosshair button / line when toggled off
     useEffect(() => {
@@ -3566,7 +3591,28 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     />
                 )}
 
-                <div className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] right-[62px] gap-1' : 'bottom-[40px] right-[75px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}>
+                {/* Phone Quick Edge Chip: 1-Tap Price Scale Hide/Unhide right on the chart edge */}
+                {deviceProfile.isPhoneMobileUI && onToggleHidePriceScale && (
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleHidePriceScale();
+                        }}
+                        title={hidePriceScale ? 'Show Price Axis Column' : 'Hide Price Axis Column'}
+                        aria-label={hidePriceScale ? 'Show price scale column' : 'Hide price scale column'}
+                        className={`absolute top-2 z-30 inline-flex items-center gap-1 px-2 py-1 rounded-l-lg border-y border-l text-[10px] font-mono font-bold shadow-md transition-all active:scale-95 cursor-pointer ${
+                            hidePriceScale
+                                ? 'right-0 bg-cyan-600/90 text-white border-cyan-400/50'
+                                : 'right-0 bg-white/85 dark:bg-[#090D16]/85 text-slate-600 dark:text-slate-300 border-slate-300/80 dark:border-white/[0.12]'
+                        }`}
+                    >
+                        {hidePriceScale ? <Eye className="w-3 h-3 shrink-0" /> : <EyeOff className="w-3 h-3 shrink-0" />}
+                        <span>{hidePriceScale ? 'Price' : 'Hide $'}</span>
+                    </button>
+                )}
+
+                <div className={`absolute ${deviceProfile.isPhoneMobileUI ? (hidePriceScale ? 'bottom-[30px] right-2 gap-1' : 'bottom-[30px] right-[62px] gap-1') : 'bottom-[40px] right-[75px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}>
                     {dontAskDragConfirm && (
                         <button
                             onClick={() => {

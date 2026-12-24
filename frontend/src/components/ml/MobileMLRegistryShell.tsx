@@ -603,10 +603,21 @@ export const MobileMLRegistryShell: React.FC<MobileMLRegistryShellProps> = ({
                         </button>
                         <button
                             type="button"
-                            onClick={onOpenCompare}
-                            className="h-7 px-2 rounded-lg bg-cyan-500/12 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                            onClick={onTriggerFolderUpload}
+                            disabled={isUploadingFolder}
+                            aria-label="Upload Model Folder"
+                            title="Upload Model Folder"
+                            className="h-7 px-1.5 rounded-lg bg-indigo-500/12 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 disabled:opacity-50 cursor-pointer"
                         >
-                            <GitCompare className="w-3 h-3" />
+                            <FolderUp className={`w-3 h-3 shrink-0 ${isUploadingFolder ? 'animate-pulse' : ''}`} />
+                            <span>{isUploadingFolder ? '...' : 'Folder'}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onOpenCompare}
+                            className="h-7 px-1.5 rounded-lg bg-cyan-500/12 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                        >
+                            <GitCompare className="w-3 h-3 shrink-0" />
                             <span>Matrix</span>
                         </button>
                         <button
@@ -614,7 +625,7 @@ export const MobileMLRegistryShell: React.FC<MobileMLRegistryShellProps> = ({
                             onClick={onOpenNewModel}
                             className="h-7 px-2 rounded-lg bg-gradient-to-r from-cyan-600 to-indigo-600 text-white text-[9.5px] font-mono font-bold inline-flex items-center gap-0.5 shadow-sm active:scale-95 cursor-pointer"
                         >
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3 h-3 shrink-0" />
                             <span>New</span>
                         </button>
                     </div>
@@ -724,7 +735,7 @@ export const MobileMLRegistryShell: React.FC<MobileMLRegistryShellProps> = ({
                                 <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
                                     {models.length === 0 ? 'No models registered yet.' : 'No models match your filter.'}
                                 </p>
-                                <div className="flex items-center justify-center gap-2">
+                                <div className="flex flex-wrap items-center justify-center gap-2">
                                     {models.length > 0 && (
                                         <button
                                             type="button"
@@ -737,6 +748,15 @@ export const MobileMLRegistryShell: React.FC<MobileMLRegistryShellProps> = ({
                                             Reset Filters
                                         </button>
                                     )}
+                                    <button
+                                        type="button"
+                                        onClick={onTriggerFolderUpload}
+                                        disabled={isUploadingFolder}
+                                        className="px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/35 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        <FolderUp className="w-3.5 h-3.5" />
+                                        {isUploadingFolder ? 'Uploading...' : 'Upload Folder'}
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={onOpenNewModel}
@@ -754,18 +774,32 @@ export const MobileMLRegistryShell: React.FC<MobileMLRegistryShellProps> = ({
                                 </div>
                                 {filteredModels.map((m) => renderModelCard(m))}
 
-                                {/* Quick Deploy Custom Model CTA */}
-                                <button
-                                    type="button"
-                                    onClick={onOpenNewModel}
-                                    className="w-full p-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-white/15 bg-white/60 dark:bg-[#0B1120]/60 flex items-center justify-center gap-2.5 text-slate-600 dark:text-slate-300 active:scale-[0.99] cursor-pointer"
-                                >
-                                    <Plus className="w-4 h-4 text-cyan-500" />
-                                    <div className="text-left">
-                                        <p className="text-xs font-bold">Deploy Custom Model</p>
-                                        <p className="text-[10px] text-slate-500">Upload .pkl, .h5, .onnx or .pt weights</p>
-                                    </div>
-                                </button>
+                                {/* Quick Deploy Custom Model & Direct Folder Upload CTAs */}
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={onTriggerFolderUpload}
+                                        disabled={isUploadingFolder}
+                                        className="p-3.5 rounded-2xl border-2 border-dashed border-indigo-400/40 dark:border-indigo-500/30 bg-indigo-500/5 flex items-center justify-center gap-2 text-indigo-700 dark:text-indigo-300 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                                    >
+                                        <FolderUp className="w-4 h-4 shrink-0" />
+                                        <div className="text-left min-w-0">
+                                            <p className="text-[11px] font-bold truncate">{isUploadingFolder ? 'Uploading...' : 'Upload Folder'}</p>
+                                            <p className="text-[9.5px] opacity-75 truncate">Direct Sync</p>
+                                        </div>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={onOpenNewModel}
+                                        className="p-3.5 rounded-2xl border-2 border-dashed border-slate-300 dark:border-white/15 bg-white/60 dark:bg-[#0B1120]/60 flex items-center justify-center gap-2 text-slate-600 dark:text-slate-300 active:scale-[0.98] cursor-pointer"
+                                    >
+                                        <Plus className="w-4 h-4 text-cyan-500 shrink-0" />
+                                        <div className="text-left min-w-0">
+                                            <p className="text-[11px] font-bold truncate">Custom Model</p>
+                                            <p className="text-[9.5px] text-slate-500 truncate">.pkl/.h5/.onnx</p>
+                                        </div>
+                                    </button>
+                                </div>
                             </>
                         )}
                     </>

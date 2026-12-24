@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Save, Layers, Activity, Zap, BarChart2, TrendingUp, Info } from 'lucide-react';
 import Button from '@/components/common/Button';
 import client from '@/services/client';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface StrategyBuilderModalProps {
     isOpen: boolean;
@@ -12,6 +14,7 @@ interface StrategyBuilderModalProps {
 
 export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOpen, onClose, onSuccess }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [catalog, setCatalog] = useState<any>(null);
     const [selectedCategory, setSelectedCategory] = useState("Trend Following");
     const [selectedStrategy, setSelectedStrategy] = useState<any>(null);
@@ -65,7 +68,7 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
         }
     };
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
     // Icons Mapping
     const getIcon = (cat: string) => {
@@ -76,8 +79,112 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
         return <Layers size={16} />;
     };
 
-    return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    if (isPhoneMobileUI) {
+        return createPortal(
+            <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[99985] flex items-end bg-black/65" onClick={onClose}>
+                <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="cosmo-phone-glass-sheet w-full h-[88dvh] rounded-t-3xl border-t border-slate-200 dark:border-white/[0.14] shadow-2xl flex flex-col overflow-hidden"
+                >
+                    <div className="pt-2 pb-1 flex justify-center shrink-0">
+                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25" />
+                    </div>
+                    <div className="px-4 py-2 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between shrink-0">
+                        <div>
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                <Layers className="text-brand-primary" size={16} /> Strategy Library
+                            </h3>
+                            <p className="text-[10.5px] text-slate-500">Pick a template &amp; configure parameters</p>
+                        </div>
+                        <button type="button" onClick={onClose} className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center">
+                            <X size={16} />
+                        </button>
+                    </div>
+
+                    {/* Horizontal Category Pills */}
+                    <div className="px-3 py-2 border-b border-slate-200 dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto hide-scrollbar shrink-0">
+                        {catalog && Object.keys(catalog).map((cat) => (
+                            <button
+                                key={cat}
+                                type="button"
+                                onClick={() => setSelectedCategory(cat)}
+                                className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1.5 border ${
+                                    selectedCategory === cat
+                                        ? 'bg-brand-primary text-white border-brand-primary'
+                                        : 'bg-slate-100 dark:bg-white/[0.05] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                                }`}
+                            >
+                                {getIcon(cat)}
+                                <span>{cat}</span>
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Scrollable Templates + Config */}
+                    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+                        <div className="space-y-2">
+                            {catalog && catalog[selectedCategory]?.map((strat: any) => (
+                                <div
+                                    key={strat.name}
+                                    onClick={() => selectStrategyTemplate(strat)}
+                                    className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                                        selectedStrategy?.name === strat.name
+                                            ? 'border-brand-primary bg-brand-primary/10 ring-1 ring-brand-primary'
+                                            : 'border-slate-200 dark:border-white/[0.08] bg-white/80 dark:bg-white/[0.03]'
+                                    }`}
+                                >
+                                    <div className="flex justify-between items-center gap-2 mb-0.5">
+                                        <h5 className="text-xs font-bold text-slate-900 dark:text-white">{strat.name}</h5>
+                                        <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-300">
+                                            {strat.ind}
+                                        </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">{strat.desc}</p>
+                                </div>
+                            ))}
+                        </div>
+
+                        {selectedStrategy && (
+                            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.1] space-y-3">
+                                <h4 className="text-[10.5px] font-mono font-bold text-brand-primary uppercase flex items-center gap-1">
+                                    <Info size={12} /> Configure {selectedStrategy.name}
+                                </h4>
+                                <div>
+                                    <label className="block text-[10.5px] font-semibold text-slate-500 mb-1">Strategy Name</label>
+                                    <input
+                                        type="text"
+                                        value={name}
+                                        onChange={(e) => setName(e.target.value)}
+                                        className="w-full bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/10 rounded-xl p-2.5 text-xs text-slate-900 dark:text-white outline-none focus:border-brand-primary"
+                                    />
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                    {Object.keys(params).map((key) => (
+                                        <div key={key}>
+                                            <label className="block text-[10px] font-mono font-semibold text-slate-500 mb-1 uppercase">{key}</label>
+                                            <input
+                                                type="number"
+                                                value={params[key]}
+                                                onChange={(e) => setParams({ ...params, [key]: parseFloat(e.target.value) })}
+                                                className="w-full bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/10 rounded-lg p-2 text-xs text-slate-900 dark:text-white font-mono"
+                                            />
+                                        </div>
+                                    ))}
+                                </div>
+                                <Button onClick={handleSubmit} className="w-full py-2.5 text-xs shadow-lg shadow-brand-primary/20">
+                                    Create Strategy
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>,
+            document.body
+        );
+    }
+
+    return createPortal(
+        <div className="fixed inset-0 z-[99985] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
             <div className="bg-white dark:bg-[#050505] w-full max-w-4xl h-[600px] rounded-xl border border-gray-200 dark:border-gray-800 shadow-2xl overflow-hidden flex flex-col animate-fade-in-up">
 
                 {/* Header */}
@@ -189,6 +296,7 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
                     </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };

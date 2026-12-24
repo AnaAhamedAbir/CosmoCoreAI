@@ -17,6 +17,7 @@ import { BacktestResult, ClosedTrade } from '@/types';
 import { downloadBacktestReportApi } from '@/services/backtester';
 import apiClient from '@/services/client';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 const AnimatedNumber: React.FC<{ value: number; decimals?: number; prefix?: string; suffix?: string }> = ({
     value, decimals = 2, prefix = '', suffix = '',
@@ -138,6 +139,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     onCopyConfig,
 }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [isDownloading, setIsDownloading] = useState(false);
     const [chartView, setChartView] = useState<'split' | 'price' | 'equity' | 'drawdown'>('split');
     const [focusedTrade, setFocusedTrade] = useState<ClosedTrade | null>(null);
@@ -447,9 +449,9 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
             </div>
 
             {/* TOP PANE: Unified Chart Deck */}
-            <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-3 space-y-3">
+            <div className={`bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl ${isPhoneMobileUI ? 'p-2.5' : 'p-3'} space-y-3`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex bg-slate-100 dark:bg-[#111] p-1 rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
+                    <div className="flex max-w-full overflow-x-auto hide-scrollbar bg-slate-100 dark:bg-[#111] p-1 rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
                         {[
                             { id: 'split', label: 'Split Deck', icon: SplitSquareVertical },
                             { id: 'price', label: 'Price + Signals', icon: BarChart2 },
@@ -459,7 +461,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                             <button
                                 key={tab.id}
                                 onClick={() => setChartView(tab.id as any)}
-                                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md text-[10.5px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 transition-all ${
                                     chartView === tab.id
                                         ? 'bg-white dark:bg-[#222] text-slate-900 dark:text-white shadow-sm'
                                         : 'text-slate-500 hover:text-slate-300'
@@ -469,9 +471,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                             </button>
                         ))}
                     </div>
-                    <span className="text-[11px] text-slate-500 font-mono">
-                        Tip: Click any row in Trade Ledger to jump directly to that trade
-                    </span>
+                    {!isPhoneMobileUI && (
+                        <span className="text-[11px] text-slate-500 font-mono">
+                            Tip: Click any row in Trade Ledger to jump directly to that trade
+                        </span>
+                    )}
                 </div>
 
                 {(singleResult.total_trades ?? 0) === 0 && (!singleResult.trades_log || singleResult.trades_log.length === 0) && (
@@ -488,15 +492,15 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                             closedTrades={closedTrades}
                             focusedTrade={focusedTrade}
                             onClearFocus={() => setFocusedTrade(null)}
-                            height={340}
+                            height={isPhoneMobileUI ? 240 : 340}
                         />
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                             <EquityChart
                                 data={normalizedEquity}
                                 benchmarkData={singleResult.benchmark_curve || []}
-                                height={190}
+                                height={isPhoneMobileUI ? 160 : 190}
                             />
-                            <UnderwaterChart data={underwaterData} height={190} />
+                            <UnderwaterChart data={underwaterData} height={isPhoneMobileUI ? 150 : 190} />
                         </div>
                     </div>
                 )}
@@ -508,7 +512,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                         closedTrades={closedTrades}
                         focusedTrade={focusedTrade}
                         onClearFocus={() => setFocusedTrade(null)}
-                        height={460}
+                        height={isPhoneMobileUI ? 310 : 460}
                     />
                 )}
 
@@ -516,11 +520,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                     <EquityChart
                         data={normalizedEquity}
                         benchmarkData={singleResult.benchmark_curve || []}
-                        height={400}
+                        height={isPhoneMobileUI ? 260 : 400}
                     />
                 )}
 
-                {chartView === 'drawdown' && <UnderwaterChart data={underwaterData} height={340} />}
+                {chartView === 'drawdown' && <UnderwaterChart data={underwaterData} height={isPhoneMobileUI ? 240 : 340} />}
             </div>
 
             {/* BOTTOM PANE: High-Density Analytics Drawer */}

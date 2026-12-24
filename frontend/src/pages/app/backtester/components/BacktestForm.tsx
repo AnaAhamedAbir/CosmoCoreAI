@@ -99,7 +99,7 @@ const AccordionSection: React.FC<{
     onToggle: () => void;
     children: React.ReactNode;
 }> = ({ title, badge, icon, isOpen, onToggle, children }) => (
-    <div className="border border-slate-200 dark:border-[#1F1F1F] rounded-xl bg-white dark:bg-[#0A0A0A] overflow-hidden">
+    <div className={`border border-slate-200 dark:border-[#1F1F1F] rounded-xl bg-white dark:bg-[#0A0A0A] ${isOpen ? 'overflow-visible' : 'overflow-hidden'}`}>
         <button
             type="button"
             onClick={onToggle}

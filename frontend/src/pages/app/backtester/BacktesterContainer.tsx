@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useBacktest } from '@/context/BacktestContext';
 import { useToast } from '@/context/ToastContext';
 import { MOCK_STRATEGY_PARAMS } from '@/constants';
@@ -24,6 +25,7 @@ import { AIStrategyLab } from './components/AIStrategyLab';
 import { DownloadDataModal } from './components/DownloadDataModal';
 import { useDownloadData } from './hooks/useDownloadData';
 import { WalkForwardResults } from './components/WalkForwardResults';
+import { MobileBacktesterShell } from './components/MobileBacktesterShell';
 import EquityChart from '@/components/features/backtest/EquityChart';
 
 import {
@@ -159,8 +161,15 @@ export const BacktesterContainer: React.FC = () => {
     const [compareIds, setCompareIds] = useState<string[]>([]);
     const [isCompareOpen, setIsCompareOpen] = useState(false);
     const [selectedBatchResult, setSelectedBatchResult] = useState<any>(null);
+    const [liveResultsVersion, setLiveResultsVersion] = useState(0);
 
     const activeResults = liveResults ?? loadedSnapshotResult;
+
+    useEffect(() => {
+        if (liveResults) {
+            setLiveResultsVersion((v) => v + 1);
+        }
+    }, [liveResults]);
 
     const loadStrategies = useCallback(async () => {
         try {
@@ -527,8 +536,195 @@ export const BacktesterContainer: React.FC = () => {
 
     const compareRuns = savedRuns.filter((r) => compareIds.includes(r.runId));
 
+    const handleLoadDbHistoryRun = async (h: BacktestHistoryItem) => {
+        const localHit = savedRuns.find((r) => r.runId === h.task_id);
+        if (localHit) {
+            setLoadedSnapshotResult(localHit.result);
+            setActiveTabState('single');
+            setIsHistoryOpen(false);
+            return;
+        }
+        if (!h.task_id) return;
+        try {
+            const st = await getBacktestStatus(h.task_id);
+            if (st?.status === 'Completed' && st?.result && st.result.status !== 'error') {
+                setLoadedSnapshotResult(st.result);
+                setActiveTabState('single');
+                setIsHistoryOpen(false);
+            } else {
+                showToast('Full chart payload expired from worker cache; summary only.', 'info');
+            }
+        } catch {
+            showToast('Could not fetch cached run payload.', 'error');
+        }
+    };
+
+    const formElement = (
+        <BacktestForm
+            strategies={strategies}
+            customStrategies={customStrategies}
+            strategy={strategy}
+            setStrategy={setStrategy}
+            batchStrategies={batchStrategies}
+            setBatchStrategies={setBatchStrategies}
+            exchanges={exchanges}
+            selectedExchange={selectedExchange}
+            setSelectedExchange={setSelectedExchange}
+            markets={markets}
+            symbol={symbol}
+            setSymbol={setSymbol}
+            timeframe={timeframe}
+            setTimeframe={setTimeframe}
+            startDate={startDate}
+            setStartDate={setStartDate}
+            endDate={endDate}
+            setEndDate={setEndDate}
+            dataSource={dataSource}
+            setDataSource={setDataSource}
+            handleDataFileUpload={handleDataFileUpload}
+            isUploadingData={isUploadingData}
+            dataFileInputRef={dataFileInputRef}
+            csvFileName={csvFileName}
+            handleSyncData={() => handleSyncData(timeframe, startDate, endDate)}
+            isSyncing={isSyncing}
+            syncProgress={syncProgress}
+            syncStatusText={syncStatusText}
+            enableRiskManagement={enableRiskManagement}
+            setEnableRiskManagement={setEnableRiskManagement}
+            initialCash={initialCash}
+            setInitialCash={setInitialCash}
+            mode={activeTab === 'batch' ? 'batch' : mode}
+            setMode={setMode}
+            wfaTrainWindow={wfaTrainWindow}
+            setWfaTrainWindow={setWfaTrainWindow}
+            wfaTestWindow={wfaTestWindow}
+            setWfaTestWindow={setWfaTestWindow}
+            wfaMethod={wfaMethod}
+            setWfaMethod={setWfaMethod}
+            wfaPopSize={wfaPopSize}
+            setWfaPopSize={setWfaPopSize}
+            wfaGenerations={wfaGenerations}
+            setWfaGenerations={setWfaGenerations}
+            wfaOptTarget={wfaOptTarget}
+            setWfaOptTarget={setWfaOptTarget}
+            wfaMinTrades={wfaMinTrades}
+            setWfaMinTrades={setWfaMinTrades}
+            activeTab={activeTab}
+            params={params}
+            setParams={setParams}
+            optimizationParams={optimizationParams}
+            setOptimizationParams={setOptimizationParams}
+            optimizableParams={optimizableParams}
+            optimizationMethod={optimizationMethod}
+            setOptimizationMethod={setOptimizationMethod}
+            gaParams={gaParams}
+            setGaParams={setGaParams}
+            savedIndicators={savedIndicators}
+            selectedIndicatorId={selectedIndicatorId}
+            setSelectedIndicatorId={setSelectedIndicatorId}
+            onStrategyCreated={loadStrategies}
+        />
+    );
+
+    const handlePinCurrentResult = () => {
+        if (!activeResults) return;
+        const existing = savedRuns.find(
+            (r) => (taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy)
+        );
+        if (existing) {
+            toggleCompareId(existing.runId);
+            showToast(compareIds.includes(existing.runId) ? 'Removed from Compare' : 'Pinned to Compare', 'info');
+        } else {
+            showToast('Run saved in History — open Runs tab to compare.', 'info');
+        }
+    };
+
+    const isCurrentPinned = Boolean(
+        activeResults &&
+            savedRuns.some(
+                (r) =>
+                    compareIds.includes(r.runId) &&
+                    ((taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy))
+            )
+    );
+
     return (
-        <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`flex flex-col ${isPhoneMobileUI ? 'min-h-full overflow-y-auto' : 'h-full overflow-hidden'} bg-white dark:bg-[#050505] rounded-xl border border-slate-200 dark:border-[#1F1F1F]`}>
+        <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`flex flex-col ${isPhoneMobileUI ? 'h-full overflow-hidden rounded-none border-0' : 'h-full overflow-hidden rounded-xl border border-slate-200 dark:border-[#1F1F1F]'} bg-white dark:bg-[#050505]`}>
+            {isPhoneMobileUI ? (
+                <MobileBacktesterShell
+                    activeTab={activeTab}
+                    onModeChange={handleTabChange}
+                    symbol={symbol}
+                    csvFileName={csvFileName}
+                    dataSource={dataSource}
+                    timeframe={timeframe}
+                    leverage={leverage}
+                    initialCash={initialCash}
+                    positionSizing={positionSizing}
+                    positionSizeValue={positionSizeValue}
+                    direction={direction}
+                    strategy={strategy}
+                    isLoading={isLoading}
+                    progress={progress}
+                    statusMessage={statusMessage}
+                    errorMessage={errorMessage}
+                    activeResults={activeResults}
+                    liveResultsVersion={liveResultsVersion}
+                    resultsTab={resultsTab}
+                    setResultsTab={setResultsTab}
+                    taskId={taskId}
+                    batchViewMode={batchViewMode}
+                    setBatchViewMode={setBatchViewMode}
+                    setSelectedBatchResult={setSelectedBatchResult}
+                    savedRuns={savedRuns}
+                    dbHistory={dbHistory}
+                    compareIds={compareIds}
+                    onToggleCompareId={toggleCompareId}
+                    onOpenCompare={() => setIsCompareOpen(true)}
+                    onOpenDownloadData={() => setIsDownloadModalOpen(true)}
+                    onRun={onRun}
+                    onStop={handleStop}
+                    onApplyParamsAndRun={handleApplyParamsAndRun}
+                    onPinToCompare={handlePinCurrentResult}
+                    isPinnedForCompare={isCurrentPinned}
+                    onCopyConfig={handleCopyConfig}
+                    onLoadLocalRun={(run) => {
+                        setLoadedSnapshotResult(run.result);
+                        setActiveTabState('single');
+                    }}
+                    onLoadDbRun={handleLoadDbHistoryRun}
+                    onClearLocalRuns={() => {
+                        setSavedRuns([]);
+                        setCompareIds([]);
+                        localStorage.removeItem(LOCAL_HISTORY_KEY);
+                    }}
+                    onApplyQuickPreset={(preset) => {
+                        setSymbol(preset.sym);
+                        setTimeframe(preset.tf);
+                        setStopLoss(preset.sl);
+                        setTakeProfit(preset.tp);
+                        setLeverage(preset.lev);
+                        showToast(`Loaded preset: ${preset.title}`, 'info');
+                    }}
+                    formElement={formElement}
+                    aiLabProps={{
+                        aiPrompt,
+                        setAiPrompt,
+                        handleAiGenerate,
+                        isGenerating,
+                        fileInputRef,
+                        handleFileChange: (e) => {
+                            if (e.target.files?.[0]) setFileName(e.target.files[0].name);
+                        },
+                        handleUpload: handleStrategyUpload,
+                        fileName,
+                        strategy,
+                        currentStrategyCode,
+                        setCurrentStrategyCode,
+                    }}
+                />
+            ) : (
+            <>
             {/* Top Command Bar */}
             <div className="flex flex-wrap items-center justify-between px-3 py-2.5 border-b border-slate-200 dark:border-[#1F1F1F] bg-white dark:bg-[#0A0A0A] shrink-0 gap-2">
                 <div className="flex items-center gap-2.5">
@@ -894,11 +1090,13 @@ export const BacktesterContainer: React.FC = () => {
                     </>
                 )}
             </div>
+            </>
+            )}
 
             {/* Run History Drawer Modal */}
-            {isHistoryOpen && (
-                <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end" onClick={() => setIsHistoryOpen(false)}>
-                    <div className="w-full max-w-lg bg-white dark:bg-[#0A0A0A] border-l border-slate-200 dark:border-[#1F1F1F] h-full flex flex-col" onClick={(e) => e.stopPropagation()}>
+            {isHistoryOpen && typeof document !== 'undefined' && createPortal(
+                <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[99985] bg-black/70 backdrop-blur-sm flex justify-end" onClick={() => setIsHistoryOpen(false)}>
+                    <div className="cosmo-phone-glass-sheet w-full max-w-lg bg-white dark:bg-[#0A0A0A] border-l border-slate-200 dark:border-[#1F1F1F] h-full flex flex-col" onClick={(e) => e.stopPropagation()}>
                         <div className="p-4 border-b border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between">
                             <div>
                                 <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1021,20 +1219,21 @@ export const BacktesterContainer: React.FC = () => {
                             </div>
                         )}
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* A/B Compare Modal */}
-            {isCompareOpen && compareRuns.length >= 2 && (
-                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setIsCompareOpen(false)}>
-                    <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            {isCompareOpen && compareRuns.length >= 2 && typeof document !== 'undefined' && createPortal(
+                <div className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99985] bg-black/80 backdrop-blur-sm flex ${isPhoneMobileUI ? 'items-end p-0' : 'items-center justify-center p-4'}`} onClick={() => setIsCompareOpen(false)}>
+                    <div className={`cosmo-phone-glass-sheet bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] ${isPhoneMobileUI ? 'rounded-t-3xl rounded-b-none h-[86dvh]' : 'rounded-2xl max-h-[90vh]'} w-full max-w-5xl flex flex-col overflow-hidden`} onClick={(e) => e.stopPropagation()}>
                         <div className="p-4 border-b border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between">
                             <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                                 <GitCompare size={17} className="text-purple-400" /> A/B Strategy Comparison
                             </h3>
                             <button onClick={() => setIsCompareOpen(false)} className="text-slate-400 hover:text-white"><X size={18} /></button>
                         </div>
-                        <div className="flex-1 overflow-y-auto p-5 space-y-5 custom-scrollbar">
+                        <div className={`flex-1 overflow-y-auto ${isPhoneMobileUI ? 'p-3 space-y-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'p-5 space-y-5'} custom-scrollbar`}>
                             <EquityChart
                                 data={(compareRuns[0].result.equity_curve || []).map((d: any) => ({
                                     time: d.time ?? Math.floor(new Date(d.name).getTime() / 1000),
@@ -1048,7 +1247,7 @@ export const BacktesterContainer: React.FC = () => {
                                         value: d.value,
                                     })),
                                 }))}
-                                height={320}
+                                height={isPhoneMobileUI ? 210 : 320}
                             />
 
                             <div className="overflow-x-auto border border-slate-200 dark:border-[#1F1F1F] rounded-xl">
@@ -1088,13 +1287,14 @@ export const BacktesterContainer: React.FC = () => {
                             </div>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* Batch Inspect Modal */}
-            {selectedBatchResult && (
-                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setSelectedBatchResult(null)}>
-                    <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl w-full max-w-lg p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            {selectedBatchResult && typeof document !== 'undefined' && createPortal(
+                <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[99985] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setSelectedBatchResult(null)}>
+                    <div className="cosmo-phone-glass-sheet bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl w-full max-w-lg p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-between">
                             <h3 className="text-base font-bold text-slate-900 dark:text-white">{selectedBatchResult.strategy}</h3>
                             <button onClick={() => setSelectedBatchResult(null)} className="text-slate-400 hover:text-white"><X size={18} /></button>
@@ -1130,7 +1330,8 @@ export const BacktesterContainer: React.FC = () => {
                             Load Strategy into Single Backtest
                         </button>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             <DownloadDataModal

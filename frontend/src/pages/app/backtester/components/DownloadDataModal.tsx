@@ -1,8 +1,10 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X, Download, AlertCircle, ChevronLeft, ChevronRight, Calendar, Clock, FileJson, RefreshCw, BarChart3, ArrowRightLeft, Zap } from 'lucide-react';
 import { getYear, getMonth } from 'date-fns';
 import Button from '@/components/common/Button';
 import SearchableSelect from '@/components/common/SearchableSelect';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import DatePicker from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 
@@ -71,6 +73,7 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
     handleConvertData,
     isConverting
 }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
 
     const range = (start: number, end: number, step = 1) => {
         const result = [];
@@ -153,14 +156,17 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
         { key: 'convert' as const, label: 'Convert', icon: <ArrowRightLeft size={14} /> },
     ];
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
-    return (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-md p-4 pt-16 animate-backdrop-fade-in">
-            <div className="animate-modal-content-slide-down w-full max-w-lg">
+    return createPortal(
+        <div
+            className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99985] flex ${isPhoneMobileUI ? 'items-end justify-center p-0' : 'items-start justify-center p-4 pt-16'} bg-black/60 backdrop-blur-md animate-backdrop-fade-in`}
+            onClick={onClose}
+        >
+            <div className="animate-modal-content-slide-down w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
                 {/* Main Card */}
-                <div className="relative bg-white dark:bg-[#111827] rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700/50 overflow-hidden"
-                     style={{ boxShadow: '0 25px 60px -12px rgba(0, 0, 0, 0.5), 0 0 40px -15px rgba(99, 102, 241, 0.3)' }}>
+                <div className={`cosmo-phone-glass-sheet relative bg-white dark:bg-[#111827] ${isPhoneMobileUI ? 'rounded-t-3xl rounded-b-none max-h-[88dvh] flex flex-col' : 'rounded-2xl'} shadow-2xl border border-gray-200 dark:border-gray-700/50 overflow-hidden`}
+                     style={isPhoneMobileUI ? undefined : { boxShadow: '0 25px 60px -12px rgba(0, 0, 0, 0.5), 0 0 40px -15px rgba(99, 102, 241, 0.3)' }}>
 
                     {/* ───────── Header with animated gradient ───────── */}
                     <div className="relative overflow-hidden">
@@ -228,7 +234,7 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
                     </div>
 
                     {/* ───────── Body ───────── */}
-                    <div className="px-6 py-5 space-y-5">
+                    <div className={`${isPhoneMobileUI ? 'px-4 py-4 overflow-y-auto flex-1 min-h-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'px-6 py-5'} space-y-5`}>
 
                         {/* ✅ Condition based Rendering */}
                         {downloadType === 'convert' ? (
@@ -468,6 +474,7 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
                     </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };

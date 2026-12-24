@@ -140,9 +140,15 @@ html.display-compact-hd:not(.mobile-phone-ui):not(.display-mode-native):not(.dis
     display: none !important;
   }
 
-  & .cosmo-heatmap-subnav button {
+  & .cosmo-heatmap-subnav button:not(.cosmo-subnav-scroll-btn) {
     padding: 0.22rem 0.4rem !important;
     font-size: 0.65rem !important;
+  }
+
+  & .cosmo-heatmap-subnav button.cosmo-subnav-scroll-btn {
+    padding: 0 !important;
+    width: 1.35rem !important;
+    height: 1.35rem !important;
   }
 
   & .cosmo-whale-control {

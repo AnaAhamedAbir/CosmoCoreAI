@@ -1,5 +1,5 @@
-import React from 'react';
-import { Crosshair, PanelRightClose, PanelRightOpen, Plus, Sparkles, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Crosshair, PanelRightClose, PanelRightOpen, Plus, Sparkles, Zap } from 'lucide-react';
 import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
@@ -84,6 +84,87 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     const handleHeatmapClick = onToggleHeatmap || onToggleVPVR;
     const hasIndependentVpvr = Boolean(onToggleHeatmap && onToggleVPVR);
 
+    const overlayScrollRef = useRef<HTMLDivElement | null>(null);
+    const [overlayScrollState, setOverlayScrollState] = useState({
+        hasOverflow: false,
+        canScrollLeft: false,
+        canScrollRight: false,
+    });
+
+    const updateOverlayScrollState = useCallback(() => {
+        const el = overlayScrollRef.current;
+        if (!el) return;
+        const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+        const hasOverflow = maxScrollLeft > 2;
+        const canScrollLeft = hasOverflow && el.scrollLeft > 2;
+        const canScrollRight = hasOverflow && el.scrollLeft < maxScrollLeft - 2;
+        setOverlayScrollState((prev) =>
+            prev.hasOverflow === hasOverflow &&
+            prev.canScrollLeft === canScrollLeft &&
+            prev.canScrollRight === canScrollRight
+                ? prev
+                : { hasOverflow, canScrollLeft, canScrollRight }
+        );
+    }, []);
+
+    useEffect(() => {
+        const el = overlayScrollRef.current;
+        if (!el) return;
+
+        updateOverlayScrollState();
+        const rafId = requestAnimationFrame(updateOverlayScrollState);
+
+        const onScroll = () => updateOverlayScrollState();
+        const onWheel = (e: WheelEvent) => {
+            if (el.scrollWidth <= el.clientWidth + 2) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.preventDefault();
+                el.scrollLeft += e.deltaY;
+            }
+        };
+
+        el.addEventListener('scroll', onScroll, { passive: true });
+        el.addEventListener('wheel', onWheel, { passive: false });
+        window.addEventListener('resize', updateOverlayScrollState);
+
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(updateOverlayScrollState);
+            ro.observe(el);
+            if (el.parentElement) ro.observe(el.parentElement);
+            if (el.parentElement?.parentElement) ro.observe(el.parentElement.parentElement);
+        }
+
+        return () => {
+            cancelAnimationFrame(rafId);
+            el.removeEventListener('scroll', onScroll);
+            el.removeEventListener('wheel', onWheel);
+            window.removeEventListener('resize', updateOverlayScrollState);
+            ro?.disconnect();
+        };
+    }, [
+        updateOverlayScrollState,
+        isPhoneMobileUI,
+        Boolean(handleHeatmapClick),
+        hasIndependentVpvr,
+        Boolean(onToggleFootprint),
+        Boolean(onToggleCVD),
+        Boolean(onToggleLastPriceLine),
+        Boolean(onToggleBidAsk),
+        Boolean(onToggleMarkPrice),
+        Boolean(onToggleCrosshairDelta),
+    ]);
+
+    const scrollOverlayPills = useCallback((direction: 'left' | 'right') => {
+        const el = overlayScrollRef.current;
+        if (!el) return;
+        const step = Math.max(140, Math.round(el.clientWidth * 0.65));
+        el.scrollBy({
+            left: direction === 'left' ? -step : step,
+            behavior: 'smooth',
+        });
+    }, []);
+
     const overlayActiveClass =
         'bg-slate-900/5 dark:bg-white/[0.1] text-slate-900 dark:text-slate-100 border-slate-300 dark:border-white/[0.14]';
     const overlayIdleClass =
@@ -138,8 +219,36 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     ) : null;
 
     const overlayPills = (
-        <div className="flex items-center gap-0.5 bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 overflow-x-auto hide-scrollbar">
-            {handleHeatmapClick && (
+        <div className="relative flex items-center bg-slate-50 dark:bg-[#050810] p-0.5 rounded-xl border border-slate-200 dark:border-white/[0.08] min-w-0 max-w-full">
+            {overlayScrollState.hasOverflow && (
+                <button
+                    type="button"
+                    onClick={() => scrollOverlayPills('left')}
+                    disabled={!overlayScrollState.canScrollLeft}
+                    aria-label="Scroll overlay options left"
+                    title="Scroll left to view earlier options"
+                    className={`cosmo-subnav-scroll-btn shrink-0 w-6 h-6 mr-0.5 rounded-lg flex items-center justify-center border transition-colors ${
+                        overlayScrollState.canScrollLeft
+                            ? 'bg-white dark:bg-white/[0.08] border-slate-200 dark:border-white/[0.14] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.16] hover:text-cyan-600 dark:hover:text-cyan-300 hover:border-cyan-500/40 cursor-pointer shadow-sm'
+                            : 'bg-transparent border-transparent text-slate-300 dark:text-slate-600 opacity-45 cursor-default'
+                    }`}
+                >
+                    <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                </button>
+            )}
+
+            <div className="relative flex-1 min-w-0 overflow-hidden">
+                {overlayScrollState.canScrollLeft && (
+                    <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-r from-slate-50 dark:from-[#050810] to-transparent"
+                    />
+                )}
+                <div
+                    ref={overlayScrollRef}
+                    className="flex items-center gap-0.5 min-w-0 overflow-x-auto hide-scrollbar scroll-smooth"
+                >
+                    {handleHeatmapClick && (
                 <button
                     type="button"
                     onClick={handleHeatmapClick}
@@ -280,6 +389,31 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                         }`}
                     />
                     <span>Δ% Ruler</span>
+                </button>
+            )}
+                </div>
+                {overlayScrollState.canScrollRight && (
+                    <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-l from-slate-50 dark:from-[#050810] to-transparent"
+                    />
+                )}
+            </div>
+
+            {overlayScrollState.hasOverflow && (
+                <button
+                    type="button"
+                    onClick={() => scrollOverlayPills('right')}
+                    disabled={!overlayScrollState.canScrollRight}
+                    aria-label="Scroll overlay options right"
+                    title="Scroll right to reveal hidden options"
+                    className={`cosmo-subnav-scroll-btn shrink-0 w-6 h-6 ml-0.5 rounded-lg flex items-center justify-center border transition-colors ${
+                        overlayScrollState.canScrollRight
+                            ? 'bg-white dark:bg-white/[0.08] border-slate-200 dark:border-white/[0.14] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.16] hover:text-cyan-600 dark:hover:text-cyan-300 hover:border-cyan-500/40 cursor-pointer shadow-sm'
+                            : 'bg-transparent border-transparent text-slate-300 dark:text-slate-600 opacity-45 cursor-default'
+                    }`}
+                >
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
             )}
         </div>

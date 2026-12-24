@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -46,6 +47,7 @@ import { buildAuthenticatedWsUrl, getStoredAccessToken } from '@/utils/wsAuth';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { getPathFromView } from '@/utils/routeUtils';
 import CoinLogo from '@/components/common/CoinLogo';
+import MobilePortfolioShell from '@/components/features/portfolio/MobilePortfolioShell';
 
 const STABLE_COINS = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'FDUSD', 'TUSD']);
 const ALLOCATION_COLORS = ['#06B6D4', '#6366F1', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
@@ -224,6 +226,7 @@ interface ConnectExchangeModalProps {
     ) => Promise<void>;
     onDisconnect: (exchangeId: string) => Promise<void>;
     isThermalGuard: boolean;
+    isPhoneMobileUI: boolean;
 }
 
 const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
@@ -233,6 +236,7 @@ const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
     onConnect,
     onDisconnect,
     isThermalGuard,
+    isPhoneMobileUI,
 }) => {
     const [selectedExchange, setSelectedExchange] = useState<string | null>(null);
     const [apiKey, setApiKey] = useState('');
@@ -249,7 +253,7 @@ const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [isOpen, onClose]);
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
     const handleSubmit = async (id: string) => {
         setIsSaving(true);
@@ -264,18 +268,27 @@ const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
         }
     };
 
-    return (
+    return createPortal(
         <div
-            className={`fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 ${
-                isThermalGuard ? '' : 'backdrop-blur-md'
-            }`}
+            className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99985] flex ${
+                isPhoneMobileUI ? 'items-end justify-center p-0' : 'items-center justify-center p-4'
+            } bg-slate-950/75 ${isThermalGuard ? '' : 'backdrop-blur-md'}`}
             onClick={onClose}
         >
             <div
-                className="relative w-full max-w-xl rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/30 shadow-2xl overflow-hidden flex flex-col"
+                className={`cosmo-phone-glass-sheet relative w-full max-w-xl ${
+                    isPhoneMobileUI
+                        ? 'rounded-t-3xl rounded-b-none max-h-[86dvh]'
+                        : 'rounded-2xl'
+                } bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/30 shadow-2xl overflow-hidden flex flex-col`}
                 onClick={(e) => e.stopPropagation()}
             >
-                <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400" />
+                <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 shrink-0" />
+                {isPhoneMobileUI && (
+                    <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25" />
+                    </div>
+                )}
                 <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                         <div className="p-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-600 dark:text-cyan-300">
@@ -299,7 +312,7 @@ const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
                     </button>
                 </div>
 
-                <div className="p-4 sm:p-5 space-y-2.5 overflow-y-auto max-h-[65vh]">
+                <div className={`p-4 sm:p-5 space-y-2.5 overflow-y-auto ${isPhoneMobileUI ? 'flex-1 min-h-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'max-h-[65vh]'}`}>
                     {exchanges.map((exchange) => {
                         const isExpanded = selectedExchange === exchange.id && !exchange.isConnected;
                         const needsPassphrase = ['kucoin', 'okx', 'bitget'].includes(
@@ -406,7 +419,8 @@ const ConnectExchangeModal: React.FC<ConnectExchangeModalProps> = ({
                     })}
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };
 
@@ -953,7 +967,7 @@ const PortfolioTracker: React.FC = () => {
         topHolding && totalPortfolioValue > 0 ? (topHolding.value / totalPortfolioValue) * 100 : 0;
 
     return (
-        <div className={`${isPhoneMobileUI ? 'space-y-3.5' : 'space-y-5'} pb-8 overflow-x-hidden`}>
+        <div className={isPhoneMobileUI ? 'h-full overflow-hidden' : 'space-y-5 pb-8 overflow-x-hidden'}>
             <ConnectExchangeModal
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}
@@ -961,7 +975,64 @@ const PortfolioTracker: React.FC = () => {
                 onConnect={handleConnect}
                 onDisconnect={handleDisconnect}
                 isThermalGuard={isThermalGuard}
+                isPhoneMobileUI={isPhoneMobileUI}
             />
+
+            {isPhoneMobileUI ? (
+                <MobilePortfolioShell
+                    wsStatus={wsStatus}
+                    isThermalGuard={isThermalGuard}
+                    isInitialLoading={isInitialLoading}
+                    isSyncing={isSyncing}
+                    activeMarket={activeMarket}
+                    connectedExchanges={connectedExchanges}
+                    assets={assets}
+                    visibleAssets={visibleAssets}
+                    totalFilteredCount={totalFilteredCount}
+                    dustHiddenCount={dustHiddenCount}
+                    totalPortfolioValue={totalPortfolioValue}
+                    portfolio24hChange={portfolio24hChange}
+                    portfolio24hChangePercent={portfolio24hChangePercent}
+                    stablecoinUsd={stablecoinUsd}
+                    stablecoinPct={stablecoinPct}
+                    topHolding={topHolding}
+                    topHoldingPct={topHoldingPct}
+                    selectedAsset={resolvedSelectedAsset}
+                    chartScope={chartScope}
+                    setChartScope={setChartScope}
+                    onSelectAsset={(asset) => setSelectedAsset(asset)}
+                    trajectorySeries={trajectorySeries}
+                    allocationData={allocationData}
+                    searchQuery={searchQuery}
+                    setSearchQuery={setSearchQuery}
+                    assetFilter={assetFilter}
+                    setAssetFilter={setAssetFilter}
+                    hideDust={hideDust}
+                    setHideDust={setHideDust}
+                    sortField={sortField}
+                    sortDesc={sortDesc}
+                    onToggleSort={toggleSort}
+                    onShowAllHoldings={() => setShowAllHoldings(true)}
+                    onTradeAsset={handleTradeAsset}
+                    onRefresh={() => {
+                        void refreshPortfolio(true);
+                    }}
+                    onOpenConnectModal={() => setIsModalOpen(true)}
+                    riskTolerance={riskTolerance}
+                    setRiskTolerance={setRiskTolerance}
+                    scenario={scenario}
+                    setScenario={setScenario}
+                    simulationData={simulationData}
+                    simulationResult={simulationResult}
+                    isOptimizing={isOptimizing}
+                    recommendations={recommendations}
+                    onOptimize={handleOptimize}
+                    axisColor={axisColor}
+                    gridColor={gridColor}
+                    tooltipStyle={tooltipStyle}
+                />
+            ) : (
+            <>
 
             {/* â”€â”€ Top SaaS Portfolio Command Header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
             <div className="relative rounded-2xl bg-white dark:bg-[#070b14] border border-slate-200 dark:border-cyan-500/25 p-4 lg:p-5 shadow-sm dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] overflow-hidden">
@@ -2027,6 +2098,8 @@ const PortfolioTracker: React.FC = () => {
                     </button>
                 </div>
             </div>
+            </>
+            )}
         </div>
     );
 };

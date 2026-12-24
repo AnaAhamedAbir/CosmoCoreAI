@@ -946,14 +946,16 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.MODEL_TRAINING_STUDIO ||
             viewToRender === AppView.DASHBOARD ||
             viewToRender === AppView.CUSTOM_ML_MODELS ||
-            viewToRender === AppView.BACKTESTER);
+            viewToRender === AppView.BACKTESTER ||
+            viewToRender === AppView.PORTFOLIO);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
             viewToRender === AppView.DASHBOARD ||
             viewToRender === AppView.MODEL_TRAINING_STUDIO ||
             viewToRender === AppView.CUSTOM_ML_MODELS ||
-            viewToRender === AppView.BACKTESTER);
+            viewToRender === AppView.BACKTESTER ||
+            viewToRender === AppView.PORTFOLIO);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {

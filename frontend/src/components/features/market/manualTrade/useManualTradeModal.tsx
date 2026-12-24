@@ -1607,8 +1607,11 @@ export const useManualTradeModal = ({
     const minX = leftMargin;
     const maxX = Math.max(minX, winW - modalW - rightMargin);
 
+    const isPhoneUI = typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui');
     const minY = topMargin;
-    const maxY = Math.max(minY, winH - modalH - bottomMargin);
+    const maxY = isPhoneUI && !isMin
+      ? Math.max(minY, winH - 110)
+      : Math.max(minY, winH - modalH - bottomMargin);
 
     return {
       x: Math.max(minX, Math.min(maxX, Math.round(rawX))),
@@ -1726,10 +1729,13 @@ export const useManualTradeModal = ({
     drag.originY = currentPos.y;
     drag.currentX = currentPos.x;
     drag.currentY = currentPos.y;
+    const isPhoneUI = typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui');
     drag.minX = 6;
     drag.maxX = Math.max(drag.minX, winW - modalW - 6);
     drag.minY = topMargin;
-    drag.maxY = Math.max(drag.minY, winH - modalH - bottomMargin);
+    drag.maxY = isPhoneUI && !isMinimized
+      ? Math.max(drag.minY, winH - 110)
+      : Math.max(drag.minY, winH - modalH - bottomMargin);
 
     beginFloatingModalDrag(modalEl);
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Zap } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronDown, Zap } from 'lucide-react';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { getAdaptiveBuckets } from './orderFlowHelpers';
 import { DepthChart } from './DepthChart';
@@ -20,6 +20,7 @@ export interface OrderBookProps {
     maxTotal: number;
     volumeThreshold: number;
     volumeMode?: 'base' | 'quote';
+    compact?: boolean;
     onPriceSelect?: (price: number, side?: 'buy' | 'sell') => void;
     onPriceHover?: (info: { price: number; side: 'buy' | 'sell' } | null) => void;
 }
@@ -31,10 +32,13 @@ export const OrderBook: React.FC<OrderBookProps> = ({
     maxTotal,
     volumeThreshold,
     volumeMode = 'base',
+    compact = false,
     onPriceSelect,
     onPriceHover,
 }) => {
-    const [view, setView] = useState<'book' | 'depth'>('book');
+    const [view, setView] = useState<'side' | 'book' | 'depth'>(() => (compact ? 'side' : 'book'));
+    const [isTapeExpanded, setIsTapeExpanded] = useState<boolean>(() => !compact);
+    const asksScrollRef = useRef<HTMLDivElement>(null);
     const [bucket, setBucket] = useState<number>(0);
     const [events, setEvents] = useState<L2Event[]>([]);
     const prevBidsRef = useRef<Map<number, number>>(new Map());
@@ -225,10 +229,14 @@ export const OrderBook: React.FC<OrderBookProps> = ({
     const { displayBids, displayAsks, displayMax } = useMemo(() => {
         const rowCap = isOrderBookThermalGuard ? 20 : 60;
         if (bucket === 0) {
+            const topBids = bids.slice(0, rowCap);
+            const topAsks = asks.slice(0, rowCap);
+            const mxB = topBids.length > 0 ? Number(topBids[topBids.length - 1]?.total || 0) : 0;
+            const mxA = topAsks.length > 0 ? Number(topAsks[topAsks.length - 1]?.total || 0) : 0;
             return {
-                displayBids: bids.slice(0, rowCap),
-                displayAsks: asks.slice(0, rowCap),
-                displayMax: maxTotal,
+                displayBids: topBids,
+                displayAsks: topAsks,
+                displayMax: Math.max(mxB, mxA, maxTotal, 1),
             };
         }
         const group = (levels: any[], side: 'bid' | 'ask') => {
@@ -289,42 +297,90 @@ export const OrderBook: React.FC<OrderBookProps> = ({
         return { raw, bps };
     }, [bestBidPrice, bestAskPrice]);
 
+    // Ensure vertical Ladder asks always start scrolled to bottom (best ask right above Spread) on mobile Chrome
+    useEffect(() => {
+        if (view !== 'book' || !asksScrollRef.current) return;
+        asksScrollRef.current.scrollTop = asksScrollRef.current.scrollHeight;
+    }, [view, symbol, bucket, isEmpty]);
+
+    const sideRowsCount = Math.max(displayBids.length, displayAsks.length);
+    const ladderAsksTopDown = useMemo(() => [...displayAsks].reverse(), [displayAsks]);
+
     return (
         <div className="flex flex-col h-full font-mono text-[11px] select-none overflow-hidden bg-white dark:bg-[#090D16] text-slate-800 dark:text-slate-100">
             {isEmpty ? (
                 <div className="flex-1 flex items-center justify-center text-slate-500 dark:text-slate-400 text-xs">Loading Level-2 order book...</div>
             ) : (<>
-                <div className="px-2.5 pt-2 pb-1.5 flex-shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]">
-                    <div className="flex justify-between items-center mb-1">
-                        <span className="text-[9.5px] uppercase tracking-wider font-bold" style={{ color: imbalanceColor }}>{imbalanceLabel}</span>
-                        <span className="text-[9.5px] text-slate-600 dark:text-slate-400 font-mono tabular-nums font-semibold">{imbalancePct}% Bid · {100 - imbalancePct}% Ask</span>
+                {compact ? (
+                    /* Ultra-slim Combined Imbalance + Spread Strip for Mobile Split Panel */
+                    <div className="px-2 py-1 flex-shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[9.5px] font-mono tabular-nums">
+                            <span className="font-bold" style={{ color: imbalanceColor }}>
+                                {imbalancePct}% B · {100 - imbalancePct}% A
+                            </span>
+                            {spreadInfo && (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                    Sprd <strong className="text-slate-900 dark:text-slate-100">${formatPrice(spreadInfo.raw)}</strong> ({spreadInfo.bps.toFixed(1)} bps)
+                                </span>
+                            )}
+                        </div>
+                        <div className="relative h-1 rounded-full bg-rose-500/30 overflow-hidden">
+                            <div
+                                className="absolute left-0 top-0 h-full rounded-full"
+                                style={{ width: `${imbalancePct}%`, backgroundColor: imbalanceColor }}
+                            />
+                            <div className="absolute left-1/2 top-0 h-full w-px bg-slate-900/30 dark:bg-white/30" />
+                        </div>
                     </div>
-                    <div className="relative h-1 rounded-full bg-rose-500/30 overflow-hidden">
-                        <div className={`absolute left-0 top-0 h-full rounded-full ${isOrderBookThermalGuard ? '' : 'transition-all duration-300'}`}
-                            style={{ width: `${imbalancePct}%`, backgroundColor: imbalanceColor }} />
-                        <div className="absolute left-1/2 top-0 h-full w-px bg-slate-900/30 dark:bg-white/30" />
+                ) : (
+                    <div className="px-2.5 pt-2 pb-1.5 flex-shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]">
+                        <div className="flex justify-between items-center mb-1">
+                            <span className="text-[9.5px] uppercase tracking-wider font-bold" style={{ color: imbalanceColor }}>{imbalanceLabel}</span>
+                            <span className="text-[9.5px] text-slate-600 dark:text-slate-400 font-mono tabular-nums font-semibold">{imbalancePct}% Bid · {100 - imbalancePct}% Ask</span>
+                        </div>
+                        <div className="relative h-1 rounded-full bg-rose-500/30 overflow-hidden">
+                            <div className={`absolute left-0 top-0 h-full rounded-full ${isOrderBookThermalGuard ? '' : 'transition-all duration-300'}`}
+                                style={{ width: `${imbalancePct}%`, backgroundColor: imbalanceColor }} />
+                            <div className="absolute left-1/2 top-0 h-full w-px bg-slate-900/30 dark:bg-white/30" />
+                        </div>
+                        <div className="flex justify-between text-[8.5px] text-slate-500 dark:text-slate-400 mt-1 font-medium">
+                            <span>Bids Dominance</span>
+                            <span className="text-slate-500 dark:text-slate-400">Click row to snap price</span>
+                            <span>Asks Dominance</span>
+                        </div>
                     </div>
-                    <div className="flex justify-between text-[8.5px] text-slate-500 dark:text-slate-400 mt-1 font-medium">
-                        <span>Bids Dominance</span>
-                        <span className="text-slate-500 dark:text-slate-400">Click row to snap price</span>
-                        <span>Asks Dominance</span>
-                    </div>
-                </div>
+                )}
 
-                <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#090D16] flex-shrink-0 gap-1.5">
-                    <div className="flex p-[2px] rounded-md bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] text-[9px]">
-                        {(['book', 'depth'] as const).map(v => (
-                            <button key={v} type="button" onClick={() => setView(v)}
-                                className={`px-2 py-[2px] rounded-[4px] uppercase tracking-wider font-semibold transition-colors cursor-pointer ${view === v ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm ring-1 ring-slate-900/15 dark:ring-0' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}>{v}
+                <div className={`flex items-center justify-between ${compact ? 'px-2 py-1' : 'px-2.5 py-1.5'} border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#090D16] flex-shrink-0 gap-1.5`}>
+                    <div className="flex p-[2px] rounded-md bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] text-[9px] shrink-0">
+                        {(compact
+                            ? ([
+                                { id: 'side', label: 'Side' },
+                                { id: 'book', label: 'Ladder' },
+                                { id: 'depth', label: 'Depth' },
+                            ] as const)
+                            : ([
+                                { id: 'book', label: 'book' },
+                                { id: 'side', label: 'side' },
+                                { id: 'depth', label: 'depth' },
+                            ] as const)
+                        ).map((v) => (
+                            <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => setView(v.id)}
+                                className={`px-2 py-[2px] rounded-[4px] uppercase tracking-wider font-semibold transition-colors cursor-pointer ${view === v.id ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm ring-1 ring-slate-900/15 dark:ring-0' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'}`}
+                            >
+                                {v.label}
                             </button>
                         ))}
                     </div>
-                    {view === 'book' && (
-                        <div className="flex items-center gap-0.5 flex-wrap justify-end">
-                            <span className="text-[8.5px] text-slate-500 dark:text-slate-400 mr-0.5 uppercase tracking-wider font-semibold">Grp</span>
+                    {view !== 'depth' && (
+                        <div className={`flex items-center gap-0.5 ${compact ? 'flex-nowrap overflow-x-auto hide-scrollbar min-w-0' : 'flex-wrap justify-end'}`}>
+                            <span className="text-[8.5px] text-slate-500 dark:text-slate-400 mr-0.5 uppercase tracking-wider font-semibold shrink-0">Grp</span>
                             {bucketOptions.map(b => (
                                 <button key={b} type="button" onClick={() => setBucket(b)}
-                                    className={`px-1.5 py-[2px] rounded text-[8.5px] font-mono tabular-nums font-semibold transition-colors cursor-pointer ${bucket === b ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm ring-1 ring-slate-900/15 dark:ring-0' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.05]'}`}>
+                                    className={`shrink-0 px-1.5 py-[2px] rounded text-[8.5px] font-mono tabular-nums font-semibold transition-colors cursor-pointer ${bucket === b ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 shadow-sm ring-1 ring-slate-900/15 dark:ring-0' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.05]'}`}>
                                     {b === 0 ? 'Tick' : b}
                                 </button>
                             ))}
@@ -336,6 +392,83 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                     <div className="flex-1 p-2 overflow-hidden">
                         <DepthChart bidPoints={depthData.bidPoints} askPoints={depthData.askPoints} formatPrice={formatPrice} formatSize={formatSize} />
                     </div>
+                ) : view === 'side' ? (
+                    /* Mobile Pro Side-by-Side Order Book: Top Bids (Left) | Top Asks (Right) */
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                        <div className="grid grid-cols-2 text-slate-500 dark:text-slate-400 py-1 px-2 uppercase tracking-wider font-semibold flex-shrink-0 text-[9px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#050810]/60">
+                            <div className="flex justify-between pr-1.5 border-r border-slate-200 dark:border-white/[0.08]">
+                                <span>Size</span>
+                                <span className="text-emerald-600 dark:text-emerald-400">Bid (USD)</span>
+                            </div>
+                            <div className="flex justify-between pl-1.5">
+                                <span className="text-rose-600 dark:text-rose-400">Ask (USD)</span>
+                                <span>Size</span>
+                            </div>
+                        </div>
+                        <div
+                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar touch-pan-y"
+                            onMouseLeave={() => onPriceHover?.(null)}
+                        >
+                            {Array.from({ length: sideRowsCount }).map((_, idx) => {
+                                const bid = displayBids[idx];
+                                const ask = displayAsks[idx];
+                                const isBidWall = bid ? bid.size * bid.price >= sigSize : false;
+                                const isAskWall = ask ? ask.size * ask.price >= sigSize : false;
+                                return (
+                                    <div
+                                        key={idx}
+                                        className="grid grid-cols-2 border-b border-slate-100/80 dark:border-white/[0.03] last:border-0 text-[10.5px] font-mono tabular-nums"
+                                    >
+                                        {/* Left: Bid */}
+                                        {bid ? (
+                                            <div
+                                                onClick={() => onPriceSelect?.(bid.price, 'buy')}
+                                                onMouseEnter={() => onPriceHover?.({ price: bid.price, side: 'buy' })}
+                                                className={`relative flex items-center justify-between px-2 py-[3px] border-r border-slate-200/80 dark:border-white/[0.06] cursor-pointer active:bg-emerald-500/15 ${isBidWall ? 'bg-emerald-500/[0.09] ring-1 ring-inset ring-emerald-500/35' : ''}`}
+                                            >
+                                                <div
+                                                    className="absolute right-0 top-0 h-full bg-emerald-500/15 dark:bg-emerald-500/20 pointer-events-none"
+                                                    style={{ width: `${Math.min(100, (bid.total / displayMax) * 100)}%` }}
+                                                />
+                                                <span className={`relative z-10 text-[10px] ${isBidWall ? 'font-bold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}>
+                                                    {formatSize(bid.size)}
+                                                </span>
+                                                <span className={`relative z-10 font-bold flex items-center gap-1 ${isBidWall ? 'text-emerald-600 dark:text-emerald-300' : 'text-emerald-600/90 dark:text-emerald-400'}`}>
+                                                    {isBidWall && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
+                                                    {formatPrice(bid.price)}
+                                                </span>
+                                            </div>
+                                        ) : (
+                                            <div className="border-r border-slate-200/80 dark:border-white/[0.06]" />
+                                        )}
+
+                                        {/* Right: Ask */}
+                                        {ask ? (
+                                            <div
+                                                onClick={() => onPriceSelect?.(ask.price, 'sell')}
+                                                onMouseEnter={() => onPriceHover?.({ price: ask.price, side: 'sell' })}
+                                                className={`relative flex items-center justify-between px-2 py-[3px] cursor-pointer active:bg-rose-500/15 ${isAskWall ? 'bg-rose-500/[0.09] ring-1 ring-inset ring-rose-500/35' : ''}`}
+                                            >
+                                                <div
+                                                    className="absolute left-0 top-0 h-full bg-rose-500/15 dark:bg-rose-500/20 pointer-events-none"
+                                                    style={{ width: `${Math.min(100, (ask.total / displayMax) * 100)}%` }}
+                                                />
+                                                <span className={`relative z-10 font-bold flex items-center gap-1 ${isAskWall ? 'text-rose-600 dark:text-rose-300' : 'text-rose-600/90 dark:text-rose-400'}`}>
+                                                    {formatPrice(ask.price)}
+                                                    {isAskWall && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
+                                                </span>
+                                                <span className={`relative z-10 text-[10px] ${isAskWall ? 'font-bold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}>
+                                                    {formatSize(ask.size)}
+                                                </span>
+                                            </div>
+                                        ) : (
+                                            <div />
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
                 ) : (
                     <>
                         <div className="flex text-slate-500 dark:text-slate-400 py-1 px-2.5 uppercase tracking-wider font-semibold flex-shrink-0 text-[9px] border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#050810]/60">
@@ -345,10 +478,12 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                         </div>
 
                         <div
-                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col-reverse"
+                            ref={asksScrollRef}
+                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col touch-pan-y"
                             onMouseLeave={() => onPriceHover?.(null)}
                         >
-                            {displayAsks.map((ask: any, i: number) => {
+                            <div className="mt-auto">
+                            {ladderAsksTopDown.map((ask: any, i: number) => {
                                 const isWall = ask.size * ask.price >= sigSize;
                                 return (
                                     <div
@@ -377,6 +512,7 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                                     </div>
                                 );
                             })}
+                            </div>
                         </div>
 
                         <div className="flex-shrink-0 px-2.5 py-1.5 border-y border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]">
@@ -400,7 +536,7 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                         </div>
 
                         <div
-                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+                            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar touch-pan-y"
                             onMouseLeave={() => onPriceHover?.(null)}
                         >
                             {displayBids.map((bid: any, i: number) => {
@@ -437,7 +573,10 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                 )}
 
                 <div className="flex-shrink-0 border-t border-slate-200 dark:border-white/[0.08]">
-                    <div className="flex items-center justify-between px-2.5 py-1 bg-slate-50 dark:bg-[#050810] border-b border-slate-200/80 dark:border-white/[0.06]">
+                    <div
+                        onClick={compact ? () => setIsTapeExpanded((v) => !v) : undefined}
+                        className={`flex items-center justify-between px-2.5 py-1 bg-slate-50 dark:bg-[#050810] border-b border-slate-200/80 dark:border-white/[0.06] ${compact ? 'cursor-pointer' : ''}`}
+                    >
                         <span className="text-[9.5px] uppercase tracking-wider text-slate-600 dark:text-slate-300 font-semibold flex items-center gap-1.5">
                             <Activity className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                             <span>Whale & Spoof Tape</span>
@@ -447,10 +586,25 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                                 </span>
                             )}
                         </span>
-                        {events.length > 0 && (
-                            <button type="button" onClick={() => setEvents([])} className="text-[9px] text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors uppercase font-semibold tracking-wider cursor-pointer">clear</button>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                            {events.length > 0 && isTapeExpanded && (
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setEvents([]);
+                                    }}
+                                    className="text-[9px] text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors uppercase font-semibold tracking-wider cursor-pointer"
+                                >
+                                    clear
+                                </button>
+                            )}
+                            {compact && (
+                                <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${isTapeExpanded ? 'rotate-180' : ''}`} />
+                            )}
+                        </div>
                     </div>
+                    {isTapeExpanded && (
                     <div
                         className="h-[68px] overflow-y-auto custom-scrollbar bg-white dark:bg-[#090D16]"
                         onMouseLeave={() => onPriceHover?.(null)}
@@ -478,6 +632,7 @@ export const OrderBook: React.FC<OrderBookProps> = ({
                             );
                         })}
                     </div>
+                    )}
                 </div>
             </>)}
         </div>

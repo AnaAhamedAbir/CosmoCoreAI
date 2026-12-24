@@ -662,7 +662,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
 
     const [axisOffsets, setAxisOffsets] = useState<{ left: number; right: number }>(() => ({
         left: 0,
-        right: hidePriceScale ? 0 : 64,
+        right: hidePriceScale ? 0 : (deviceProfile.isPhoneMobileUI ? 46 : 64),
     }));
     const measureAxisOffsetsRef = useRef<() => void>(() => {});
     const showHeatmapOverlayRef = useRef<boolean>(showHeatmapOverlay);
@@ -739,6 +739,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
 
         const isTouchScreen = typeof window !== 'undefined' && ('ontouchstart' in window || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0));
 
+        const isCompactPhoneAxis = deviceProfile.isPhoneMobileUI;
+
         const chart = createChart(chartContainerRef.current, {
             layout: {
                 // Keep transparent so Binance-style CosmoQuant watermark (z-[1]) and L2 Heatmap (z-[2]) render strictly behind candles
@@ -747,7 +749,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     color: 'transparent',
                 } as any,
                 textColor: isDark ? '#94a3b8' : '#334155',
-                fontSize: 14, // larger price-scale tags (live price tag etc.)
+                fontSize: isCompactPhoneAxis ? 10.5 : 14, // ~25% slimmer price-scale column on phones; full 14px on Desktop/Tablet
             },
             grid: {
                 vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.06)' },
@@ -761,6 +763,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             rightPriceScale: {
                 visible: !hidePriceScaleRef.current,
                 borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.15)',
+                ticksVisible: !isCompactPhoneAxis,
+                minimumWidth: isCompactPhoneAxis ? 0 : undefined,
                 scaleMargins: { top: 0.1, bottom: 0.2 }, // Leave bottom 20% for RSI
             },
             leftPriceScale: {
@@ -1537,9 +1541,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         const measureAxisOffsets = () => {
             try {
                 const leftW = Math.round(chart.priceScale('left')?.width?.() || 0);
+                const isPhoneAxis = typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui');
                 const rightW = hidePriceScaleRef.current
                     ? 0
-                    : Math.max(54, Math.round(chart.priceScale('right')?.width?.() || 64));
+                    : Math.max(isPhoneAxis ? 36 : 54, Math.round(chart.priceScale('right')?.width?.() || (isPhoneAxis ? 46 : 64)));
                 setAxisOffsets((prev) =>
                     prev.left === leftW && prev.right === rightW ? prev : { left: leftW, right: rightW }
                 );
@@ -1824,14 +1829,20 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         if (bbLowerSeriesRef.current) bbLowerSeriesRef.current.applyOptions({ color: isDark ? '#ef4444' : '#dc2626' });
     }, [isDark, showHeatmapOverlay]);
 
-    // Sync mobile right price-scale column visibility (hide / unhide price axis dynamically)
+    // Sync mobile right price-scale column visibility & slim ~25% narrower width when unhidden on phones
     useEffect(() => {
         hidePriceScaleRef.current = Boolean(hidePriceScale);
         if (!chartRef.current) return;
+        const isCompactPhoneAxis = deviceProfile.isPhoneMobileUI;
         try {
             chartRef.current.applyOptions({
+                layout: {
+                    fontSize: isCompactPhoneAxis ? 10.5 : 14,
+                },
                 rightPriceScale: {
                     visible: !hidePriceScale,
+                    ticksVisible: !isCompactPhoneAxis,
+                    minimumWidth: isCompactPhoneAxis ? 0 : undefined,
                 },
             });
         } catch {}
@@ -1839,7 +1850,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             measureAxisOffsetsRef.current();
         });
         return () => cancelAnimationFrame(rafId);
-    }, [hidePriceScale]);
+    }, [hidePriceScale, deviceProfile.isPhoneMobileUI]);
 
     // Keep showCrosshairAIPredictRef in sync and cleanup crosshair button / line when toggled off
     useEffect(() => {
@@ -3612,7 +3623,14 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     </button>
                 )}
 
-                <div className={`absolute ${deviceProfile.isPhoneMobileUI ? (hidePriceScale ? 'bottom-[30px] right-2 gap-1' : 'bottom-[30px] right-[62px] gap-1') : 'bottom-[40px] right-[75px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}>
+                <div
+                    style={
+                        deviceProfile.isPhoneMobileUI
+                            ? { right: hidePriceScale ? 8 : Math.max(40, axisOffsets.right + 4) }
+                            : undefined
+                    }
+                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] gap-1' : 'bottom-[40px] right-[75px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}
+                >
                     {dontAskDragConfirm && (
                         <button
                             onClick={() => {

@@ -1149,10 +1149,13 @@ export function useWallHunterModal({
         const minX = leftMargin;
         const maxX = Math.max(minX, winW - modalW - rightMargin);
 
+        const isPhoneUI = typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui');
         const minY = topMargin;
         const minUsableH = 260;
         const effectiveH = Math.min(modalH, Math.max(minUsableH, winH - minUsableH));
-        const maxY = Math.max(minY, winH - effectiveH - bottomMargin);
+        const maxY = isPhoneUI
+            ? Math.max(minY, winH - 110)
+            : Math.max(minY, winH - effectiveH - bottomMargin);
 
         return {
             x: Math.max(minX, Math.min(maxX, Math.round(rawX))),
@@ -1175,8 +1178,11 @@ export function useWallHunterModal({
             const bottomMargin = isTabletOrSmall ? 8 : 14;
             const compactMaxCap = isTabletOrSmall ? 720 : 778;
 
+            const isPhoneUI = document.documentElement.classList.contains('mobile-phone-ui');
             const clamped = clampPos(modalPos.x, modalPos.y, modalEl);
-            const maxH = Math.max(260, Math.min(compactMaxCap, Math.round(winH - topMargin - bottomMargin)));
+            const maxH = isPhoneUI
+                ? Math.max(300, Math.round(winH * 0.74))
+                : Math.max(260, Math.min(compactMaxCap, Math.round(winH - topMargin - bottomMargin)));
 
             modalEl.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`;
             modalEl.style.maxHeight = `${maxH}px`;
@@ -1254,10 +1260,13 @@ export function useWallHunterModal({
         drag.originY = modalPos.y;
         drag.currentX = modalPos.x;
         drag.currentY = modalPos.y;
+        const isPhoneUI = typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui');
         drag.minX = 6;
         drag.maxX = Math.max(drag.minX, winW - modalW - 6);
         drag.minY = topMargin;
-        drag.maxY = Math.max(drag.minY, winH - effectiveH - bottomMargin);
+        drag.maxY = isPhoneUI
+            ? Math.max(drag.minY, winH - 110)
+            : Math.max(drag.minY, winH - effectiveH - bottomMargin);
 
         beginFloatingModalDrag(modalEl);
 

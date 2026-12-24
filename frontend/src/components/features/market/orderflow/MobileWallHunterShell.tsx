@@ -558,7 +558,7 @@ export const MobileSplitWorkspacePanel: React.FC<MobileSplitWorkspacePanelProps>
     const winRatePct = closedCount > 0 ? `${((wins / closedCount) * 100).toFixed(0)}%` : '--';
 
     return (
-        <section className="shrink-0 h-[44%] min-h-[215px] max-h-[50%] flex flex-col bg-white dark:bg-[#080C15] border-t-2 border-slate-200 dark:border-cyan-500/25 overflow-hidden">
+        <section className="shrink-0 h-[48%] min-h-[260px] max-h-[56%] flex flex-col bg-white dark:bg-[#080C15] border-t-2 border-slate-200 dark:border-cyan-500/25 overflow-hidden">
             {/* Tab Bar */}
             <div className="flex items-center justify-between gap-1 px-2 py-1 bg-slate-50 dark:bg-[#050810] border-b border-slate-200 dark:border-white/[0.08] shrink-0">
                 <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar">
@@ -617,6 +617,7 @@ export const MobileSplitWorkspacePanel: React.FC<MobileSplitWorkspacePanelProps>
                 {activeTab === 'book' && (
                     <div className="flex-1 min-h-0 overflow-hidden">
                         <OrderBook
+                            compact
                             symbol={symbol}
                             bids={bids}
                             asks={asks}
@@ -1154,14 +1155,14 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
         <div className="fixed inset-0 z-[99980] flex flex-col justify-end">
             {/* Backdrop */}
             <div
-                className="absolute inset-0 bg-slate-950/65"
+                className="cosmo-phone-glass-backdrop absolute inset-0 bg-slate-950/65"
                 onClick={onClose}
                 aria-hidden="true"
             />
 
             {/* Bottom Sheet */}
             <div
-                className="relative w-full max-h-[84dvh] rounded-t-3xl bg-white dark:bg-[#090D16] border-t border-slate-200 dark:border-white/[0.12] shadow-[0_-16px_48px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden"
+                className="cosmo-phone-glass-sheet relative w-full max-h-[84dvh] rounded-t-3xl bg-white dark:bg-[#090D16] border-t border-slate-200 dark:border-white/[0.12] shadow-[0_-16px_48px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Grab Handle + Header */}

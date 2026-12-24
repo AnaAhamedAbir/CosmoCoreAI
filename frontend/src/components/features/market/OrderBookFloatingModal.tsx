@@ -33,7 +33,7 @@ export const OrderBookFloatingModal: React.FC<OrderBookFloatingModalProps> = ({
     <>
       {isPhoneMobileUI && (
         <div
-          className="fixed inset-0 bg-slate-950/60 z-[99998]"
+          className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/60 z-[99998]"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -55,7 +55,7 @@ export const OrderBookFloatingModal: React.FC<OrderBookFloatingModalProps> = ({
         }
         className={`cosmo-theme-modal fixed ${
           isPhoneMobileUI
-            ? 'w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
+            ? 'cosmo-phone-glass-sheet w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
             : 'w-[360px] max-w-[calc(100vw-12px)] h-[730px] rounded-2xl border'
         } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
           isThermalGuardActive

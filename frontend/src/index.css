@@ -2203,6 +2203,29 @@ html.mobile-phone-ui .cosmo-mobile-bottom-dock button {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Frosted Glass Bottom Sheets on Phones (overrides thermal-guard blur strip ONLY for modal sheets & scrims) */
+html.mobile-phone-ui .cosmo-phone-glass-backdrop {
+  background-color: rgba(2, 6, 16, 0.56) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+html.mobile-phone-ui .cosmo-phone-glass-sheet {
+  background-color: rgba(9, 13, 22, 0.88) !important;
+  background-image: linear-gradient(180deg, rgba(17, 24, 39, 0.92) 0%, rgba(9, 13, 22, 0.94) 100%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%) !important;
+  backdrop-filter: blur(20px) saturate(140%) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html.light.mobile-phone-ui .cosmo-phone-glass-sheet {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 252, 0.94) 100%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%) !important;
+  backdrop-filter: blur(20px) saturate(140%) !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+
 /* Dedicated 9:16 Portrait Phone polish for Model Training Studio (Zero effect on PC/Tablet) */
 html.mobile-phone-ui .cosmo-studio-root .cosmo-studio-col-header {
   display: none !important;

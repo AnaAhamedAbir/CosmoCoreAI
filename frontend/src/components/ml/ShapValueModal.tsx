@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, BrainCircuit, BarChart2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface ShapDataPoint {
     feature: string;
@@ -18,6 +19,7 @@ interface ShapValueModalProps {
 
 export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose, data, method }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
 
     if (!isOpen) return null;
@@ -29,14 +31,14 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+                    className="cosmo-phone-glass-backdrop absolute inset-0 bg-black/60 backdrop-blur-sm"
                     onClick={onClose}
                 />
                 <motion.div
                     initial={{ scale: 0.95, opacity: 0, y: 20 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
                     exit={{ scale: 0.95, opacity: 0, y: 20 }}
-                    className="relative w-full max-w-4xl bg-white dark:bg-[#0B1121] border border-cyan-200 dark:border-cyan-500/30 rounded-2xl shadow-2xl dark:shadow-[0_0_40px_rgba(6,182,212,0.15)] overflow-hidden flex flex-col max-h-[90vh]"
+                    className="cosmo-phone-glass-sheet relative w-full max-w-4xl bg-white dark:bg-[#0B1121] border border-cyan-200 dark:border-cyan-500/30 rounded-2xl shadow-2xl dark:shadow-[0_0_40px_rgba(6,182,212,0.15)] overflow-hidden flex flex-col max-h-[90vh]"
                 >
                     {/* Header */}
                     <div className="flex items-center justify-between p-5 border-b border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02]">
@@ -63,13 +65,13 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                     </div>
 
                     {/* Chart Container */}
-                    <div className="p-6 flex-1 overflow-hidden min-h-[500px]">
-                        <div className="h-full w-full bg-slate-50 dark:bg-black/20 rounded-xl border border-slate-200 dark:border-white/5 p-4 pt-6" style={{ minHeight: '500px' }}>
-                            <ResponsiveContainer width="100%" height={450}>
+                    <div className={`${isPhoneMobileUI ? 'p-3 overflow-y-auto' : 'p-6 overflow-hidden min-h-[500px]'} flex-1`}>
+                        <div className="h-full w-full bg-slate-50 dark:bg-black/20 rounded-xl border border-slate-200 dark:border-white/5 p-3 sm:p-4 pt-5 sm:pt-6" style={{ minHeight: isPhoneMobileUI ? '360px' : '500px' }}>
+                            <ResponsiveContainer width="100%" height={isPhoneMobileUI ? 340 : 450}>
                                 <BarChart
                                     data={data}
                                     layout="vertical"
-                                    margin={{ top: 5, right: 30, left: 100, bottom: 5 }}
+                                    margin={isPhoneMobileUI ? { top: 4, right: 12, left: 4, bottom: 4 } : { top: 5, right: 30, left: 100, bottom: 5 }}
                                 >
                                     <XAxis type="number" hide />
                                     <YAxis 

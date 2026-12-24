@@ -37,6 +37,12 @@ import { PreFlightHealthCard } from '@/components/ml/PreFlightHealthCard';
 import { ModelComparisonModal } from '@/components/ml/ModelComparisonModal';
 import { TrainingPresetsModal } from '@/components/ml/TrainingPresetsModal';
 import { OneClickDeployModal } from '@/components/ml/OneClickDeployModal';
+import {
+    MobileStudioHeader,
+    MobileStudioBottomDock,
+    MobileStudioToolsSheet,
+    StudioMobileStage,
+} from '@/components/ml/MobileTrainingStudioChrome';
 
 import { mlModelsService } from '@/services/mlModelsService';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
@@ -338,6 +344,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
     const [showCompareModal, setShowCompareModal] = useState(false);
     const [showPresetsModal, setShowPresetsModal] = useState(false);
     const [showDeployModal, setShowDeployModal] = useState(false);
+    const [showMobileToolsSheet, setShowMobileToolsSheet] = useState(false);
     const [deployModelId, setDeployModelId] = useState<string | null>(null);
     const { isPhoneMobileUI } = useDeviceProfile();
     const [mobileColumnTab, setMobileColumnTab] = useState<'all' | 'core' | 'neural' | 'data'>(() =>
@@ -1094,118 +1101,32 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         setManualTargetRows(String(targetRowOptions[idx]));
     };
 
+    const mobileCryptoChips = [
+        ...(isRetrainMode ? [{ label: 'Checkpoint', value: String(retrainModelName || retrainModelId || 'Active'), toneClass: 'text-purple-600 dark:text-purple-300' }] : []),
+        { label: 'Asset', value: `${symbol.replace(/:.*/, '')} · ${timeframe}`, toneClass: 'text-cyan-600 dark:text-cyan-300' },
+        { label: 'Engine', value: `${isEnsemble ? `Ens (${ensembleMethod.toUpperCase()})` : algorithm} · ${useAutoML ? `Optuna ${automlTrials}` : `${epochs}ep`}`, toneClass: 'text-indigo-600 dark:text-indigo-300' },
+        { label: 'Signals', value: `${allStudioFeatures.length}${applyShapSelection ? ' · SHAP' : ''}`, toneClass: 'text-emerald-600 dark:text-emerald-400' },
+        { label: 'Split', value: `${trainRatio}/${valRatio}/${testRatio} · L${lookbackWindow}→H+${forecastHorizon}` },
+        { label: 'Data', value: `${dataSource.replace('_', ' ').toUpperCase()} · ${exchange.toUpperCase()}` },
+        { label: 'Metric', value: evalMetric.toUpperCase(), toneClass: 'text-amber-600 dark:text-amber-300' },
+    ];
+
     return (
-        <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`cosmo-studio-root h-full flex flex-col ${isPhoneMobileUI ? 'space-y-1.5' : 'space-y-2.5'} relative overflow-hidden`}>
+        <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`cosmo-studio-root h-full flex flex-col ${isPhoneMobileUI ? 'space-y-0 bg-slate-100 dark:bg-[#05070B]' : 'space-y-2.5'} relative overflow-hidden`}>
             {isPhoneMobileUI ? (
-                /* ── Dedicated 9:16 Portrait Phone Header + Swipeable Telemetry Strip (Zero effect on PC/Tablet) ── */
-                <div className="cosmo-studio-mobile-top flex flex-col gap-1.5 flex-shrink-0 z-20">
-                    {/* Strip 1: Compact Title + Status + Quick Action Pills */}
-                    <div className="px-2 py-1.5 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 shadow-sm space-y-1.5">
-                        <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                                <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 border border-cyan-500/35 flex items-center justify-center flex-shrink-0">
-                                    <BrainCircuit className="w-3.5 h-3.5 text-cyan-500 dark:text-cyan-400" />
-                                </div>
-                                <h2 className="text-[11px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                                    {isRetrainMode ? 'Fine-Tune Studio' : 'Crypto ML Studio'}
-                                </h2>
-                            </div>
-                            <span className={`shrink-0 px-1.5 py-[2px] rounded text-[8.5px] font-mono font-bold uppercase tracking-wider border leading-none ${
-                                isTraining
-                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
-                                    : isRetrainMode
-                                        ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
-                                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/35'
-                            }`}>
-                                {isTraining ? 'TRAINING' : isRetrainMode ? 'FINE-TUNE' : 'READY'}
-                            </span>
-                        </div>
-
-                        <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar">
-                            {currentJob && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowTerminal(true)}
-                                    className="shrink-0 px-2 py-1 rounded-lg text-[9.5px] font-mono font-bold uppercase flex items-center gap-1 bg-slate-100 dark:bg-[#0B1120] text-cyan-600 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 cursor-pointer whitespace-nowrap"
-                                >
-                                    <Terminal className="w-3 h-3 shrink-0" /> {currentJob.progress.toFixed(0)}%
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={() => setShowCompareModal(true)}
-                                className="flex-1 shrink-0 px-2 py-1 rounded-lg text-[9.5px] font-mono font-bold uppercase flex items-center justify-center gap-1 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 cursor-pointer whitespace-nowrap"
-                            >
-                                <GitCompare className="w-3 h-3 shrink-0" /> Compare
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setShowPresetsModal(true)}
-                                className="flex-1 shrink-0 px-2 py-1 rounded-lg text-[9.5px] font-mono font-bold uppercase flex items-center justify-center gap-1 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer whitespace-nowrap"
-                            >
-                                <Bookmark className="w-3 h-3 shrink-0" /> Presets
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setDeployModelId(currentJob?.output_model_id || null);
-                                    setShowDeployModal(true);
-                                }}
-                                className="flex-1 shrink-0 px-2 py-1 rounded-lg text-[9.5px] font-mono font-bold uppercase flex items-center justify-center gap-1 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 cursor-pointer whitespace-nowrap"
-                            >
-                                <Rocket className="w-3 h-3 shrink-0" /> Deploy
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Strip 2: Single-Line Horizontal Swipeable Telemetry Chips + Worker Queue ETA */}
-                    <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar px-0.5">
-                        <div className="shrink-0">
-                            <WorkerQueueEtaBanner isTraining={isTraining} />
-                        </div>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
-                            <span className="text-cyan-500">{symbol.replace(/:.*/, '')}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{timeframe}</span>
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
-                            <span>{isEnsemble ? `Ens (${ensembleMethod.toUpperCase()})` : algorithm}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{useAutoML ? `Optuna ${automlTrials}` : `${epochs}ep`}</span>
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                            <span>{allStudioFeatures.length} Signals</span>
-                            {applyShapSelection && <span>· SHAP</span>}
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                            <span>{trainRatio}/{valRatio}/{testRatio}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>L{lookbackWindow}→H+{forecastHorizon}</span>
-                        </span>
-                    </div>
-
-                    {/* Strip 3: Native 3-Step Segmented Stage Tabs */}
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80">
-                        {[
-                            { id: 'core', label: '01 Core' },
-                            { id: 'neural', label: '02 Neural' },
-                            { id: 'data', label: `03 Data (${allStudioFeatures.length})` },
-                        ].map((t) => (
-                            <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => setMobileColumnTab(t.id as any)}
-                                className={`py-1.5 px-1 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wide whitespace-nowrap truncate transition-colors cursor-pointer ${
-                                    mobileColumnTab === t.id
-                                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40 shadow-sm'
-                                        : 'text-slate-500 dark:text-slate-400 border border-transparent'
-                                }`}
-                            >
-                                {t.label}
-                            </button>
-                        ))}
-                    </div>
-                </div>
+                <MobileStudioHeader
+                    variant="crypto"
+                    title={isRetrainMode ? 'Fine-Tune ML Studio' : 'Crypto ML Studio'}
+                    statusLabel={isTraining ? 'TRAINING' : isRetrainMode ? 'FINE-TUNE' : 'READY'}
+                    statusTone={isTraining ? 'training' : isRetrainMode ? 'retrain' : 'ready'}
+                    progressPct={currentJob?.progress}
+                    hasJob={Boolean(currentJob)}
+                    onOpenConsole={() => setShowTerminal(true)}
+                    onOpenTools={() => setShowMobileToolsSheet(true)}
+                    chips={mobileCryptoChips}
+                    showWorkerEta
+                    isTraining={isTraining}
+                />
             ) : (
             <>
             {/* Pro SaaS Command Header */}
@@ -1364,7 +1285,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
 
             <div className="flex-1 flex flex-col min-h-0 relative z-10">
                 {/* Configuration Workbench */}
-                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 ${isPhoneMobileUI ? 'rounded-xl p-1.5' : 'rounded-2xl p-3.5 laptop:p-3'} shadow-sm relative overflow-hidden h-full`}>
+                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] ${isPhoneMobileUI ? 'flex-1 min-h-0 rounded-none border-0 p-2 bg-transparent dark:bg-transparent shadow-none' : 'border border-slate-200 dark:border-slate-800/80 rounded-2xl p-3.5 laptop:p-3 shadow-sm h-full'} relative overflow-hidden`}>
                     <div className={isPhoneMobileUI ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'grid grid-cols-1 lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'}>
                         {/* COLUMN 1: Core Parameters */}
                         <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-cyan-500 overflow-hidden`}>
@@ -3388,7 +3309,8 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
                     </div>
 
-                    <div className={`cosmo-studio-footer ${isPhoneMobileUI ? 'pt-1.5 mt-1 gap-1.5' : 'pt-3 mt-2 gap-3'} relative z-10 flex flex-col sm:flex-row sm:items-center justify-between border-t border-slate-200 dark:border-slate-800/80`}>
+                    {!isPhoneMobileUI && (
+                    <div className="cosmo-studio-footer pt-3 mt-2 gap-3 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between border-t border-slate-200 dark:border-slate-800/80">
                         <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
                             <span className="w-2 h-2 rounded-full bg-cyan-400 flex-shrink-0" />
                             <span className="truncate">
@@ -3401,7 +3323,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     type="button"
                                     onClick={handleStartTraining}
                                     disabled={!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile))}
-                                    className={`cosmo-studio-launch-btn w-full ${isPhoneMobileUI ? 'py-2 px-3 rounded-xl text-[11px] gap-1.5' : 'py-3 px-6 rounded-xl text-xs gap-2.5'} font-bold uppercase tracking-wider flex items-center justify-center transition-colors shadow-md cursor-pointer ${
+                                    className={`cosmo-studio-launch-btn w-full py-3 px-6 rounded-xl text-xs gap-2.5 font-bold uppercase tracking-wider flex items-center justify-center transition-colors shadow-md cursor-pointer ${
                                         (!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile)))
                                             ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-500'
                                             : isRetrainMode
@@ -3417,14 +3339,14 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     <button
                                         type="button"
                                         onClick={() => setShowTerminal(true)}
-                                        className={`flex-1 ${isPhoneMobileUI ? 'py-2 px-2.5 text-[11px]' : 'py-3 px-4 text-xs'} rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/35 hover:bg-cyan-500/25 transition-colors cursor-pointer`}
+                                        className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/35 hover:bg-cyan-500/25 transition-colors cursor-pointer"
                                     >
                                         <Activity className="w-3.5 h-3.5" /> Live Console
                                     </button>
                                     <button
                                         type="button"
                                         onClick={handleCancelTraining}
-                                        className={`flex-1 ${isPhoneMobileUI ? 'py-2 px-2.5 text-[11px]' : 'py-3 px-4 text-xs'} rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/35 hover:bg-rose-500/20 transition-colors cursor-pointer`}
+                                        className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/35 hover:bg-rose-500/20 transition-colors cursor-pointer"
                                     >
                                         <XCircle className="w-3.5 h-3.5" /> Stop Job
                                     </button>
@@ -3432,18 +3354,58 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             )}
                         </div>
                     </div>
+                    )}
                 </div>
+
+                {isPhoneMobileUI && (
+                    <>
+                        <MobileStudioBottomDock
+                            variant="crypto"
+                            activeStage={(mobileColumnTab === 'all' ? 'core' : mobileColumnTab) as StudioMobileStage}
+                            onSelectStage={(s) => setMobileColumnTab(s)}
+                            featureCount={allStudioFeatures.length}
+                            dataLabel="Data"
+                            isTraining={isTraining}
+                            isRetrainMode={isRetrainMode}
+                            isLaunchDisabled={!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile))}
+                            onLaunch={handleStartTraining}
+                            onOpenConsole={() => setShowTerminal(true)}
+                            onStopJob={handleCancelTraining}
+                            onOpenTools={() => setShowMobileToolsSheet(true)}
+                        />
+                        <MobileStudioToolsSheet
+                            isOpen={showMobileToolsSheet}
+                            onClose={() => setShowMobileToolsSheet(false)}
+                            variant="crypto"
+                            chips={mobileCryptoChips}
+                            hasJob={Boolean(currentJob)}
+                            progressPct={currentJob?.progress}
+                            onOpenConsole={() => setShowTerminal(true)}
+                            onOpenCompare={() => setShowCompareModal(true)}
+                            onOpenPresets={() => setShowPresetsModal(true)}
+                            onOpenDeploy={() => {
+                                setDeployModelId(currentJob?.output_model_id || null);
+                                setShowDeployModal(true);
+                            }}
+                            onOpenVisualizer={() => setShowVisualizer(true)}
+                        />
+                    </>
+                )}
 
                 {/* Live Execution Terminal Modal */}
                 <AnimatePresence>
                     {showTerminal && (
                         <motion.div 
-                            initial={{ opacity: 0, scale: 0.95 }}
+                            initial={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                             animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.95 }}
-                            className={`fixed inset-0 z-[100] flex items-center justify-center ${isPhoneMobileUI ? 'p-2' : 'p-6'} bg-slate-950/80`}
+                            exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
+                            onClick={isPhoneMobileUI ? () => setShowTerminal(false) : undefined}
+                            className={`fixed inset-0 z-[100] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
                         >
-                            <div className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[92dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}>
+                            <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[88dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
+                            >
                                 {!isPhoneMobileUI && (
                                     <button 
                                         onClick={() => setShowTerminal(false)}
@@ -3460,7 +3422,12 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     </div>
                                 )}
 
-                                <div className="flex flex-col bg-[#070B14] border border-cyan-500/30 rounded-2xl shadow-2xl overflow-hidden h-full relative z-10 w-full">
+                                <div className={`flex flex-col bg-[#070B14] border border-cyan-500/30 ${isPhoneMobileUI ? 'cosmo-phone-glass-sheet rounded-t-3xl rounded-b-none border-x-0 border-b-0' : 'rounded-2xl'} shadow-2xl overflow-hidden h-full relative z-10 w-full`}>
+                                    {isPhoneMobileUI && (
+                                        <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                                            <span className="w-10 h-1 rounded-full bg-white/25" />
+                                        </div>
+                                    )}
                                     {/* Header */}
                         <div className={`${isPhoneMobileUI ? 'px-3 py-2.5' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between gap-2`}>
                             <div className="flex items-center gap-2 min-w-0">
@@ -3468,14 +3435,17 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} font-mono text-cyan-100 tracking-wider font-bold truncate`}>LIVE_CONSOLE_OUTPUT</span>
                             </div>
                             {isPhoneMobileUI ? (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowTerminal(false)}
-                                    className="p-1 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer shrink-0"
-                                    aria-label="Close terminal"
-                                >
-                                    <XCircle className="w-5 h-5" />
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <FloatingTVChartButton symbol={symbol} exchange={exchange} size="sm" />
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowTerminal(false)}
+                                        className="p-1 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer shrink-0"
+                                        aria-label="Close terminal"
+                                    >
+                                        <XCircle className="w-5 h-5" />
+                                    </button>
+                                </div>
                             ) : (
                                 <div className="flex gap-2">
                                     <div className="w-3.5 h-3.5 rounded-full bg-red-500/50 border border-red-400 shadow-[0_0_10px_#ef4444]"></div>
@@ -3600,7 +3570,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                         if (isThermalGuardActive()) {
                                             return (
                                                 <div key={idx} className={`break-words ${textColor}`}>
-                                                    <span className="text-cyan-800 mr-3 opacity-50 select-none">root@core:~#</span>
+                                                    <span className={`text-cyan-800 ${isPhoneMobileUI ? 'mr-1.5' : 'mr-3'} opacity-50 select-none`}>{isPhoneMobileUI ? '›' : 'root@core:~#'}</span>
                                                     {log}
                                                 </div>
                                             );
@@ -3613,7 +3583,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                 animate={{ opacity: 1, x: 0 }}
                                                 className={`break-words ${textColor}`}
                                             >
-                                                <span className="text-cyan-800 mr-3 opacity-50 select-none">root@core:~#</span>
+                                                <span className={`text-cyan-800 ${isPhoneMobileUI ? 'mr-1.5' : 'mr-3'} opacity-50 select-none`}>{isPhoneMobileUI ? '›' : 'root@core:~#'}</span>
                                                 {log}
                                             </motion.div>
                                         );
@@ -3622,7 +3592,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 
                                 {isTraining && (
                                     <div className="flex items-center gap-2 text-cyan-400 mt-4 animate-pulse">
-                                        <span className="text-cyan-800">root@core:~#</span>
+                                        <span className="text-cyan-800">{isPhoneMobileUI ? '›' : 'root@core:~#'}</span>
                                         <span className="w-2.5 h-5 bg-cyan-400 shadow-[0_0_8px_#22d3ee]"></span>
                                     </div>
                                 )}
@@ -3652,7 +3622,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             : Loader2;
                         
                         return (
-                            <div className={`px-6 py-3 text-xs font-mono font-bold flex items-center justify-between ${statusColor}`}>
+                            <div className={`${isPhoneMobileUI ? 'px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] text-[11px]' : 'px-6 py-3 text-xs'} font-mono font-bold flex items-center justify-between gap-2 shrink-0 ${statusColor}`}>
                                 <div className="flex items-center gap-2 tracking-widest">
                                     <StatusIcon className={`w-4 h-4 ${currentJob.status === 'RUNNING' ? 'animate-spin' : ''}`} />
                                     SYSTEM_STATUS: {statusLabel}

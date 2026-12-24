@@ -947,7 +947,9 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.DASHBOARD);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
-        (viewToRender === AppView.ORDER_FLOW_HEATMAP || viewToRender === AppView.DASHBOARD);
+        (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
+            viewToRender === AppView.DASHBOARD ||
+            viewToRender === AppView.MODEL_TRAINING_STUDIO);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {

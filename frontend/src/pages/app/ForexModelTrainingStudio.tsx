@@ -14,6 +14,12 @@ import FeatureImportanceChart from '@/components/ml/FeatureImportanceChart';
 import EquityCurveChart from '@/components/ml/EquityCurveChart';
 import { CustomIndicator } from '@/components/features/market/CustomIndicatorBuilder';
 import FractionalDiffConfig from '@/components/ml/FractionalDiffConfig';
+import {
+    MobileStudioHeader,
+    MobileStudioBottomDock,
+    MobileStudioToolsSheet,
+    StudioMobileStage,
+} from '@/components/ml/MobileTrainingStudioChrome';
 
 interface ForexModelTrainingStudioProps {
     retrainModelId?: string | null;
@@ -145,6 +151,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
     const [dataSource, setDataSource] = useState<string>('ohlcv');
 
     const [showTerminal, setShowTerminal] = useState(false);
+    const [showMobileToolsSheet, setShowMobileToolsSheet] = useState(false);
     const { isPhoneMobileUI } = useDeviceProfile();
     const [mobileColumnTab, setMobileColumnTab] = useState<'all' | 'core' | 'neural' | 'data'>(() =>
         typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui')
@@ -697,87 +704,31 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
         }
     };
 
+    const mobileForexChips = [
+        { label: 'Pair', value: `${symbol} · ${timeframe}`, toneClass: 'text-teal-600 dark:text-teal-300' },
+        { label: 'Engine', value: `${isEnsemble ? `Ens (${ensembleMethod.toUpperCase()})` : algorithm} · ${useAutoMl ? `Optuna ${autoMlTrials}` : `${epochs}ep`}`, toneClass: 'text-indigo-600 dark:text-indigo-300' },
+        { label: 'Signals', value: `${selectedForexFeatures.length} · ${wfoWindows} WFO`, toneClass: 'text-emerald-600 dark:text-emerald-400' },
+        { label: 'Target', value: `${useTripleBarrier ? `TB ${ptSlRatio}R` : predictionTarget.toUpperCase()} · ${trainRatio}/${valRatio}/${testRatio}` },
+        { label: 'Broker', value: `${broker.toUpperCase()} · ${dataSource.replace('_', ' ').toUpperCase()}` },
+        { label: 'Metric', value: evalMetric.toUpperCase(), toneClass: 'text-amber-600 dark:text-amber-300' },
+    ];
+
     return (
         <>
-            <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`cosmo-studio-root h-full flex flex-col ${isPhoneMobileUI ? 'space-y-1.5' : 'space-y-2.5'} relative overflow-hidden`}>
+            <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`cosmo-studio-root h-full flex flex-col ${isPhoneMobileUI ? 'space-y-0 bg-slate-100 dark:bg-[#05070B]' : 'space-y-2.5'} relative overflow-hidden`}>
             {isPhoneMobileUI ? (
-                /* ── Dedicated 9:16 Portrait Phone Forex Studio Top Bar + Telemetry Strip (Zero effect on PC/Tablet) ── */
-                <div className="cosmo-studio-mobile-top flex flex-col gap-1.5 flex-shrink-0 z-20">
-                    <div className="px-2 py-1.5 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 shadow-sm flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                            <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-teal-500/20 to-emerald-500/20 border border-teal-500/35 flex items-center justify-center flex-shrink-0">
-                                <Globe className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                            </div>
-                            <h2 className="text-[11px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                                Forex TradFi Studio
-                            </h2>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                            {activeJob && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowTerminal(true)}
-                                    className="px-2 py-[3px] rounded-lg text-[9.5px] font-mono font-bold uppercase flex items-center gap-1 bg-slate-100 dark:bg-[#0B1120] text-teal-600 dark:text-teal-300 border border-slate-200 dark:border-slate-800 cursor-pointer whitespace-nowrap"
-                                >
-                                    <Terminal className="w-3 h-3 shrink-0" /> {activeJob.progress.toFixed(0)}%
-                                </button>
-                            )}
-                            <span className={`px-1.5 py-[2px] rounded text-[8.5px] font-mono font-bold uppercase tracking-wider border leading-none ${
-                                isTraining
-                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
-                                    : 'bg-teal-500/15 text-teal-600 dark:text-teal-300 border-teal-500/35'
-                            }`}>
-                                {isTraining ? 'TRAINING' : 'READY'}
-                            </span>
-                        </div>
-                    </div>
-
-                    {/* Single-Line Horizontal Swipeable Telemetry Chips */}
-                    <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar px-0.5">
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
-                            <span className="text-teal-500">{symbol}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{timeframe}</span>
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
-                            <span>{isEnsemble ? `Ens (${ensembleMethod.toUpperCase()})` : algorithm}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{useAutoMl ? `Optuna ${autoMlTrials}` : `${epochs}ep`}</span>
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                            <span>{selectedForexFeatures.length} Signals</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{wfoWindows} WFO</span>
-                        </span>
-                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-lg bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 text-[9.5px] font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                            <span>{useTripleBarrier ? `TB ${ptSlRatio}R` : predictionTarget.toUpperCase()}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{trainRatio}/{valRatio}/{testRatio}</span>
-                        </span>
-                    </div>
-
-                    {/* Native 3-Step Segmented Stage Tabs */}
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80">
-                        {[
-                            { id: 'core', label: '01 Core' },
-                            { id: 'neural', label: '02 Neural' },
-                            { id: 'data', label: `03 TradFi (${selectedForexFeatures.length})` },
-                        ].map((t) => (
-                            <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => setMobileColumnTab(t.id as any)}
-                                className={`py-1.5 px-1 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wide whitespace-nowrap truncate transition-colors cursor-pointer ${
-                                    mobileColumnTab === t.id
-                                        ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/40 shadow-sm'
-                                        : 'text-slate-500 dark:text-slate-400 border border-transparent'
-                                }`}
-                            >
-                                {t.label}
-                            </button>
-                        ))}
-                    </div>
-                </div>
+                <MobileStudioHeader
+                    variant="forex"
+                    title="Forex TradFi Studio"
+                    statusLabel={isTraining ? 'TRAINING' : 'READY'}
+                    statusTone={isTraining ? 'training' : 'ready'}
+                    progressPct={activeJob?.progress}
+                    hasJob={Boolean(activeJob)}
+                    onOpenConsole={() => setShowTerminal(true)}
+                    onOpenTools={() => setShowMobileToolsSheet(true)}
+                    chips={mobileForexChips}
+                    isTraining={isTraining}
+                />
             ) : (
             <>
             {/* Pro SaaS Command Header */}
@@ -898,7 +849,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
             )}
 
             <div className="flex-1 flex flex-col min-h-0 relative z-10">
-                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 ${isPhoneMobileUI ? 'rounded-xl p-1.5' : 'rounded-2xl p-3.5 laptop:p-3'} shadow-sm relative overflow-hidden h-full`}>
+                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] ${isPhoneMobileUI ? 'flex-1 min-h-0 rounded-none border-0 p-2 bg-transparent dark:bg-transparent shadow-none' : 'border border-slate-200 dark:border-slate-800/80 rounded-2xl p-3.5 laptop:p-3 shadow-sm h-full'} relative overflow-hidden`}>
                     <div className={isPhoneMobileUI ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'grid grid-cols-1 lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'}>
                         
                         {/* COLUMN 1: Core Parameters (Modularized) */}
@@ -1297,7 +1248,8 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
 
                     </div>
                     
-                    <div className={`cosmo-studio-footer ${isPhoneMobileUI ? 'pt-1.5 mt-1 gap-1.5' : 'pt-3 mt-2 gap-3'} relative z-10 flex flex-col sm:flex-row sm:items-center justify-between border-t border-slate-200 dark:border-slate-800/80`}>
+                    {!isPhoneMobileUI && (
+                    <div className="cosmo-studio-footer pt-3 mt-2 gap-3 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between border-t border-slate-200 dark:border-slate-800/80">
                         <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
                             <span className="w-2 h-2 rounded-full bg-teal-400 flex-shrink-0" />
                             <span className="truncate">
@@ -1310,14 +1262,14 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                     <button
                                         type="button"
                                         onClick={() => setShowTerminal(true)}
-                                        className={`flex-1 ${isPhoneMobileUI ? 'py-2 px-2.5 text-[11px]' : 'py-3 px-4 text-xs'} rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/35 hover:bg-teal-500/25 transition-colors cursor-pointer`}
+                                        className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/35 hover:bg-teal-500/25 transition-colors cursor-pointer"
                                     >
                                         <Activity className="w-3.5 h-3.5" /> Live Console
                                     </button>
                                     <button
                                         type="button"
                                         onClick={handleCancelTraining}
-                                        className={`flex-1 ${isPhoneMobileUI ? 'py-2 px-2.5 text-[11px]' : 'py-3 px-4 text-xs'} rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/35 hover:bg-rose-500/20 transition-colors cursor-pointer`}
+                                        className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/35 hover:bg-rose-500/20 transition-colors cursor-pointer"
                                     >
                                         <XCircle className="w-3.5 h-3.5" /> Stop Job
                                     </button>
@@ -1327,7 +1279,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                     type="button"
                                     onClick={handleStartTraining}
                                     disabled={isTraining}
-                                    className={`cosmo-studio-launch-btn w-full ${isPhoneMobileUI ? 'py-2 px-3 rounded-xl text-[11px] gap-1.5' : 'py-3 px-6 rounded-xl text-xs gap-2.5'} font-bold uppercase tracking-wider flex items-center justify-center transition-colors shadow-md bg-gradient-to-r from-teal-600 via-cyan-600 to-indigo-600 hover:from-teal-500 hover:via-cyan-500 hover:to-indigo-500 text-white border border-teal-400/30 cursor-pointer ${isTraining ? 'opacity-50 cursor-wait' : ''}`}
+                                    className={`cosmo-studio-launch-btn w-full py-3 px-6 rounded-xl text-xs gap-2.5 font-bold uppercase tracking-wider flex items-center justify-center transition-colors shadow-md bg-gradient-to-r from-teal-600 via-cyan-600 to-indigo-600 hover:from-teal-500 hover:via-cyan-500 hover:to-indigo-500 text-white border border-teal-400/30 cursor-pointer ${isTraining ? 'opacity-50 cursor-wait' : ''}`}
                                 >
                                     <Play className="w-3.5 h-3.5 fill-current" />
                                     <span>Launch TradFi Deep Training Pipeline</span>
@@ -1335,19 +1287,51 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                             )}
                         </div>
                     </div>
+                    )}
                 </div>
+
+                {isPhoneMobileUI && (
+                    <>
+                        <MobileStudioBottomDock
+                            variant="forex"
+                            activeStage={(mobileColumnTab === 'all' ? 'core' : mobileColumnTab) as StudioMobileStage}
+                            onSelectStage={(s) => setMobileColumnTab(s)}
+                            featureCount={selectedForexFeatures.length}
+                            dataLabel="TradFi"
+                            isTraining={Boolean(isTraining && activeJob)}
+                            isLaunchDisabled={isTraining}
+                            onLaunch={handleStartTraining}
+                            onOpenConsole={() => setShowTerminal(true)}
+                            onStopJob={handleCancelTraining}
+                            onOpenTools={() => setShowMobileToolsSheet(true)}
+                        />
+                        <MobileStudioToolsSheet
+                            isOpen={showMobileToolsSheet}
+                            onClose={() => setShowMobileToolsSheet(false)}
+                            variant="forex"
+                            chips={mobileForexChips}
+                            hasJob={Boolean(activeJob)}
+                            progressPct={activeJob?.progress}
+                            onOpenConsole={() => setShowTerminal(true)}
+                        />
+                    </>
+                )}
             </div>
 
             {/* Live Execution Terminal Modal */}
             <AnimatePresence>
                 {showTerminal && (
                     <motion.div 
-                        initial={{ opacity: 0, scale: 0.95 }}
+                        initial={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.95 }}
-                        className={`fixed inset-0 z-[100] flex items-center justify-center ${isPhoneMobileUI ? 'p-2' : 'p-6'} bg-slate-950/80`}
+                        exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
+                        onClick={isPhoneMobileUI ? () => setShowTerminal(false) : undefined}
+                        className={`fixed inset-0 z-[100] flex ${isPhoneMobileUI ? 'items-end p-0 cosmo-phone-glass-backdrop bg-slate-950/60' : 'items-center justify-center p-6 bg-slate-950/80'}`}
                     >
-                        <div className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[92dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}>
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`w-full max-w-6xl ${isPhoneMobileUI ? 'h-[88dvh]' : 'h-[85vh]'} relative flex flex-col min-h-0`}
+                        >
                             {!isPhoneMobileUI && (
                                 <button 
                                     onClick={() => setShowTerminal(false)}
@@ -1357,7 +1341,12 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                 </button>
                             )}
 
-                            <div className="flex flex-col bg-[#070B14] border border-cyan-500/30 rounded-2xl shadow-2xl overflow-hidden h-full relative z-10 w-full">
+                            <div className={`flex flex-col bg-[#070B14] border border-cyan-500/30 ${isPhoneMobileUI ? 'cosmo-phone-glass-sheet rounded-t-3xl rounded-b-none border-x-0 border-b-0' : 'rounded-2xl'} shadow-2xl overflow-hidden h-full relative z-10 w-full`}>
+                                {isPhoneMobileUI && (
+                                    <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+                                        <span className="w-10 h-1 rounded-full bg-white/25" />
+                                    </div>
+                                )}
                                 {/* Header */}
                                 <div className={`${isPhoneMobileUI ? 'px-3 py-2.5' : 'px-6 py-4'} bg-gradient-to-r from-cyan-900/40 to-blue-900/20 border-b border-cyan-500/20 flex items-center justify-between flex-shrink-0 gap-2`}>
                                     <div className="flex items-center gap-2 min-w-0">
@@ -1445,12 +1434,14 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
 
                                                 if (isThermalGuardActive()) {
                                                     return (
-                                                        <div key={i} className={`flex gap-3 font-mono text-sm leading-relaxed mb-1 ${textColor}`}>
-                                                            <span className="opacity-50 select-none shrink-0 w-24">
-                                                                root@core:~#
-                                                            </span>
+                                                        <div key={i} className={`flex ${isPhoneMobileUI ? 'gap-1.5 text-[11px] leading-snug' : 'gap-3 text-sm leading-relaxed'} font-mono mb-1 ${textColor}`}>
+                                                            {!isPhoneMobileUI && (
+                                                                <span className="opacity-50 select-none shrink-0 w-24">
+                                                                    root@core:~#
+                                                                </span>
+                                                            )}
                                                             <span className="break-words flex-1">
-                                                                {log}
+                                                                {isPhoneMobileUI ? `› ${log}` : log}
                                                             </span>
                                                         </div>
                                                     );
@@ -1461,13 +1452,15 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                                         key={i}
                                                         initial={{ opacity: 0, x: -10 }}
                                                         animate={{ opacity: 1, x: 0 }}
-                                                        className={`flex gap-3 font-mono text-sm leading-relaxed mb-1 ${textColor}`}
+                                                        className={`flex ${isPhoneMobileUI ? 'gap-1.5 text-[11px] leading-snug' : 'gap-3 text-sm leading-relaxed'} font-mono mb-1 ${textColor}`}
                                                     >
-                                                        <span className="opacity-50 select-none shrink-0 w-24">
-                                                            root@core:~#
-                                                        </span>
+                                                        {!isPhoneMobileUI && (
+                                                            <span className="opacity-50 select-none shrink-0 w-24">
+                                                                root@core:~#
+                                                            </span>
+                                                        )}
                                                         <span className="break-words flex-1">
-                                                            {log}
+                                                            {isPhoneMobileUI ? `› ${log}` : log}
                                                         </span>
                                                     </motion.div>
                                                 );
@@ -1490,7 +1483,7 @@ const ForexModelTrainingStudio: React.FC<ForexModelTrainingStudioProps> = ({ ret
                                 </div>
 
                                 {/* Footer Status Bar */}
-                                <div className="bg-[#0B1120] px-6 py-3 border-t border-cyan-500/30 flex justify-between items-center shrink-0">
+                                <div className={`bg-[#0B1120] ${isPhoneMobileUI ? 'px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))]' : 'px-6 py-3'} border-t border-cyan-500/30 flex justify-between items-center shrink-0`}>
                                     <div className="flex items-center gap-3">
                                         {activeJob?.status === 'COMPLETED' ? (
                                             <CheckCircle2 className="w-5 h-5 text-emerald-400" />

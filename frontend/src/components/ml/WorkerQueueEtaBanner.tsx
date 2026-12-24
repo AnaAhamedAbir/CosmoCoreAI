@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   ChevronDown,
@@ -20,6 +21,7 @@ import { isThermalGuardActive } from '@/utils/deviceProfile';
 export interface WorkerQueueEtaBannerProps {
   isTraining?: boolean;
   className?: string;
+  compact?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ function isRunningStatus(status: string): boolean {
 export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
   isTraining = false,
   className = '',
+  compact = false,
 }) => {
   const [queueStatus, setQueueStatus] = useState<WorkerQueueStatusOut | null>(null);
   const [hasError, setHasError] = useState<boolean>(false);
@@ -101,7 +104,7 @@ export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
   }, [fetchStatus, isTraining]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || compact) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
@@ -109,7 +112,7 @@ export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
+  }, [isOpen, compact]);
 
   const workersOnline = queueStatus?.celery_workers_online ?? 0;
   const activeJobs = queueStatus?.active_jobs ?? 0;
@@ -129,6 +132,134 @@ export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
         : '--';
 
   const workerOnline = workersOnline > 0;
+
+  const popoverContent = (
+    <>
+      <div className="mb-2.5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+        <div>
+          <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+            <Activity className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+            Celery Training Queue
+          </h4>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {workersOnline} online • {activeJobs} active • {queuedJobs} queued
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsOpen(false)}
+          className="rounded-lg p-1 text-slate-500 dark:text-slate-400 transition-colors hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
+          aria-label="Close queue popover"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {hasError && (
+        <div className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+          Unable to reach worker queue telemetry. Retrying automatically.
+        </div>
+      )}
+
+      {jobs.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+          No active or queued training jobs right now.
+        </div>
+      ) : (
+        <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+          {jobs.map((job) => {
+            const progressClamped = Math.max(0, Math.min(100, Number(job.progress) || 0));
+            return (
+              <div
+                key={job.job_id}
+                className={`rounded-xl border p-2.5 transition-colors ${
+                  job.is_mine
+                    ? 'border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 via-purple-500/5 to-transparent'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-xs font-bold text-slate-900 dark:text-white">{job.symbol}</span>
+                    <span className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 dark:text-purple-300">
+                      {job.algorithm}
+                    </span>
+                    {job.is_mine && (
+                      <span className="inline-flex items-center gap-0.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+                        <UserCheck className="h-2.5 w-2.5" />
+                        You
+                      </span>
+                    )}
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                    {progressClamped.toFixed(0)}%
+                  </span>
+                </div>
+
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-400 to-emerald-400 transition-all duration-500"
+                    style={{ width: `${progressClamped}%` }}
+                  />
+                </div>
+
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                  <span className="uppercase tracking-wide">{job.status}</span>
+                  <span>
+                    Elapsed {formatEta(job.elapsed_seconds)}
+                    {job.eta_seconds ? ` • ETA ${formatEta(job.eta_seconds)}` : ''}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+
+  if (compact) {
+    return (
+      <div ref={containerRef} className={`relative inline-flex items-center ${className}`}>
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded border border-slate-200 dark:border-white/[0.12] bg-slate-100/90 dark:bg-white/[0.05] text-[8.5px] font-mono font-bold text-slate-700 dark:text-slate-200 leading-none whitespace-nowrap cursor-pointer active:scale-95"
+          title="Inspect Celery worker queue & active jobs"
+        >
+          <span
+            className={`inline-flex h-1.5 w-1.5 rounded-full shrink-0 ${
+              hasError && !queueStatus
+                ? 'bg-slate-500'
+                : workerOnline
+                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                  : 'bg-rose-500 dark:bg-rose-400'
+            }`}
+          />
+          <span>
+            {hasError && !queueStatus ? 'W:--' : `${workersOnline}W·${activeJobs}A·${queuedJobs}Q`}
+          </span>
+          {(myActiveJob || isTraining) && displayEta !== '--' && (
+            <span className="text-cyan-600 dark:text-cyan-300">·{displayEta}</span>
+          )}
+          <ChevronDown className={`h-2.5 w-2.5 text-slate-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        </button>
+
+        {isOpen && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[99990]" onClick={() => setIsOpen(false)}>
+            <div className="cosmo-phone-glass-backdrop absolute inset-0 bg-slate-950/45" />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="cosmo-phone-glass-sheet fixed left-2.5 right-2.5 top-[108px] rounded-2xl border border-slate-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#0B1121]/95 p-3.5 shadow-2xl"
+            >
+              {popoverContent}
+            </div>
+          </div>,
+          document.body
+        )}
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className={`relative inline-flex items-center ${className}`}>
@@ -215,86 +346,7 @@ export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
       {/* Expandable mini popover */}
       {isOpen && (
         <div className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#0B1121]/95 p-3.5 shadow-2xl dark:shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
-          <div className="mb-2.5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-            <div>
-              <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                <Activity className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                Celery Training Queue
-              </h4>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {workersOnline} online • {activeJobs} active • {queuedJobs} queued
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="rounded-lg p-1 text-slate-500 dark:text-slate-400 transition-colors hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
-              aria-label="Close queue popover"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {hasError && (
-            <div className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
-              Unable to reach worker queue telemetry. Retrying automatically.
-            </div>
-          )}
-
-          {jobs.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-              No active or queued training jobs right now.
-            </div>
-          ) : (
-            <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
-              {jobs.map((job) => {
-                const progressClamped = Math.max(0, Math.min(100, Number(job.progress) || 0));
-                return (
-                  <div
-                    key={job.job_id}
-                    className={`rounded-xl border p-2.5 transition-colors ${
-                      job.is_mine
-                        ? 'border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 via-purple-500/5 to-transparent'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-xs font-bold text-slate-900 dark:text-white">{job.symbol}</span>
-                        <span className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 dark:text-purple-300">
-                          {job.algorithm}
-                        </span>
-                        {job.is_mine && (
-                          <span className="inline-flex items-center gap-0.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
-                            <UserCheck className="h-2.5 w-2.5" />
-                            You
-                          </span>
-                        )}
-                      </div>
-                      <span className="shrink-0 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                        {progressClamped.toFixed(0)}%
-                      </span>
-                    </div>
-
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-400 to-emerald-400 transition-all duration-500"
-                        style={{ width: `${progressClamped}%` }}
-                      />
-                    </div>
-
-                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
-                      <span className="uppercase tracking-wide">{job.status}</span>
-                      <span>
-                        Elapsed {formatEta(job.elapsed_seconds)}
-                        {job.eta_seconds ? ` • ETA ${formatEta(job.eta_seconds)}` : ''}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {popoverContent}
         </div>
       )}
     </div>

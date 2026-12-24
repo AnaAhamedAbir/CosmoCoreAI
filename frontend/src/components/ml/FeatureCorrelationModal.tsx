@@ -57,7 +57,7 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    className="absolute inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm"
+                    className="cosmo-phone-glass-backdrop absolute inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm"
                     onClick={onClose}
                 />
                 
@@ -65,7 +65,7 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
                     initial={{ opacity: 0, scale: 0.95, y: 20 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                    className="relative w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0A0A0A] border border-purple-200 dark:border-purple-500/30 rounded-2xl shadow-2xl dark:shadow-[0_0_50px_rgba(168,85,247,0.2)] flex flex-col overflow-hidden"
+                    className="cosmo-phone-glass-sheet relative w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0A0A0A] border border-purple-200 dark:border-purple-500/30 rounded-2xl shadow-2xl dark:shadow-[0_0_50px_rgba(168,85,247,0.2)] flex flex-col overflow-hidden"
                 >
                     {/* Header */}
                     <div className="flex items-center justify-between p-5 border-b border-slate-200 dark:border-white/10 bg-gradient-to-r from-purple-50 dark:from-purple-900/20 to-transparent">

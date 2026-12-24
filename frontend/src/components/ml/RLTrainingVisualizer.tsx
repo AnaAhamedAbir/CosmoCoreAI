@@ -5,6 +5,7 @@ import { BrainCircuit, X, Activity, DollarSign, Target, GitCommit } from 'lucide
 import { createChart, IChartApi, ISeriesApi, LineSeries } from 'lightweight-charts';
 import { LineChart, Line, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
 
 interface RLStepData {
@@ -45,6 +46,7 @@ const actionLabels = {
 
 const CustomNeuralNetwork = ({ features, action, step }: { features: string[], action: number, step: number }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const layer1 = useMemo(() => Array.from({ length: 11 }).map((_, i) => ({ x: 450, y: 70 + i * 36 })), []);
     const layer2 = useMemo(() => Array.from({ length: 8 }).map((_, i) => ({ x: 600, y: 124 + i * 36 })), []);
@@ -192,6 +194,7 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
     symbol
 }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const [status, setStatus] = useState<'connecting' | 'training' | 'completed' | 'failed'>('connecting');
     const [progress, setProgress] = useState(0);
@@ -382,54 +385,54 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
     return createPortal(
         <AnimatePresence>
             <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
+                initial={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 dark:bg-black/90 backdrop-blur-md p-4"
+                exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
+                className={`cosmo-phone-glass-backdrop fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 dark:bg-black/90 backdrop-blur-md ${isPhoneMobileUI ? 'p-1.5' : 'p-4'}`}
             >
-                <div className="w-full h-full max-w-[1600px] max-h-[900px] flex flex-col bg-white dark:bg-[#020617] border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-2xl relative">
+                <div className={`cosmo-phone-glass-sheet w-full h-full max-w-[1600px] ${isPhoneMobileUI ? 'max-h-[96dvh] rounded-2xl' : 'max-h-[900px] rounded-3xl'} flex flex-col bg-white dark:bg-[#020617] border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xl relative`}>
                     
                     {/* Header */}
-                    <div className="h-16 border-b border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/5 flex items-center justify-between px-6 shrink-0">
-                        <div className="flex items-center gap-4">
-                            <div className="w-10 h-10 rounded-xl bg-purple-500/15 dark:bg-purple-500/20 border border-purple-500/40 dark:border-purple-500/50 flex items-center justify-center text-purple-600 dark:text-purple-400">
-                                <BrainCircuit className="w-5 h-5" />
+                    <div className={`${isPhoneMobileUI ? 'py-2.5 px-3 flex-wrap gap-2' : 'h-16 px-6'} border-b border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/5 flex items-center justify-between shrink-0`}>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <div className={`${isPhoneMobileUI ? 'w-8 h-8' : 'w-10 h-10'} rounded-xl bg-purple-500/15 dark:bg-purple-500/20 border border-purple-500/40 dark:border-purple-500/50 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0`}>
+                                <BrainCircuit className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />
                             </div>
-                            <div>
-                                <h2 className="text-slate-900 dark:text-white font-bold text-lg leading-tight flex items-center gap-2 tracking-wide">
-                                    {algorithm} Institutional Model Engine
-                                    {status === 'training' && <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse glow-node-strong" style={{ color: '#34d399' }}></div>}
+                            <div className="min-w-0">
+                                <h2 className={`text-slate-900 dark:text-white font-bold ${isPhoneMobileUI ? 'text-xs' : 'text-lg'} leading-tight flex items-center gap-2 tracking-wide truncate`}>
+                                    {algorithm} {isPhoneMobileUI ? 'RL Engine' : 'Institutional Model Engine'}
+                                    {status === 'training' && <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse glow-node-strong shrink-0" style={{ color: '#34d399' }}></div>}
                                 </h2>
-                                <p className="text-slate-500 dark:text-slate-400 text-xs tracking-wider">Simulating Advanced Environment: {symbol}</p>
+                                <p className="text-slate-500 dark:text-slate-400 text-[10.5px] tracking-wider truncate">Env: {symbol}</p>
                             </div>
                         </div>
 
-                        <div className="flex items-center gap-6">
-                            <div className="flex items-center gap-3 bg-white dark:bg-black/40 px-4 py-2 rounded-xl border border-slate-200 dark:border-white/5">
-                                <span className="text-xs text-slate-500 dark:text-slate-400">Progress:</span>
-                                <div className="w-32 h-2 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden shadow-inner">
+                        <div className={`flex items-center ${isPhoneMobileUI ? 'gap-2' : 'gap-6'}`}>
+                            <div className={`flex items-center ${isPhoneMobileUI ? 'gap-1.5 px-2.5 py-1' : 'gap-3 px-4 py-2'} bg-white dark:bg-black/40 rounded-xl border border-slate-200 dark:border-white/5`}>
+                                {!isPhoneMobileUI && <span className="text-xs text-slate-500 dark:text-slate-400">Progress:</span>}
+                                <div className={`${isPhoneMobileUI ? 'w-16' : 'w-32'} h-2 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden shadow-inner`}>
                                     <div className="h-full bg-gradient-to-r from-purple-500 to-cyan-400 transition-all duration-300 relative" style={{ width: `${progress}%` }}>
                                         <div className="absolute inset-0 bg-white/20 w-full h-full animate-[shimmer_2s_infinite]"></div>
                                     </div>
                                 </div>
-                                <span className="text-xs text-slate-900 dark:text-white font-bold">{progress}%</span>
+                                <span className="text-xs text-slate-900 dark:text-white font-bold font-mono">{progress}%</span>
                             </div>
                             <button onClick={onClose} className="p-2 bg-slate-100 dark:bg-white/5 hover:bg-red-500/20 text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 rounded-xl transition-colors">
-                                <X className="w-5 h-5" />
+                                <X className={isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} />
                             </button>
                         </div>
                     </div>
 
                     {/* Main Layout Grid */}
-                    <div className="flex-1 grid grid-cols-12 gap-4 p-4 min-h-0">
+                    <div className={isPhoneMobileUI ? 'flex-1 flex flex-col gap-3 p-2.5 overflow-y-auto min-h-0' : 'flex-1 grid grid-cols-12 gap-4 p-4 min-h-0'}>
                         
                         {/* Top Section: Custom Network SVG */}
-                        <div className="col-span-12 h-[350px] flex flex-col min-h-0">
+                        <div className={isPhoneMobileUI ? 'w-full h-[210px] shrink-0 flex flex-col' : 'col-span-12 h-[350px] flex flex-col min-h-0'}>
                             <CustomNeuralNetwork features={features} action={latestStep?.action ?? -1} step={latestStep?.step || 0} />
                         </div>
 
                         {/* Bottom Section: Stats & Charts */}
-                        <div className="col-span-3 flex flex-col gap-4 min-h-0">
+                        <div className={isPhoneMobileUI ? 'flex flex-col gap-3 shrink-0' : 'col-span-3 flex flex-col gap-4 min-h-0'}>
                             <div className="bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl p-4 shrink-0 shadow-md dark:shadow-lg">
                                 <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2">
                                     <Activity className="w-4 h-4 text-cyan-500" />
@@ -479,7 +482,7 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                             </div>
                             
                             {/* Trade Log */}
-                            <div className="flex-1 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg">
+                            <div className={`${isPhoneMobileUI ? 'max-h-44' : 'flex-1'} bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg`}>
                                 <div className="p-3 border-b border-slate-200 dark:border-white/5 bg-white dark:bg-slate-900/50">
                                     <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Agent Decisions</h3>
                                 </div>
@@ -503,7 +506,7 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                         </div>
 
                         {/* Chart Area */}
-                        <div className="col-span-9 flex flex-col gap-4 min-h-0">
+                        <div className={isPhoneMobileUI ? 'flex flex-col gap-3 shrink-0' : 'col-span-9 flex flex-col gap-4 min-h-0'}>
                             {/* Equity Curve (Recharts) */}
                             <div className="h-48 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shrink-0 shadow-md dark:shadow-lg relative">
                                 <div className="absolute top-3 left-4 z-10">
@@ -530,9 +533,9 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                 </div>
                             </div>
 
-                            <div className="flex-1 grid grid-cols-2 gap-4 min-h-0">
+                            <div className={isPhoneMobileUI ? 'flex flex-col gap-3' : 'flex-1 grid grid-cols-2 gap-4 min-h-0'}>
                                 {/* Price Simulator Chart */}
-                                <div className="flex-1 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg">
+                                <div className={`${isPhoneMobileUI ? 'h-52' : 'flex-1'} bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg`}>
                                     <div className="p-3 border-b border-slate-200 dark:border-white/5 bg-white dark:bg-slate-900/50 flex items-center justify-between">
                                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Price Environment</h3>
                                         <div className="text-slate-700 dark:text-slate-300 font-mono text-sm">{latestStep?.price ? `$${latestStep.price.toFixed(4)}` : '...'}</div>
@@ -541,7 +544,7 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                 </div>
 
                                 {/* Reward Chart */}
-                                <div className="flex-1 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg relative">
+                                <div className={`${isPhoneMobileUI ? 'h-44' : 'flex-1'} bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg relative`}>
                                     <div className="absolute top-3 left-4 z-10">
                                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Instantaneous Reward</h3>
                                     </div>

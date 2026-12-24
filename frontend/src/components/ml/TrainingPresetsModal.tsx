@@ -214,7 +214,7 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[115] flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-md">
+      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[115] flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-md">
         <div className="absolute inset-0" onClick={onClose} />
 
         <motion.div
@@ -222,7 +222,7 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 16 }}
           transition={{ duration: 0.18 }}
-          className="relative w-full max-w-3xl max-h-[88vh] bg-white dark:bg-[#0B0F17]/95 border border-cyan-500/25 rounded-2xl shadow-xl dark:shadow-[0_0_50px_rgba(6,182,212,0.18)] flex flex-col overflow-hidden"
+          className="cosmo-phone-glass-sheet relative w-full max-w-3xl max-h-[88vh] bg-white dark:bg-[#0B0F17]/95 border border-cyan-500/25 rounded-2xl shadow-xl dark:shadow-[0_0_50px_rgba(6,182,212,0.18)] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}

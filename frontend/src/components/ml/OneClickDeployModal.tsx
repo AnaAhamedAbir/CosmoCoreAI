@@ -203,7 +203,7 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[115] flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md">
+      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[115] flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md">
         <div className="absolute inset-0" onClick={onClose} />
 
         <motion.div
@@ -211,7 +211,7 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 16 }}
           transition={{ duration: 0.18 }}
-          className="relative w-full max-w-3xl max-h-[90vh] bg-white dark:bg-[#0B0F17]/95 border border-emerald-200 dark:border-emerald-500/25 rounded-2xl shadow-2xl dark:shadow-[0_0_55px_rgba(16,185,129,0.18)] flex flex-col overflow-hidden"
+          className="cosmo-phone-glass-sheet relative w-full max-w-3xl max-h-[90vh] bg-white dark:bg-[#0B0F17]/95 border border-emerald-200 dark:border-emerald-500/25 rounded-2xl shadow-2xl dark:shadow-[0_0_55px_rgba(16,185,129,0.18)] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}

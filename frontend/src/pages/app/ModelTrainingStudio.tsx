@@ -28,31 +28,33 @@ const ModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = ({ ret
         <div className="h-full flex flex-col relative w-full min-h-0">
             {/* Pro SaaS Top Desk Mode Switcher Bar (Dedicated compact 9:16 switcher on phones; PC/Tablet unchanged) */}
             {isPhoneMobileUI ? (
-                <div className="cosmo-studio-topbar grid grid-cols-2 gap-1 p-0.5 h-8 mb-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 flex-shrink-0">
-                    <button
-                        type="button"
-                        onClick={() => setMode('crypto')}
-                        className={`flex items-center justify-center gap-1.5 h-full rounded-[9px] text-[10.5px] font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer ${
-                            mode === 'crypto'
-                                ? 'bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40 shadow-sm'
-                                : 'text-slate-500 dark:text-slate-400 border border-transparent'
-                        }`}
-                    >
-                        <Cpu className="w-3 h-3 shrink-0" />
-                        <span>Crypto Desk</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setMode('forex')}
-                        className={`flex items-center justify-center gap-1.5 h-full rounded-[9px] text-[10.5px] font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer ${
-                            mode === 'forex'
-                                ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/40 shadow-sm'
-                                : 'text-slate-500 dark:text-slate-400 border border-transparent'
-                        }`}
-                    >
-                        <Globe className="w-3 h-3 shrink-0" />
-                        <span>Forex TradFi</span>
-                    </button>
+                <div className="cosmo-studio-topbar px-2 pt-1.5 pb-1 bg-white dark:bg-[#080C15] border-b border-slate-200 dark:border-white/[0.08] flex-shrink-0">
+                    <div className="grid grid-cols-2 gap-1 p-0.5 h-8 rounded-xl bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
+                        <button
+                            type="button"
+                            onClick={() => setMode('crypto')}
+                            className={`flex items-center justify-center gap-1.5 h-full rounded-[9px] text-[10.5px] font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+                                mode === 'crypto'
+                                    ? 'bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40 shadow-sm'
+                                    : 'text-slate-500 dark:text-slate-400 border border-transparent'
+                            }`}
+                        >
+                            <Cpu className="w-3 h-3 shrink-0" />
+                            <span>Crypto Desk</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setMode('forex')}
+                            className={`flex items-center justify-center gap-1.5 h-full rounded-[9px] text-[10.5px] font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+                                mode === 'forex'
+                                    ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/40 shadow-sm'
+                                    : 'text-slate-500 dark:text-slate-400 border border-transparent'
+                            }`}
+                        >
+                            <Globe className="w-3 h-3 shrink-0" />
+                            <span>Forex TradFi</span>
+                        </button>
+                    </div>
                 </div>
             ) : (
             <div className="cosmo-studio-topbar flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2 border-b border-slate-200 dark:border-slate-800/80 flex-shrink-0">

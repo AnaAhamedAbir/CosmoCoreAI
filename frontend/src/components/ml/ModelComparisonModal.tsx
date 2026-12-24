@@ -175,11 +175,11 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 dark:bg-black/80 p-3 sm:p-6 backdrop-blur-md"
+      className="cosmo-phone-glass-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-black/60 dark:bg-black/80 p-3 sm:p-6 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="relative flex max-h-[92vh] w-full max-w-7xl flex-col overflow-hidden rounded-3xl border border-cyan-200 dark:border-cyan-500/30 bg-white dark:bg-[#0B1121]/95 shadow-2xl dark:shadow-[0_0_60px_rgba(6,182,212,0.18)]"
+        className="cosmo-phone-glass-sheet relative flex max-h-[92vh] w-full max-w-7xl flex-col overflow-hidden rounded-3xl border border-cyan-200 dark:border-cyan-500/30 bg-white dark:bg-[#0B1121]/95 shadow-2xl dark:shadow-[0_0_60px_rgba(6,182,212,0.18)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

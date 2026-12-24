@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import type {
     CandlestickData,
+    IPrimitivePaneRenderer,
+    IPrimitivePaneView,
     ISeriesPrimitive,
-    ISeriesPrimitiveAxisView,
+    PrimitivePaneViewZOrder,
     SeriesAttachedParameter,
     Time,
 } from 'lightweight-charts';
@@ -56,47 +58,233 @@ export function formatOrderFlowCountdown(
     return { text: `${pad(m)}:${pad(s)}`, remainingSec: totalSec, urgent };
 }
 
-class OrderFlowCountdownAxisView implements ISeriesPrimitiveAxisView {
+/**
+ * Simulates Lightweight Charts v5's exact `_private__fixLabelOverlap` layout for all visible
+ * price lines (Last, BID, ASK, MARK, LIQ, Open Orders, etc.) in their true creation order.
+ * Returns the final drawn Y-center coordinates on the right Price Axis so the countdown badge
+ * never overlaps any stacked price tag.
+ */
+function simulateAlignedPriceAxisCoords(
+    rawCoordsInOrder: number[],
+    labelHeight: number,
+    scaleHeight: number,
+    centerCoord: number
+): number[] {
+    if (rawCoordsInOrder.length === 0) return [];
+
+    interface SimulatedView {
+        coord: number;
+        fixed: number;
+    }
+
+    const views: SimulatedView[] = rawCoordsInOrder.map((c) => ({ coord: c, fixed: c }));
+    const center = Number.isFinite(centerCoord) ? centerCoord : views[0].coord;
+    const halfHeight = Math.floor(labelHeight / 2);
+
+    // Clamp edge labels identically to Lightweight Charts
+    if (scaleHeight > 0) {
+        for (const v of views) {
+            if (v.coord > -halfHeight && v.coord < halfHeight) {
+                v.fixed = halfHeight;
+            } else if (v.coord > scaleHeight - halfHeight && v.coord < scaleHeight + halfHeight) {
+                v.fixed = scaleHeight - halfHeight;
+            }
+        }
+    }
+
+    const top = views.filter((v) => v.coord <= center).sort((a, b) => b.coord - a.coord);
+    const bottom = views.filter((v) => v.coord > center);
+    if (top.length > 0 && bottom.length > 0) {
+        bottom.push(top[0]);
+    }
+    bottom.sort((a, b) => a.coord - b.coord);
+
+    const resolveGroup = (group: SimulatedView[], direction: 1 | -1) => {
+        if (group.length < 2) return;
+        let currentGroupStart = 0;
+        let spaceBeforeCurrentGroup =
+            direction === 1
+                ? scaleHeight / 2 - (group[0].fixed - labelHeight / 2)
+                : group[0].fixed - labelHeight / 2 - scaleHeight / 2;
+        spaceBeforeCurrentGroup = Math.max(0, spaceBeforeCurrentGroup);
+
+        for (let i = 1; i < group.length; i++) {
+            const view = group[i];
+            const prev = group[i - 1];
+            const overlap =
+                direction === 1
+                    ? view.fixed > prev.fixed - labelHeight
+                    : view.fixed < prev.fixed + labelHeight;
+
+            if (overlap) {
+                const nextFixed = prev.fixed - labelHeight * direction;
+                view.fixed = nextFixed;
+                if (scaleHeight > 0) {
+                    const edgePoint = nextFixed - (direction * labelHeight) / 2;
+                    const outOfViewport = direction === 1 ? edgePoint < 0 : edgePoint > scaleHeight;
+                    if (outOfViewport && spaceBeforeCurrentGroup > 0) {
+                        const desiredShift = direction === 1 ? -1 - edgePoint : edgePoint - scaleHeight;
+                        const possibleShift = Math.min(desiredShift, spaceBeforeCurrentGroup);
+                        for (let k = currentGroupStart; k < group.length; k++) {
+                            group[k].fixed += direction * possibleShift;
+                        }
+                        spaceBeforeCurrentGroup -= possibleShift;
+                    }
+                }
+            } else {
+                currentGroupStart = i;
+                spaceBeforeCurrentGroup =
+                    direction === 1
+                        ? prev.fixed - labelHeight - view.fixed
+                        : view.fixed - (prev.fixed + labelHeight);
+            }
+        }
+    };
+
+    resolveGroup(top, 1);
+    resolveGroup(bottom, -1);
+
+    return views.map((v) => v.fixed);
+}
+
+function drawRightRoundedPill(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+): void {
+    const rad = Math.max(0, Math.min(r, h / 2, w / 2));
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.arcTo(x + w, y, x + w, y + rad, rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+}
+
+class OrderFlowCountdownAxisPaneRenderer implements IPrimitivePaneRenderer {
     private _primitive: CandleCountdownPriceAxisPrimitive;
 
     constructor(primitive: CandleCountdownPriceAxisPrimitive) {
         this._primitive = primitive;
     }
 
-    coordinate(): number {
-        return this._primitive.cachedCoord;
+    draw(target: any): void {
+        if (!this._primitive.cachedVisible) return;
+        const text = this._primitive.cachedCountdown.text;
+        if (!text) return;
+
+        const coord = this._primitive.cachedCoord;
+        const pillHeight = this._primitive.cachedPillHeight;
+        const urgent = this._primitive.cachedCountdown.urgent;
+        const isSell = this._primitive.cachedSide === 'sell';
+        const isCompact = this._primitive.cachedCompact;
+
+        const bgColor = urgent ? '#b45309' : isSell ? '#991b1b' : '#166534';
+        const borderColor = urgent
+            ? 'rgba(253, 224, 71, 0.55)'
+            : isSell
+                ? 'rgba(252, 165, 165, 0.28)'
+                : 'rgba(134, 239, 172, 0.28)';
+        const textColor = urgent ? '#fef3c7' : '#ffffff';
+
+        target.useBitmapCoordinateSpace(
+            ({
+                context: ctx,
+                bitmapSize,
+                horizontalPixelRatio,
+                verticalPixelRatio,
+            }: {
+                context: CanvasRenderingContext2D;
+                bitmapSize: { width: number; height: number };
+                horizontalPixelRatio: number;
+                verticalPixelRatio: number;
+            }) => {
+                if (bitmapSize.width <= 4 || bitmapSize.height <= 4) return;
+                const borderPx = Math.max(1, Math.round(horizontalPixelRatio));
+                const rightInset = Math.max(1, Math.round(2 * horizontalPixelRatio));
+                const x = borderPx;
+                const w = Math.max(10, bitmapSize.width - borderPx - rightInset);
+                const h = Math.max(10, Math.round(pillHeight * verticalPixelRatio));
+                const yMid = Math.round(coord * verticalPixelRatio);
+                const yTop = Math.round(yMid - h / 2);
+                const radius = Math.round((isCompact ? 2.5 : 3) * horizontalPixelRatio);
+
+                ctx.save();
+                drawRightRoundedPill(ctx, x, yTop, w, h, radius);
+                ctx.fillStyle = bgColor;
+                ctx.fill();
+
+                ctx.lineWidth = Math.max(1, horizontalPixelRatio * 0.75);
+                ctx.strokeStyle = borderColor;
+                ctx.stroke();
+                ctx.restore();
+            }
+        );
+
+        target.useMediaCoordinateSpace(
+            ({
+                context: ctx,
+                mediaSize,
+            }: {
+                context: CanvasRenderingContext2D;
+                mediaSize: { width: number; height: number };
+            }) => {
+                const maxTextWidth = Math.max(18, mediaSize.width - (isCompact ? 6 : 10));
+                let fontSize = isCompact ? 9.5 : 11.5;
+                const minFontSize = isCompact ? 7.5 : 9;
+                const fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+
+                ctx.save();
+                ctx.font = `700 ${fontSize}px ${fontFamily}`;
+                while (fontSize > minFontSize && ctx.measureText(text).width > maxTextWidth) {
+                    fontSize -= 0.5;
+                    ctx.font = `700 ${fontSize}px ${fontFamily}`;
+                }
+
+                ctx.fillStyle = textColor;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(text, mediaSize.width / 2, coord + 0.5);
+                ctx.restore();
+            }
+        );
+    }
+}
+
+class OrderFlowCountdownAxisPaneView implements IPrimitivePaneView {
+    private _renderer: OrderFlowCountdownAxisPaneRenderer;
+
+    constructor(primitive: CandleCountdownPriceAxisPrimitive) {
+        this._renderer = new OrderFlowCountdownAxisPaneRenderer(primitive);
     }
 
-    text(): string {
-        return this._primitive.cachedCountdown.text;
+    zOrder(): PrimitivePaneViewZOrder {
+        // Draws cleanly above price-axis tick numbers, strictly beneath price tags & crosshair tooltip
+        return 'normal';
     }
 
-    textColor(): string {
-        if (this._primitive.cachedCountdown.urgent) return '#fef3c7';
-        return '#ffffff';
-    }
-
-    backColor(): string {
-        if (this._primitive.cachedCountdown.urgent) return '#b45309'; // Crisp institutional amber on closing seconds
-        if (this._primitive.cachedSide === 'sell') return '#991b1b';  // Paired deep crimson below bearish price tag
-        return '#166534';                                             // Paired deep emerald below bullish price tag
-    }
-
-    visible(): boolean {
-        return this._primitive.cachedVisible;
-    }
-
-    tickVisible(): boolean {
-        return false;
+    renderer(): IPrimitivePaneRenderer {
+        return this._renderer;
     }
 }
 
 /**
  * Lightweight Charts v5 Series Primitive rendering a TradingView / Binance-style
- * Candle Close Countdown badge flush beneath the live price tag on the right Price Axis.
- * - Zero React re-renders on tick (repaints canvas only when text, color, or Y-coordinate changes)
- * - Auto-flips above the live price tag if the price approaches the bottom edge of the pane
- * - Never covers candlesticks or collides with the bottom-right Floating Tools Command Dock
+ * Candle Close Countdown pill directly on the right Price Axis canvas via `priceAxisPaneViews()`.
+ *
+ * Key guarantees:
+ * - Bypasses Lightweight Charts' `SeriesPrimitivePriceAxisViewWrapper` additionalPadding height
+ *   mismatch bug that causes primitive axis views to overlap adjacent price labels.
+ * - Inspects `series.priceLines()` in real time (Last, BBO Bid/Ask, Mark, Liquidation, Orders)
+ *   and simulates Lightweight Charts' exact label stacking so the countdown pill ALWAYS clears
+ *   every active price tag with clean vertical padding on both Desktop and Dedicated Mobile UI.
+ * - Auto-fits font width to slim 46px mobile price scales and flips above the cluster near the
+ *   bottom edge with anti-jitter hysteresis.
  */
 export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time> {
     private _attached: SeriesAttachedParameter<Time> | null = null;
@@ -105,16 +293,22 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
     private _candleStartSec: number | null = null;
     private _side: 'buy' | 'sell' = 'buy';
     private _enabled = true;
-    private _views: readonly ISeriesPrimitiveAxisView[];
+    private _compact: boolean;
+    private _lastSideDir: 'below' | 'above' = 'below';
+    private _paneViews: readonly IPrimitivePaneView[];
 
     public cachedCoord = -9999;
     public cachedVisible = false;
     public cachedSide: 'buy' | 'sell' = 'buy';
+    public cachedCompact = false;
+    public cachedPillHeight = 18;
     public cachedCountdown: FormattedCountdown = { text: '00:00', remainingSec: 0, urgent: false };
 
-    constructor(interval: string = '15m') {
+    constructor(interval: string = '15m', compact: boolean = false) {
         this._interval = interval;
-        this._views = [new OrderFlowCountdownAxisView(this)];
+        this._compact = compact;
+        this.cachedCompact = compact;
+        this._paneViews = [new OrderFlowCountdownAxisPaneView(this)];
     }
 
     attached(param: SeriesAttachedParameter<Time>): void {
@@ -134,6 +328,7 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
         candleStartSec?: number | null;
         side?: 'buy' | 'sell';
         enabled?: boolean;
+        compact?: boolean;
     }): void {
         let dirty = false;
         if (opts.interval !== undefined && opts.interval !== this._interval) {
@@ -156,6 +351,10 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
             this._enabled = opts.enabled;
             dirty = true;
         }
+        if (opts.compact !== undefined && opts.compact !== this._compact) {
+            this._compact = opts.compact;
+            dirty = true;
+        }
         if (dirty) {
             this.tick(Date.now(), true);
         }
@@ -169,6 +368,7 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
         const prevSide = this.cachedSide;
         const prevCoord = this.cachedCoord;
         const prevVisible = this.cachedVisible;
+        const prevCompact = this.cachedCompact;
 
         this.updateAllViews(nowMs);
 
@@ -178,6 +378,7 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
             this.cachedCountdown.urgent !== prevUrgent ||
             this.cachedSide !== prevSide ||
             this.cachedVisible !== prevVisible ||
+            this.cachedCompact !== prevCompact ||
             Math.abs(this.cachedCoord - prevCoord) >= 0.5
         ) {
             this._attached?.requestUpdate();
@@ -186,6 +387,7 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
 
     updateAllViews(nowMs: number = Date.now()): void {
         this.cachedSide = this._side;
+        this.cachedCompact = this._compact;
         this.cachedCountdown = formatOrderFlowCountdown(this._candleStartSec, this._interval, nowMs);
 
         if (!this._attached || !this._enabled) {
@@ -201,25 +403,123 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
             return;
         }
 
-        const y = this._attached.series.priceToCoordinate(price);
-        if (y === null || !Number.isFinite(y)) {
+        const anchorY = this._attached.series.priceToCoordinate(price);
+        if (anchorY === null || !Number.isFinite(anchorY)) {
             this.cachedVisible = false;
             this.cachedCoord = -9999;
             return;
         }
 
-        // Keep flush 20px directly beneath the live price badge; flip 20px above if near bottom edge
         let paneHeight = 0;
+        let axisFontSize = this._compact ? 10.5 : 14;
         try {
             paneHeight = this._attached.chart.paneSize().height;
+            const layoutFont = this._attached.chart.options()?.layout?.fontSize;
+            if (typeof layoutFont === 'number' && Number.isFinite(layoutFont) && layoutFont > 6) {
+                axisFontSize = layoutFont;
+            }
         } catch {
             paneHeight = 0;
         }
 
-        const offsetPx = paneHeight > 60 && y + 34 > paneHeight ? -20 : 20;
-        const targetY = y + offsetPx;
+        // Exact Lightweight Charts CustomPriceLine label height: fontSize + 2 * (2.5/12 * fontSize)
+        const priceLabelHeight = axisFontSize + 2 * ((2.5 / 12) * axisFontSize);
+        const pillHeight = this._compact ? 15 : 18;
+        this.cachedPillHeight = pillHeight;
+        const halfPill = pillHeight / 2;
+        const gapPx = this._compact ? 2.5 : 3;
+        const minClearance = Math.ceil((priceLabelHeight + pillHeight) / 2 + gapPx);
 
-        if (paneHeight > 0 && (targetY < -10 || targetY > paneHeight + 10)) {
+        // Collect all visible right-axis price tags (Last, BBO Bid/Ask, Mark, Liq, Orders, etc.)
+        const rawLineCoords: number[] = [];
+        try {
+            const lines = this._attached.series.priceLines();
+            for (let i = 0; i < lines.length; i++) {
+                const opt = lines[i].options();
+                if (opt.axisLabelVisible === false) continue;
+                if (!Number.isFinite(opt.price)) continue;
+                const ly = this._attached.series.priceToCoordinate(opt.price);
+                if (ly === null || !Number.isFinite(ly)) continue;
+                if (paneHeight > 0 && (ly < -priceLabelHeight * 2 || ly > paneHeight + priceLabelHeight * 2)) {
+                    continue;
+                }
+                rawLineCoords.push(ly);
+            }
+        } catch {
+            // Fall back cleanly if priceLines() is unavailable
+        }
+
+        const occupiedYs = simulateAlignedPriceAxisCoords(rawLineCoords, priceLabelHeight, paneHeight, anchorY);
+
+        const collidesAt = (candidateY: number): boolean => {
+            for (let i = 0; i < occupiedYs.length; i++) {
+                if (Math.abs(candidateY - occupiedYs[i]) < minClearance) return true;
+            }
+            return false;
+        };
+
+        // Resolve nearest non-overlapping slot going downward (preferred: flush beneath live tag cluster)
+        const resolveDirection = (startY: number, dir: 1 | -1): number => {
+            let y = startY;
+            for (let iter = 0; iter < 20; iter++) {
+                let blockingY: number | null = null;
+                for (let i = 0; i < occupiedYs.length; i++) {
+                    const oy = occupiedYs[i];
+                    if (Math.abs(y - oy) < minClearance) {
+                        if (
+                            blockingY === null ||
+                            (dir === 1 ? oy > blockingY : oy < blockingY)
+                        ) {
+                            blockingY = oy;
+                        }
+                    }
+                }
+                if (blockingY === null) break;
+                y = blockingY + dir * minClearance;
+            }
+            return y;
+        };
+
+        const downY = resolveDirection(anchorY, 1);
+        const upY = resolveDirection(anchorY, -1);
+
+        const edgePad = halfPill + 3;
+        const inBounds = (y: number) =>
+            paneHeight <= 0 || (y >= edgePad && y <= paneHeight - edgePad);
+
+        const downValid = inBounds(downY) && !collidesAt(downY);
+        const upValid = inBounds(upY) && !collidesAt(upY);
+
+        let targetY: number | null = null;
+        if (downValid && upValid) {
+            const downDist = Math.abs(downY - anchorY);
+            const upDist = Math.abs(upY - anchorY);
+            // Anti-jitter hysteresis: prefer 'below', switch sides only when substantially closer
+            const switchThreshold = priceLabelHeight * 1.6;
+            if (this._lastSideDir === 'above') {
+                if (downDist + switchThreshold < upDist) {
+                    this._lastSideDir = 'below';
+                    targetY = downY;
+                } else {
+                    targetY = upY;
+                }
+            } else {
+                if (upDist + switchThreshold < downDist) {
+                    this._lastSideDir = 'above';
+                    targetY = upY;
+                } else {
+                    targetY = downY;
+                }
+            }
+        } else if (downValid) {
+            this._lastSideDir = 'below';
+            targetY = downY;
+        } else if (upValid) {
+            this._lastSideDir = 'above';
+            targetY = upY;
+        }
+
+        if (targetY === null) {
             this.cachedVisible = false;
             this.cachedCoord = -9999;
             return;
@@ -229,8 +529,8 @@ export class CandleCountdownPriceAxisPrimitive implements ISeriesPrimitive<Time>
         this.cachedVisible = true;
     }
 
-    priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
-        return this._views;
+    priceAxisPaneViews(): readonly IPrimitivePaneView[] {
+        return this._paneViews;
     }
 }
 
@@ -241,7 +541,8 @@ export interface CandleCountdownProps {
 }
 
 /**
- * Legacy standalone badge component (kept exported for compatibility; now uses the fixed formatter).
+ * Standalone HUD badge (used on Dedicated Mobile UI when the right Price Axis column is hidden
+ * via `Hide $`, ensuring the candle close countdown remains cleanly visible without overlap).
  */
 export const CandleCountdown = React.memo<CandleCountdownProps>(({ interval, lastCandleRef, compact = false }) => {
     const [countdown, setCountdown] = useState<FormattedCountdown>(() =>
@@ -276,15 +577,21 @@ export const CandleCountdown = React.memo<CandleCountdownProps>(({ interval, las
 
     return (
         <div
-            className={`font-mono font-bold tabular-nums rounded-md border shadow-sm ${
+            title={`Next ${interval} candle close countdown`}
+            className={`pointer-events-none inline-flex items-center gap-1 font-mono font-bold tabular-nums rounded-md border shadow-md select-none ${
                 countdown.urgent
-                    ? 'bg-amber-600/90 border-amber-400/50 text-amber-50'
-                    : 'bg-slate-900/85 border-white/10 text-slate-200'
-            } ${compact || isThermalGuardActive() ? '' : 'backdrop-blur-md'} ${
-                compact ? 'text-[10px] px-1.5 py-0.5' : 'text-[12px] px-2 py-0.5'
-            }`}
+                    ? 'bg-amber-600/90 border-amber-400/60 text-amber-50'
+                    : isThermalGuardActive()
+                        ? 'bg-black/85 border-white/15 text-slate-100'
+                        : 'bg-black/65 backdrop-blur-md border-white/10 text-slate-100'
+            } ${compact ? 'text-[9px] px-1.5 py-0.5' : 'text-[10.5px] px-2 py-0.5'}`}
         >
-            {countdown.text}
+            <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    countdown.urgent ? 'bg-amber-200 animate-pulse' : 'bg-cyan-400'
+                }`}
+            />
+            <span>{countdown.text}</span>
         </div>
     );
 });

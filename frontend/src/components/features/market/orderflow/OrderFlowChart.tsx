@@ -93,7 +93,7 @@ import { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
 import { CandlestickTooltip, TooltipCandleData } from '@/components/features/market/CandlestickTooltip';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { alignCandleBucketSec, alignCandleBucketMs, getNextCandleCloseMs, sanitizeAndSortCandles } from '@/utils/candleTime';
-import { CandleCountdownPriceAxisPrimitive } from './CandleCountdown';
+import { CandleCountdown, CandleCountdownPriceAxisPrimitive } from './CandleCountdown';
 import { parseIntervalToMs, formatDisplayPrice, startStaggeredInterval, ChartDragBracketEntry, chartDragBracketRegistry } from './orderFlowHelpers';
 
 import { useChartStructureIndicators } from './hooks/useChartStructureIndicators';
@@ -998,7 +998,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         const spreadCorridorPrimitive = new SpreadCorridorPrimitive(showBidAskRef.current);
         candlestickSeries.attachPrimitive(spreadCorridorPrimitive);
         spreadCorridorPrimitiveRef.current = spreadCorridorPrimitive;
-        const countdownPrimitive = new CandleCountdownPriceAxisPrimitive(interval);
+        const countdownPrimitive = new CandleCountdownPriceAxisPrimitive(interval, isCompactPhoneAxis);
+        countdownPrimitive.setConfig({
+            enabled: !(isCompactPhoneAxis && hidePriceScaleRef.current),
+            compact: isCompactPhoneAxis,
+        });
         candlestickSeries.attachPrimitive(countdownPrimitive);
         countdownPrimitiveRef.current = countdownPrimitive;
 
@@ -1846,8 +1850,13 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 },
             });
         } catch {}
+        countdownPrimitiveRef.current?.setConfig({
+            compact: isCompactPhoneAxis,
+            enabled: !(isCompactPhoneAxis && Boolean(hidePriceScale)),
+        });
         const rafId = requestAnimationFrame(() => {
             measureAxisOffsetsRef.current();
+            countdownPrimitiveRef.current?.tick(Date.now(), true);
         });
         return () => cancelAnimationFrame(rafId);
     }, [hidePriceScale, deviceProfile.isPhoneMobileUI]);
@@ -2067,6 +2076,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 } catch {}
             }
         }
+
+        // Re-align the Price-Axis Candle Countdown whenever Last, BBO, or Mark tags move/toggle
+        countdownPrimitiveRef.current?.tick(Date.now(), false);
     }, []);
     reconcileAxisLabelCollisionsRef.current = reconcileAxisLabelCollisions;
 
@@ -3627,9 +3639,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     style={
                         deviceProfile.isPhoneMobileUI
                             ? { right: hidePriceScale ? 8 : Math.max(40, axisOffsets.right + 4) }
-                            : undefined
+                            : { right: Math.max(75, axisOffsets.right + 10) }
                     }
-                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] gap-1' : 'bottom-[40px] right-[75px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}
+                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] gap-1' : 'bottom-[40px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}
                 >
                     {dontAskDragConfirm && (
                         <button
@@ -3693,14 +3705,23 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             </span>
                             </div>
                     )}
-                    <LiveFeedHealthBadge
-                        symbol={symbol}
-                        exchange={exchange}
-                        showBidAsk={showBidAsk}
-                        showMarkPrice={showMarkPrice}
-                        compact={deviceProfile.isPhoneMobileUI}
-                        isThermalGuard={isThermalGuard}
-                    />
+                    <div className="flex items-center gap-1.5">
+                        {deviceProfile.isPhoneMobileUI && hidePriceScale && (
+                            <CandleCountdown
+                                interval={interval}
+                                lastCandleRef={lastCandleRef}
+                                compact
+                            />
+                        )}
+                        <LiveFeedHealthBadge
+                            symbol={symbol}
+                            exchange={exchange}
+                            showBidAsk={showBidAsk}
+                            showMarkPrice={showMarkPrice}
+                            compact={deviceProfile.isPhoneMobileUI}
+                            isThermalGuard={isThermalGuard}
+                        />
+                    </div>
                     </div>
             </div>
             {showFootprint && orderFlowConfig.showBottomMatrix && (

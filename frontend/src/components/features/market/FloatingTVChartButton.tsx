@@ -454,17 +454,26 @@ interface FloatingTVChartButtonProps {
   symbol:    string;
   exchange?: string;
   size?: 'sm' | 'md';
+  externalOpenTrigger?: number;
 }
 
 const FloatingTVChartButtonBase: React.FC<FloatingTVChartButtonProps> = ({
   symbol,
   exchange = 'bybit',
   size = 'md',
+  externalOpenTrigger = 0,
 }) => {
   const deviceProfile = useDeviceProfile();
   const { isThermalGuardActive, isPhone } = deviceProfile;
 
   const [isOpen,      setIsOpen]      = useState(false);
+  const prevExternalTriggerRef = useRef<number>(externalOpenTrigger);
+  useEffect(() => {
+    if (externalOpenTrigger > 0 && externalOpenTrigger !== prevExternalTriggerRef.current) {
+      prevExternalTriggerRef.current = externalOpenTrigger;
+      setIsOpen(true);
+    }
+  }, [externalOpenTrigger]);
   const [chartExchange, setChartExchange] = useState(exchange);
   const [chartSym,    setChartSym]    = useState(symbol);
   const [interval,    setInterval]    = useState('15m');

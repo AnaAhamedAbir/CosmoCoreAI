@@ -616,6 +616,7 @@ const OrderFlowHeatmap: React.FC = () => {
     const [isMobileToolsSheetOpen, setIsMobileToolsSheetOpen] = useState(false);
     const [mobileTradingViewMode, setMobileTradingViewMode] = useState(false);
     const [mobileFullscreenReq, setMobileFullscreenReq] = useState(0);
+    const [mobileMiniChartTrigger, setMobileMiniChartTrigger] = useState(0);
 
     const handleToggleMobileSplit = useCallback(() => {
         setIsMobileSplitOpen((prev) => {
@@ -1043,6 +1044,12 @@ const OrderFlowHeatmap: React.FC = () => {
                     onChartDragBracketStart={handleModalDragBracketStart}
                     onChartDragBracketMove={handleModalDragBracketMove}
                     onChartDragBracketEnd={handleModalDragBracketEnd}
+                />
+                <FloatingTVChartButton
+                    size="sm"
+                    symbol={activeChart?.symbol || symbol}
+                    exchange={activeChart?.exchange || exchange}
+                    externalOpenTrigger={mobileMiniChartTrigger}
                 />
             </Suspense>
         </div>
@@ -2812,6 +2819,7 @@ const OrderFlowHeatmap: React.FC = () => {
                             try { localStorage.setItem('cosmo_mobile_split_open_v1', 'true'); } catch {}
                         }}
                         onOpenOrderBookSheet={() => setIsOrderBookModalOpen(true)}
+                        onOpenMiniChart={() => setMobileMiniChartTrigger(Date.now())}
                         onAddChart={addChart}
                         isAddChartDisabled={additionalCharts.length >= 3}
                         chartsCount={allCharts.length}

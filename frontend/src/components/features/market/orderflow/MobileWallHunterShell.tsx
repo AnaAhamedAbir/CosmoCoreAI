@@ -804,8 +804,13 @@ export const MobileSplitWorkspacePanel: React.FC<MobileSplitWorkspacePanelProps>
                                         </div>
                                     </div>
                                     <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
-                                        <div className="text-[9px] uppercase text-slate-500">
-                                            Net PnL · Fees -${(botStatus.total_fees_paid || 0).toFixed(2)}
+                                        <div className="flex items-center justify-between gap-1 text-[9px] uppercase text-slate-500">
+                                            <span>Net PnL</span>
+                                            {botStatus.global_tp_target ? (
+                                                <span className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 px-1 py-[1px] rounded text-[8px] font-semibold tabular-nums leading-none">
+                                                    Goal ${botStatus.global_tp_target}
+                                                </span>
+                                            ) : null}
                                         </div>
                                         <div
                                             className={`text-sm font-bold tabular-nums ${
@@ -815,6 +820,14 @@ export const MobileSplitWorkspacePanel: React.FC<MobileSplitWorkspacePanelProps>
                                             }`}
                                         >
                                             ${(botStatus.total_pnl || 0).toFixed(2)}
+                                        </div>
+                                        <div className="flex items-center justify-between gap-1 text-[8.5px] tabular-nums mt-0.5 pt-0.5 border-t border-slate-200/70 dark:border-white/[0.06]">
+                                            <span className="text-slate-500 dark:text-slate-400">
+                                                Gross ${(botStatus.total_gross_pnl || 0).toFixed(2)}
+                                            </span>
+                                            <span className="text-rose-600 dark:text-rose-400">
+                                                Fee -${(botStatus.total_fees_paid || 0).toFixed(2)}
+                                            </span>
                                         </div>
                                     </div>
                                 </div>
@@ -1085,6 +1098,7 @@ interface MobileToolsBottomSheetProps {
     onOpenPredict: () => void;
     onOpenLogs: () => void;
     onOpenOrderBookSheet: () => void;
+    onOpenMiniChart: () => void;
     onAddChart: () => void;
     isAddChartDisabled: boolean;
     chartsCount: number;
@@ -1129,6 +1143,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
     onOpenPredict,
     onOpenLogs,
     onOpenOrderBookSheet,
+    onOpenMiniChart,
     onAddChart,
     isAddChartDisabled,
     chartsCount,
@@ -1250,12 +1265,13 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                         <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400">
                             Trading &amp; AI Modules
                         </span>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-4 gap-1.5">
                             {[
                                 {
                                     label: 'TA Matrix',
                                     icon: BarChart3,
                                     color: 'text-teal-500 bg-teal-500/15 border-teal-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenTAIndicators();
@@ -1265,6 +1281,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     label: 'Scanner',
                                     icon: Flame,
                                     color: 'text-amber-500 bg-amber-500/15 border-amber-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenScanner();
@@ -1274,6 +1291,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     label: 'AI Deploy',
                                     icon: BrainCircuit,
                                     color: 'text-fuchsia-500 bg-fuchsia-500/15 border-fuchsia-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenAIBot();
@@ -1283,6 +1301,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     label: 'Predict',
                                     icon: Crosshair,
                                     color: 'text-indigo-500 bg-indigo-500/15 border-indigo-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenPredict();
@@ -1292,6 +1311,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     label: 'Bot Logs',
                                     icon: Terminal,
                                     color: 'text-sky-500 bg-sky-500/15 border-sky-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenLogs();
@@ -1301,9 +1321,30 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     label: 'L2 Sheet',
                                     icon: BookOpen,
                                     color: 'text-cyan-500 bg-cyan-500/15 border-cyan-500/25',
+                                    disabled: false,
                                     action: () => {
                                         onClose();
                                         onOpenOrderBookSheet();
+                                    },
+                                },
+                                {
+                                    label: 'Mini Chart',
+                                    icon: CandlestickChart,
+                                    color: 'text-violet-500 bg-violet-500/15 border-violet-500/25',
+                                    disabled: false,
+                                    action: () => {
+                                        onClose();
+                                        onOpenMiniChart();
+                                    },
+                                },
+                                {
+                                    label: `Chart ${chartsCount}/4`,
+                                    icon: Plus,
+                                    color: 'text-emerald-500 bg-emerald-500/15 border-emerald-500/25',
+                                    disabled: isAddChartDisabled,
+                                    action: () => {
+                                        onAddChart();
+                                        onClose();
                                     },
                                 },
                             ].map((item) => {
@@ -1312,15 +1353,16 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     <button
                                         key={item.label}
                                         type="button"
+                                        disabled={item.disabled}
                                         onClick={item.action}
-                                        className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] active:scale-95 cursor-pointer"
+                                        className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-1 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] active:scale-95 disabled:opacity-45 cursor-pointer"
                                     >
                                         <span
                                             className={`w-8 h-8 rounded-xl border flex items-center justify-center ${item.color}`}
                                         >
                                             <Icon className="w-4 h-4" />
                                         </span>
-                                        <span className="text-[10.5px] font-mono font-bold text-slate-700 dark:text-slate-200">
+                                        <span className="text-[9.5px] font-mono font-bold text-slate-700 dark:text-slate-200 truncate max-w-full">
                                             {item.label}
                                         </span>
                                     </button>

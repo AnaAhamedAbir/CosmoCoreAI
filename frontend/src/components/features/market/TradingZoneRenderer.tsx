@@ -133,9 +133,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         x: number,
         y: number,
         text: string,
-        bgColor: string,
+        _bgColor: string,
         borderColor: string,
-        textColor: string,
+        _textColor: string,
         font: string = '700 9px Inter, system-ui, sans-serif',
         isDark: boolean = true,
         compact: boolean = false
@@ -143,35 +143,22 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         ctx.save();
         ctx.font = font;
         const tw = ctx.measureText(text).width;
-        const padX = compact ? 4.5 : 7;
-        const h = compact ? 13 : 17;
-        const radius = compact ? 4 : 5.5;
-        const w = Math.ceil(tw + padX * 2);
-        const top = y - h / 2;
+        const accentW = compact ? 2 : 2.5;
+        const accentGap = compact ? 3 : 4.5;
+        const padRight = compact ? 2 : 3;
+        const h = compact ? 11 : 14;
+        const w = Math.ceil(accentW + accentGap + tw + padRight);
 
-        // Light translucent glass fill so candles behind stay clearly visible
-        this._drawRoundedRect(ctx, x, top, w, h, radius);
-        ctx.fillStyle = bgColor;
-        ctx.fill();
+        // Minimalist left color tick (no background box or border)
+        ctx.fillStyle = borderColor;
+        ctx.fillRect(x, y - h * 0.36, accentW, h * 0.72);
 
-        // Subtle top glass sheen highlight
-        ctx.save();
-        this._drawRoundedRect(ctx, x, top, w, h, radius);
-        ctx.clip();
-        ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.35)';
-        ctx.fillRect(x, top, w, h * 0.45);
-        ctx.restore();
-
-        ctx.strokeStyle = borderColor;
-        ctx.lineWidth = compact ? 0.75 : 0.9;
-        ctx.stroke();
-
-        // Crisp readable text with subtle backdrop halo over candles
-        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.85)' : 'rgba(255, 255, 255, 0.85)';
-        ctx.shadowBlur = compact ? 2 : 3;
-        ctx.fillStyle = textColor;
+        // Crisp theme-aware text (White in Dark mode, Black in Light mode)
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+        ctx.shadowBlur = compact ? 2.5 : 3.5;
+        ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, x + padX, y + 0.4);
+        ctx.fillText(text, x + accentW + accentGap, y + 0.3);
         ctx.restore();
         return w;
     }
@@ -223,9 +210,9 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         w: number,
         title: string,
         priceText: string,
-        bgColor: string,
+        _bgColor: string,
         borderColor: string,
-        textColor: string,
+        _textColor: string,
         font: string,
         alpha: number = 1,
         isDark: boolean = true,
@@ -233,46 +220,31 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
     ) {
         ctx.save();
         if (alpha < 1) ctx.globalAlpha = alpha;
-        const padLeft = compact ? 5.5 : 9;
-        const padRight = compact ? 4.5 : 7;
-        const h = compact ? 13 : 18;
+        const accentW = compact ? 2 : 2.5;
+        const padLeft = accentW + (compact ? 3 : 5);
+        const padRight = compact ? 2 : 4;
+        const h = compact ? 12 : 16;
         const top = y - h / 2;
-        const r = compact ? 4 : 6;
 
-        // Translucent frosted glass capsule (candles remain clearly visible underneath)
-        this._drawRoundedRect(ctx, x, top, w, h, r);
-        ctx.fillStyle = bgColor;
-        ctx.fill();
-
-        // Top gloss sheen + sleek left color accent bar
-        ctx.save();
-        this._drawRoundedRect(ctx, x, top, w, h, r);
-        ctx.clip();
-        ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.35)';
-        ctx.fillRect(x, top, w, h * 0.44);
+        // Clean borderless left color tick only (zero background capsule / border clutter)
         ctx.fillStyle = borderColor;
-        ctx.fillRect(x, top, compact ? 2 : 2.6, h);
-        ctx.restore();
+        ctx.fillRect(x, y - h * 0.36, accentW, h * 0.72);
 
-        // Crisp hairline rim border
-        this._drawRoundedRect(ctx, x, top, w, h, r);
-        ctx.strokeStyle = borderColor;
-        ctx.lineWidth = compact ? 0.75 : 0.9;
-        ctx.stroke();
-
-        // Subtle text shadow keeps title & price razor-sharp even over bright candles
-        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.88)' : 'rgba(255, 255, 255, 0.90)';
-        ctx.shadowBlur = compact ? 2 : 3;
+        // Crisp halo shadow keeps title & price razor-sharp over candles in both Dark & Light themes
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+        ctx.shadowBlur = compact ? 2.5 : 3.5;
         ctx.textBaseline = 'middle';
 
-        // Right: high-contrast tabular price (measured first so title never collides on long decimals)
+        const themeText = isDark ? '#ffffff' : '#0f172a';
+
+        // Right: high-contrast tabular price
         ctx.font = font;
         const priceW = ctx.measureText(priceText).width;
-        ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+        ctx.fillStyle = themeText;
         ctx.textAlign = 'right';
         ctx.fillText(priceText, x + w - padRight, y + 0.3);
 
-        // Left: sleek human-friendly label (safely clipped to remaining width before price)
+        // Left: sleek theme-aware label (clipped safely before price)
         const availTitleW = Math.max(8, w - padLeft - padRight - priceW - (compact ? 3 : 5));
         ctx.save();
         ctx.beginPath();
@@ -281,7 +253,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         ctx.font = compact
             ? '700 6.8px Inter, system-ui, sans-serif'
             : '700 8.5px Inter, system-ui, sans-serif';
-        ctx.fillStyle = textColor;
+        ctx.fillStyle = themeText;
         ctx.textAlign = 'left';
         ctx.fillText(title, x + padLeft, y + 0.3);
         ctx.restore();

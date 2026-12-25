@@ -420,23 +420,9 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             ctx.fill();
         }
 
-        // Glassmorphic main pill container
-        this._drawRoundedRect(ctx, pillX, pillTop, pillW, pillH, pillRadius);
-        ctx.fillStyle = bgColor;
-        ctx.fill();
-        ctx.strokeStyle = borderRgba;
-        ctx.lineWidth = isStrong ? (compact ? 1.1 : 1.35) : (compact ? 0.85 : 1);
-        ctx.stroke();
-
-        // Vector arrow emblem squircle
+        // Minimalist borderless Live Flow Force readout (no pill background/border clutter)
         const emX = pillX + padLeft;
         const emY = pillTop + Math.round((pillH - emblemSize) / 2);
-        this._drawRoundedRect(ctx, emX, emY, emblemSize, emblemSize, compact ? 3.5 : 5);
-        ctx.fillStyle = emblemBg;
-        ctx.fill();
-        ctx.strokeStyle = borderRgba;
-        ctx.lineWidth = compact ? 0.7 : 0.8;
-        ctx.stroke();
 
         this._drawChevronVector(
             ctx,
@@ -444,26 +430,29 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
             emY + emblemSize / 2,
             snap.arrowGlyph,
             accentBright,
-            compact ? 0.72 : 1
+            compact ? 0.78 : 1.05
         );
 
-        // Primary label & micro AGG/LMT breakdown (crisp text halo over translucent glass pill)
+        const themePrimaryText = isDark ? '#ffffff' : '#0f172a';
+        const themeSubText = isDark ? 'rgba(241, 245, 249, 0.84)' : 'rgba(15, 23, 42, 0.78)';
+
+        // Primary label & micro AGG/LMT breakdown (crisp white in Dark, black in Light)
         const textX = emX + emblemSize + gap;
         ctx.save();
-        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.90)' : 'rgba(255, 255, 255, 0.88)';
-        ctx.shadowBlur = compact ? 2 : 3;
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+        ctx.shadowBlur = compact ? 2.5 : 3.5;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = primaryFont;
-        ctx.fillStyle = accentBright;
+        ctx.fillStyle = themePrimaryText;
         ctx.fillText(primaryText, textX, pillTop + (compact ? 7.3 : 10.5));
 
         ctx.font = subFont;
-        ctx.fillStyle = isDark ? 'rgba(226, 232, 240, 0.88)' : 'rgba(51, 65, 85, 0.92)';
+        ctx.fillStyle = themeSubText;
         ctx.fillText(subText, textX, pillTop + (compact ? 15.2 : 21));
         ctx.restore();
 
-        // Live source dot on top-right corner of main pill
+        // Live source dot beside readout
         const dotColor =
             snap.sourceStatus === 'FULL'
                 ? '#10b981'
@@ -472,10 +461,10 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                     : '#a78bfa';
         ctx.fillStyle = dotColor;
         ctx.beginPath();
-        ctx.arc(pillX + pillW - (compact ? 4 : 5.5), pillTop + (compact ? 4 : 5.5), compact ? 1.5 : 2, 0, Math.PI * 2);
+        ctx.arc(pillX + pillW - (compact ? 4 : 5.5), pillTop + (compact ? 6 : 8), compact ? 1.8 : 2.2, 0, Math.PI * 2);
         ctx.fill();
 
-        // Dual Absorption / Fight Pill underneath primary badge
+        // Dual Absorption / Fight clean text row underneath primary readout
         let nextRowY = pillTop + pillH + rowGap;
         if (hasDualBadge) {
             ctx.font = dualFont;
@@ -486,37 +475,22 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
 
             const isBuyAbs = snap.regime === 'ABSORPTION_BULL';
             const isSellAbs = snap.regime === 'ABSORPTION_BEAR';
-            const dualBg = isBuyAbs
-                ? (isDark ? 'rgba(8, 51, 68, 0.52)' : 'rgba(236, 254, 255, 0.72)')
-                : isSellAbs
-                    ? (isDark ? 'rgba(120, 53, 15, 0.52)' : 'rgba(255, 251, 235, 0.72)')
-                    : (isDark ? 'rgba(113, 63, 18, 0.50)' : 'rgba(254, 249, 195, 0.72)');
-            const dualBorder = isBuyAbs
-                ? (isDark ? 'rgba(34, 211, 238, 0.80)' : 'rgba(6, 182, 212, 0.70)')
-                : isSellAbs
-                    ? (isDark ? 'rgba(251, 146, 60, 0.82)' : 'rgba(234, 88, 12, 0.72)')
-                    : (isDark ? 'rgba(250, 204, 21, 0.80)' : 'rgba(202, 138, 4, 0.70)');
-            const dualFg = isBuyAbs
-                ? (isDark ? '#67e8f9' : '#0e7490')
-                : isSellAbs
-                    ? (isDark ? '#fdba74' : '#c2410c')
-                    : (isDark ? '#fde047' : '#a16207');
+            const dualTick = isBuyAbs ? '#22d3ee' : isSellAbs ? '#fb923c' : '#facc15';
 
-            this._drawRoundedRect(ctx, dualX, dualY, dualW, dualH, subPillRadius);
-            ctx.fillStyle = dualBg;
-            ctx.fill();
-            ctx.strokeStyle = dualBorder;
-            ctx.lineWidth = compact ? 0.8 : 1;
-            ctx.stroke();
-
-            ctx.fillStyle = dualFg;
+            ctx.save();
+            ctx.fillStyle = dualTick;
+            ctx.fillRect(dualX, dualY + 2, compact ? 2 : 2.5, Math.max(6, dualH - 4));
+            ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+            ctx.shadowBlur = compact ? 2.5 : 3.5;
+            ctx.fillStyle = themePrimaryText;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(dualText, dualX + subPillPadX, dualY + dualH / 2 + 0.4);
+            ctx.restore();
             nextRowY += dualH + rowGap;
         }
 
-        // V2 Pre-Breakout & Candle Psychology Pill
+        // V2 Pre-Breakout & Candle Psychology clean text row
         if (hasPsychBadge) {
             ctx.font = psychFont;
             const pX = dockRight
@@ -524,49 +498,29 @@ class LiveOrderFlowForcePaneRenderer implements IPrimitivePaneRenderer {
                 : clamp(stackPlacement.x + (stackMaxW - psychW), edgePad, Math.max(edgePad, width - psychW - edgePad));
             const pY = nextRowY;
 
-            const pBg = psychTone === 'bull'
-                ? (isDark ? 'rgba(6, 78, 59, 0.52)' : 'rgba(236, 253, 245, 0.72)')
+            const pTick = psychTone === 'bull'
+                ? '#34d399'
                 : psychTone === 'bear'
-                    ? (isDark ? 'rgba(136, 19, 55, 0.52)' : 'rgba(255, 241, 242, 0.72)')
+                    ? '#fb7185'
                     : psychTone === 'warn'
-                        ? (isDark ? 'rgba(120, 53, 15, 0.52)' : 'rgba(255, 251, 235, 0.72)')
-                        : (isDark ? 'rgba(30, 41, 59, 0.50)' : 'rgba(241, 245, 249, 0.72)');
-            const pBorder = psychTone === 'bull'
-                ? (isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(5, 150, 105, 0.72)')
-                : psychTone === 'bear'
-                    ? (isDark ? 'rgba(251, 113, 133, 0.82)' : 'rgba(225, 29, 72, 0.72)')
-                    : psychTone === 'warn'
-                        ? (isDark ? 'rgba(251, 191, 36, 0.82)' : 'rgba(217, 119, 6, 0.72)')
-                        : (isDark ? 'rgba(148, 163, 184, 0.50)' : 'rgba(100, 116, 139, 0.45)');
-            const pFg = psychTone === 'bull'
-                ? (isDark ? '#6ee7b7' : '#047857')
-                : psychTone === 'bear'
-                    ? (isDark ? '#fda4af' : '#be123c')
-                    : psychTone === 'warn'
-                        ? (isDark ? '#fde68a' : '#b45309')
-                        : (isDark ? '#e2e8f0' : '#334155');
-
-            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, subPillRadius);
-            ctx.fillStyle = pBg;
-            ctx.fill();
-            ctx.strokeStyle = pBorder;
-            ctx.lineWidth = psychEarlyReady ? (compact ? 1.1 : 1.4) : (compact ? 0.8 : 1);
-            ctx.stroke();
+                        ? '#fbbf24'
+                        : '#94a3b8';
 
             ctx.save();
-            this._drawRoundedRect(ctx, pX, pY, psychW, psychH, subPillRadius);
-            ctx.clip();
-            ctx.fillStyle = pFg;
+            ctx.fillStyle = pTick;
+            ctx.fillRect(pX, pY + 2, compact ? 2 : 2.5, Math.max(6, psychH - 4));
+            ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+            ctx.shadowBlur = compact ? 2.5 : 3.5;
+            ctx.fillStyle = themePrimaryText;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(psychBadgeText, pX + subPillPadX, pY + psychH / 2 + 0.4);
             ctx.restore();
         }
 
-        // Subtle direction bar along left edge of main pill
+        // Subtle left direction tick along main readout
         ctx.fillStyle = accentColor;
-        this._drawRoundedRect(ctx, pillX, pillTop + (compact ? 3.5 : 5), compact ? 2 : 2.5, pillH - (compact ? 7 : 10), 1.5);
-        ctx.fill();
+        ctx.fillRect(pillX, pillTop + (compact ? 4 : 5), compact ? 2 : 2.5, Math.max(8, pillH - (compact ? 8 : 10)));
 
         ctx.restore();
     }

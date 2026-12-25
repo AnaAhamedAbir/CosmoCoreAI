@@ -25,6 +25,7 @@ import {
   Download,
   Expand,
   FlaskConical,
+  GripHorizontal,
   Maximize2,
   Minimize2,
   Pause,
@@ -35,6 +36,7 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Trash2,
   WrapText,
@@ -43,6 +45,7 @@ import {
 } from 'lucide-react';
 import { useSystemAlerts, type SystemAlert, type AlertSeverity } from '@/hooks/useSystemAlerts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
 import DeviceTelemetryPanel from '@/components/common/DeviceTelemetryPanel';
 import {
@@ -173,7 +176,7 @@ const IncidentToast: React.FC<{
   }, [onClose]);
 
   return (
-    <div className="w-[340px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] shadow-2xl overflow-hidden transition-all duration-200">
+    <div className="w-[340px] max-w-[calc(100vw-16px)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] shadow-2xl overflow-hidden transition-all duration-200">
       <div className={`h-1 w-full ${meta.accentBar}`} />
       <div className="p-3.5 flex items-start gap-3">
         <div className={`w-8 h-8 rounded-lg border flex items-center justify-center flex-shrink-0 mt-0.5 ${meta.pill}`}>
@@ -220,7 +223,8 @@ const IncidentInspectorModal: React.FC<{
   alert: SystemAlert;
   onAcknowledge: (id: string) => void;
   onClose: () => void;
-}> = ({ alert, onAcknowledge, onClose }) => {
+  isPhoneMobileUI?: boolean;
+}> = ({ alert, onAcknowledge, onClose, isPhoneMobileUI = false }) => {
   const meta = SEVERITY_META[alert.severity];
   const svc = getServiceMeta(alert.container, alert.display_name);
   const Icon = meta.Icon;
@@ -253,6 +257,174 @@ const IncidentInspectorModal: React.FC<{
     second: '2-digit',
     hour12: false,
   });
+
+  if (isPhoneMobileUI) {
+    return createPortal(
+      <div
+        className="cosmo-phone-glass-backdrop fixed inset-0 z-[99996] flex items-end justify-center bg-slate-950/60"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          className="cosmo-phone-glass-sheet w-full max-h-[88dvh] flex flex-col rounded-t-[24px] border-t border-x border-slate-200/80 dark:border-cyan-500/25 bg-white/95 dark:bg-[#070B14]/90 shadow-[0_-18px_50px_rgba(2,6,23,0.55)] overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className={`h-1 w-full flex-shrink-0 ${meta.accentBar}`} />
+
+          {/* Grab handle */}
+          <div className="flex justify-center pt-2 pb-1 flex-shrink-0">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600/80" />
+          </div>
+
+          {/* Mobile Sheet Header */}
+          <div className="flex items-start justify-between gap-2.5 px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800/90 flex-shrink-0">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className={`w-8 h-8 rounded-xl border flex items-center justify-center flex-shrink-0 ${meta.pill}`}>
+                <Icon className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold uppercase tracking-wider border ${meta.pill}`}>
+                    {meta.label}
+                  </span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold border ${svc.badge}`}>
+                    {svc.short}
+                  </span>
+                  {alert.acknowledged && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9.5px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                      <CheckCircle2 className="w-2.5 h-2.5" /> Resolved
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-[13px] font-bold text-slate-900 dark:text-white mt-1 break-words leading-snug">
+                  {getHeadline(alert)}
+                </h3>
+                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {fullTimestamp} · #{alert.id.slice(-8)}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-95 transition-transform flex-shrink-0"
+              aria-label="Close incident inspector"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Mobile Sheet Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain p-4 space-y-3.5">
+            {alert.snippet.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Stack Trace ({alert.snippet.length} lines)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(alert.snippet.join('\n'), 'stack')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 active:scale-95 transition-transform"
+                  >
+                    {copied === 'stack' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    {copied === 'stack' ? 'Copied' : 'Copy Trace'}
+                  </button>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-100 p-3 font-mono text-[10.5px] leading-relaxed overflow-x-auto space-y-0.5">
+                  {alert.snippet.map((line, idx) => (
+                    <div key={idx} className="flex items-start gap-2">
+                      <span className="text-slate-600 select-none w-4 text-right flex-shrink-0">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <span
+                        className={`whitespace-pre-wrap break-all ${
+                          idx === alert.snippet.length - 1 && alert.snippet.length > 1
+                            ? 'text-rose-300 font-semibold'
+                            : 'text-slate-200'
+                        }`}
+                      >
+                        {line}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {alert.message && (
+              <div className="space-y-1.5">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                  Full Payload Message
+                </span>
+                <pre className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] p-3 font-mono text-[10.5px] text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words max-h-48 overflow-y-auto leading-relaxed">
+                  {alert.message}
+                </pre>
+              </div>
+            )}
+
+            {/* Metadata Grid */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B1120] px-2.5 py-2">
+                <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-400 block">Service</span>
+                <span className="text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                  {alert.container}
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B1120] px-2.5 py-2">
+                <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-400 block">Source</span>
+                <span className="text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                  {alert.source || 'live_handler'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B1120] px-2.5 py-2 col-span-2">
+                <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-400 block">Status &amp; Logger</span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                  {alert.acknowledged ? 'Acknowledged' : 'Active Incident'}
+                  {alert.logger ? ` · ${alert.logger}` : ''}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Sheet Footer */}
+          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-[max(14px,env(safe-area-inset-bottom))] border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0B1120]/90 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => void copyText(JSON.stringify(alert, null, 2), 'json')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-transform"
+            >
+              {copied === 'json' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied === 'json' ? 'Copied' : 'JSON'}
+            </button>
+
+            <div className="flex items-center gap-2">
+              {!alert.acknowledged && (
+                <button
+                  type="button"
+                  onClick={() => onAcknowledge(alert.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[11px] font-bold bg-emerald-600 text-white active:scale-95 transition-transform"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Resolve
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-xl text-[11px] font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 active:scale-95 transition-transform"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
 
   return createPortal(
     <div
@@ -422,12 +594,14 @@ const LogStreamView: React.FC<{
   paused: boolean;
   onTogglePause: () => void;
   onClearLocal: () => void;
-}> = ({ batches, logConn, paused, onTogglePause, onClearLocal }) => {
+  compactMobile?: boolean;
+}> = ({ batches, logConn, paused, onTogglePause, onClearLocal, compactMobile = false }) => {
   const [serviceFilter, setServiceFilter] = useState<string | null>(null);
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('ALL');
   const [query, setQuery] = useState('');
   const [wrapLines, setWrapLines] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
 
   const containers = useMemo(() => Array.from(batches.keys()).sort(), [batches]);
 
@@ -516,6 +690,219 @@ const LogStreamView: React.FC<{
     WARNING: 'text-amber-200/95',
     INFO: 'text-slate-300/90',
   };
+
+  if (compactMobile) {
+    const hasActiveLogFilter = levelFilter !== 'ALL' || serviceFilter !== null;
+    return (
+      <div className="flex flex-col h-full min-h-0">
+        {/* Compact 1-row Mobile Log Toolbar */}
+        <div className="flex-shrink-0 px-2.5 py-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/80 dark:bg-[#0B1120]/80 space-y-2">
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter logs..."
+                className="w-full h-8 pl-8 pr-6 rounded-xl text-[11px] bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500/60"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onTogglePause}
+              className={`h-8 px-2.5 rounded-xl border text-[10px] font-bold uppercase inline-flex items-center gap-1 flex-shrink-0 transition-colors ${
+                paused
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-300'
+                  : 'bg-white dark:bg-[#070B14] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              <span>{paused ? 'Off' : 'Live'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileToolsOpen((v) => !v)}
+              className={`relative h-8 px-2.5 rounded-xl border text-[10px] font-bold uppercase inline-flex items-center gap-1 flex-shrink-0 transition-colors ${
+                mobileToolsOpen || hasActiveLogFilter
+                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-300'
+                  : 'bg-white dark:bg-[#070B14] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>Tools</span>
+              {hasActiveLogFilter && (
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+              )}
+            </button>
+          </div>
+
+          {/* Collapsible Mobile Filters & Log Actions */}
+          {mobileToolsOpen && (
+            <div className="space-y-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/70">
+              {/* Severity Level Filter */}
+              <div className="grid grid-cols-5 gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] p-0.5">
+                {(['ALL', 'CRITICAL', 'ERROR', 'WARNING', 'INFO'] as LogLevelFilter[]).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setLevelFilter(lvl)}
+                    className={`py-1 rounded-lg text-[9.5px] font-bold uppercase tracking-wider transition-colors ${
+                      levelFilter === lvl
+                        ? lvl === 'CRITICAL'
+                          ? 'bg-rose-600 text-white'
+                          : lvl === 'ERROR'
+                            ? 'bg-orange-600 text-white'
+                            : lvl === 'WARNING'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-cyan-600 text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {lvl === 'CRITICAL' ? 'CRIT' : lvl === 'WARNING' ? 'WARN' : lvl}
+                  </button>
+                ))}
+              </div>
+
+              {/* Scrollable Service Pills */}
+              <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setServiceFilter(null)}
+                  className={`px-2 py-1 rounded-lg text-[9.5px] font-bold uppercase whitespace-nowrap border flex-shrink-0 ${
+                    serviceFilter === null
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-transparent'
+                      : 'bg-white dark:bg-[#070B14] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  All ({containers.length})
+                </button>
+                {containers.map((c) => {
+                  const svc = getServiceMeta(c);
+                  const errs = serviceErrorCounts.get(c) || 0;
+                  const active = serviceFilter === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setServiceFilter(active ? null : c)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[9.5px] font-mono font-bold uppercase whitespace-nowrap border flex-shrink-0 ${
+                        active
+                          ? svc.badge
+                          : 'bg-white dark:bg-[#070B14] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <span>{svc.short}</span>
+                      {errs > 0 && (
+                        <span className="px-1 rounded bg-rose-500 text-white text-[8px] leading-tight">
+                          {errs}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Action Buttons Row */}
+              <div className="grid grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setWrapLines((v) => !v)}
+                  className={`h-7 rounded-lg border text-[9.5px] font-bold inline-flex items-center justify-center gap-1 ${
+                    wrapLines
+                      ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-300'
+                      : 'bg-white dark:bg-[#070B14] border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <WrapText className="w-3 h-3" />
+                  <span>Wrap</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] text-slate-600 dark:text-slate-300 text-[9.5px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? 'Done' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  className="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] text-slate-600 dark:text-slate-300 text-[9.5px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>.log</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearLocal}
+                  className="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] text-rose-500 text-[9.5px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Terminal Output */}
+        <div className="flex-1 min-h-0 overflow-auto touch-pan-y overscroll-y-contain bg-[#060913] text-slate-200 p-2 font-mono text-[10px] space-y-0.5 scrollbar-thin">
+          {mergedLines.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center gap-2 text-center py-8 px-3">
+              <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center">
+                <Terminal className="w-4 h-4 text-cyan-400" />
+              </div>
+              <p className="text-[11px] font-semibold text-slate-300">
+                {batches.size === 0
+                  ? logConn
+                    ? 'Connected — awaiting logs...'
+                    : 'Connecting to live stream...'
+                  : 'No log lines match filter'}
+              </p>
+            </div>
+          ) : (
+            mergedLines.map(({ key, container, display, line, level }) => {
+              const svc = getServiceMeta(container, display);
+              return (
+                <div
+                  key={key}
+                  className={`flex items-start gap-1.5 px-1.5 py-1 rounded-md ${
+                    level === 'CRITICAL'
+                      ? 'bg-rose-500/15'
+                      : level === 'ERROR'
+                        ? 'bg-orange-500/10'
+                        : ''
+                  }`}
+                >
+                  <span className={`flex-shrink-0 px-1 py-0.5 rounded text-[8.5px] font-bold border ${svc.badge}`}>
+                    {svc.short}
+                  </span>
+                  <span className={`flex-shrink-0 px-1 py-0.5 rounded text-[8.5px] font-bold border ${levelBadgeClass[level]}`}>
+                    {level === 'CRITICAL' ? 'CRIT' : level === 'WARNING' ? 'WARN' : level}
+                  </span>
+                  <span className={`leading-snug ${wrapLines ? 'break-all whitespace-pre-wrap' : 'whitespace-nowrap'} ${lineTextClass[level]}`}>
+                    {line}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -746,6 +1133,7 @@ const SystemAlertWidget: React.FC = () => {
 
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+  const { isPhoneMobileUI } = useDeviceProfile();
 
   // Panel state
   const [open, setOpen] = useState(false);
@@ -753,6 +1141,28 @@ const SystemAlertWidget: React.FC = () => {
   const [tab, setTab] = useState<TabId>('incidents');
   const [inspectedAlert, setInspectedAlert] = useState<SystemAlert | null>(null);
   const [toasts, setToasts] = useState<SystemAlert[]>([]);
+  const [phoneCompactSize, setPhoneCompactSize] = useState(true);
+  const [phoneFiltersOpen, setPhoneFiltersOpen] = useState(false);
+  const [isPhoneFront, setIsPhoneFront] = useState(true);
+
+  const bringPhoneWindowToFront = useCallback(() => {
+    setIsPhoneFront(true);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cosmo-phone-float-focus', { detail: 'system-alert' }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isPhoneMobileUI) return;
+    const onFocusOther = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail && detail !== 'system-alert') {
+        setIsPhoneFront(false);
+      }
+    };
+    window.addEventListener('cosmo-phone-float-focus', onFocusOther);
+    return () => window.removeEventListener('cosmo-phone-float-focus', onFocusOther);
+  }, [isPhoneMobileUI]);
 
   // Incident filters
   const [sevFilter, setSevFilter] = useState<AlertSeverity | 'ALL'>('ALL');
@@ -773,12 +1183,20 @@ const SystemAlertWidget: React.FC = () => {
   logsPausedRef.current = logsPaused;
   const logWsRef = useRef<WebSocket | null>(null);
 
-  // Dragging state (compact floating mode only)
+  const getPhoneBounds = useCallback(() => {
+    if (typeof window === 'undefined') return { w: 344, h: 430 };
+    const w = Math.min(352, Math.max(296, window.innerWidth - 16));
+    const h = Math.round(window.innerHeight * (phoneCompactSize ? 0.62 : 0.84));
+    return { w, h };
+  }, [phoneCompactSize]);
+
+  // Dragging state (floating movable window on Desktop + Phone)
   const modalW = expanded ? 1040 : 740;
   const modalH = expanded ? 740 : 600;
   const [position, setPosition] = useState(() => getCenterPos(740, 600));
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef({ startX: 0, startY: 0, curX: 0, curY: 0 });
+  const floatingWindowRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
   // Merge WS persisted alerts + local latency alerts cleanly
@@ -843,12 +1261,39 @@ const SystemAlertWidget: React.FC = () => {
     return () => clearInterval(timer);
   }, [open, fetchHealth]);
 
-  // Recenter when opening or toggling expanded mode
+  // Recenter when opening or toggling expanded mode (desktop) or phone mode
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    if (isPhoneMobileUI) {
+      const { w, h } = getPhoneBounds();
+      setPosition(getCenterPos(w, h));
+    } else {
       setPosition(getCenterPos(modalW, modalH));
     }
-  }, [open, modalW, modalH]);
+  }, [open, modalW, modalH, isPhoneMobileUI]);
+
+  // Re-clamp position cleanly when toggling phone compact/tall height or on viewport resize
+  useEffect(() => {
+    if (!open || !isPhoneMobileUI) return;
+    const clampToViewport = () => {
+      const { w, h } = getPhoneBounds();
+      const rect = floatingWindowRef.current?.getBoundingClientRect();
+      const curW = rect?.width || w;
+      const curH = rect?.height || h;
+      const maxX = Math.max(6, window.innerWidth - curW - 6);
+      const maxY = Math.max(6, window.innerHeight - curH - 6);
+      setPosition((prev) => ({
+        x: Math.max(6, Math.min(maxX, prev.x)),
+        y: Math.max(6, Math.min(maxY, prev.y)),
+      }));
+    };
+    clampToViewport();
+    const onResize = () => {
+      if (!isDragging) clampToViewport();
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [phoneCompactSize, isPhoneMobileUI, open, isDragging, getPhoneBounds]);
 
   // Close on Escape (when inspector is not open)
   useEffect(() => {
@@ -940,7 +1385,7 @@ const SystemAlertWidget: React.FC = () => {
     };
   }, [open, tab]);
 
-  // Smooth RAF pointer dragging
+  // Smooth RAF pointer dragging (supports both Desktop & 9:16 Phone touch drag)
   useEffect(() => {
     if (!isDragging) return;
     const onMove = (e: PointerEvent) => {
@@ -952,13 +1397,15 @@ const SystemAlertWidget: React.FC = () => {
         rafRef.current = null;
         const dx = cx - dragRef.current.startX;
         const dy = cy - dragRef.current.startY;
-        const curW = Math.min(modalW, window.innerWidth - 24);
-        const curH = Math.min(modalH, window.innerHeight - 24);
-        const maxX = Math.max(0, window.innerWidth - curW);
-        const maxY = Math.max(0, window.innerHeight - curH);
+        const rect = floatingWindowRef.current?.getBoundingClientRect();
+        const curW = rect?.width || (isPhoneMobileUI ? getPhoneBounds().w : Math.min(modalW, window.innerWidth - 24));
+        const curH = rect?.height || (isPhoneMobileUI ? getPhoneBounds().h : Math.min(modalH, window.innerHeight - 24));
+        const pad = isPhoneMobileUI ? 6 : 0;
+        const maxX = Math.max(pad, window.innerWidth - curW - pad);
+        const maxY = Math.max(pad, window.innerHeight - curH - pad);
         setPosition({
-          x: Math.max(0, Math.min(maxX, dragRef.current.curX + dx)),
-          y: Math.max(0, Math.min(maxY, dragRef.current.curY + dy)),
+          x: Math.max(pad, Math.min(maxX, dragRef.current.curX + dx)),
+          y: Math.max(pad, Math.min(maxY, dragRef.current.curY + dy)),
         });
       });
     };
@@ -978,20 +1425,38 @@ const SystemAlertWidget: React.FC = () => {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [isDragging, modalW, modalH]);
+  }, [isDragging, modalW, modalH, isPhoneMobileUI, getPhoneBounds]);
 
   const handleHeaderPointerDown = (e: React.PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('button, a, input, select')) return;
+    if (target.closest('button, a, input, select, textarea')) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     setIsDragging(true);
     dragRef.current = { startX: e.clientX, startY: e.clientY, curX: position.x, curY: position.y };
+  };
+
+  const handleHeaderPointerUp = (e: React.PointerEvent) => {
+    if (!isDragging) return;
+    setIsDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleToggleOpen = () => {
     setOpen((prev) => {
       const next = !prev;
       if (next) {
+        if (isPhoneMobileUI) bringPhoneWindowToFront();
         markAllRead();
         markLatencyAlertsRead();
       }
@@ -1079,7 +1544,13 @@ const SystemAlertWidget: React.FC = () => {
       {toasts.length > 0 &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="fixed top-4 right-4 z-[99990] flex flex-col gap-2 pointer-events-auto">
+          <div
+            className={
+              isPhoneMobileUI
+                ? 'fixed top-12 left-2 right-2 z-[99994] flex flex-col gap-2 pointer-events-auto items-center'
+                : 'fixed top-4 right-4 z-[99990] flex flex-col gap-2 pointer-events-auto'
+            }
+          >
             {toasts.map((t) => (
               <IncidentToast
                 key={t.id}
@@ -1102,6 +1573,7 @@ const SystemAlertWidget: React.FC = () => {
       {inspectedAlert && (
         <IncidentInspectorModal
           alert={inspectedAlert}
+          isPhoneMobileUI={isPhoneMobileUI}
           onAcknowledge={(id) => {
             void acknowledgeAlert(id);
             setInspectedAlert((curr) => (curr && curr.id === id ? { ...curr, acknowledged: true } : curr));
@@ -1193,11 +1665,543 @@ const SystemAlertWidget: React.FC = () => {
         ) : null}
       </button>
 
-      {/* ─── SaaS Observability Command Center Window ─── */}
+      {/* ─── Dedicated 9:16 Phone Movable Frosted-Glass System Monitor ─── */}
       {open &&
+        isPhoneMobileUI &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
+            ref={floatingWindowRef}
+            id="system-alert-floating-window"
+            onPointerDownCapture={bringPhoneWindowToFront}
+            className={`cosmo-phone-glass-sheet fixed ${isPhoneFront ? 'z-[99989]' : 'z-[99988]'} flex flex-col rounded-[22px] border bg-white/95 dark:bg-[#070B14]/90 shadow-[0_22px_60px_rgba(2,6,23,0.55)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.85)] overflow-hidden ${
+              isDragging
+                ? 'border-cyan-400/70 ring-2 ring-cyan-500/25'
+                : 'border-slate-200/80 dark:border-cyan-500/30'
+            }`}
+            style={{
+              top: `${position.y}px`,
+              left: `${position.x}px`,
+              width: 'min(352px, calc(100vw - 16px))',
+              height: phoneCompactSize ? 'min(62dvh, 470px)' : 'min(84dvh, 660px)',
+              willChange: isDragging ? 'top, left' : 'auto',
+            }}
+          >
+            {/* Top Brand Accent Hairline */}
+            <div className="h-[2px] w-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-emerald-500 flex-shrink-0" />
+
+            {/* ── Draggable Phone Header (Touch-to-Move) ── */}
+            <div
+              onPointerDown={handleHeaderPointerDown}
+              onPointerUp={handleHeaderPointerUp}
+              onPointerCancel={handleHeaderPointerUp}
+              style={{ touchAction: 'none' }}
+              className={`flex-shrink-0 px-3 pt-1.5 pb-2.5 border-b border-slate-200/80 dark:border-slate-800/90 bg-slate-50/80 dark:bg-[#0B1120]/80 select-none touch-none ${
+                isDragging ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
+            >
+              {/* Drag Grip Bar + Live Status */}
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="inline-flex items-center gap-1 text-[9px] font-semibold text-slate-400 dark:text-slate-500">
+                  <GripHorizontal className="w-3 h-3 text-cyan-500/80" />
+                  <span>Drag header to move</span>
+                </div>
+                <div className="w-8 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <div className="inline-flex items-center gap-1.5">
+                  {clientToVpsMs !== null && (
+                    <span
+                      className={`text-[9px] font-mono font-bold ${
+                        clientToVpsMs <= 300
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : clientToVpsMs < 900
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {Math.round(clientToVpsMs)}ms
+                    </span>
+                  )}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      connected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              {/* Title + Controls Row */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 border border-cyan-500/30 flex items-center justify-center flex-shrink-0">
+                    <Activity className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <h2 className="text-[13px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                        System Monitor
+                      </h2>
+                      <span className="px-1.5 py-0.5 rounded text-[8.5px] font-mono font-bold uppercase bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex-shrink-0">
+                        {captureMode === 'docker_socket' ? 'Docker' : 'Hooks'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => {
+                      void refreshHistory();
+                      void fetchHealth();
+                    }}
+                    title="Refresh incidents & infrastructure health"
+                    className="w-7 h-7 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-[#070B14]/80 text-slate-500 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-transform"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setPhoneCompactSize((v) => !v)}
+                    title={phoneCompactSize ? 'Expand height' : 'Compact height (easier to drag)'}
+                    className="w-7 h-7 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-[#070B14]/80 text-slate-500 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-transform"
+                  >
+                    {phoneCompactSize ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setOpen(false)}
+                    title="Close System Monitor"
+                    className="w-7 h-7 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-[#070B14]/80 text-slate-500 dark:text-slate-300 hover:text-rose-500 flex items-center justify-center active:scale-95 transition-transform"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* ── Compact Scrollable Infrastructure Health Strip ── */}
+            <div className="flex-shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/60 dark:bg-[#080D18]/70 overflow-x-auto hide-scrollbar">
+              {infraItems.map(({ label, status, Icon }) => (
+                <div
+                  key={label}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B1120] text-[9.5px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap flex-shrink-0"
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${getStatusDotClass(status)}`} />
+                  <Icon className="w-2.5 h-2.5 text-slate-400" />
+                  <span>{label === 'PostgreSQL' ? 'DB' : label === 'Alert WS' ? 'WS' : label}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* ── 3-Tab Segmented Navigation ── */}
+            <div className="flex-shrink-0 grid grid-cols-3 gap-1 px-2.5 py-1.5 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#090E1A]/80">
+              {(
+                [
+                  { id: 'incidents', label: 'Incidents', icon: ShieldAlert, badge: activeAlerts.length },
+                  { id: 'logs', label: 'Logs', icon: Terminal, badge: logBatches.size || undefined },
+                  { id: 'telemetry', label: 'VPS & Net', icon: Server, badge: undefined },
+                ] as const
+              ).map(({ id, label, icon: TabIcon, badge }) => {
+                const isActive = tab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTab(id)}
+                    className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl text-[10.5px] font-bold transition-all ${
+                      isActive
+                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/35 shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3 h-3 flex-shrink-0" />
+                    <span className="truncate">{label}</span>
+                    {badge !== undefined && badge > 0 && (
+                      <span
+                        className={`px-1 py-0.5 rounded-full text-[9px] font-mono font-bold leading-none ${
+                          id === 'incidents' && activeSevereCount > 0
+                            ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* ── Phone Tab Body ── */}
+            <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${isDragging ? 'pointer-events-none select-none' : ''}`}>
+              {tab === 'incidents' ? (
+                <>
+                  {/* Compact 4-Col KPI Severity Filter Strip */}
+                  <div className="flex-shrink-0 grid grid-cols-4 gap-1.5 px-2.5 py-2 border-b border-slate-200/70 dark:border-slate-800/70 bg-slate-50/40 dark:bg-[#090E1A]/50">
+                    {(
+                      [
+                        {
+                          key: 'CRITICAL' as const,
+                          label: 'Crit',
+                          val: criticalCount,
+                          activeRing: 'border-rose-500/60 bg-rose-500/15',
+                          numColor: criticalCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400 dark:text-slate-500',
+                        },
+                        {
+                          key: 'ERROR' as const,
+                          label: 'Err',
+                          val: errorCount,
+                          activeRing: 'border-orange-500/60 bg-orange-500/15',
+                          numColor: errorCount > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400 dark:text-slate-500',
+                        },
+                        {
+                          key: 'WARNING' as const,
+                          label: 'Warn',
+                          val: warningCount,
+                          activeRing: 'border-amber-500/60 bg-amber-500/15',
+                          numColor: warningCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500',
+                        },
+                      ] as const
+                    ).map((kpi) => {
+                      const selected = sevFilter === kpi.key && statusFilter !== 'resolved';
+                      return (
+                        <button
+                          key={kpi.key}
+                          type="button"
+                          onClick={() => {
+                            setStatusFilter('active');
+                            setSevFilter(selected ? 'ALL' : kpi.key);
+                          }}
+                          className={`rounded-xl border px-2 py-1.5 text-center transition-all ${
+                            selected
+                              ? kpi.activeRing
+                              : 'border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-[#0B1120]'
+                          }`}
+                        >
+                          <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            {kpi.label}
+                          </span>
+                          <span className={`text-sm font-mono font-black tabular-nums leading-tight ${kpi.numColor}`}>
+                            {kpi.val}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSevFilter('ALL');
+                        setStatusFilter(statusFilter === 'resolved' ? 'active' : 'resolved');
+                      }}
+                      className={`rounded-xl border px-2 py-1.5 text-center transition-all ${
+                        statusFilter === 'resolved'
+                          ? 'border-emerald-500/60 bg-emerald-500/15'
+                          : 'border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-[#0B1120]'
+                      }`}
+                    >
+                      <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Done
+                      </span>
+                      <span className="text-sm font-mono font-black tabular-nums leading-tight text-emerald-600 dark:text-emerald-400">
+                        {resolvedCount}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Compact Search + Collapsible Tools/Filters Bar */}
+                  <div className="flex-shrink-0 px-2.5 py-2 border-b border-slate-200/70 dark:border-slate-800/70 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <div className="relative flex-1 min-w-0">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Search error, trace, logger..."
+                          className="w-full h-8 pl-8 pr-6 rounded-xl text-[11px] bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500/60"
+                        />
+                        {searchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setPhoneFiltersOpen((v) => !v)}
+                        className={`h-8 px-2.5 rounded-xl border text-[10px] font-bold uppercase inline-flex items-center gap-1 flex-shrink-0 transition-colors ${
+                          phoneFiltersOpen || containerFilter !== 'ALL' || statusFilter !== 'active'
+                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-300'
+                            : 'bg-slate-50 dark:bg-[#0B1120] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        <span>Tools</span>
+                        {(containerFilter !== 'ALL' || statusFilter !== 'active') && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                        )}
+                      </button>
+                    </div>
+
+                    {phoneFiltersOpen && (
+                      <div className="space-y-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/70">
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex-1 grid grid-cols-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] p-0.5">
+                            {(['active', 'all', 'resolved'] as IncidentStatusFilter[]).map((st) => (
+                              <button
+                                key={st}
+                                type="button"
+                                onClick={() => setStatusFilter(st)}
+                                className={`py-1 rounded-lg text-[9.5px] font-bold uppercase tracking-wider transition-colors ${
+                                  statusFilter === st
+                                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {st}
+                              </button>
+                            ))}
+                          </div>
+
+                          {uniqueContainers.length > 0 && (
+                            <select
+                              value={containerFilter}
+                              onChange={(e) => setContainerFilter(e.target.value)}
+                              className="h-7 px-2 rounded-xl text-[10px] font-semibold bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 max-w-[130px] focus:outline-none focus:border-cyan-500/60"
+                            >
+                              <option value="ALL">All Services</option>
+                              {uniqueContainers.map((c) => (
+                                <option key={c} value={c}>
+                                  {getServiceMeta(c).label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestAlert()}
+                            disabled={testingAlert}
+                            className="flex-1 h-7 px-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] text-[9.5px] font-bold uppercase text-slate-600 dark:text-slate-300 inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                          >
+                            <FlaskConical className="w-3 h-3 text-cyan-500" />
+                            <span>Test Alert</span>
+                          </button>
+
+                          {activeAlerts.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void acknowledgeAllAlerts()}
+                              className="flex-1 h-7 px-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-[9.5px] font-bold uppercase text-emerald-700 dark:text-emerald-300 inline-flex items-center justify-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Resolve All</span>
+                            </button>
+                          )}
+
+                          {alerts.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void clearAlerts();
+                                clearLatencyAlerts();
+                              }}
+                              className="h-7 px-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[9.5px] font-bold uppercase text-rose-600 dark:text-rose-400 inline-flex items-center justify-center gap-1"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Clear</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mobile Incident Cards Feed */}
+                  <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain p-2.5 space-y-2 scrollbar-thin">
+                    {loadingHistory && alerts.length === 0 ? (
+                      <div className="space-y-2">
+                        {[0, 1, 2].map((i) => (
+                          <div
+                            key={i}
+                            className="h-16 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B1120] animate-pulse"
+                          />
+                        ))}
+                      </div>
+                    ) : filteredAlerts.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center py-6 px-3 gap-2.5">
+                        <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center">
+                          <ShieldCheck className="w-6 h-6 text-emerald-500" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            {alerts.length === 0 ? 'All Systems Operational' : 'No Matching Incidents'}
+                          </p>
+                          <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {alerts.length === 0
+                              ? 'Backend, Celery & 5xx errors are monitored live.'
+                              : 'Try clearing your search or status filter.'}
+                          </p>
+                        </div>
+                        {alerts.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleTestAlert()}
+                            disabled={testingAlert}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10.5px] font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 active:scale-95 transition-transform"
+                          >
+                            <FlaskConical className="w-3 h-3 text-cyan-500" />
+                            Run Diagnostic Test
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      filteredAlerts.map((alert) => {
+                        const meta = SEVERITY_META[alert.severity];
+                        const svc = getServiceMeta(alert.container, alert.display_name);
+                        const SevIcon = meta.Icon;
+                        const headline = getHeadline(alert);
+
+                        return (
+                          <div
+                            key={alert.id}
+                            onClick={() => setInspectedAlert(alert)}
+                            className={`relative rounded-xl border bg-white/90 dark:bg-[#0B1120]/90 p-2.5 transition-all active:scale-[0.99] overflow-hidden ${
+                              alert.acknowledged
+                                ? 'border-slate-200/80 dark:border-slate-800/80 opacity-75'
+                                : meta.cardBorder
+                            }`}
+                          >
+                            <div
+                              className={`absolute left-0 top-0 bottom-0 w-1 ${
+                                alert.acknowledged ? 'bg-emerald-500/60' : meta.accentBar
+                              }`}
+                            />
+                            <div className="pl-2 space-y-1.5">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1 flex-wrap min-w-0">
+                                  <span
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${meta.pill}`}
+                                  >
+                                    <SevIcon className="w-2.5 h-2.5" />
+                                    {meta.label}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${svc.badge}`}
+                                  >
+                                    {svc.short}
+                                  </span>
+                                  {alert.acknowledged && (
+                                    <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[8.5px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1 flex-shrink-0">
+                                  <span className="text-[9px] font-mono text-slate-400">
+                                    {formatRelativeTime(alert.timestamp)}
+                                  </span>
+                                  {!alert.acknowledged && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void acknowledgeAlert(alert.id);
+                                      }}
+                                      title="Mark resolved"
+                                      className="p-1 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 active:scale-90 transition-transform"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <p className="text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 break-words leading-snug line-clamp-2">
+                                {headline}
+                              </p>
+
+                              {alert.snippet.length > 1 && (
+                                <p className="text-[9.5px] font-mono text-cyan-600 dark:text-cyan-400">
+                                  Tap to inspect {alert.snippet.length} trace lines →
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
+              ) : tab === 'logs' ? (
+                <LogStreamView
+                  batches={logBatches}
+                  logConn={logConn}
+                  paused={logsPaused}
+                  onTogglePause={() => setLogsPaused((v) => !v)}
+                  onClearLocal={() => setLogBatches(new Map())}
+                  compactMobile={true}
+                />
+              ) : (
+                <DeviceTelemetryPanel active={open && tab === 'telemetry'} />
+              )}
+            </div>
+
+            {/* ── Compact Phone Footer Status Bar ── */}
+            <div className="flex-shrink-0 px-3 py-1.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B1120]/90 flex items-center justify-between gap-2 text-[9.5px] font-mono text-slate-500 dark:text-slate-400">
+              <span>
+                {activeAlerts.length} active · {resolvedCount} done
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    tab === 'logs'
+                      ? logConn
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                      : connected
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                  }`}
+                />
+                <span>
+                  {tab === 'logs'
+                    ? logConn
+                      ? logsPaused
+                        ? 'PAUSED'
+                        : 'LIVE · 2s'
+                      : 'CONNECTING'
+                    : connected
+                      ? 'REAL-TIME'
+                      : 'RECONNECTING'}
+                </span>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* ─── SaaS Observability Command Center Window (Desktop & Tablet — 100% Untouched) ─── */}
+      {open &&
+        !isPhoneMobileUI &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={floatingWindowRef}
             id="system-alert-floating-window"
             className="fixed z-[9990] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] shadow-[0_24px_70px_rgba(2,6,23,0.45)] dark:shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden"
             style={{
@@ -1214,6 +2218,7 @@ const SystemAlertWidget: React.FC = () => {
             {/* ── Title Bar (Draggable) ── */}
             <div
               onPointerDown={handleHeaderPointerDown}
+              onPointerUp={handleHeaderPointerUp}
               className={`flex-shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 bg-slate-50/90 dark:bg-[#0B1120] select-none touch-none ${
                 isDragging ? 'cursor-grabbing' : 'cursor-grab'
               }`}

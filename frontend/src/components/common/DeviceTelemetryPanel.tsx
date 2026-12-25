@@ -300,7 +300,7 @@ const DeviceTelemetryPanel: React.FC<DeviceTelemetryPanelProps> = ({ active, cli
               <span className="flex items-center gap-1 font-bold text-slate-500 dark:text-gray-400">
                 <Thermometer className="w-3 h-3 text-rose-400" /> THERMAL
               </span>
-              <span className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[8.5px] font-bold border ${riskStyle.badge}`}>
+              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${riskStyle.badge}`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${riskStyle.dot}`} />
                 {client.thermal.riskLabel}
               </span>
@@ -618,11 +618,11 @@ const DeviceTelemetryPanel: React.FC<DeviceTelemetryPanelProps> = ({ active, cli
           </div>
 
           {!clientOnly && (
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-white/10">
+            <div className={`flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-white/10 ${profile.isPhoneMobileUI ? 'flex-wrap' : ''}`}>
               <span className="text-[8.5px] font-mono text-slate-500 dark:text-gray-400">
                 Sensitivity Preset:
               </span>
-              <div className="flex items-center gap-1">
+              <div className={`flex items-center gap-1 ${profile.isPhoneMobileUI ? 'flex-wrap' : ''}`}>
                 {[
                   { label: 'Strict (700ms)', bw: 700, bb: 1000, cw: 700, cb: 1000 },
                   { label: 'Default (1000ms)', bw: 1000, bb: 1200, cw: 1000, cb: 1500 },

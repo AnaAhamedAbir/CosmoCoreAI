@@ -18,6 +18,9 @@ import {
   Download,
   ExternalLink,
   Flame,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
   Monitor,
   Newspaper,
   Radar,
@@ -33,6 +36,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { useSystemNotifications } from '@/hooks/useSystemNotifications';
 import type {
@@ -383,9 +387,10 @@ const NotificationToastCard: React.FC<{
 const NotificationDetailModal: React.FC<{
   item: SystemNotificationItem;
   isDark: boolean;
+  isPhoneMobileUI?: boolean;
   onClose: () => void;
   onNavigateRoute: (path: string) => void;
-}> = ({ item, isDark, onClose, onNavigateRoute }) => {
+}> = ({ item, isDark, isPhoneMobileUI = false, onClose, onNavigateRoute }) => {
   const catCfg = CATEGORY_CFG[item.category] ?? CATEGORY_CFG.market_alerts;
   const neon = getAccentNeon(item);
   const meta = item.meta || {};
@@ -406,6 +411,156 @@ const NotificationDetailModal: React.FC<{
       ([key, value]) => !ignored.has(key) && value !== undefined && value !== null && value !== ''
     );
   }, [meta]);
+
+  if (isPhoneMobileUI) {
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[99996] flex items-end justify-center cosmo-phone-glass-backdrop animate-fade-in"
+        onClick={e => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          className="w-full max-h-[86dvh] rounded-t-3xl cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 flex flex-col overflow-hidden pb-[max(16px,env(safe-area-inset-bottom))]"
+          onClick={e => e.stopPropagation()}
+        >
+          <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
+          </div>
+
+          <div
+            className="relative px-4 py-3 border-b shrink-0"
+            style={{ borderColor: `${neon}30`, background: `${neon}10` }}
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                  <span
+                    className="inline-flex items-center gap-1 text-[9.5px] font-black tracking-wider uppercase"
+                    style={{ color: neon }}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {catCfg.label}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] uppercase ${
+                      isDark ? 'bg-white/10 text-gray-300' : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {item.event_type}
+                  </span>
+                </div>
+                <h3 className={`text-sm font-bold leading-snug ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                  {item.title}
+                </h3>
+                <p className={`font-mono text-[10px] mt-0.5 ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
+                  {new Date(item.created_at).toLocaleString()}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-slate-300 shrink-0 cursor-pointer"
+                aria-label="Close detail"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain px-4 py-3.5 space-y-3.5">
+            {meta.image_url && (
+              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-white/10">
+                <img src={meta.image_url} alt={item.title} className="w-full max-h-44 object-cover" loading="lazy" />
+              </div>
+            )}
+
+            <div
+              className={`rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap ${
+                isDark ? 'bg-black/40 text-gray-200 border border-white/10' : 'bg-slate-100/80 text-slate-700 border border-slate-200'
+              }`}
+            >
+              {item.message}
+            </div>
+
+            {metaEntries.length > 0 && (
+              <div>
+                <p className="text-[9.5px] font-black tracking-wider uppercase mb-1.5" style={{ color: neon }}>
+                  Telemetry &amp; Metadata
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {metaEntries.map(([key, value]) => (
+                    <div
+                      key={key}
+                      className={`rounded-lg px-2.5 py-1.5 border ${
+                        isDark ? 'bg-white/[0.04] border-white/10' : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <span className={`block text-[8.5px] font-mono uppercase ${isDark ? 'text-gray-500' : 'text-slate-400'}`}>
+                        {key.replace(/_/g, ' ')}
+                      </span>
+                      <span
+                        className={`block text-[11px] font-semibold truncate ${
+                          key === 'pnl' && typeof value === 'number'
+                            ? value >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                            : isDark
+                              ? 'text-gray-200'
+                              : 'text-slate-800'
+                        }`}
+                      >
+                        {typeof value === 'object' ? JSON.stringify(value) : String(value)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="px-4 pt-2.5 border-t border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {quickActions.map(action =>
+                action.externalUrl ? (
+                  <a
+                    key={action.label}
+                    href={action.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-[10.5px] font-bold uppercase border"
+                    style={{ borderColor: `${action.neon}55`, color: action.neon, background: `${action.neon}18` }}
+                  >
+                    {action.label}
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                ) : (
+                  <button
+                    key={action.label}
+                    type="button"
+                    onClick={() => action.path && onNavigateRoute(action.path)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-[10.5px] font-bold uppercase border cursor-pointer"
+                    style={{ borderColor: `${action.neon}55`, color: action.neon, background: `${action.neon}18` }}
+                  >
+                    {action.label}
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-1.5 rounded-xl text-[10.5px] font-bold uppercase bg-slate-200 dark:bg-white/10 text-slate-800 dark:text-white cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
 
   return createPortal(
     <div
@@ -922,6 +1077,7 @@ const getCenterPosition = (modalWidth: number, modalHeight: number) => {
 const SystemNotificationWidget: React.FC = () => {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+  const { isPhoneMobileUI } = useDeviceProfile();
   const navigate = useNavigate();
 
   const {
@@ -950,11 +1106,41 @@ const SystemNotificationWidget: React.FC = () => {
   const [isDigestLoading, setIsDigestLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [selectedItem, setSelectedItem] = useState<SystemNotificationItem | null>(null);
+  const [phoneCompactSize, setPhoneCompactSize] = useState(true);
+  const [phoneToolsOpen, setPhoneToolsOpen] = useState(false);
+  const [isPhoneFront, setIsPhoneFront] = useState(true);
+
+  const bringPhoneWindowToFront = () => {
+    setIsPhoneFront(true);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cosmo-phone-float-focus', { detail: 'system-notification' }));
+    }
+  };
+
+  useEffect(() => {
+    if (!isPhoneMobileUI) return;
+    const onFocusOther = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail && detail !== 'system-notification') {
+        setIsPhoneFront(false);
+      }
+    };
+    window.addEventListener('cosmo-phone-float-focus', onFocusOther);
+    return () => window.removeEventListener('cosmo-phone-float-focus', onFocusOther);
+  }, [isPhoneMobileUI]);
+
+  const getPhoneBounds = () => {
+    if (typeof window === 'undefined') return { w: 344, h: 430 };
+    const w = Math.min(352, Math.max(296, window.innerWidth - 16));
+    const h = Math.round(window.innerHeight * (phoneCompactSize ? 0.62 : 0.84));
+    return { w, h };
+  };
 
   // Draggable floating window state (matches SystemAlertWidget pattern)
   const [position, setPosition] = useState(() => getCenterPosition(560, 580));
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef({ startX: 0, startY: 0, curX: 0, curY: 0 });
+  const floatingWindowRef = useRef<HTMLDivElement>(null);
 
   // Cyber Quantum HUD animation states
   const [animatingOpen, setAnimatingOpen] = useState(false);
@@ -964,7 +1150,12 @@ const SystemNotificationWidget: React.FC = () => {
 
   useEffect(() => {
     if (open) {
-      setPosition(getCenterPosition(560, 580));
+      if (isPhoneMobileUI) {
+        const { w, h } = getPhoneBounds();
+        setPosition(getCenterPosition(w, h));
+      } else {
+        setPosition(getCenterPosition(560, 580));
+      }
       setAnimatingOpen(true);
       const timer = setTimeout(() => {
         setAnimatingOpen(false);
@@ -974,18 +1165,46 @@ const SystemNotificationWidget: React.FC = () => {
       setAnimatingOpen(false);
     }
     prevOpenRef.current = open;
-  }, [open]);
+  }, [open, isPhoneMobileUI]);
 
-  // Handle window resize when not dragging
+  // Re-clamp position cleanly when toggling phone compact/tall height
+  useEffect(() => {
+    if (!open || !isPhoneMobileUI) return;
+    const { w, h } = getPhoneBounds();
+    const maxX = Math.max(8, window.innerWidth - w - 8);
+    const maxY = Math.max(8, window.innerHeight - h - 8);
+    setPosition(prev => ({
+      x: Math.max(8, Math.min(maxX, prev.x)),
+      y: Math.max(8, Math.min(maxY, prev.y)),
+    }));
+  }, [phoneCompactSize, isPhoneMobileUI, open]);
+
+  // Handle window resize (including mobile keyboard / address bar resize while open)
   useEffect(() => {
     const onResize = () => {
-      if (!isDragging && !open) {
+      if (isDragging) return;
+      if (isPhoneMobileUI) {
+        const { w, h } = getPhoneBounds();
+        if (open) {
+          const rect = floatingWindowRef.current?.getBoundingClientRect();
+          const curW = rect?.width || w;
+          const curH = rect?.height || h;
+          const maxX = Math.max(6, window.innerWidth - curW - 6);
+          const maxY = Math.max(6, window.innerHeight - curH - 6);
+          setPosition(prev => ({
+            x: Math.max(6, Math.min(maxX, prev.x)),
+            y: Math.max(6, Math.min(maxY, prev.y)),
+          }));
+        } else {
+          setPosition(getCenterPosition(w, h));
+        }
+      } else if (!open) {
         setPosition(getCenterPosition(560, 580));
       }
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [isDragging, open]);
+  }, [isDragging, open, isPhoneMobileUI, phoneCompactSize]);
 
   const handleTriggerClick = () => {
     setBtnFlash(true);
@@ -993,7 +1212,13 @@ const SystemNotificationWidget: React.FC = () => {
     setOpen(v => {
       const next = !v;
       if (next) {
-        setPosition(getCenterPosition(560, 580));
+        if (isPhoneMobileUI) {
+          bringPhoneWindowToFront();
+          const { w, h } = getPhoneBounds();
+          setPosition(getCenterPosition(w, h));
+        } else {
+          setPosition(getCenterPosition(560, 580));
+        }
       }
       return next;
     });
@@ -1014,14 +1239,16 @@ const SystemNotificationWidget: React.FC = () => {
         const dx = clientX - dragRef.current.startX;
         const dy = clientY - dragRef.current.startY;
 
-        const modalWidth = Math.min(560, window.innerWidth - 20);
-        const modalHeight = Math.min(580, window.innerHeight - 30);
-        const maxX = Math.max(0, window.innerWidth - modalWidth);
-        const maxY = Math.max(0, window.innerHeight - modalHeight);
+        const rect = floatingWindowRef.current?.getBoundingClientRect();
+        const modalWidth = rect?.width || (isPhoneMobileUI ? getPhoneBounds().w : Math.min(560, window.innerWidth - 20));
+        const modalHeight = rect?.height || (isPhoneMobileUI ? getPhoneBounds().h : Math.min(580, window.innerHeight - 30));
+        const pad = isPhoneMobileUI ? 6 : 0;
+        const maxX = Math.max(pad, window.innerWidth - modalWidth - pad);
+        const maxY = Math.max(pad, window.innerHeight - modalHeight - pad);
 
         setPosition({
-          x: Math.max(0, Math.min(maxX, dragRef.current.curX + dx)),
-          y: Math.max(0, Math.min(maxY, dragRef.current.curY + dy)),
+          x: Math.max(pad, Math.min(maxX, dragRef.current.curX + dx)),
+          y: Math.max(pad, Math.min(maxY, dragRef.current.curY + dy)),
         });
       });
     };
@@ -1047,7 +1274,7 @@ const SystemNotificationWidget: React.FC = () => {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [isDragging]);
+  }, [isDragging, isPhoneMobileUI, phoneCompactSize]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1196,10 +1423,16 @@ const SystemNotificationWidget: React.FC = () => {
 
   return (
     <>
-      {/* ─── Floating Toast Stack (top-right, offset below header & critical alerts) ─── */}
+      {/* ─── Floating Toast Stack ─── */}
       {toasts.length > 0 &&
         createPortal(
-          <div className="fixed top-20 right-4 z-[9998] flex flex-col gap-2.5 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
+          <div
+            className={
+              isPhoneMobileUI
+                ? 'fixed top-12 left-2 right-2 z-[99994] flex flex-col gap-2 pointer-events-none'
+                : 'fixed top-20 right-4 z-[9998] flex flex-col gap-2.5 w-80 max-w-[calc(100vw-2rem)] pointer-events-none'
+            }
+          >
             {toasts.map(toast => (
               <div key={toast.toastId} className="pointer-events-auto">
                 <NotificationToastCard
@@ -1219,6 +1452,7 @@ const SystemNotificationWidget: React.FC = () => {
         <NotificationDetailModal
           item={selectedItem}
           isDark={isDark}
+          isPhoneMobileUI={isPhoneMobileUI}
           onClose={() => setSelectedItem(null)}
           onNavigateRoute={handleNavigateRoute}
         />
@@ -1303,8 +1537,345 @@ const SystemNotificationWidget: React.FC = () => {
         )}
       </button>
 
-      {/* ─── Draggable Floating Cyberpunk Window ─── */}
-      {(open || !isThermalGuardActive()) && createPortal(
+      {/* ─── Dedicated 9:16 Phone Movable Frosted-Glass Notification Center ─── */}
+      {isPhoneMobileUI && open && createPortal(
+        <div
+          id="system-notification-floating-window"
+          ref={floatingWindowRef}
+          onPointerDownCapture={bringPhoneWindowToFront}
+          className={`fixed ${isPhoneFront ? 'z-[99989]' : 'z-[99988]'} flex flex-col rounded-2xl cosmo-phone-glass-sheet border overflow-hidden shadow-[0_24px_64px_rgba(2,6,23,0.65)] ${
+            isDragging
+              ? 'border-cyan-400/70 ring-2 ring-cyan-500/25'
+              : 'border-slate-200/80 dark:border-cyan-500/30'
+          }`}
+          style={{
+            top: `${position.y}px`,
+            left: `${position.x}px`,
+            width: 'min(352px, calc(100vw - 16px))',
+            height: phoneCompactSize ? 'min(62dvh, 470px)' : 'min(84dvh, 660px)',
+            willChange: isDragging ? 'top, left' : 'auto',
+          }}
+        >
+          {/* Top Accent Hairline */}
+          <div className="h-[2px] w-full bg-gradient-to-r from-cyan-500 via-violet-500 to-emerald-500 shrink-0" />
+
+          {/* Dedicated Movable Drag Handle + Compact Header */}
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className={`shrink-0 px-3 pt-1.5 pb-2 border-b border-slate-200/70 dark:border-white/10 select-none touch-none ${
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{ touchAction: 'none' }}
+          >
+            {/* Visual Drag Pill */}
+            <div className="flex items-center justify-center gap-1 pb-1.5 pointer-events-none">
+              <div className="w-9 h-1 rounded-full bg-slate-300 dark:bg-white/25" />
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-2 min-w-0 pointer-events-none">
+                <div className="w-7 h-7 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-600 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                  <Bell className="w-3.5 h-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-slate-900 dark:text-white truncate">
+                      Notifications
+                    </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        connected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
+                      }`}
+                    />
+                    {hasUnread && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-cyan-500 text-slate-950 text-[8.5px] font-mono font-black leading-none">
+                        {badgeText}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[9px] font-mono text-slate-500 dark:text-slate-400 flex items-center gap-1 leading-tight">
+                    <GripHorizontal className="w-2.5 h-2.5 shrink-0" />
+                    Drag header to move
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title="Preferences, Digest & Export Tools"
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={() => setPhoneToolsOpen(v => !v)}
+                  className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${
+                    phoneToolsOpen
+                      ? 'bg-cyan-500/20 border-cyan-500/45 text-cyan-600 dark:text-cyan-300'
+                      : 'bg-slate-100/80 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Refresh"
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={() => void refresh()}
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/5 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-500' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  title={phoneCompactSize ? 'Expand height' : 'Compact movable size'}
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={() => setPhoneCompactSize(v => !v)}
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/5 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  {phoneCompactSize ? <Maximize2 className="w-3 h-3" /> : <Minimize2 className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Close notification window"
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={() => setOpen(false)}
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Collapsible Controls & Tools Drawer (100% feature parity!) */}
+          {phoneToolsOpen && (
+            <div className="shrink-0 px-3 py-2 border-b border-slate-200/70 dark:border-white/10 bg-slate-100/70 dark:bg-black/35 space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updatePreferences({ soundEnabled: !preferences.soundEnabled })}
+                  className={`py-1.5 px-2 rounded-lg border text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                    preferences.soundEnabled
+                      ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-300'
+                      : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500'
+                  }`}
+                >
+                  {preferences.soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  Sound
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePreferences({ toastEnabled: !preferences.toastEnabled })}
+                  className={`py-1.5 px-2 rounded-lg border text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                    preferences.toastEnabled
+                      ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
+                      : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500'
+                  }`}
+                >
+                  {preferences.toastEnabled ? <BellRing className="w-3 h-3" /> : <BellOff className="w-3 h-3" />}
+                  Toasts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePreferences({ desktopPushEnabled: !preferences.desktopPushEnabled })}
+                  className={`py-1.5 px-2 rounded-lg border text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                    preferences.desktopPushEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500'
+                  }`}
+                >
+                  <Monitor className="w-3 h-3" />
+                  Push
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updatePreferences({ muteLowImpactNews: !preferences.muteLowImpactNews })}
+                  className={`py-1.5 px-2 rounded-lg border text-[9.5px] font-bold truncate cursor-pointer ${
+                    preferences.muteLowImpactNews
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                      : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500'
+                  }`}
+                >
+                  Mute Low
+                </button>
+                <button
+                  type="button"
+                  disabled={isDigestLoading}
+                  onClick={() => void handleDailyDigest()}
+                  className="py-1.5 px-2 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className={`w-3 h-3 ${isDigestLoading ? 'animate-pulse' : ''}`} />
+                  Digest
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => void handleExportCsv()}
+                  className="py-1.5 px-2 rounded-lg border border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3 h-3" />
+                  CSV
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Horizontal Category Pills */}
+          <div className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 overflow-x-auto hide-scrollbar border-b border-slate-200/70 dark:border-white/10">
+            {tabs.map(tab => {
+              const isActive = activeTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`shrink-0 px-2 py-1 rounded-lg text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 border cursor-pointer ${
+                    isActive
+                      ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 border-cyan-500/40'
+                      : 'bg-white/50 dark:bg-white/[0.03] text-slate-500 dark:text-slate-400 border-slate-200/70 dark:border-white/5'
+                  }`}
+                >
+                  <span>{tab.key === 'manual_trade' ? 'TRADE' : tab.key === 'sentiment_news' ? 'NEWS' : tab.key === 'ml_training' ? 'ML' : tab.label}</span>
+                  {tab.count > 0 && (
+                    <span className="px-1 min-w-[14px] h-[14px] rounded-full bg-cyan-500 text-slate-950 text-[8px] font-mono font-black flex items-center justify-center">
+                      {tab.count > 99 ? '99+' : tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Compact Search + Severity + Quick Bulk Bar */}
+          <div className="shrink-0 px-2.5 py-1.5 border-b border-slate-200/70 dark:border-white/10 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Search alerts..."
+                  className="w-full h-7 pl-6 pr-6 rounded-lg text-[11px] bg-white/80 dark:bg-black/40 border border-slate-200 dark:border-white/10 text-slate-900 dark:text-white outline-none focus:border-cyan-500/50"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnreadOnly(v => !v)}
+                className={`h-7 px-2 rounded-lg text-[9.5px] font-bold uppercase border shrink-0 cursor-pointer ${
+                  unreadOnly
+                    ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-500/45'
+                    : 'bg-white/60 dark:bg-white/5 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-white/10'
+                }`}
+              >
+                Unread
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar">
+                {SEVERITY_FILTERS.map(sev => {
+                  const active = severityFilter === sev.key;
+                  return (
+                    <button
+                      key={sev.key}
+                      type="button"
+                      onClick={() => setSeverityFilter(sev.key)}
+                      className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase border shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-700 dark:text-cyan-300'
+                          : 'border-slate-200/80 dark:border-white/10 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {sev.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void markAllRead(activeCategory)}
+                  disabled={filteredNotifications.length === 0}
+                  className="text-[9.5px] font-bold text-cyan-600 dark:text-cyan-400 disabled:opacity-35 flex items-center gap-0.5 cursor-pointer"
+                  title="Mark all read"
+                >
+                  <CheckCheck className="w-3 h-3" />
+                  Read
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void clearAll(activeCategory)}
+                  disabled={filteredNotifications.length === 0}
+                  className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 hover:text-rose-500 disabled:opacity-35 flex items-center gap-0.5 cursor-pointer"
+                  title="Clear notifications"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Scrollable Notification Feed */}
+          <div
+            className={`flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain p-2.5 space-y-2 ${
+              isDragging ? 'pointer-events-none select-none' : ''
+            }`}
+          >
+            {filteredNotifications.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center py-8 gap-2">
+                <Bell className="w-7 h-7 text-cyan-500/40" />
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  {unreadOnly ? 'No Unread Notifications' : 'Inbox Clear'}
+                </p>
+                <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                  Live Trade, WallHunter, News &amp; ML stream
+                </p>
+              </div>
+            ) : (
+              groupedNotifications.map(group => (
+                <div key={group.label} className="space-y-1.5">
+                  <div className="flex items-center gap-2 px-1 pt-0.5">
+                    <span className="text-[9px] font-black tracking-widest uppercase text-cyan-600 dark:text-cyan-400">
+                      {group.label}
+                    </span>
+                    <div className="flex-1 h-px bg-slate-200 dark:bg-white/10" />
+                    <span className="text-[8.5px] font-mono text-slate-400">{group.items.length}</span>
+                  </div>
+                  {group.items.map(item => (
+                    <NotificationCard
+                      key={item.id}
+                      item={item}
+                      isDark={isDark}
+                      onSelect={handleSelectCard}
+                      onDismiss={id => void dismissOne(id)}
+                      onMarkRead={id => void markRead(id)}
+                      onNavigateRoute={handleNavigateRoute}
+                    />
+                  ))}
+                </div>
+              ))
+            )}
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ─── Draggable Floating Cyberpunk Window (Desktop & Tablet Untouched) ─── */}
+      {!isPhoneMobileUI && (open || !isThermalGuardActive()) && createPortal(
         <div
           id="system-notification-floating-window"
           className={`fixed z-[9999] ${

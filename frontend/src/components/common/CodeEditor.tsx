@@ -1,4 +1,5 @@
 import React, { useRef, useEffect } from 'react';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 const pythonKeywords = [
     'def', 'return', 'import', 'from', 'class', 'if', 'else', 'elif', 'for', 'while', 'in', 'and', 'or', 'not', 'is', 'None', 'True', 'False', 'with', 'as', 'try', 'except', 'finally', 'raise', 'assert', 'del', 'global', 'nonlocal', 'lambda', 'pass', 'yield'
@@ -22,6 +23,7 @@ interface CodeEditorProps {
 }
 
 const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     // Fix: Specified the correct ref type 'HTMLPreElement' for the <pre> tag.
     const preRef = useRef<HTMLPreElement>(null);
@@ -47,7 +49,10 @@ const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange }) => {
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 onScroll={syncScroll}
-                className="absolute inset-0 z-10 w-full h-full bg-transparent text-transparent caret-slate-900 dark:caret-white font-mono text-sm p-4 border-0 rounded-md resize-none outline-none leading-relaxed tracking-wide"
+                wrap={isPhoneMobileUI ? 'off' : undefined}
+                className={`absolute inset-0 z-10 w-full h-full bg-transparent text-transparent caret-slate-900 dark:caret-white font-mono border-0 rounded-md resize-none outline-none leading-relaxed tracking-wide ${
+                    isPhoneMobileUI ? 'text-xs p-3 whitespace-pre overflow-auto' : 'text-sm p-4'
+                }`}
                 spellCheck="false"
                 autoComplete="off"
                 autoCorrect="off"
@@ -56,7 +61,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange }) => {
             <pre
                 ref={preRef}
                 aria-hidden="true"
-                className="absolute inset-0 w-full h-full bg-slate-50 dark:bg-gray-900 text-slate-900 dark:text-gray-200 font-mono text-sm p-4 rounded-md border border-slate-200 dark:border-[#1A1A1A] resize-none overflow-auto pointer-events-none leading-relaxed tracking-wide"
+                className={`absolute inset-0 w-full h-full bg-slate-50 dark:bg-gray-900 text-slate-900 dark:text-gray-200 font-mono rounded-md border border-slate-200 dark:border-[#1A1A1A] resize-none overflow-auto pointer-events-none leading-relaxed tracking-wide ${
+                    isPhoneMobileUI ? 'text-xs p-3 whitespace-pre' : 'text-sm p-4'
+                }`}
             >
                 <code dangerouslySetInnerHTML={{ __html: highlightedCode }} />
             </pre>

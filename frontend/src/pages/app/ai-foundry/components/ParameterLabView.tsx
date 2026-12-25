@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import Button from '@/components/common/Button';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
     OptimizableParamConfig,
     OptimizationParamRange,
@@ -177,6 +178,7 @@ export const ParameterLabView: React.FC<ParameterLabViewProps> = ({
     onStopTask,
     onApplyParams,
 }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const numericEntries = Object.entries(optimizableParams).filter(
         ([, cfg]) => cfg.type === 'number',
     );
@@ -188,9 +190,9 @@ export const ParameterLabView: React.FC<ParameterLabViewProps> = ({
     }, 1);
 
     return (
-        <div className="h-full p-5 overflow-y-auto space-y-6 animate-fade-in-slide-up">
+        <div className={`${isPhoneMobileUI ? 'p-3 space-y-4' : 'h-full p-5 overflow-y-auto space-y-6'} animate-fade-in-slide-up`}>
             {/* Parameter Sliders */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className={`grid grid-cols-1 md:grid-cols-2 ${isPhoneMobileUI ? 'gap-3' : 'gap-4'}`}>
                 {numericEntries.map(([key, cfg]) => {
                     const rangeVal = optimizationRanges[key];
                     if (!rangeVal) return null;
@@ -294,7 +296,7 @@ export const ParameterLabView: React.FC<ParameterLabViewProps> = ({
                         <Button
                             variant="secondary"
                             onClick={onStopTask}
-                            className="bg-rose-500/10 text-rose-500 border-rose-500/30 inline-flex items-center gap-2"
+                            className={`${isPhoneMobileUI ? 'w-full justify-center' : ''} bg-rose-500/10 text-rose-500 border-rose-500/30 inline-flex items-center gap-2`}
                         >
                             <Square className="w-4 h-4" />
                             <span>Cancel Optimization ({taskProgress}%)</span>
@@ -303,7 +305,7 @@ export const ParameterLabView: React.FC<ParameterLabViewProps> = ({
                         <Button
                             onClick={onRunOptimization}
                             disabled={numericEntries.length === 0}
-                            className="inline-flex items-center gap-2 shadow-lg"
+                            className={`${isPhoneMobileUI ? 'w-full justify-center' : ''} inline-flex items-center gap-2 shadow-lg`}
                         >
                             <Play className="w-4 h-4" />
                             <span>
@@ -369,7 +371,7 @@ export const ParameterLabView: React.FC<ParameterLabViewProps> = ({
                                             <button
                                                 type="button"
                                                 onClick={() => onApplyParams(row.params)}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-brand-primary/15 text-brand-primary hover:bg-brand-primary hover:text-white transition-colors font-sans font-semibold text-[11px]"
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-brand-primary/15 text-brand-primary hover:bg-brand-primary hover:text-white transition-colors font-sans font-semibold text-[11px] whitespace-nowrap"
                                             >
                                                 <Check className="w-3 h-3" />
                                                 Apply & Run

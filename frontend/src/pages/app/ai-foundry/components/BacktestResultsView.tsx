@@ -10,6 +10,7 @@ import {
     Legend,
 } from 'recharts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { RealBacktestResult } from '../types';
 import { TrendingUp, TrendingDown, Target, BarChart3, Activity, DollarSign } from 'lucide-react';
 
@@ -75,6 +76,7 @@ export const BacktestResultsView: React.FC<BacktestResultsViewProps> = ({
     appliedOptParams,
 }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const axisColor = theme === 'dark' ? '#9CA3AF' : '#6B7280';
     const gridColor = theme === 'dark' ? '#1E293B' : '#E2E8F0';
 
@@ -113,9 +115,9 @@ export const BacktestResultsView: React.FC<BacktestResultsViewProps> = ({
     const closedTrades = results.closed_trades || [];
 
     return (
-        <div className="h-full p-5 overflow-y-auto space-y-6 animate-fade-in-slide-up">
+        <div className={`${isPhoneMobileUI ? 'p-3 space-y-4' : 'h-full p-5 overflow-y-auto space-y-6'} animate-fade-in-slide-up`}>
             {/* Real Metrics Grid */}
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className={`grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 ${isPhoneMobileUI ? 'gap-2' : 'gap-3'}`}>
                 <MetricCard
                     label="Total Return"
                     value={`${profitPct >= 0 ? '+' : ''}${profitPct.toFixed(2)}%`}
@@ -163,7 +165,7 @@ export const BacktestResultsView: React.FC<BacktestResultsViewProps> = ({
                             Verified on {results.symbol} ({results.total_candles} real candles).
                         </p>
                     </div>
-                    <pre className="text-[11px] bg-white dark:bg-black/30 px-3 py-1.5 rounded-lg text-slate-700 dark:text-gray-200 font-mono">
+                    <pre className={`text-[11px] bg-white dark:bg-black/30 px-3 py-1.5 rounded-lg text-slate-700 dark:text-gray-200 font-mono ${isPhoneMobileUI ? 'max-w-full overflow-x-auto whitespace-pre-wrap break-all' : ''}`}>
                         {JSON.stringify(appliedOptParams)}
                     </pre>
                 </div>
@@ -181,7 +183,7 @@ export const BacktestResultsView: React.FC<BacktestResultsViewProps> = ({
                         No equity curve points returned for this period.
                     </div>
                 ) : (
-                    <div className="h-72">
+                    <div className={isPhoneMobileUI ? 'h-56' : 'h-72'}>
                         <ResponsiveContainer debounce={150} width="100%" height="100%">
                             <LineChart data={chartData}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
@@ -191,15 +193,15 @@ export const BacktestResultsView: React.FC<BacktestResultsViewProps> = ({
                                     tickLine={false}
                                     axisLine={false}
                                     minTickGap={30}
-                                    fontSize={11}
+                                    fontSize={isPhoneMobileUI ? 10 : 11}
                                 />
                                 <YAxis
                                     stroke={axisColor}
                                     tickFormatter={(v) => `$${Number(v).toLocaleString()}`}
                                     tickLine={false}
                                     axisLine={false}
-                                    width={72}
-                                    fontSize={11}
+                                    width={isPhoneMobileUI ? 54 : 72}
+                                    fontSize={isPhoneMobileUI ? 10 : 11}
                                     domain={['auto', 'auto']}
                                 />
                                 <Tooltip content={<CustomTooltip />} />

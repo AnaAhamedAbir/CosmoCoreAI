@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import CodeEditor from '@/components/common/CodeEditor';
 import { AIFoundryIcon } from '@/constants';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useAIFoundry } from './hooks/useAIFoundry';
 import { StrategyComposerPanel } from './components/StrategyComposerPanel';
 import { ForgeHeader } from './components/ForgeHeader';
 import { BacktestResultsView } from './components/BacktestResultsView';
 import { ParameterLabView } from './components/ParameterLabView';
+import { MobileAIFoundryShell } from './components/MobileAIFoundryShell';
 
 export const AIFoundryContainer: React.FC = () => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const foundry = useAIFoundry();
 
     const [leftPanelWidth, setLeftPanelWidth] = useState(34);
@@ -76,6 +79,71 @@ export const AIFoundryContainer: React.FC = () => {
     const hasOptimizableParams = Object.values(foundry.optimizableParams).some(
         (p) => p.type === 'number',
     );
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileAIFoundryShell
+                prompt={foundry.prompt}
+                setPrompt={foundry.setPrompt}
+                strategyName={foundry.strategyName}
+                setStrategyName={foundry.setStrategyName}
+                generatedCode={foundry.generatedCode}
+                setGeneratedCode={foundry.setGeneratedCode}
+                isGenerating={foundry.isGenerating}
+                providers={foundry.providers}
+                selectedProvider={foundry.selectedProvider}
+                setSelectedProvider={foundry.setSelectedProvider}
+                quota={foundry.quota}
+                validation={foundry.validation}
+                isValidating={foundry.isValidating}
+                optimizableParams={foundry.optimizableParams}
+                optimizationRanges={foundry.optimizationRanges}
+                setOptimizationRanges={foundry.setOptimizationRanges}
+                savedStrategies={foundry.savedStrategies}
+                isSaving={foundry.isSaving}
+                knowledgeFiles={foundry.knowledgeFiles}
+                selectedKnowledgeFiles={foundry.selectedKnowledgeFiles}
+                onToggleKnowledgeFile={handleToggleKnowledgeFile}
+                onUploadKnowledgeFile={foundry.handleUploadKnowledge}
+                onDeleteKnowledgeFile={foundry.handleDeleteKnowledge}
+                isUploadingKnowledge={foundry.isUploadingKnowledge}
+                exchanges={foundry.exchanges}
+                markets={foundry.markets}
+                config={foundry.config}
+                setConfig={foundry.setConfig}
+                optMethod={foundry.optMethod}
+                setOptMethod={foundry.setOptMethod}
+                optTarget={foundry.optTarget}
+                setOptTarget={foundry.setOptTarget}
+                minTrades={foundry.minTrades}
+                setMinTrades={foundry.setMinTrades}
+                populationSize={foundry.populationSize}
+                setPopulationSize={foundry.setPopulationSize}
+                generations={foundry.generations}
+                setGenerations={foundry.setGenerations}
+                activeTab={foundry.activeTab}
+                setActiveTab={foundry.setActiveTab}
+                isRunningTask={foundry.isRunningTask}
+                activeTaskMode={foundry.activeTaskMode}
+                taskProgress={foundry.taskProgress}
+                taskStatusText={foundry.taskStatusText}
+                backtestResults={foundry.backtestResults}
+                optimizationResults={foundry.optimizationResults}
+                appliedOptParams={foundry.appliedOptParams}
+                onGenerate={foundry.handleGenerateStrategy}
+                onLoadStrategy={foundry.handleLoadStrategy}
+                onDeleteStrategy={foundry.handleDeleteStrategy}
+                onSave={foundry.handleSaveStrategy}
+                onClear={foundry.handleClearEditor}
+                onCopyCode={handleCopyCode}
+                onDownloadCode={handleDownloadCode}
+                onRunBacktest={() => foundry.handleRunBacktest()}
+                onRunOptimization={foundry.handleRunOptimization}
+                onStopTask={foundry.handleStopTask}
+                onApplyParams={foundry.handleApplyOptimizedParams}
+            />
+        );
+    }
 
     return (
         <div

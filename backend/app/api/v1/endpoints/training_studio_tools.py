@@ -29,7 +29,7 @@ def run_preflight_health_check(
     current_user: User = Depends(deps.get_current_user),
 ) -> PreFlightResponse:
     """Run pre-flight dataset quality, leakage, and class balance inspection."""
-    return svc.run_preflight_check(db=db, payload=payload)
+    return svc.run_preflight_check(db=db, payload=payload, user_id=current_user.id)
 
 
 @router.get("/compare", response_model=List[ModelCompareItem])

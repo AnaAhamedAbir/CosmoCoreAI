@@ -10,18 +10,26 @@ const ModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = ({ ret
     const { isPhoneMobileUI } = useDeviceProfile();
 
     useEffect(() => {
-        if (retrainModelId) {
-            mlModelsService.getModelConfig(retrainModelId).then((config) => {
-                if (config) {
-                    const isForex =
-                        config.dataset_type === 'forex' ||
-                        (config.symbol && config.symbol.includes('_'));
-                    if (isForex) {
-                        setMode('forex');
-                    }
-                }
-            }).catch(err => console.error("Failed to fetch retrain model config", err));
-        }
+        if (!retrainModelId) return;
+        let cancelled = false;
+        mlModelsService.getModelConfig(retrainModelId).then((config) => {
+            if (cancelled || !config) return;
+            const marketType = String(config.market_type || config.config?.market_type || '').toLowerCase();
+            const datasetType = String(config.config?.dataset_type || config.dataset_type || config.config?.data_source || '').toLowerCase();
+            const symbolStr = typeof config.symbol === 'string' && config.symbol !== 'N/A' ? config.symbol : '';
+            const isForex =
+                marketType === 'forex' ||
+                datasetType === 'forex' ||
+                (symbolStr.includes('_') && !symbolStr.includes('/'));
+            setMode(isForex ? 'forex' : 'crypto');
+        }).catch(err => {
+            if (!cancelled) {
+                console.error("Failed to fetch retrain model config", err);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
     }, [retrainModelId]);
 
     return (

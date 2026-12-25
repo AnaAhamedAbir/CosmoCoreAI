@@ -3,7 +3,7 @@ import torch.nn as nn
 from copy import deepcopy
 
 class EWC:
-    def __init__(self, model, dataloader, device, ew_weight=1.0):
+    def __init__(self, model, dataloader, device, ew_weight=1.0, criterion=None):
         """
         Elastic Weight Consolidation (EWC) Implementation.
         Calculates Fisher Information Matrix to penalize moving weights that are important for previous tasks.
@@ -12,6 +12,7 @@ class EWC:
         self.dataloader = dataloader
         self.device = device
         self.ew_weight = ew_weight
+        self.criterion = criterion if criterion is not None else nn.MSELoss()
         
         self.params = {n: p for n, p in self.model.named_parameters() if p.requires_grad}
         self._means = {}
@@ -26,20 +27,24 @@ class EWC:
             p.data.zero_()
             precision_matrices[n] = p.data
 
-        self.model.eval()
+        # Keep model in train() mode so CuDNN RNNs support backward() cleanly on GPU/CPU
+        was_training = self.model.training
+        self.model.train()
+        num_batches = max(1, len(self.dataloader))
         for input, target in self.dataloader:
             input = input.to(self.device)
+            target = target.to(self.device)
             self.model.zero_grad()
             
             output = self.model(input)
-            # Log likelihood estimate
-            loss = nn.functional.mse_loss(output, target.to(self.device))
+            loss = self.criterion(output, target)
             loss.backward()
 
             for n, p in self.model.named_parameters():
-                if p.grad is not None:
-                    precision_matrices[n].data += p.grad.data ** 2 / len(self.dataloader)
+                if p.grad is not None and n in precision_matrices:
+                    precision_matrices[n].data += (p.grad.data ** 2) / num_batches
 
+        self.model.train(was_training)
         precision_matrices = {n: p for n, p in precision_matrices.items()}
         return precision_matrices
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, BrainCircuit, BarChart2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
@@ -13,20 +14,28 @@ interface ShapDataPoint {
 interface ShapValueModalProps {
     isOpen: boolean;
     onClose: () => void;
+    onApply?: () => void;
     data: ShapDataPoint[];
     method: string;
 }
 
-export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose, data, method }) => {
+export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose, onApply, data, method }) => {
     const { theme } = useTheme();
     const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
-    return (
+    const handleApplyClick = () => {
+        if (onApply) {
+            onApply();
+        }
+        onClose();
+    };
+
+    return createPortal(
         <AnimatePresence>
-            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[99995] flex items-center justify-center p-4">
                 <motion.div 
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
@@ -57,6 +66,7 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                             </div>
                         </div>
                         <button 
+                            type="button"
                             onClick={onClose}
                             className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-white/10 rounded-lg transition-colors"
                         >
@@ -71,16 +81,17 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                                 <BarChart
                                     data={data}
                                     layout="vertical"
-                                    margin={isPhoneMobileUI ? { top: 4, right: 12, left: 4, bottom: 4 } : { top: 5, right: 30, left: 100, bottom: 5 }}
+                                    margin={isPhoneMobileUI ? { top: 8, right: 12, left: 4, bottom: 8 } : { top: 10, right: 30, left: 20, bottom: 10 }}
                                 >
                                     <XAxis type="number" hide />
                                     <YAxis 
                                         type="category" 
                                         dataKey="feature" 
+                                        interval={0}
                                         axisLine={false}
                                         tickLine={false}
                                         tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 12, fontWeight: 500 }}
-                                        width={140}
+                                        width={isPhoneMobileUI ? 115 : 160}
                                     />
                                     <Tooltip
                                         cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)' }}
@@ -103,7 +114,7 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                                         radius={[0, 4, 4, 0]} 
                                         animationDuration={1500}
                                     >
-                                        {data.map((entry, index) => (
+                                        {data.map((_, index) => (
                                             <Cell 
                                                 key={`cell-${index}`} 
                                                 fill={index < 5 ? '#06b6d4' : index < 10 ? '#3b82f6' : '#6366f1'} 
@@ -117,19 +128,30 @@ export const ShapValueModal: React.FC<ShapValueModalProps> = ({ isOpen, onClose,
                     </div>
 
                     {/* Footer */}
-                    <div className="p-4 border-t border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/[0.01] flex justify-between items-center">
+                    <div className="p-4 border-t border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/[0.01] flex flex-wrap justify-between items-center gap-3">
                         <p className="text-xs text-slate-500">
                             * Features with higher scores have a more significant impact on predicting future price movements.
                         </p>
-                        <button 
-                            onClick={onClose}
-                            className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-sm transition-all shadow-[0_0_15px_rgba(6,182,212,0.3)]"
-                        >
-                            Apply Features
-                        </button>
+                        <div className="flex items-center gap-2">
+                            <button 
+                                type="button"
+                                onClick={onClose}
+                                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-slate-700 dark:text-slate-200 font-medium text-sm transition-all cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button 
+                                type="button"
+                                onClick={handleApplyClick}
+                                className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-sm transition-all shadow-[0_0_15px_rgba(6,182,212,0.3)] cursor-pointer"
+                            >
+                                Apply Features
+                            </button>
+                        </div>
                     </div>
                 </motion.div>
             </div>
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
     );
 };

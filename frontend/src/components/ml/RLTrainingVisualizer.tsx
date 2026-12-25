@@ -245,10 +245,13 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                 }
             };
             window.addEventListener('resize', handleResize);
+            const resizeTimer = window.setTimeout(handleResize, 100);
             return () => {
+                window.clearTimeout(resizeTimer);
                 window.removeEventListener('resize', handleResize);
                 chart.remove();
                 chartRef.current = null;
+                lineSeriesRef.current = null;
             };
         }
     }, [isOpen]);
@@ -291,58 +294,89 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
             wsRef.current = ws;
 
             ws.onopen = () => {
-                console.log("Connected to task updates channel");
+                if (cancelled) return;
                 setStatus('training');
             };
 
             ws.onmessage = (event) => {
+                if (cancelled) return;
                 try {
                     const message = JSON.parse(event.data);
-                    if (message.type === 'RL_TRAINING_STEP' && message.task_id === jobId) {
-                        const data: RLStepData = message.payload;
-                        
-                        // Fix continuous action mapping (e.g., SAC, DDPG, TD3)
-                        const isContinuous = ['SAC-RL', 'DDPG-RL', 'TD3-RL', 'CQL'].includes(algorithm);
-                        if (isContinuous) {
-                            let actionVal = data.action;
-                            if (actionVal < -0.33) data.action = 2; // SELL
-                            else if (actionVal > 0.33) data.action = 1; // BUY
-                            else data.action = 0; // HOLD
-                        }
+                    if (message?.type === 'RL_TRAINING_STEP' && message.task_id === jobId) {
+                        const rawPayload = message.payload;
+                        if (!rawPayload || typeof rawPayload !== 'object') return;
 
-                        setProgress(message.progress || 0);
+                        // Normalize continuous actions without mutating raw message payload
+                        const isContinuous = ['SAC-RL', 'DDPG-RL', 'TD3-RL', 'CQL'].includes(algorithm);
+                        const rawAction = Number(rawPayload.action);
+                        const normalizedAction = isContinuous
+                            ? rawAction < -0.33
+                                ? 2
+                                : rawAction > 0.33
+                                  ? 1
+                                  : 0
+                            : Number.isFinite(rawAction)
+                              ? rawAction
+                              : 0;
+
+                        const netWorthVal = Number(rawPayload.net_worth);
+                        const rewardVal = Number(rawPayload.reward);
+                        const priceVal = Number(rawPayload.price);
+                        const balanceVal = Number(rawPayload.balance);
+                        const positionVal = Number(rawPayload.position);
+                        const stepVal = Number(rawPayload.step);
+
+                        const data: RLStepData = {
+                            step: Number.isFinite(stepVal) ? stepVal : 0,
+                            net_worth: Number.isFinite(netWorthVal) ? netWorthVal : 0,
+                            position: Number.isFinite(positionVal) ? positionVal : 0,
+                            balance: Number.isFinite(balanceVal) ? balanceVal : 0,
+                            action: normalizedAction,
+                            reward: Number.isFinite(rewardVal) ? rewardVal : 0,
+                            price: Number.isFinite(priceVal) ? priceVal : 0,
+                            stats: rawPayload.stats,
+                        };
+
+                        const progressNum = Number(message.progress);
+                        if (Number.isFinite(progressNum)) {
+                            setProgress(Math.max(0, Math.min(100, progressNum)));
+                        }
                         setLatestStep(data);
                         
-                        if (message.features && message.features.length > 0 && features.length === 0) {
-                            setFeatures(message.features);
+                        if (Array.isArray(message.features) && message.features.length > 0) {
+                            setFeatures(prev => (prev.length === 0 ? message.features : prev));
                         }
                         
                         if (data.stats) {
                             setTradeStats({
-                                buy: data.stats.buy_count || 0,
-                                sell: data.stats.sell_count || 0,
-                                win: data.stats.profitable_count || 0,
-                                loss: data.stats.loss_count || 0
+                                buy: Number(data.stats.buy_count) || 0,
+                                sell: Number(data.stats.sell_count) || 0,
+                                win: Number(data.stats.profitable_count) || 0,
+                                loss: Number(data.stats.loss_count) || 0
                             });
                         }
                         
                         // Update Charts
-                        setEquityData(prev => {
-                            const next = [...prev, { step: data.step, value: data.net_worth }];
-                            if (next.length > 100) next.shift();
-                            return next;
-                        });
+                        if (Number.isFinite(netWorthVal)) {
+                            setEquityData(prev => {
+                                const next = [...prev, { step: data.step, value: netWorthVal }];
+                                if (next.length > 100) next.shift();
+                                return next;
+                            });
+                        }
                         
-                        setRewardData(prev => {
-                            const next = [...prev, { step: data.step, value: data.reward }];
-                            if (next.length > 50) next.shift();
-                            return next;
-                        });
+                        if (Number.isFinite(rewardVal)) {
+                            setRewardData(prev => {
+                                const next = [...prev, { step: data.step, value: rewardVal }];
+                                if (next.length > 50) next.shift();
+                                return next;
+                            });
+                        }
 
                         // Update Price Chart
-                        if (lineSeriesRef.current && data.price) {
+                        if (lineSeriesRef.current && Number.isFinite(priceVal) && priceVal > 0) {
                             lastTimeRef.current += 60;
-                            lineSeriesRef.current.update({ time: lastTimeRef.current as any, value: data.price });
+                            lineSeriesRef.current.update({ time: lastTimeRef.current as any, value: priceVal });
                         }
 
                         // Log actions
@@ -368,7 +402,8 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
             };
 
             ws.onclose = () => {
-                if (status === 'training') setStatus('completed');
+                if (cancelled) return;
+                setStatus(prev => (prev === 'training' ? 'completed' : prev));
             };
         })();
 
@@ -377,10 +412,11 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
             if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
                 wsRef.current.close();
             }
+            wsRef.current = null;
         };
-    }, [isOpen, jobId]);
+    }, [isOpen, jobId, algorithm]);
 
-    if (!isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
     return createPortal(
         <AnimatePresence>
@@ -388,7 +424,7 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                 initial={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: isPhoneMobileUI ? 1 : 0.95 }}
-                className={`cosmo-phone-glass-backdrop fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 dark:bg-black/90 backdrop-blur-md ${isPhoneMobileUI ? 'p-1.5' : 'p-4'}`}
+                className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99992] flex items-center justify-center bg-slate-900/60 dark:bg-black/90 backdrop-blur-md ${isPhoneMobileUI ? 'p-1.5' : 'p-4'}`}
             >
                 <div className={`cosmo-phone-glass-sheet w-full h-full max-w-[1600px] ${isPhoneMobileUI ? 'max-h-[96dvh] rounded-2xl' : 'max-h-[900px] rounded-3xl'} flex flex-col bg-white dark:bg-[#020617] border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xl relative`}>
                     
@@ -441,7 +477,9 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                 <div className="grid grid-cols-2 gap-4">
                                     <div className="bg-white dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-white/5">
                                         <div className="text-slate-500 dark:text-slate-400 text-xs mb-1 flex items-center gap-1"><DollarSign className="w-3 h-3"/> Net Worth</div>
-                                        <div className="text-lg text-slate-900 dark:text-white font-mono font-bold">${latestStep?.net_worth.toFixed(2) || '0.00'}</div>
+                                        <div className="text-lg text-slate-900 dark:text-white font-mono font-bold">
+                                            ${latestStep && Number.isFinite(latestStep.net_worth) ? latestStep.net_worth.toFixed(2) : '0.00'}
+                                        </div>
                                     </div>
                                     <div className="bg-white dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-white/5">
                                         <div className="text-slate-500 dark:text-slate-400 text-xs mb-1 flex items-center gap-1"><Target className="w-3 h-3"/> Action</div>
@@ -455,8 +493,8 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                     </div>
                                     <div className="bg-white dark:bg-slate-900/50 rounded-xl p-3 border border-slate-200 dark:border-white/5">
                                         <div className="text-slate-500 dark:text-slate-400 text-xs mb-1 flex items-center gap-1"><Activity className="w-3 h-3"/> Last Reward</div>
-                                        <div className={`text-lg font-mono font-bold ${latestStep && latestStep.reward >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                            {latestStep?.reward.toFixed(4) || '0.0000'}
+                                        <div className={`text-lg font-mono font-bold ${latestStep && Number.isFinite(latestStep.reward) && latestStep.reward >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                                            {latestStep && Number.isFinite(latestStep.reward) ? latestStep.reward.toFixed(4) : '0.0000'}
                                         </div>
                                     </div>
                                 </div>
@@ -495,7 +533,9 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                                     {log.action === 1 ? 'BUY' : 'SELL'}
                                                 </span>
                                             </div>
-                                            <div className="text-slate-700 dark:text-slate-300">${log.price.toFixed(2)}</div>
+                                            <div className="text-slate-700 dark:text-slate-300">
+                                                ${Number.isFinite(log.price) ? log.price.toFixed(2) : '0.00'}
+                                            </div>
                                         </div>
                                     ))}
                                     {tradeLog.length === 0 && (
@@ -538,7 +578,9 @@ export const RLTrainingVisualizer: React.FC<RLTrainingVisualizerProps> = ({
                                 <div className={`${isPhoneMobileUI ? 'h-52' : 'flex-1'} bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/5 rounded-2xl flex flex-col overflow-hidden shadow-md dark:shadow-lg`}>
                                     <div className="p-3 border-b border-slate-200 dark:border-white/5 bg-white dark:bg-slate-900/50 flex items-center justify-between">
                                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Price Environment</h3>
-                                        <div className="text-slate-700 dark:text-slate-300 font-mono text-sm">{latestStep?.price ? `$${latestStep.price.toFixed(4)}` : '...'}</div>
+                                        <div className="text-slate-700 dark:text-slate-300 font-mono text-sm">
+                                            {latestStep && Number.isFinite(latestStep.price) && latestStep.price > 0 ? `$${latestStep.price.toFixed(4)}` : '...'}
+                                        </div>
                                     </div>
                                     <div ref={chartContainerRef} className="flex-1 w-full" />
                                 </div>

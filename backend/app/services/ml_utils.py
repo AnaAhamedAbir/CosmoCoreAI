@@ -1,7 +1,7 @@
 import json
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, r2_score, mean_squared_error, mean_absolute_error, f1_score
+from sklearn.metrics import accuracy_score, r2_score, mean_squared_error, mean_absolute_error, f1_score, precision_score, recall_score
 
 def extract_feature_importance(model, feature_names):
     """Extract feature importance from a tree-based model."""
@@ -16,13 +16,29 @@ def extract_feature_importance(model, feature_names):
     return ""
 
 def calculate_classification_metrics(y_true, y_pred):
-    """Calculate metrics for classification."""
-    acc = accuracy_score(y_true, y_pred)
-    f1 = f1_score(y_true, y_pred, average='weighted')
+    """Calculate metrics for classification (binary positive-class F1 + precision/recall + macro F1)."""
+    y_t = np.asarray(y_true).ravel()
+    y_p = np.asarray(y_pred).ravel()
+    acc = float(accuracy_score(y_t, y_p))
+    unique_labels = np.unique(np.concatenate([y_t, y_p]))
+    is_binary = len(unique_labels) <= 2 and set(unique_labels.tolist()).issubset({0, 1})
+    if is_binary:
+        f1 = float(f1_score(y_t, y_p, average='binary', zero_division=0))
+        f1_macro = float(f1_score(y_t, y_p, average='macro', zero_division=0))
+        prec = float(precision_score(y_t, y_p, average='binary', zero_division=0))
+        rec = float(recall_score(y_t, y_p, average='binary', zero_division=0))
+    else:
+        f1 = float(f1_score(y_t, y_p, average='macro', zero_division=0))
+        f1_macro = f1
+        prec = float(precision_score(y_t, y_p, average='macro', zero_division=0))
+        rec = float(recall_score(y_t, y_p, average='macro', zero_division=0))
     
     metrics = {
         "Accuracy": acc,
-        "F1_Score": f1
+        "F1_Score": f1,
+        "F1_Macro": f1_macro,
+        "Precision": prec,
+        "Recall": rec,
     }
     return f"[METRICS] {json.dumps(metrics)}"
 
@@ -451,8 +467,13 @@ def generate_real_explainability(model, X_test, y_test, y_pred, feature_names, i
 
     return result
 
-def apply_data_cleaning(df, config, add_log):
-    """Apply data cleaning strategies (missing values, outliers)."""
+def apply_data_cleaning(df, config, add_log, pre_split: bool = False):
+    """Apply data cleaning strategies (missing values, outliers).
+
+    When `pre_split=True` (before train/test split), dataset-wide statistics
+    (mean imputation, z-score removal, IQR clipping) are deferred until after
+    the split so future test-set rows cannot leak into training statistics.
+    """
     import numpy as np
     
     # Replace infinities with NaNs before dropping
@@ -478,9 +499,12 @@ def apply_data_cleaning(df, config, add_log):
         df.ffill(inplace=True)
         df.dropna(inplace=True) # Drop remaining NaNs (e.g. at the beginning)
     elif missing_strategy == "mean":
-        add_log("Applying Mean Imputation for missing data...")
-        df.fillna(df.mean(), inplace=True)
-        df.dropna(inplace=True)
+        if pre_split:
+            add_log("Deferring Mean Imputation until after train/test split to prevent data leakage...")
+        else:
+            add_log("Applying Mean Imputation for missing data...")
+            df.fillna(df.mean(numeric_only=True), inplace=True)
+            df.dropna(inplace=True)
     else:
         # Default: drop
         df.dropna(inplace=True)
@@ -489,8 +513,12 @@ def apply_data_cleaning(df, config, add_log):
     if dropped > 0 and missing_strategy == "drop":
         add_log(f"Dropped {dropped} rows containing missing values.")
         
-    # 2. Outlier Removal
+    # 2. Outlier Removal (skip dataset-wide stats before train/test split)
     outlier_strategy = config.get("outlier_removal", "none")
+    if pre_split and outlier_strategy in ("zscore", "iqr"):
+        add_log(f"Deferring {outlier_strategy.upper()} outlier handling until after train/test split to prevent data leakage...")
+        return df
+
     if outlier_strategy == "zscore" and len(df) > 10:
         add_log("Applying Z-Score outlier removal (>3 std dev)...")
         from scipy import stats
@@ -512,6 +540,56 @@ def apply_data_cleaning(df, config, add_log):
         add_log("Clipped outliers using IQR method.")
         
     return df
+
+
+def apply_post_split_cleaning(df_train, df_test, y_train, y_test, config, add_log):
+    """Apply mean imputation and z-score/IQR outlier handling fit strictly on df_train."""
+    import numpy as np
+
+    missing_strategy = config.get("missing_data_strategy", "drop")
+    feature_cols = list(df_train.columns)
+    num_cols = list(df_train.select_dtypes(include=[np.number]).columns)
+
+    if missing_strategy == "mean" and num_cols:
+        train_means = df_train[num_cols].mean().fillna(0.0)
+        df_train[num_cols] = df_train[num_cols].fillna(train_means)
+        df_test[num_cols] = df_test[num_cols].fillna(train_means)
+        add_log("Applied train-only Mean Imputation (leakage-free).")
+    elif df_train.isna().any().any() or df_test.isna().any().any():
+        train_medians = df_train[num_cols].median().fillna(0.0) if num_cols else 0.0
+        df_train = df_train.fillna(train_medians).fillna(0.0)
+        df_test = df_test.fillna(train_medians).fillna(0.0)
+
+    outlier_strategy = config.get("outlier_removal", "none")
+    if outlier_strategy == "zscore" and len(df_train) > 10 and num_cols:
+        train_mean = df_train[num_cols].mean()
+        train_std = df_train[num_cols].std(ddof=0).replace(0, np.nan)
+        z_train = ((df_train[num_cols] - train_mean) / train_std).abs().fillna(0.0)
+        mask = (z_train < 3.0).all(axis=1).values
+        if mask.sum() >= 10:
+            removed = int((~mask).sum())
+            df_train = df_train.loc[mask].copy()
+            y_train = y_train[mask]
+            # Clip test using train bounds instead of dropping test rows
+            lower_b = (train_mean - 3.0 * train_std.fillna(0.0))
+            upper_b = (train_mean + 3.0 * train_std.fillna(0.0))
+            valid_std_cols = [c for c in num_cols if pd.notna(train_std[c]) and train_std[c] > 0]
+            if valid_std_cols:
+                df_test[valid_std_cols] = df_test[valid_std_cols].clip(
+                    lower=lower_b[valid_std_cols], upper=upper_b[valid_std_cols], axis=1
+                )
+            add_log(f"Applied train-only Z-Score outlier filtering (removed {removed} train rows, clipped test with train bounds).")
+    elif outlier_strategy == "iqr" and len(df_train) > 10 and num_cols:
+        Q1 = df_train[num_cols].quantile(0.25)
+        Q3 = df_train[num_cols].quantile(0.75)
+        IQR = Q3 - Q1
+        lower_bound = Q1 - 1.5 * IQR
+        upper_bound = Q3 + 1.5 * IQR
+        df_train[num_cols] = df_train[num_cols].clip(lower=lower_bound, upper=upper_bound, axis=1)
+        df_test[num_cols] = df_test[num_cols].clip(lower=lower_bound, upper=upper_bound, axis=1)
+        add_log("Applied train-only IQR outlier clipping to train and test sets.")
+
+    return df_train, df_test, y_train, y_test
 
 def apply_pca_orthogonalization(df_train, df_test=None, target_col='Target', correlation_threshold=0.95, variance_threshold=0.95, add_log=print):
     """

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, TerminalSquare, Plus, AlertCircle, CheckCircle2 } from 'lucide-react';
 import apiClient from '@/services/client';
@@ -18,8 +19,25 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
     const [formula, setFormula] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState(false);
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    if (!isOpen) return null;
+    useEffect(() => {
+        return () => {
+            if (closeTimerRef.current) {
+                clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!isOpen && closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
+    }, [isOpen]);
+
+    if (!isOpen || typeof document === 'undefined') return null;
 
     const handleValidateAndSave = async () => {
         setError(null);
@@ -44,13 +62,14 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
             const res = await apiClient.post('/model-training/validate-custom-formula', { formula });
             if (res.data && res.data.valid) {
                 setSuccess(true);
-                setTimeout(() => {
-                    onAddCustomFeature(featureName, formula);
+                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = setTimeout(() => {
+                    onAddCustomFeature(featureName.trim(), formula.trim());
                     setFeatureName('');
                     setFormula('');
                     setSuccess(false);
                     onClose();
-                }, 1000);
+                }, 800);
             } else {
                 setError(res.data?.error || 'Invalid formula');
             }
@@ -60,9 +79,9 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
         }
     };
 
-    return (
+    return createPortal(
         <AnimatePresence>
-            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[99995] flex items-center justify-center p-4">
                 <motion.div 
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
@@ -112,7 +131,7 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
                         <div>
                             <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-widest mb-2 flex justify-between">
                                 Formula Expression
-                                <span className="text-pink-600 dark:text-pink-400 text-[10px]">Pandas/Polars syntax supported on backend</span>
+                                <span className="text-pink-600 dark:text-pink-400 text-[10px]">Safe AST math: abs, log, log1p, sqrt, clip, where</span>
                             </label>
                             <div className="relative">
                                 <textarea 
@@ -122,9 +141,10 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
                                     rows={4}
                                     className="w-full bg-slate-50 dark:bg-black border border-slate-200 dark:border-white/10 focus:border-pink-500/50 rounded-xl px-4 py-3 text-sm text-pink-700 dark:text-pink-300 outline-none transition-all placeholder-slate-400 dark:placeholder-white/20 font-mono resize-none"
                                 />
-                                <div className="absolute bottom-3 right-3 flex gap-2">
-                                    <span className="text-[10px] font-bold bg-white dark:bg-white/5 px-2 py-1 rounded border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">math.log()</span>
-                                    <span className="text-[10px] font-bold bg-white dark:bg-white/5 px-2 py-1 rounded border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">rolling_mean(20)</span>
+                                <div className="absolute bottom-3 right-3 flex gap-1.5">
+                                    <span className="text-[10px] font-bold bg-white dark:bg-white/5 px-2 py-1 rounded border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">log1p(x)</span>
+                                    <span className="text-[10px] font-bold bg-white dark:bg-white/5 px-2 py-1 rounded border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">abs(x)</span>
+                                    <span className="text-[10px] font-bold bg-white dark:bg-white/5 px-2 py-1 rounded border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">clip(x, -1, 1)</span>
                                 </div>
                             </div>
                         </div>
@@ -163,6 +183,7 @@ export const CustomFeatureBuilder: React.FC<CustomFeatureBuilderProps> = ({
                     </div>
                 </motion.div>
             </div>
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
     );
 };

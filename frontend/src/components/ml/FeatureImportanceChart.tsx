@@ -7,13 +7,17 @@ interface FeatureImportanceChartProps {
 }
 
 const FeatureImportanceChart: React.FC<FeatureImportanceChartProps> = ({ data }) => {
-    // Sort features by importance descending
+    if (!data || typeof data !== 'object') return null;
+
+    // Sort features by finite importance descending
     const sortedFeatures = Object.entries(data)
-        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => [k, Number(v)] as [string, number])
+        .filter(([, v]) => Number.isFinite(v))
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
         .slice(0, 5); // Take top 5
 
-    // Find max value for scaling
-    const maxVal = sortedFeatures.length > 0 ? Math.max(...sortedFeatures.map(f => f[1])) : 1;
+    // Find max value for scaling (guard div-by-zero)
+    const maxVal = sortedFeatures.length > 0 ? Math.max(...sortedFeatures.map(f => Math.abs(f[1]))) : 0;
 
     if (sortedFeatures.length === 0) return null;
 
@@ -24,7 +28,7 @@ const FeatureImportanceChart: React.FC<FeatureImportanceChartProps> = ({ data })
             </h4>
             <div className="space-y-3">
                 {sortedFeatures.map(([feature, importance], idx) => {
-                    const pct = (importance / maxVal) * 100;
+                    const pct = maxVal > 0 ? Math.min(100, Math.max(0, (Math.abs(importance) / maxVal) * 100)) : 0;
                     return (
                         <div key={feature}>
                             <div className="flex justify-between text-[10px] font-mono text-slate-700 dark:text-cyan-100 mb-1">

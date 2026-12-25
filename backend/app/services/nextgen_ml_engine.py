@@ -62,13 +62,17 @@ class NextGenMLEngine:
 
     def load_model(self, path: str):
         """
-        Loads the custom Next-Gen model wrapper class from disk using torch.load.
+        Loads the custom Next-Gen model wrapper class from disk using torch.load
+        with PyTorch 2.6+ compatibility (`weights_only=False` + `pickle_module=dill`).
         """
         if not os.path.exists(path):
             raise FileNotFoundError(f"Model file not found: {path}")
             
         try:
-            model = torch.load(path, map_location='cpu', weights_only=False, pickle_module=dill)
+            try:
+                model = torch.load(path, map_location='cpu', weights_only=False, pickle_module=dill)
+            except Exception:
+                model = torch.load(path, map_location='cpu', weights_only=False)
             logger.info(f"NextGenMLEngine: Successfully loaded model from {path}")
             return model
         except Exception as e:

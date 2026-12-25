@@ -33,7 +33,7 @@ class KANNetworkModel:
             if getattr(self, 'use_kan', False):
                 try:
                     from kan import KAN
-                    self.model = KAN(width=[self.input_dim, 5, self.output_dim], grid=5, k=3, seed=0)
+                    self.model = KAN(width=[self.input_dim, 5, self.output_dim], grid=5, k=3, seed=0, auto_save=False)
                 except ImportError:
                     pass
             if self.model is None:
@@ -53,7 +53,7 @@ class KANNetworkModel:
         
         try:
             from kan import KAN
-            self.model = KAN(width=[self.input_dim, 5, self.output_dim], grid=5, k=3, seed=0)
+            self.model = KAN(width=[self.input_dim, 5, self.output_dim], grid=5, k=3, seed=0, auto_save=False)
             self.use_kan = True
         except ImportError:
             logger.warning("pykan not installed. Falling back to MLP stub.")
@@ -69,35 +69,46 @@ class KANNetworkModel:
         if len(y_t.shape) == 1:
             y_t = y_t.unsqueeze(1)
             
-        criterion = nn.MSELoss()
+        is_clf = self.config.get("prediction_target") == "classification" and self.output_dim == 1
+        criterion = nn.BCEWithLogitsLoss() if is_clf else nn.MSELoss()
         
         if self.use_kan:
+            from torch.utils.data import DataLoader, TensorDataset
+            loader = DataLoader(TensorDataset(X_t, y_t), batch_size=min(256, max(1, len(X_t))), shuffle=True)
             optimizer = torch.optim.LBFGS(self.model.parameters(), lr=1)
             
+            loss_val = 0.0
             for epoch in range(epochs):
-                def closure():
-                    optimizer.zero_grad()
-                    out = self.model(X_t)
-                    loss = criterion(out, y_t)
-                    loss.backward()
-                    return loss
-                optimizer.step(closure)
+                epoch_loss = 0.0
+                for bx, by in loader:
+                    def closure():
+                        optimizer.zero_grad()
+                        out = self.model(bx)
+                        loss = criterion(out, by)
+                        loss.backward()
+                        return loss
+                    l = optimizer.step(closure)
+                    epoch_loss += float(l.item()) if l is not None else 0.0
+                loss_val = epoch_loss / max(1, len(loader))
                 if epoch % max(1, epochs // 5) == 0:
-                    out = self.model(X_t)
-                    loss = criterion(out, y_t)
-                    logger.info(f"Epoch {epoch}: Loss = {loss.item():.4f}")
-            loss_val = criterion(self.model(X_t), y_t).item()
+                    logger.info(f"Epoch {epoch}: Loss = {loss_val:.4f}")
         else:
-            optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.get("learning_rate", 0.01))
+            from torch.utils.data import DataLoader, TensorDataset
+            loader = DataLoader(TensorDataset(X_t, y_t), batch_size=min(int(self.config.get("batch_size", 64)), max(1, len(X_t))), shuffle=True)
+            optimizer = torch.optim.Adam(self.model.parameters(), lr=float(self.config.get("learning_rate", 0.01)))
+            loss_val = 0.0
             for epoch in range(epochs):
-                optimizer.zero_grad()
-                out = self.model(X_t)
-                loss = criterion(out, y_t)
-                loss.backward()
-                optimizer.step()
+                epoch_loss = 0.0
+                for bx, by in loader:
+                    optimizer.zero_grad()
+                    out = self.model(bx)
+                    loss = criterion(out, by)
+                    loss.backward()
+                    optimizer.step()
+                    epoch_loss += float(loss.item())
+                loss_val = epoch_loss / max(1, len(loader))
                 if epoch % max(1, epochs // 5) == 0:
-                    logger.info(f"Epoch {epoch}: Loss = {loss.item():.4f}")
-            loss_val = loss.item()
+                    logger.info(f"Epoch {epoch}: Loss = {loss_val:.4f}")
                 
         return {"loss": loss_val, "status": "completed"}
 
@@ -106,6 +117,10 @@ class KANNetworkModel:
         if self.model is None:
             return np.zeros((X.shape[0], 1))
         
+        self.model.eval()
+        X_t = torch.FloatTensor(X)
+        preds = []
         with torch.no_grad():
-            X_t = torch.FloatTensor(X)
-            return self.model(X_t).numpy()
+            for i in range(0, len(X_t), 256):
+                preds.append(self.model(X_t[i:i + 256]).cpu().numpy())
+        return np.concatenate(preds, axis=0) if preds else np.empty((0, 1))

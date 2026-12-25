@@ -50,18 +50,16 @@ class AdvancedDataHandler:
         df: pd.DataFrame, 
         features: List[str], 
         sequence_length: int = 1,
-        scaler_path: str = None
+        scaler_path: str = None,
+        fit_rows: int = None,
+        existing_scaler=None
     ) -> pd.DataFrame:
         """
         Prepares data specifically for the TradingEnv.
-        If sequence_length > 1, it 'rolls' the features into the columns?
-        Actually, for Transformer-RL, we often keep the Env returning 1 step, 
-        and the Policy handles the internal state (like LSTM/Transformer memory).
-        
-        However, if using a non-recurrent policy with a window, we flatten the window.
+        When `fit_rows` is provided, fits StandardScaler strictly on the first
+        `fit_rows` rows (training partition) and transforms the full DataFrame
+        to avoid train/test scaling leakage.
         """
-        # For now, we return the filtered dataframe. 
-        # The environment will handle the current step.
         needed_cols = features.copy()
         if 'Close' not in needed_cols:
             needed_cols.append('Close')
@@ -89,8 +87,17 @@ class AdvancedDataHandler:
         
         valid_features = [f for f in features if f in res_df.columns]
         if len(valid_features) > 0:
-            scaler = StandardScaler()
-            scaled_vals = scaler.fit_transform(res_df[valid_features].values)
+            raw_vals = res_df[valid_features].values
+            if existing_scaler is not None:
+                scaler = existing_scaler
+                scaled_vals = scaler.transform(raw_vals)
+            else:
+                scaler = StandardScaler()
+                if fit_rows is not None and 0 < fit_rows < len(raw_vals):
+                    scaler.fit(raw_vals[:fit_rows])
+                    scaled_vals = scaler.transform(raw_vals)
+                else:
+                    scaled_vals = scaler.fit_transform(raw_vals)
             
             if scaler_path:
                 try:

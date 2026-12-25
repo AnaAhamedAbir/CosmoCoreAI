@@ -64,10 +64,11 @@ def _cv_tree_model(algorithm: str, X_train: np.ndarray, y_train: np.ndarray,
 
             elif algorithm == "CatBoost":
                 import catboost as cb
+                cb_depth = min(max(1, int(max_depth)), 16)
                 if is_clf:
-                    m = cb.CatBoostClassifier(iterations=min(epochs, 50), learning_rate=learning_rate, depth=max_depth, random_seed=42, verbose=False)
+                    m = cb.CatBoostClassifier(iterations=min(epochs, 50), learning_rate=learning_rate, depth=cb_depth, random_seed=42, verbose=False)
                 else:
-                    m = cb.CatBoostRegressor(iterations=min(epochs, 50), learning_rate=learning_rate, depth=max_depth, random_seed=42, verbose=False)
+                    m = cb.CatBoostRegressor(iterations=min(epochs, 50), learning_rate=learning_rate, depth=cb_depth, random_seed=42, verbose=False)
             else:
                 return []
 
@@ -172,23 +173,32 @@ def _cv_deep_model(algorithm: str, X_train: np.ndarray, y_train: np.ndarray,
 
             optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
-            # Tiny training loop
+            # Mini-batch training loop to prevent OOM on large datasets
+            from torch.utils.data import TensorDataset, DataLoader
+            cv_ds = TensorDataset(X_tr_t, y_tr_t)
+            cv_loader = DataLoader(cv_ds, batch_size=min(128, max(1, len(cv_ds))), shuffle=True, drop_last=False)
+
             model.train()
             for _ in range(CV_EPOCHS):
-                out = model(X_tr_t)
-                optimizer.zero_grad()
-                loss = criterion(out.squeeze(-1), y_tr_t.view(-1))
-                loss.backward()
-                optimizer.step()
+                for bx, by in cv_loader:
+                    out = model(bx)
+                    optimizer.zero_grad()
+                    loss = criterion(out.squeeze(-1), by.view(-1))
+                    loss.backward()
+                    optimizer.step()
 
-            # Evaluate
+            # Batched evaluation
             model.eval()
+            val_chunks = []
             with torch.no_grad():
-                val_out = model(X_val_t).squeeze(-1).numpy()
+                for start_i in range(0, len(X_val_t), 256):
+                    val_chunks.append(model(X_val_t[start_i:start_i + 256]).squeeze(-1).cpu())
+            val_out_t = torch.cat(val_chunks, dim=0) if val_chunks else torch.empty((0,))
+            val_out = val_out_t.numpy()
 
             if is_clf:
                 from sklearn.metrics import accuracy_score
-                preds = (1 / (1 + np.exp(-val_out)) > 0.5).astype(int)
+                preds = (torch.sigmoid(val_out_t).numpy() > 0.5).astype(int)
                 score = accuracy_score(np.round(y_fold_val).astype(int), preds)
             else:
                 from sklearn.metrics import r2_score
@@ -260,7 +270,7 @@ def run_walk_forward_cv(
 
         avg   = float(np.mean(scores))
         std   = float(np.std(scores))
-        metric_label = "Accuracy" if prediction_target == "classification" else "R2"
+        metric_label = "Accuracy" if prediction_target in ("classification", "advanced_setup", "multi_task") else "R2"
         add_log(f"[CV] ✅ Avg {metric_label}: {avg*100:.1f}% (±{std*100:.1f}%)")
 
         return {

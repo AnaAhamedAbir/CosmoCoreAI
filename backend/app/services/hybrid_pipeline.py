@@ -180,9 +180,11 @@ def build_hybrid_dataset(job, db: Session, config: dict, add_log) -> tuple[pd.Da
     # 3. Merge Datasets
     add_log("[HYBRID] Merging OHLCV and L2 OrderBook datasets on timestamps...")
     
-    # Ensure both indices are tz-naive and have exact same dtype for merge_asof
+    # Ensure both indices are tz-naive and named 'timestamp' for merge_asof
     df_ohlcv.index = pd.to_datetime(df_ohlcv.index).tz_localize(None).astype('datetime64[ns]')
     df_l2.index = pd.to_datetime(df_l2.index).tz_localize(None).astype('datetime64[ns]')
+    df_ohlcv.index.name = 'timestamp'
+    df_l2.index.name = 'timestamp'
     
     # Sort just in case
     df_ohlcv.sort_index(inplace=True)
@@ -311,36 +313,29 @@ def build_hybrid_dataset(job, db: Session, config: dict, add_log) -> tuple[pd.Da
     add_log(f"[HYBRID] Using {len(final_features)} combined features for training (L2: {l2_cnt} | TA: {ta_cnt} | PLP: {plp_cnt}).")
 
     
-    # Broadcast final dataset preview
+    # Publish final dataset preview via Redis Pub/Sub (cross-process safe for Celery -> FastAPI WS)
     try:
-        from app.services.websocket_manager import manager
-        import asyncio
+        from app.services.ml_training_engine import publish_visualizer_event
         preview_df = df.tail(200).copy()
         
         preview_records = []
         for ts, row in preview_df.iterrows():
             rec = row.to_dict()
             rec['timestamp'] = ts.isoformat() if isinstance(ts, pd.Timestamp) else str(ts)
-            # Replace NaNs with None for JSON serialization
             for k, v in rec.items():
                 if pd.isna(v):
                     rec[k] = None
             preview_records.append(rec)
             
-        payload = {
-            "type": "final_dataset",
-            "symbol": symbol,
-            "data": preview_records
-        }
-        
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                loop.create_task(manager.broadcast(json.dumps(payload), channel_id="training_visualizer"))
-            else:
-                asyncio.run(manager.broadcast(json.dumps(payload), channel_id="training_visualizer"))
-        except RuntimeError:
-            asyncio.run(manager.broadcast(json.dumps(payload), channel_id="training_visualizer"))
+        publish_visualizer_event(
+            user_id=getattr(job, "user_id", None),
+            job_id=getattr(job, "id", None),
+            payload={
+                "type": "final_dataset",
+                "symbol": symbol,
+                "data": preview_records
+            },
+        )
     except Exception as e:
         add_log(f"⚠️ Failed to broadcast final dataset preview: {e}")
     

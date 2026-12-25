@@ -176,6 +176,24 @@ async def subscribe_to_task_updates():
             if message["type"] == "message":
                 try:
                     data = json.loads(message["data"])
+                    task_type = data.get("task_type") or data.get("type")
+                    if task_type == "TRAINING_VISUALIZER":
+                        viz_payload = data.get("data") if "data" in data else data.get("payload")
+                        if isinstance(viz_payload, str):
+                            try:
+                                viz_payload = json.loads(viz_payload)
+                            except Exception:
+                                continue
+                        if not isinstance(viz_payload, dict):
+                            viz_payload = data
+                        uid = data.get("user_id")
+                        target_channel = (
+                            f"training_visualizer_user_{int(uid)}"
+                            if uid is not None
+                            else "training_visualizer"
+                        )
+                        await manager.broadcast(viz_payload, target_channel)
+                        continue
                     # data expected format: { "task_type":..., "task_id":..., "status":..., "progress":..., "data":... }
                     await manager.broadcast_status(
                         task_type=data.get("task_type"),
@@ -391,7 +409,7 @@ async def fetch_market_data_background():
                     for sym in active:
                         if (sym in NON_MARKET_CHANNELS or sym.startswith("logs_") or 
                             sym.startswith("status_") or sym.startswith("godmode_") or
-                            sym.startswith("user_notif_") or "_" in sym):
+                            sym.startswith("user_notif_") or sym.startswith("training_visualizer_") or "_" in sym):
                             continue
                         # Normalize symbol (BTCUSDT -> BTC/USDT) in O(1)
                         clean_sym = sym.split(':')[0]
@@ -462,6 +480,7 @@ async def fetch_market_data_background():
                         or symbol.startswith("godmode_")
                         or symbol.startswith("user_notif_")
                         or symbol.startswith("backtest_user_")
+                        or symbol.startswith("training_visualizer_")
                     ):
                         continue
                     

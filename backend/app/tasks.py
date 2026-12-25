@@ -1353,182 +1353,328 @@ def prune_l2_data():
 @celery_app.task
 def auto_retrain_models():
     """
-    Periodic Task: Check if any CustomMLModel with auto_retrain=True needs retraining.
-    If so, dispatch the train_model_task.
+    Periodic Task: Check if any Crypto CustomMLModel with auto_retrain=1 needs retraining.
+    Creates a ModelTrainingJob with proper config/algorithm and dispatches it asynchronously
+    to celery_train_model_task on the 'heavy' queue so --max-tasks-per-child=1 frees RAM
+    cleanly between models.
     """
     logger = get_task_logger("auto_retrain", "auto_retrain.log")
     db = _new_db()
     try:
         from app.models.ml_model import CustomMLModel, ModelVersion
-        from datetime import datetime, timedelta
-        
+        from app.models import ModelTrainingJob, TrainingStatus
+        from datetime import datetime
+        import uuid
+
         now = datetime.utcnow()
-        
-        # Get all models that have auto_retrain enabled
-        models_to_check = db.query(CustomMLModel).filter(CustomMLModel.is_auto_retrain == 1).all()
-        
-        retrained_count = 0
+
+        # Restrict strictly to Crypto models (Forex has its own training engine)
+        models_to_check = (
+            db.query(CustomMLModel)
+            .filter(
+                CustomMLModel.is_auto_retrain == 1,
+                CustomMLModel.market_type != "forex",
+            )
+            .all()
+        )
+
+        dispatched_count = 0
         for model in models_to_check:
+            interval_hours = model.retrain_interval_hours or 6
+            if interval_hours <= 0:
+                interval_hours = 6
+
+            # Active-job guard: never queue a duplicate retrain if one is already PENDING/RUNNING/PAUSED
+            active_jobs = (
+                db.query(ModelTrainingJob)
+                .filter(
+                    ModelTrainingJob.user_id == model.user_id,
+                    ModelTrainingJob.status.in_([TrainingStatus.PENDING, TrainingStatus.RUNNING, TrainingStatus.PAUSED]),
+                )
+                .all()
+            )
+            already_active = False
+            for aj in active_jobs:
+                aj_cfg = aj.config if isinstance(aj.config, dict) else {}
+                if aj.output_model_id == model.id or aj_cfg.get("target_model_id") == model.id or aj_cfg.get("incremental_retrain_model_id") == model.id:
+                    already_active = True
+                    break
+            if already_active:
+                logger.info(f"Skipping auto-retrain for model {model.id}: active training job already exists.")
+                continue
+
             # Check the last active version's upload date
-            last_version = db.query(ModelVersion).filter(
-                ModelVersion.model_id == model.id
-            ).order_by(ModelVersion.upload_date.desc()).first()
-            
+            last_version = (
+                db.query(ModelVersion)
+                .filter(ModelVersion.model_id == model.id)
+                .order_by(ModelVersion.upload_date.desc())
+                .first()
+            )
             last_trained_time = last_version.upload_date if last_version else model.created_at
-            
-            # Ensure it's timezone-naive for comparison if necessary, or both aware
+            if last_trained_time is None:
+                continue
             if last_trained_time.tzinfo is not None:
                 last_trained_time = last_trained_time.replace(tzinfo=None)
-                
-            hours_since_last = (now - last_trained_time).total_seconds() / 3600
-            
-            if hours_since_last >= model.retrain_interval_hours:
-                logger.info(f"Auto-Retraining model {model.id} ({model.name}). Hours since last: {hours_since_last:.2f}")
-                # Create a Training Job first
-                from app.models import ModelTrainingJob, TrainingStatus
-                import time
-                
-                job_id = f"train_auto_{int(time.time() * 1000)}"
-                
-                # Try to find the original training job to reuse its config
-                original_job = db.query(ModelTrainingJob).filter(
-                    ModelTrainingJob.output_model_id == model.id
-                ).order_by(ModelTrainingJob.created_at.desc()).first()
 
-                if original_job:
-                    symbol = original_job.symbol
-                    timeframe = original_job.timeframe
-                    base_config = original_job.config.copy() if isinstance(original_job.config, dict) else {}
-                else:
-                    symbol = model.name.split(" ")[0] if " " in model.name else "BTC/USDT"
-                    timeframe = "1m"
-                    base_config = {"dataset_type": "ohlcv"}
-                
-                # ── Fetch previous model file path for fine-tuning ──────────
-                prev_model_path = None
-                if model.active_version_id:
-                    active_v = db.query(ModelVersion).filter(
-                        ModelVersion.id == model.active_version_id
-                    ).first()
-                    if active_v and active_v.file_path and os.path.exists(active_v.file_path):
-                        prev_model_path = active_v.file_path
-                        logger.info(f"Fine-tune checkpoint found: {prev_model_path}")
-                    else:
-                        logger.info(f"No valid checkpoint for model {model.id}. Will train fresh.")
-                
-                # Merge auto-retrain overrides into base_config
-                base_config.update({
-                    "target_model_id": model.id,
-                    "is_auto_retrain": True,
-                    "retrain_interval_hours": model.retrain_interval_hours,
-                    "data_lookback_hours": getattr(model, "data_lookback_hours", 6),
-                    "epochs": base_config.get("epochs", 10),
-                    "previous_model_path": prev_model_path,
-                    "fine_tune": prev_model_path is not None,
-                })
-                
-                job = ModelTrainingJob(
-                    id=job_id,
-                    user_id=model.user_id,
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    algorithm=model.model_type,
-                    config=base_config,
-                    status=TrainingStatus.PENDING,
-                    progress=0.0,
-                    logs=["Auto-retrain job queued..."]
+            hours_since_last = (now - last_trained_time).total_seconds() / 3600.0
+            if hours_since_last < interval_hours:
+                continue
+
+            logger.info(f"Auto-Retraining model {model.id} ({model.name}). Hours since last: {hours_since_last:.2f}")
+
+            # Resolve active version metadata fallback when original_job is missing
+            active_v = None
+            if model.active_version_id:
+                active_v = db.query(ModelVersion).filter(ModelVersion.id == model.active_version_id).first()
+            if active_v is None:
+                active_v = last_version
+
+            meta = {}
+            if active_v:
+                candidate_meta = [active_v.metadata_path]
+                if active_v.file_path:
+                    candidate_meta.append(os.path.splitext(active_v.file_path)[0] + ".json")
+                    candidate_meta.append(os.path.join(os.path.dirname(active_v.file_path), "metadata.json"))
+                for mp in candidate_meta:
+                    if mp and os.path.exists(mp):
+                        try:
+                            with open(mp, "r", encoding="utf-8") as f:
+                                loaded = json.load(f)
+                                if isinstance(loaded, dict):
+                                    meta = loaded
+                                    break
+                        except Exception:
+                            pass
+
+            # Prefer original_job for exact algorithm & config (avoids display names like "XGBoost --> LightGBM")
+            original_job = (
+                db.query(ModelTrainingJob)
+                .filter(
+                    ModelTrainingJob.output_model_id == model.id,
+                    ModelTrainingJob.user_id == model.user_id,
                 )
-                db.add(job)
+                .order_by(ModelTrainingJob.created_at.desc())
+                .first()
+            )
+
+            if original_job:
+                symbol = original_job.symbol
+                timeframe = original_job.timeframe
+                algorithm = original_job.algorithm
+                base_config = dict(original_job.config) if isinstance(original_job.config, dict) else {}
+            else:
+                symbol = meta.get("symbol") or (model.name.split(" ")[0] if " " in model.name else "BTC/USDT")
+                timeframe = meta.get("timeframe") or "1m"
+                raw_algo = meta.get("algorithm") or model.model_type
+                # Unwrap cross-algo display name "Source --> Target" if needed
+                if isinstance(raw_algo, str) and "-->" in raw_algo:
+                    raw_algo = raw_algo.split("-->")[-1].strip()
+                algorithm = raw_algo
+                base_config = {
+                    "dataset_type": meta.get("dataset_type", "ohlcv"),
+                    "indicators": meta.get("indicators", []),
+                    "l2_features": meta.get("l2_features", []),
+                    "trade_features": meta.get("trade_features", []),
+                    "plp_features": meta.get("plp_features", []),
+                    "prediction_target": meta.get("prediction_target", "classification"),
+                }
+                if base_config.get("dataset_type") == "hybrid_deep" and meta.get("trade_features"):
+                    base_config["hybrid_deep_trade_features"] = meta["trade_features"]
+
+            # Never pass untrusted previous_model_path in config; ml_training_engine resolves server-side from target_model_id
+            base_config.pop("previous_model_path", None)
+            has_checkpoint = bool(active_v and active_v.file_path and os.path.exists(active_v.file_path))
+
+            job_id = f"train_auto_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+            celery_task_id = f"{job_id}_{uuid.uuid4().hex[:6]}"
+
+            base_config.update({
+                "target_model_id": model.id,
+                "is_auto_retrain": True,
+                "retrain_interval_hours": interval_hours,
+                "data_lookback_hours": getattr(model, "data_lookback_hours", 6) or 6,
+                "epochs": base_config.get("epochs", 10),
+                "fine_tune": has_checkpoint,
+                "celery_task_id": celery_task_id,
+            })
+
+            job = ModelTrainingJob(
+                id=job_id,
+                user_id=model.user_id,
+                symbol=symbol,
+                timeframe=timeframe,
+                algorithm=algorithm,
+                market_type="crypto",
+                config=base_config,
+                status=TrainingStatus.PENDING,
+                progress=0.0,
+                logs=["Auto-retrain job queued..."],
+            )
+            db.add(job)
+            db.commit()
+            db.refresh(job)
+
+            try:
+                from app.core.task_ownership import register_task_owner
+                register_task_owner(celery_task_id, model.user_id)
+            except Exception:
+                pass
+
+            try:
+                celery_train_model_task.apply_async(args=[job_id], task_id=celery_task_id, queue="heavy")
+                dispatched_count += 1
+                logger.info(f"Dispatched auto-retrain job {job_id} (task_id={celery_task_id}) for model {model.id}.")
+            except Exception as dispatch_ex:
+                job.status = TrainingStatus.FAILED
+                job.error_message = f"Failed to enqueue auto-retrain: {dispatch_ex}"[:1000]
                 db.commit()
-                db.refresh(job)
-                
-                # Execute training synchronously within this Celery worker
-                try:
-                    from app.services.ml_training_engine import train_model_task
-                    train_model_task(job_id, db)
-                    retrained_count += 1
-                    
-                    # ✅ Send Telegram notification after successful retrain
-                    try:
-                        from app.services.notification import NotificationService
-                        
-                        # Fetch the latest version info for the notification
-                        db.expire_all()  # Refresh DB state after training
-                        latest_version = db.query(ModelVersion).filter(
-                            ModelVersion.model_id == model.id
-                        ).order_by(ModelVersion.upload_date.desc()).first()
-                        
-                        version_str = f"v{latest_version.version:.1f}" if latest_version else "N/A"
-                        accuracy_str = f"{latest_version.accuracy:.2%}" if latest_version and latest_version.accuracy else "N/A"
-                        f1_str = f"{latest_version.f1_score:.4f}" if latest_version and latest_version.f1_score else "N/A"
-                        
-                        telegram_msg = (
-                            f"🤖 *Auto-Retrain Completed!*\n"
-                            f"━━━━━━━━━━━━━━━━━━\n"
-                            f"📦 *Model:* {model.name}\n"
-                            f"🔖 *New Version:* {version_str}\n"
-                            f"🧠 *Algorithm:* {model.model_type}\n"
-                            f"━━━━━━━━━━━━━━━━━━\n"
-                            f"📊 *Performance:*\n"
-                            f"  • Accuracy: {accuracy_str}\n"
-                            f"  • F1 Score: {f1_str}\n"
-                            f"━━━━━━━━━━━━━━━━━━\n"
-                            f"⏭️ *Next Retrain:* ~{model.retrain_interval_hours}h later\n"
-                            f"✅ Model is now active in ML Registry."
-                        )
-                        
-                        loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(loop)
-                        loop.run_until_complete(
-                            NotificationService.send_message(
-                                db,
-                                model.user_id,
-                                telegram_msg,
-                                parse_mode="Markdown",
-                                in_app_category="ml_training",
-                            )
-                        )
-                        loop.close()
-                        logger.info(f"Telegram notification sent to user {model.user_id} for model {model.id}")
-                        
-                    except Exception as notif_ex:
-                        logger.warning(f"Auto-retrain Telegram notification failed for model {model.id}: {notif_ex}")
-                        
-                except Exception as ex:
-                    logger.error(f"Failed to auto-train model {model.id}: {ex}")
-                    
-                    # ❌ Send failure notification too
-                    try:
-                        from app.services.notification import NotificationService
-                        fail_msg = (
-                            f"❌ *Auto-Retrain Failed!*\n"
-                            f"━━━━━━━━━━━━━━━━━━\n"
-                            f"📦 *Model:* {model.name}\n"
-                            f"🧠 *Algorithm:* {model.model_type}\n"
-                            f"⚠️ *Error:* {str(ex)[:200]}"
-                        )
-                        loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(loop)
-                        loop.run_until_complete(
-                            NotificationService.send_message(
-                                db,
-                                model.user_id,
-                                fail_msg,
-                                parse_mode="Markdown",
-                                in_app_category="ml_training",
-                            )
-                        )
-                        loop.close()
-                    except Exception:
-                        pass
-                
-        msg = f"Auto-retrained {retrained_count} models."
+                logger.error(f"Failed to dispatch auto-retrain for model {model.id}: {dispatch_ex}")
+
+        msg = f"Auto-retrained {dispatched_count} models."
         logger.info(msg)
         return msg
-        
+
     except Exception as e:
         logger.error(f"Auto-retrain failed: {e}")
         return f"Error: {str(e)}"
+    finally:
+        db.close()
+
+
+def _send_auto_retrain_terminal_notification(db, job_id: str, succeeded: bool, fallback_error: str = None):
+    """Send verified terminal Telegram + in-app notification for completed/failed auto-retrain jobs."""
+    try:
+        from app.models import ModelTrainingJob, TrainingStatus
+        from app.models.ml_model import CustomMLModel, ModelVersion
+        from app.services.notification import NotificationService
+
+        db.expire_all()
+        job = db.query(ModelTrainingJob).filter(ModelTrainingJob.id == job_id).first()
+        if not job or not isinstance(job.config, dict) or not job.config.get("is_auto_retrain"):
+            return
+
+        target_id = job.config.get("target_model_id") or job.output_model_id
+        model = db.query(CustomMLModel).filter(CustomMLModel.id == target_id).first() if target_id else None
+        model_name = model.name if model else f"{job.symbol} {job.algorithm}"
+        interval_h = (model.retrain_interval_hours or 6) if model else job.config.get("retrain_interval_hours", 6)
+
+        if succeeded and job.status == TrainingStatus.COMPLETED:
+            latest_version = (
+                db.query(ModelVersion)
+                .filter(ModelVersion.model_id == target_id)
+                .order_by(ModelVersion.upload_date.desc())
+                .first()
+                if target_id
+                else None
+            )
+            version_str = f"v{latest_version.version:.1f}" if latest_version else "N/A"
+            accuracy_str = f"{latest_version.accuracy:.2%}" if (latest_version and latest_version.accuracy is not None) else "N/A"
+            f1_str = f"{latest_version.f1_score:.4f}" if (latest_version and latest_version.f1_score is not None) else "N/A"
+            telegram_msg = (
+                f"🤖 *Auto-Retrain Completed!*\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📦 *Model:* {model_name}\n"
+                f"🔖 *New Version:* {version_str}\n"
+                f"🧠 *Algorithm:* {job.algorithm}\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📊 *Performance:*\n"
+                f"  • Accuracy: {accuracy_str}\n"
+                f"  • F1 Score: {f1_str}\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⏭️ *Next Retrain:* ~{interval_h}h later\n"
+                f"✅ Model is now active in ML Registry."
+            )
+        elif job.status == TrainingStatus.FAILED or not succeeded:
+            err_text = (job.error_message or fallback_error or "Unknown training error").strip()
+            if "cancelled" in err_text.lower() and "user" in err_text.lower():
+                return
+            telegram_msg = (
+                f"❌ *Auto-Retrain Failed!*\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📦 *Model:* {model_name}\n"
+                f"🧠 *Algorithm:* {job.algorithm}\n"
+                f"⚠️ *Error:* {err_text[:200]}"
+            )
+        else:
+            return
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(
+            NotificationService.send_message(
+                db,
+                job.user_id,
+                telegram_msg,
+                parse_mode="Markdown",
+                in_app_category="ml_training",
+            )
+        )
+        loop.close()
+    except Exception:
+        pass
+
+
+@celery_app.task(name="app.tasks.reap_stale_training_jobs")
+def reap_stale_training_jobs():
+    """
+    Periodic Task: Detect ML training jobs stuck in RUNNING whose worker died
+    (e.g. OOM-kill / SIGKILL) by checking Redis TTL heartbeats (`job_hb:{job_id}`).
+    Marks stale jobs (> 3 minutes old with no active heartbeat) as FAILED so
+    users and the queue ETA banner are never blocked forever.
+    """
+    logger = get_task_logger("ml_worker", "ml_training.log")
+    db = _new_db()
+    reaped = 0
+    try:
+        from app.models import ModelTrainingJob, TrainingStatus
+        from datetime import datetime, timedelta, timezone
+
+        r = utils.get_redis_client()
+        now_utc = datetime.now(timezone.utc)
+        grace_cutoff = now_utc - timedelta(minutes=3)
+
+        running_jobs = (
+            db.query(ModelTrainingJob)
+            .filter(
+                ModelTrainingJob.status == TrainingStatus.RUNNING,
+                ModelTrainingJob.market_type != "forex",
+            )
+            .all()
+        )
+        for job in running_jobs:
+            # Skip standalone data collector subprocess jobs (they do not write job_hb keys)
+            cfg = job.config if isinstance(job.config, dict) else {}
+            if cfg.get("dataset_type") in ("l2_collector", "hybrid_collector"):
+                continue
+
+            ref_ts = job.updated_at or job.created_at
+            if ref_ts is not None:
+                ref_utc = ref_ts.replace(tzinfo=timezone.utc) if ref_ts.tzinfo is None else ref_ts.astimezone(timezone.utc)
+                if ref_utc > grace_cutoff:
+                    continue
+
+            if r.exists(f"job_hb:{job.id}"):
+                continue
+
+            job.status = TrainingStatus.FAILED
+            job.error_message = "Worker terminated unexpectedly (OOM kill or lost heartbeat)."
+            logs = list(job.logs) if isinstance(job.logs, list) else []
+            logs.append(f"[{datetime.utcnow().strftime('%H:%M:%S')}] ❌ Marked FAILED by stale-job reaper: worker heartbeat expired.")
+            job.logs = logs
+            try:
+                r.delete(f"job_worker_{job.id}")
+            except Exception:
+                pass
+            reaped += 1
+
+        if reaped > 0:
+            db.commit()
+            logger.warning(f"🧹 Reaped {reaped} stale RUNNING ML training job(s) with expired heartbeats.")
+        return f"Reaped {reaped} stale jobs."
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Stale training job reaper error: {e}")
+        return f"Error: {e}"
     finally:
         db.close()
 
@@ -1603,23 +1749,38 @@ def _emit_ml_training_job_status(db, job_id: str, fallback_error: str = None):
 def celery_train_model_task(self, job_id: str):
     """
     Background Celery task that wraps the heavy ML training engine.
-    This frees up the FastAPI main thread from heavy processing (like Optuna).
+    Checks terminal DB job status so failures/pauses/cancellations are never misreported as success.
     """
     from app.services.ml_training_engine import train_model_task
+    from app.models import ModelTrainingJob, TrainingStatus
     logger = get_task_logger("ml_worker", "ml_training.log")
     
     logger.info(f"🚀 Celery picked up ML Training Job: {job_id}")
     
     db = _new_db()
     try:
-        # train_model_task handles all the async magic and DB commits internally
-        train_model_task(job_id=job_id, db=db)
+        succeeded = train_model_task(job_id=job_id, db=db)
+        db.expire_all()
+        job = db.query(ModelTrainingJob).filter(ModelTrainingJob.id == job_id).first()
+        final_status = job.status if job else None
+
         _emit_ml_training_job_status(db, job_id)
-        logger.info(f"✅ Celery ML Training Job Completed: {job_id}")
-        return {"status": "success", "job_id": job_id}
+        _send_auto_retrain_terminal_notification(db, job_id, succeeded=bool(succeeded and final_status == TrainingStatus.COMPLETED))
+
+        if final_status == TrainingStatus.COMPLETED and succeeded:
+            logger.info(f"✅ Celery ML Training Job Completed: {job_id}")
+            return {"status": "success", "job_id": job_id}
+        elif final_status == TrainingStatus.PAUSED:
+            logger.info(f"⏸️ Celery ML Training Job Paused: {job_id}")
+            return {"status": "paused", "job_id": job_id}
+        else:
+            err_msg = (job.error_message if job and job.error_message else "Training did not complete")
+            logger.error(f"❌ Celery ML Training Job Ended Non-Success ({final_status}) {job_id}: {err_msg}")
+            return {"status": "error", "job_id": job_id, "error": err_msg}
     except Exception as e:
         logger.error(f"❌ Celery ML Training Job Failed {job_id}: {str(e)}")
         _emit_ml_training_job_status(db, job_id, fallback_error=str(e))
+        _send_auto_retrain_terminal_notification(db, job_id, succeeded=False, fallback_error=str(e))
         import traceback
         traceback.print_exc()
         return {"status": "error", "job_id": job_id, "error": str(e)}
@@ -1664,7 +1825,8 @@ def evaluate_model_drift_task(self):
             try:
                 # Fetch the price 1 hour after the prediction
                 target_time = int((log.timestamp + timedelta(hours=1)).timestamp() * 1000)
-                symbol_ccxt = log.symbol.split(':')[0].replace('/', '')
+                # Preserve unified CCXT symbol format (e.g. "BTC/USDT" or "BTC/USDC")
+                symbol_ccxt = log.symbol.split(':')[0].strip()
                 
                 # Fetch 1m candle near that time to get a precise price
                 candles = exchange.fetch_ohlcv(symbol_ccxt, '1m', since=target_time, limit=1)

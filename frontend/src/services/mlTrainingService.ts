@@ -5,6 +5,7 @@ export interface TrainingJob {
     symbol: string;
     timeframe: string;
     algorithm: string;
+    market_type?: string;
     status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'PAUSED';
     progress: number;
     logs: string[];
@@ -23,6 +24,7 @@ export interface TrainingConfig {
         indicators: string[];
         epochs: number;
         dataset_type?: string;
+        data_source?: string;
         is_auto_retrain?: boolean;
         retrain_interval_hours?: number;
         data_lookback_hours?: number;

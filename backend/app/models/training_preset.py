@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -18,8 +18,9 @@ class TrainingPreset(Base):
     symbol = Column(String(64), nullable=False)
     timeframe = Column(String(32), nullable=False)
     algorithm = Column(String(64), nullable=False)
+    market_type = Column(String(32), default="crypto", server_default="crypto", nullable=False)
     config = Column(JSON, nullable=False, default=dict)
-    is_favorite = Column(Boolean, default=False)
+    is_favorite = Column(Boolean, default=False, server_default=text("false"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 

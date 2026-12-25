@@ -66,9 +66,34 @@ class TestTrainingDeploy(unittest.TestCase):
 
         db = self.TestSessionLocal()
         try:
-            u1 = User(id=1, email="u1@example.com", full_name="User One", hashed_password="x", is_active=True)
-            u2 = User(id=2, email="u2@example.com", full_name="User Two", hashed_password="x", is_active=True)
-            db.add_all([u1, u2])
+            u1 = User(
+                id=1,
+                email="u1@example.com",
+                full_name="User One",
+                hashed_password="x",
+                is_active=True,
+                is_pro=True,
+                plan_tier="pro",
+            )
+            u2 = User(
+                id=2,
+                email="u2@example.com",
+                full_name="User Two",
+                hashed_password="x",
+                is_active=True,
+                is_pro=True,
+                plan_tier="pro",
+            )
+            u_free = User(
+                id=3,
+                email="free@example.com",
+                full_name="Free User",
+                hashed_password="x",
+                is_active=True,
+                is_pro=False,
+                plan_tier="free",
+            )
+            db.add_all([u1, u2, u_free])
             db.commit()
         finally:
             db.close()
@@ -377,7 +402,13 @@ class TestTrainingDeploy(unittest.TestCase):
         self.assertEqual(body["model_name"], "L2 Spoof Hunter")
         mock_bm.update_live_bot.assert_awaited_once_with(
             101,
-            {"enable_ml_filter": True, "ai_model_id": "mdl_wh", "ml_min_confidence": 0.72},
+            {
+                "enable_ml_filter": True,
+                "ai_model_id": "mdl_wh",
+                "ml_min_confidence": 0.72,
+                "ml_bullish_threshold": 0.72,
+                "ml_bearish_threshold": 0.72,
+            },
         )
 
         # Verify DB config preserved wall_threshold and persisted new keys
@@ -388,6 +419,8 @@ class TestTrainingDeploy(unittest.TestCase):
             self.assertEqual(bot_db.config["ai_model_id"], "mdl_wh")
             self.assertTrue(bot_db.config["enable_ml_filter"])
             self.assertEqual(bot_db.config["ml_min_confidence"], 0.72)
+            self.assertEqual(bot_db.config["ml_bullish_threshold"], 0.72)
+            self.assertEqual(bot_db.config["ml_bearish_threshold"], 0.72)
 
             notif = (
                 db.query(SystemNotification)
@@ -540,11 +573,12 @@ class TestTrainingDeploy(unittest.TestCase):
         self.assertEqual(data["timeframe"], "15m")
         self.assertEqual(data["algorithm"], "LSTM")
 
-        mock_celery_task.apply_async.assert_called_once_with(
-            args=[data["job_id"]],
-            task_id=data["job_id"],
-            queue="heavy",
-        )
+        # Verify celery_train_model_task received a fresh celery_task_id stored in job.config
+        mock_celery_task.apply_async.assert_called_once()
+        call_kwargs = mock_celery_task.apply_async.call_args.kwargs
+        self.assertEqual(call_kwargs["args"], [data["job_id"]])
+        self.assertEqual(call_kwargs["queue"], "heavy")
+        self.assertTrue(call_kwargs["task_id"].startswith(data["job_id"] + "_"))
 
         db = self.TestSessionLocal()
         try:
@@ -552,6 +586,7 @@ class TestTrainingDeploy(unittest.TestCase):
             self.assertIsNotNone(new_job)
             self.assertEqual(new_job.status, TrainingStatus.PENDING)
             self.assertEqual(new_job.config["incremental_retrain_model_id"], "mdl_rt")
+            self.assertEqual(new_job.config["celery_task_id"], call_kwargs["task_id"])
             self.assertEqual(new_job.config["epochs"], 30)
 
             notif = (
@@ -564,8 +599,12 @@ class TestTrainingDeploy(unittest.TestCase):
         finally:
             db.close()
 
+        # Duplicate concurrent retrain while job is PENDING must return 409
+        dup_resp = self.client.post(f"{MOUNT_PREFIX}/retrain/mdl_rt")
+        self.assertEqual(dup_resp.status_code, 409)
+
     @patch("app.tasks.celery_train_model_task")
-    def test_retrain_fallback_to_metadata_json_and_celery_error_safe(self, mock_celery_task):
+    def test_retrain_fallback_to_metadata_json_and_celery_error_marks_failed_503(self, mock_celery_task):
         mock_celery_task.apply_async = MagicMock(side_effect=RuntimeError("broker down"))
         meta_path = os.path.join(self.tmpdir.name, "meta_rt.json")
         with open(meta_path, "w", encoding="utf-8") as f:
@@ -574,7 +613,9 @@ class TestTrainingDeploy(unittest.TestCase):
                     "symbol": "AVAX/USDT",
                     "timeframe": "1h",
                     "algorithm": "LightGBM",
+                    "dataset_type": "hybrid_deep",
                     "features": ["Close", "Volume"],
+                    "trade_features": ["cvd", "buy_volume"],
                 },
                 f,
             )
@@ -586,16 +627,69 @@ class TestTrainingDeploy(unittest.TestCase):
             metadata_path=meta_path,
         )
 
+        # Broker failure marks persisted job FAILED and returns 503 (never leaves orphaned PENDING)
         resp = self.client.post(f"{MOUNT_PREFIX}/retrain/mdl_rt_meta")
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(resp.json()["symbol"], "AVAX/USDT")
-        self.assertEqual(resp.json()["timeframe"], "1h")
-        self.assertEqual(resp.json()["algorithm"], "LightGBM")
+        self.assertEqual(resp.status_code, 503, resp.text)
+
+        db = self.TestSessionLocal()
+        try:
+            failed_job = (
+                db.query(ModelTrainingJob)
+                .filter(ModelTrainingJob.symbol == "AVAX/USDT")
+                .order_by(ModelTrainingJob.created_at.desc())
+                .first()
+            )
+            self.assertIsNotNone(failed_job)
+            self.assertEqual(failed_job.status, TrainingStatus.FAILED)
+            self.assertEqual(failed_job.config.get("hybrid_deep_trade_features"), ["cvd", "buy_volume"])
+        finally:
+            db.close()
+
+        # Free-tier user must be blocked with 403
+        self._create_model_and_version(model_id="mdl_free", user_id=3, version_id="ver_free", metadata_path=meta_path)
+        self.current_user_id = 3
+        free_resp = self.client.post(f"{MOUNT_PREFIX}/retrain/mdl_free")
+        self.assertEqual(free_resp.status_code, 403)
+        self.current_user_id = 1
 
     def test_retrain_400_when_missing_metadata_and_job(self):
         self._create_model_and_version(model_id="mdl_rt_empty", name="Uploaded Bare", model_type="Random Forest")
         resp = self.client.post(f"{MOUNT_PREFIX}/retrain/mdl_rt_empty")
         self.assertEqual(resp.status_code, 400)
+
+    def test_sys_notif_preferences_update_preserves_manual_trade_pin(self):
+        self._create_model_and_version(model_id="mdl_pin_keep", name="Keep Pin", model_type="XGBoost")
+        r_post = self.client.post(f"{MOUNT_PREFIX}/manual-trade-pin", json={"model_id": "mdl_pin_keep"})
+        self.assertEqual(r_post.status_code, 200)
+
+        db = self.TestSessionLocal()
+        try:
+            sns_mod.SystemNotificationService.update_preferences(
+                db, 1, {"soundEnabled": False, "toastEnabled": True}
+            )
+        finally:
+            db.close()
+
+        # Pin must remain intact after notification preference save
+        r_get = self.client.get(f"{MOUNT_PREFIX}/manual-trade-pin")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertIsNotNone(r_get.json()["pinned"])
+        self.assertEqual(r_get.json()["pinned"]["model_id"], "mdl_pin_keep")
+
+        # Deleting the underlying model auto-prunes the stale pin
+        db = self.TestSessionLocal()
+        try:
+            m = db.query(CustomMLModel).filter(CustomMLModel.id == "mdl_pin_keep").first()
+            m.active_version_id = None
+            db.flush()
+            db.delete(m)
+            db.commit()
+        finally:
+            db.close()
+
+        r_stale = self.client.get(f"{MOUNT_PREFIX}/manual-trade-pin")
+        self.assertEqual(r_stale.status_code, 200)
+        self.assertIsNone(r_stale.json()["pinned"])
 
 
 if __name__ == "__main__":

@@ -521,10 +521,24 @@ class TestTrainingStudioTools(unittest.TestCase):
         self.assertEqual(q["user_queued_jobs"], 0)
         self.assertEqual(q["celery_workers_online"], 1)
         self.assertEqual(len(q["jobs"]), 2)
+        # Foreign user's job metadata must be redacted
         self.assertTrue(q["jobs"][0]["is_mine"])
+        self.assertEqual(q["jobs"][0]["job_id"], "job_run_u1")
         self.assertFalse(q["jobs"][1]["is_mine"])
+        self.assertNotEqual(q["jobs"][1]["job_id"], "job_pend_u2")
+        self.assertEqual(q["jobs"][1]["symbol"], "Private Job")
         self.assertAlmostEqual(q["jobs"][0]["eta_seconds"], 50.0, delta=1.0)
         self.assertGreater(q["estimated_wait_seconds"], 0.0)
+
+        # active_queues should count only workers subscribed to 'heavy' queue
+        mock_inspect_q = MagicMock()
+        mock_inspect_q.active_queues.return_value = {
+            "default@host": [{"name": "celery"}],
+            "heavy@host": [{"name": "heavy"}],
+        }
+        with patch("app.celery_app.celery_app.control.inspect", return_value=mock_inspect_q):
+            q_heavy = self.client.get("/api/v1/model-training/tools/queue-status").json()
+        self.assertEqual(q_heavy["celery_workers_online"], 1)
 
         # Celery inspect raises -> never crashes
         with patch("app.celery_app.celery_app.control.inspect", side_effect=ConnectionError("Redis offline")):

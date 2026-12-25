@@ -1,7 +1,9 @@
+import io
 import json
 import logging
 import os
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import joblib
@@ -11,8 +13,9 @@ from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.task_ownership import register_task_owner
 from app.models.bot import Bot
-from app.models.ml_model import CustomMLModel, ModelVersion
+from app.models.ml_model import CustomMLModel, ModelStatus, ModelVersion
 from app.models.model_training import ModelTrainingJob, TrainingStatus
 from app.models.notification import NotificationSettings
 from app.schemas.training_deploy import (
@@ -25,6 +28,18 @@ from app.services.system_notification_service import SystemNotificationService
 logger = logging.getLogger(__name__)
 
 _PINNED_MANUAL_TRADE_PREF_KEY = "pinned_manual_trade_ml"
+_UPLOAD_MODELS_ROOT = os.path.realpath(os.path.join("uploads", "models"))
+_STUBBED_EXPERIMENTAL_ALGOS = {"MuZero", "Meta-RL", "HRL", "MAPPO", "GAIL"}
+_NEXT_GEN_ALGOS = {
+    "Mamba SSM",
+    "KAN Network",
+    "JEPA World Model",
+    "Time-LLM",
+    "TTFT",
+    "GNN-RL",
+    "SNN Liquid",
+    "Sparse MoE Router",
+}
 _NON_FEATURE_COLUMNS = {
     "close",
     "open",
@@ -43,6 +58,41 @@ _NON_FEATURE_COLUMNS = {
     "time",
 }
 _PRICE_CANDIDATE_COLUMNS = ("close", "microprice", "mid_price", "price", "trade_price", "last_price", "bid_price_1")
+_LARGE_CSV_TAIL_THRESHOLD_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _read_csv_tail_rows(csv_path: str, max_rows: int) -> pd.DataFrame:
+    """Read last `max_rows` rows of a CSV efficiently without loading huge files into RAM."""
+    if os.path.getsize(csv_path) <= _LARGE_CSV_TAIL_THRESHOLD_BYTES:
+        df = pd.read_csv(csv_path)
+        return df.tail(max_rows).copy().reset_index(drop=True)
+
+    with open(csv_path, "rb") as f:
+        header = f.readline()
+        if not header:
+            return pd.DataFrame()
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        header_end = len(header)
+        block_size = 65536
+        chunks: List[bytes] = []
+        newlines = 0
+        needed = max_rows + 2
+
+        while pos > header_end and newlines < needed:
+            read_size = min(block_size, pos - header_end)
+            pos -= read_size
+            f.seek(pos)
+            chunk = f.read(read_size)
+            chunks.append(chunk)
+            newlines += chunk.count(b"\n")
+
+        tail_bytes = b"".join(reversed(chunks))
+        lines = [ln for ln in tail_bytes.splitlines(keepends=True) if ln.strip()]
+        if pos > header_end and len(lines) > max_rows:
+            lines = lines[1:]
+        buf = io.BytesIO(header + b"".join(lines[-max_rows:]))
+        return pd.read_csv(buf).reset_index(drop=True)
 
 
 class TrainingDeployService:
@@ -91,7 +141,7 @@ class TrainingDeployService:
 
     @staticmethod
     def _resolve_model_artifact_path(file_path: Optional[str]) -> Optional[str]:
-        """Resolve an on-disk model artifact path, repairing common scaler/pca naming mismatches."""
+        """Resolve an on-disk model artifact path, repairing common scaler/pca naming mismatches safely."""
         if not file_path:
             return None
 
@@ -106,15 +156,26 @@ class TrainingDeployService:
 
         model_dir = os.path.dirname(candidate)
         if model_dir and os.path.isdir(model_dir):
-            for fname in sorted(os.listdir(model_dir)):
-                fl = fname.lower()
-                if (
-                    fl.endswith((".pkl", ".joblib", ".pt", ".pth"))
-                    and not fl.startswith(("pca", "scaler", "checkpoint", "replay"))
-                    and "scaler" not in fl
-                    and "pca" not in fl
-                ):
-                    return os.path.join(model_dir, fname)
+            # Refuse scanning shared root UPLOAD_DIR or user root dir to avoid picking another model's artifact
+            real_dir = os.path.realpath(model_dir)
+            base_dir_name = os.path.basename(real_dir)
+            is_shared_root = (
+                real_dir == _UPLOAD_MODELS_ROOT
+                or (
+                    os.path.dirname(real_dir) == _UPLOAD_MODELS_ROOT
+                    and base_dir_name.startswith("user_")
+                )
+            )
+            if not is_shared_root:
+                for fname in sorted(os.listdir(model_dir)):
+                    fl = fname.lower()
+                    if (
+                        fl.endswith((".pkl", ".joblib", ".pt", ".pth", ".zip"))
+                        and not fl.startswith(("pca", "scaler", "checkpoint", "replay"))
+                        and "scaler" not in fl
+                        and "pca" not in fl
+                    ):
+                        return os.path.join(model_dir, fname)
 
         return candidate if os.path.exists(candidate) else None
 
@@ -155,7 +216,7 @@ class TrainingDeployService:
         metadata: Dict[str, Any],
         kind: str,
     ) -> Optional[str]:
-        """Locate optional scaler or PCA artifact adjacent to model_path."""
+        """Locate optional scaler, scaler_y, or PCA artifact adjacent to model_path."""
         model_dir = os.path.dirname(model_path)
         base_name = os.path.splitext(os.path.basename(model_path))[0]
         ts_suffix = base_name.split("_")[-1] if "_" in base_name else ""
@@ -169,7 +230,16 @@ class TrainingDeployService:
                 os.path.join(model_dir, "scaler.pkl"),
                 os.path.join(model_dir, "model.scaler"),
             ])
+        elif kind == "scaler_y":
+            candidates.append(metadata.get("scaler_y_path"))
+            candidates.extend([
+                os.path.join(model_dir, f"{base_name}.scaler_y"),
+                os.path.join(model_dir, f"scaler_y_train_{ts_suffix}.pkl") if ts_suffix else None,
+                os.path.join(model_dir, "scaler_y.pkl"),
+                os.path.join(model_dir, "model.scaler_y"),
+            ])
         elif kind == "pca":
+            candidates.append(metadata.get("pca_path"))
             candidates.extend([
                 os.path.join(model_dir, f"{base_name}.pca"),
                 os.path.join(model_dir, f"pca_train_{ts_suffix}.pkl") if ts_suffix else None,
@@ -185,7 +255,7 @@ class TrainingDeployService:
         metadata: Optional[Dict[str, Any]] = None,
         algorithm: Optional[str] = None,
     ) -> Any:
-        """Reconstruct a PyTorch nn.Module from its state_dict and metadata."""
+        """Reconstruct a PyTorch nn.Module from its state_dict and verify strict weight compatibility."""
         from app.models.classic_dl_models import (
             CNN1D,
             DeepLOB,
@@ -207,13 +277,38 @@ class TrainingDeployService:
 
         fc_shape = _get_shape("fc.weight")
         fc2_shape = _get_shape("fc2.weight")
+        output_head_shape = _get_shape("output_head.weight")
+        linear_shape = _get_shape("linear.weight")
+        final_map_shape = _get_shape("final_mapping.weight")
+        output_layer_shape = _get_shape("output_layer.weight")
+
         out_size = (
             64
             if is_dual_head
             else (
-                fc_shape[0]
-                if fc_shape
-                else (fc2_shape[0] if fc2_shape else (3 if meta.get("prediction_target") == "advanced_setup" else 1))
+                output_head_shape[0]
+                if output_head_shape
+                else (
+                    linear_shape[0]
+                    if linear_shape
+                    else (
+                        final_map_shape[0]
+                        if final_map_shape
+                        else (
+                            output_layer_shape[0]
+                            if output_layer_shape
+                            else (
+                                fc_shape[0]
+                                if fc_shape
+                                else (
+                                    fc2_shape[0]
+                                    if fc2_shape
+                                    else (3 if meta.get("prediction_target") == "advanced_setup" else 1)
+                                )
+                            )
+                        )
+                    )
+                )
             )
         )
 
@@ -252,27 +347,76 @@ class TrainingDeployService:
             fc1_shape = _get_shape("fc1.weight")
             in_size = len(features) if features else (max(4, (fc1_shape[1] // 64) * 4) if fc1_shape else 4)
             base_model = CNN1D(input_size=in_size, output_size=out_size)
-        elif conv1_w is not None and fc_shape is not None and "network.0.conv1.weight" not in state_dict:
+        elif conv1_w is not None and fc_shape is not None and (prefix + "network.0.conv1.weight") not in state_dict:
             # Classic TCN
             in_size = len(features) if features else max(1, (fc_shape[1] // 64) - 8)
             base_model = TCN(input_size=in_size, output_size=out_size)
+        elif input_proj_w is not None and any(k.startswith(prefix + "transformer_encoder.") for k in state_dict.keys()):
+            # Advanced TimeSeriesTransformer
+            from app.services.advanced_ml.architectures import TimeSeriesTransformer
+            in_size = input_proj_w[1]
+            d_model = input_proj_w[0]
+            enc_indices = {
+                int(k.split("transformer_encoder.layers.")[1].split(".")[0])
+                for k in state_dict.keys()
+                if "transformer_encoder.layers." in k
+            }
+            num_layers = (max(enc_indices) + 1) if enc_indices else 3
+            ff_w = _get_shape("transformer_encoder.layers.0.linear1.weight")
+            dim_ff = ff_w[0] if ff_w else 256
+            base_model = TimeSeriesTransformer(
+                input_dim=in_size,
+                d_model=d_model,
+                nhead=4,
+                num_layers=num_layers,
+                dim_feedforward=dim_ff,
+                output_dim=out_size,
+            )
         elif input_proj_w is not None:
             in_size = input_proj_w[1]
             d_model = input_proj_w[0]
             base_model = StandardTransformer(input_size=in_size, output_size=out_size, d_model=d_model)
-        elif algo == "TCN" or any(k.startswith("network.") for k in state_dict.keys()):
+        elif any(k.startswith(prefix + "network.") for k in state_dict.keys()):
             from app.services.advanced_ml.architectures import TCNModel
-            in_size = len(features) if features else 1
-            base_model = TCNModel(input_size=in_size, num_channels=[32, 64, 128], output_size=out_size)
-        elif algo == "TabNet" or any(k.startswith("initial_bn.") for k in state_dict.keys()):
+            # Infer channel widths & kernel size directly from TemporalBlock weights
+            block_indices = sorted(
+                {
+                    int(k.split("network.")[1].split(".")[0])
+                    for k in state_dict.keys()
+                    if (prefix + "network.") in k and k.endswith(".conv1.weight")
+                }
+            )
+            num_channels = [
+                int(state_dict[f"{prefix}network.{bi}.conv1.weight"].shape[0])
+                for bi in block_indices
+            ] or [32, 64, 128]
+            first_conv = state_dict.get(f"{prefix}network.0.conv1.weight")
+            in_size = int(first_conv.shape[1]) if first_conv is not None else (len(features) if features else 1)
+            kernel_size = int(first_conv.shape[2]) if first_conv is not None else 2
+            base_model = TCNModel(
+                input_size=in_size,
+                num_channels=num_channels,
+                output_size=out_size,
+                kernel_size=kernel_size,
+            )
+        elif any(k.startswith(prefix + "initial_bn.") for k in state_dict.keys()):
             from app.services.advanced_ml.architectures import TabNetEncoder
-            in_size = len(features) if features else 1
+            bn_w = _get_shape("initial_bn.weight")
+            in_size = bn_w[0] if bn_w is not None else (len(features) if features else 1)
             base_model = TabNetEncoder(input_dim=in_size, output_dim=out_size)
-        elif algo == "Auto-Encoder" or any(k.startswith("encoder.") for k in state_dict.keys()):
+        elif any(k.startswith(prefix + "encoder.") for k in state_dict.keys()):
             from app.services.advanced_ml.architectures import AutoEncoder
-            enc_w = state_dict.get("encoder.0.weight")
-            in_size = int(enc_w.shape[1]) if enc_w is not None else (len(features) if features else 1)
-            base_model = AutoEncoder(input_dim=in_size, hidden_dim=32)
+            enc0_w = _get_shape("encoder.0.weight")
+            enc2_w = _get_shape("encoder.2.weight")
+            in_size = int(enc0_w[1]) if enc0_w is not None else (len(features) if features else 1)
+            hidden_dim = int(enc2_w[0]) if enc2_w is not None else 32
+            base_model = AutoEncoder(input_dim=in_size, hidden_dim=hidden_dim)
+        elif any(k.startswith(prefix + "time_constant_net.") for k in state_dict.keys()):
+            from app.services.advanced_ml.architectures import LiquidNN
+            in_tr = _get_shape("input_transform.weight")
+            in_size = int(in_tr[1]) if in_tr is not None else (len(features) if features else 1)
+            hidden_dim = int(in_tr[0]) if in_tr is not None else 64
+            base_model = LiquidNN(input_dim=in_size, hidden_dim=hidden_dim, output_dim=out_size)
 
         if base_model is None:
             raise ValueError(f"Unsupported PyTorch state_dict architecture for algorithm '{algo}'")
@@ -285,7 +429,8 @@ class TrainingDeployService:
         else:
             full_model = base_model
 
-        full_model.load_state_dict(state_dict, strict=False)
+        # Strict load so incompatible checkpoints never run on random weights (falls back to cached backtest instead)
+        full_model.load_state_dict(state_dict, strict=True)
         full_model.eval()
         return full_model
 
@@ -295,15 +440,37 @@ class TrainingDeployService:
         metadata: Optional[Dict[str, Any]] = None,
         algorithm: Optional[str] = None,
     ) -> Any:
-        """Load a .pkl/.joblib or serialized PyTorch model safely."""
+        """Load a .pkl/.joblib, PyTorch (.pt/.pth, including Next-Gen dill), or SB3 (.zip) model safely."""
         lower_path = model_path.lower()
+        algo = (algorithm or (metadata or {}).get("algorithm") or "").strip()
+
         if lower_path.endswith((".pkl", ".joblib")):
             return joblib.load(model_path)
+
+        if lower_path.endswith(".zip"):
+            raise ValueError(f"RL archive '{os.path.basename(model_path)}' uses cached backtest replay")
 
         if lower_path.endswith((".pt", ".pth")):
             import torch
 
-            loaded = torch.load(model_path, map_location="cpu")
+            loaded = None
+            if algo in _NEXT_GEN_ALGOS:
+                try:
+                    import dill
+                    loaded = torch.load(model_path, map_location="cpu", weights_only=False, pickle_module=dill)
+                except Exception:
+                    loaded = None
+
+            if loaded is None:
+                try:
+                    loaded = torch.load(model_path, map_location="cpu", weights_only=True)
+                except Exception:
+                    try:
+                        import dill
+                        loaded = torch.load(model_path, map_location="cpu", weights_only=False, pickle_module=dill)
+                    except Exception:
+                        loaded = torch.load(model_path, map_location="cpu", weights_only=False)
+
             if isinstance(loaded, dict):
                 return TrainingDeployService._reconstruct_pytorch_model_from_state_dict(
                     loaded,
@@ -333,7 +500,7 @@ class TrainingDeployService:
             try:
                 to_compress = pca_data["to_compress"]
                 pca_cols = pca_data.get("pca_cols") or [
-                    f"pca_comp_{i}" for i in range(pca_data["pca"].n_components_)
+                    f"PCA_Comp_{i + 1}" for i in range(pca_data["pca"].n_components_)
                 ]
                 if to_compress and not all(col in df_slice.columns for col in pca_cols):
                     for mc in to_compress:
@@ -369,13 +536,29 @@ class TrainingDeployService:
         feature_df = feature_df.ffill().bfill().fillna(0.0)
         x_raw = feature_df.values.astype(float)
 
-        # DVC snapshots saved by ml_training_engine already store scaled features
+        # DVC snapshots saved by ml_training_engine may already store scaled features;
+        # detect whether features look pre-scaled vs raw (unscaled snapshots after engine fix)
         is_dvc_snapshot = (
             os.path.basename(dataset_path).startswith("dataset_train_")
             and ("Target" in df_slice.columns or "Target_Direction" in df_slice.columns)
         )
+        already_scaled = False
+        if is_dvc_snapshot and scaler_x is not None and hasattr(scaler_x, "mean_"):
+            try:
+                # If raw Close/trade_price-like feature magnitudes match scaler's mean_, snapshot is unscaled
+                scaler_means = np.asarray(scaler_x.mean_, dtype=float)
+                if len(scaler_means) == x_raw.shape[1]:
+                    raw_means = np.nanmean(x_raw, axis=0)
+                    large_idx = np.where(np.abs(scaler_means) > 50.0)[0]
+                    if len(large_idx) > 0:
+                        already_scaled = bool(np.all(np.abs(raw_means[large_idx]) < 20.0))
+                    else:
+                        already_scaled = True
+            except Exception:
+                already_scaled = True
+
         if scaler_x is not None and not (isinstance(scaler_x, str) and scaler_x == "none") and hasattr(scaler_x, "transform"):
-            x_eval = x_raw if is_dvc_snapshot else scaler_x.transform(x_raw)
+            x_eval = x_raw if already_scaled else scaler_x.transform(x_raw)
         else:
             x_eval = x_raw
 
@@ -525,6 +708,20 @@ class TrainingDeployService:
                 }
             )
 
+        # Mark-to-market close any open position on the final bar so trade stats stay consistent with profit_pct
+        if position_qty > 0.0 and n > 0:
+            last_price = float(prices[-1])
+            proceeds = position_qty * last_price * (1.0 - commission)
+            trade_pnls.append(proceeds - entry_cost)
+            cash += proceeds
+            position_qty = 0.0
+            if equity_curve:
+                final_eq = round(cash, 2)
+                peak_equity = max(peak_equity, cash)
+                dd_pct = ((peak_equity - cash) / peak_equity * 100.0) if peak_equity > 0 else 0.0
+                equity_curve[-1]["equity"] = final_eq
+                equity_curve[-1]["drawdown_pct"] = round(dd_pct, 2)
+
         end_equity = equity_curve[-1]["equity"] if equity_curve else float(initial_balance)
         profit_pct = round((end_equity - initial_balance) / initial_balance * 100.0, 2)
         total_trades = len(trade_pnls)
@@ -580,7 +777,7 @@ class TrainingDeployService:
         """Synthesize summary equity curve & metrics from cached post-training backtest_result."""
         profit_pct = float(bt_res.get("profit_pct", 0.0) or 0.0)
         win_rate = float(bt_res.get("win_rate", 0.0) or 0.0)
-        max_drawdown = max(0.0, float(bt_res.get("max_drawdown", 0.0) or 0.0))
+        max_drawdown = abs(float(bt_res.get("max_drawdown", 0.0) or 0.0))
         total_trades = int(bt_res.get("total_trades", 0) or 0)
         kelly_pct = float(bt_res.get("kelly_pct", 0.0) or 0.0)
         mc_var = float(bt_res.get("monte_carlo_var", 0.0) or 0.0)
@@ -651,6 +848,8 @@ class TrainingDeployService:
         version = TrainingDeployService._resolve_model_version(db, model)
         if not version:
             raise HTTPException(status_code=400, detail="Model has no versions or backtest metrics available")
+        if version.status is not None and version.status != ModelStatus.READY:
+            raise HTTPException(status_code=400, detail="Model version is not ready for paper replay")
 
         resolved_model_path = TrainingDeployService._resolve_model_artifact_path(version.file_path)
         metadata = TrainingDeployService._load_version_metadata(version, resolved_model_path)
@@ -661,8 +860,7 @@ class TrainingDeployService:
         dataset_path = version.dataset_path
         if dataset_path and os.path.exists(dataset_path) and resolved_model_path and os.path.exists(resolved_model_path):
             try:
-                df = pd.read_csv(dataset_path)
-                df_slice = df.tail(params.max_bars).copy().reset_index(drop=True)
+                df_slice = _read_csv_tail_rows(dataset_path, params.max_bars)
                 if len(df_slice) < 5:
                     raise ValueError("Dataset slice too small for replay")
 
@@ -679,6 +877,15 @@ class TrainingDeployService:
                         scaler_x = joblib.load(scaler_path)
                     except Exception as exc:
                         logger.debug(f"[PaperReplay] Scaler load skipped: {exc}")
+
+                scaler_y = None
+                scaler_y_path = TrainingDeployService._find_auxiliary_artifact(resolved_model_path, metadata, "scaler_y")
+                if scaler_y_path:
+                    try:
+                        scaler_y = joblib.load(scaler_y_path)
+                    except Exception as exc:
+                        logger.debug(f"[PaperReplay] Target scaler load skipped: {exc}")
+                _ = scaler_y  # Resolved and available if regression inverse-scaling is added
 
                 pca_data = None
                 pca_path = TrainingDeployService._find_auxiliary_artifact(resolved_model_path, metadata, "pca")
@@ -725,9 +932,11 @@ class TrainingDeployService:
             except Exception as exc:
                 logger.warning(f"[PaperReplay] Live OOS replay failed for {model_id}, trying cached fallback: {exc}")
 
-        # 2) Fallback to cached post-training backtest metrics stored in explainability
+        # 2) Fallback to cached post-training backtest metrics stored in explainability or metadata.json
         explainability = version.explainability if isinstance(version.explainability, dict) else {}
         bt_res = explainability.get("backtest_result")
+        if not bt_res and isinstance(metadata.get("explainability"), dict):
+            bt_res = metadata["explainability"].get("backtest_result")
         if isinstance(bt_res, dict) and bt_res:
             cached_result = TrainingDeployService._synthesize_cached_replay(
                 bt_res=bt_res,
@@ -763,6 +972,15 @@ class TrainingDeployService:
         for bot in bots:
             cfg = bot.config if isinstance(bot.config, dict) else {}
             raw_conf = cfg.get("ml_min_confidence")
+            if raw_conf is None:
+                raw_conf = cfg.get("ml_bullish_threshold")
+            try:
+                conf_val = float(raw_conf) if raw_conf is not None and str(raw_conf).strip() != "" else 0.6
+                if not np.isfinite(conf_val):
+                    conf_val = 0.6
+            except (TypeError, ValueError):
+                conf_val = 0.6
+
             items.append(
                 {
                     "id": bot.id,
@@ -772,7 +990,7 @@ class TrainingDeployService:
                     "status": bot.status or "inactive",
                     "current_ai_model_id": cfg.get("ai_model_id") or None,
                     "enable_ml_filter": bool(cfg.get("enable_ml_filter", False)),
-                    "ml_min_confidence": float(raw_conf) if raw_conf is not None else 0.6,
+                    "ml_min_confidence": conf_val,
                 }
             )
         return items
@@ -802,6 +1020,8 @@ class TrainingDeployService:
             "ai_model_id": model.id,
             "enable_ml_filter": payload.enable_ml_filter,
             "ml_min_confidence": payload.min_confidence,
+            "ml_bullish_threshold": payload.min_confidence,
+            "ml_bearish_threshold": payload.min_confidence,
         }
         bot.config = updated_config
         flag_modified(bot, "config")
@@ -819,6 +1039,8 @@ class TrainingDeployService:
                             "enable_ml_filter": payload.enable_ml_filter,
                             "ai_model_id": model.id,
                             "ml_min_confidence": payload.min_confidence,
+                            "ml_bullish_threshold": payload.min_confidence,
+                            "ml_bearish_threshold": payload.min_confidence,
                         },
                     )
                     live_reloaded = res.get("status") == "success" if isinstance(res, dict) else True
@@ -886,7 +1108,7 @@ class TrainingDeployService:
 
     @staticmethod
     def get_manual_trade_pin(db: Session, user_id: int) -> Dict[str, Any]:
-        """Fetch pinned Manual Trade ML model configuration from NotificationSettings."""
+        """Fetch pinned Manual Trade ML model configuration from NotificationSettings (auto-pruning stale pins)."""
         settings_row = (
             db.query(NotificationSettings)
             .filter(NotificationSettings.user_id == user_id)
@@ -898,6 +1120,27 @@ class TrainingDeployService:
         pinned = settings_row.in_app_prefs.get(_PINNED_MANUAL_TRADE_PREF_KEY)
         if not isinstance(pinned, dict) or not pinned.get("model_id"):
             return {"pinned": None}
+
+        # Verify the pinned model still exists and belongs to this user
+        exists = (
+            db.query(CustomMLModel.id)
+            .filter(
+                CustomMLModel.id == str(pinned["model_id"]),
+                CustomMLModel.user_id == user_id,
+            )
+            .first()
+        )
+        if not exists:
+            try:
+                prefs = dict(settings_row.in_app_prefs)
+                prefs.pop(_PINNED_MANUAL_TRADE_PREF_KEY, None)
+                settings_row.in_app_prefs = prefs
+                flag_modified(settings_row, "in_app_prefs")
+                db.commit()
+            except Exception:
+                db.rollback()
+            return {"pinned": None}
+
         return {"pinned": pinned}
 
     @staticmethod
@@ -973,6 +1216,26 @@ class TrainingDeployService:
         """Clone training config with incremental_retrain_model_id and queue Celery retrain job."""
         model = TrainingDeployService._get_owned_crypto_model(db, user_id, model_id)
 
+        # Prevent duplicate concurrent retrain jobs for the same model
+        active_jobs = (
+            db.query(ModelTrainingJob)
+            .filter(
+                ModelTrainingJob.user_id == user_id,
+                ModelTrainingJob.status.in_([TrainingStatus.PENDING, TrainingStatus.RUNNING]),
+            )
+            .all()
+        )
+        for existing in active_jobs:
+            ex_cfg = existing.config if isinstance(existing.config, dict) else {}
+            if (
+                ex_cfg.get("target_model_id") == model_id
+                or ex_cfg.get("incremental_retrain_model_id") == model_id
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"A retrain job ({existing.id}) is already active for model {model_id}",
+                )
+
         prev_job = (
             db.query(ModelTrainingJob)
             .filter(
@@ -1016,18 +1279,37 @@ class TrainingDeployService:
                 if key in metadata
             }
 
+        # Map hybrid_deep trade_features -> hybrid_deep_trade_features expected by hybrid_deep_pipeline
+        if (
+            cloned_config.get("dataset_type") == "hybrid_deep"
+            and not cloned_config.get("hybrid_deep_trade_features")
+            and (cloned_config.get("trade_features") or metadata.get("trade_features"))
+        ):
+            cloned_config["hybrid_deep_trade_features"] = list(
+                cloned_config.get("trade_features") or metadata.get("trade_features")
+            )
+
         if not symbol or not timeframe or not algorithm:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot retrain model: missing symbol, timeframe, or algorithm in job history and metadata",
             )
 
+        if str(algorithm).strip() in _STUBBED_EXPERIMENTAL_ALGOS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{algorithm} is marked Experimental / Coming Soon and cannot be retrained.",
+            )
+
+        job_id = f"train_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        celery_task_id = f"{job_id}_{uuid.uuid4().hex[:6]}"
+
         cloned_config["incremental_retrain_model_id"] = model_id
         cloned_config["target_model_id"] = model_id
         cloned_config["fine_tune"] = True
+        cloned_config["celery_task_id"] = celery_task_id
         if resolved_path:
             cloned_config["previous_model_path"] = resolved_path
-        job_id = f"train_{int(time.time() * 1000)}"
 
         new_job = ModelTrainingJob(
             id=job_id,
@@ -1050,12 +1332,23 @@ class TrainingDeployService:
             db.rollback()
             raise HTTPException(status_code=500, detail=f"Failed to persist retrain job: {exc}")
 
+        register_task_owner(celery_task_id, user_id)
+        register_task_owner(job_id, user_id)
+
         try:
             from app.tasks import celery_train_model_task
 
-            celery_train_model_task.apply_async(args=[job_id], task_id=job_id, queue="heavy")
+            celery_train_model_task.apply_async(args=[job_id], task_id=celery_task_id, queue="heavy")
         except Exception as celery_exc:
-            logger.warning(f"[Deploy] Celery dispatch skipped/failed for retrain job {job_id}: {celery_exc}")
+            logger.warning(f"[Deploy] Celery dispatch failed for retrain job {job_id}: {celery_exc}")
+            new_job.status = TrainingStatus.FAILED
+            new_job.error_message = f"Failed to enqueue retrain task: {celery_exc}"
+            logs = list(new_job.logs) if new_job.logs else []
+            logs.append(f"❌ Failed to enqueue retrain Celery task: {celery_exc}")
+            new_job.logs = logs
+            flag_modified(new_job, "logs")
+            db.commit()
+            raise HTTPException(status_code=503, detail=f"Training queue unavailable: {celery_exc}")
 
         SystemNotificationService.emit_sync(
             user_id=user_id,

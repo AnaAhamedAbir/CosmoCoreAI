@@ -556,27 +556,59 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
 
     # --- ML L2 Filter Live Sync ---
     if "enable_ml_filter" in new_config:
-        self.enable_ml_filter = new_config["enable_ml_filter"]
+        self.enable_ml_filter = bool(new_config["enable_ml_filter"])
         updates.append(f"ML L2 Filter: {'ON' if self.enable_ml_filter else 'OFF'}")
-        
+
     if "ml_execution_mode" in new_config:
         self.ml_execution_mode = new_config["ml_execution_mode"]
         updates.append(f"ML Mode: {self.ml_execution_mode.upper()}")
-    
+
     if "ai_model_id" in new_config:
         self.ai_model_id = new_config["ai_model_id"]
         updates.append(f"AI Model ID: {self.ai_model_id}")
 
+    ml_thresh_updated = False
+    if "ml_min_confidence" in new_config and new_config["ml_min_confidence"] is not None:
+        try:
+            min_conf = max(0.0, min(1.0, float(new_config["ml_min_confidence"])))
+            self.ml_min_confidence = min_conf
+            if "ml_bullish_threshold" not in new_config:
+                self.ml_bullish_threshold = min_conf
+            if "ml_bearish_threshold" not in new_config:
+                self.ml_bearish_threshold = min_conf
+            ml_thresh_updated = True
+            updates.append(f"ML Min Conf: {min_conf:.0%}")
+        except (TypeError, ValueError):
+            pass
+
+    if "ml_bullish_threshold" in new_config and new_config["ml_bullish_threshold"] is not None:
+        try:
+            self.ml_bullish_threshold = max(0.0, min(1.0, float(new_config["ml_bullish_threshold"])))
+            ml_thresh_updated = True
+        except (TypeError, ValueError):
+            pass
+
+    if "ml_bearish_threshold" in new_config and new_config["ml_bearish_threshold"] is not None:
+        try:
+            self.ml_bearish_threshold = max(0.0, min(1.0, float(new_config["ml_bearish_threshold"])))
+            ml_thresh_updated = True
+        except (TypeError, ValueError):
+            pass
+
     if "enable_ml_filter" in new_config or "ai_model_id" in new_config:
         if getattr(self, "enable_ml_filter", False) and getattr(self, "ai_model_id", ""):
             try:
-                self.ml_predictor = MLL2Predictor(
-                    self.ai_model_id,
-                    bullish_threshold=getattr(self, "ml_bullish_threshold", 0.5),
-                    bearish_threshold=getattr(self, "ml_bearish_threshold", 0.5),
+                self.ml_predictor = MLL2Predictor(self.ai_model_id)
+                self.ml_predictor.bullish_threshold = getattr(
+                    self, "ml_bullish_threshold", getattr(self, "ml_min_confidence", 0.5)
+                )
+                self.ml_predictor.bearish_threshold = getattr(
+                    self, "ml_bearish_threshold", getattr(self, "ml_min_confidence", 0.5)
                 )
                 if hasattr(self.ml_predictor, "start_background_engine"):
-                    self.ml_predictor.start_background_engine(self.symbol)
+                    bg_res = self.ml_predictor.start_background_engine(self.symbol)
+                    if asyncio.iscoroutine(bg_res):
+                        _spawn_if_running(self, bg_res)
                 if getattr(self, 'ml_standalone_listener', None) and (not getattr(self, '_ml_standalone_task', None) or self._ml_standalone_task.done()):
                     self._ml_standalone_task = _spawn_if_running(self, self.ml_standalone_listener.start())
             except Exception as e:
@@ -585,6 +617,13 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
             if getattr(self, '_ml_standalone_task', None) and not self._ml_standalone_task.done():
                 self._ml_standalone_task.cancel()
             self._ml_standalone_task = None
+    elif ml_thresh_updated and getattr(self, "ml_predictor", None) is not None:
+        self.ml_predictor.bullish_threshold = getattr(
+            self, "ml_bullish_threshold", getattr(self, "ml_min_confidence", 0.5)
+        )
+        self.ml_predictor.bearish_threshold = getattr(
+            self, "ml_bearish_threshold", getattr(self, "ml_min_confidence", 0.5)
+        )
 
     # --- Supertrend Alerts Live Updates ---
     if "enable_supertrend_trend_filter" in new_config and new_config["enable_supertrend_trend_filter"] != self.enable_supertrend_trend_filter:

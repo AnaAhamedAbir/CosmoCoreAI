@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Settings, Clock, Activity, HardDrive, Cpu, AlertTriangle, Loader2 } from 'lucide-react';
 
@@ -9,6 +9,9 @@ interface AdvancedHybridCollectorPanelProps {
     onStartCollector: (config: any) => void;
     onCancelCollector: () => void;
 }
+
+const MAX_COLLECTOR_ROWS = 5_000_000;
+const MIN_COLLECTOR_ROWS = 100;
 
 export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanelProps> = ({
     symbol,
@@ -45,33 +48,42 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
         }
     };
 
+    const clampCollectorRows = (rows: number) =>
+        Math.max(MIN_COLLECTOR_ROWS, Math.min(MAX_COLLECTOR_ROWS, Math.round(Number.isFinite(rows) ? rows : MIN_COLLECTOR_ROWS)));
+
     const handleTimePreset = (mins: number) => {
-        setTimeDurationMins(mins);
         const rps = getRowsPerSecond(resolution);
-        setTargetRows(mins * 60 * rps);
+        const clampedRows = clampCollectorRows(mins * 60 * rps);
+        setTargetRows(clampedRows);
+        setTimeDurationMins(clampedRows / (60 * rps));
     };
 
-    // Keep rows and time synced when resolution changes
-    useEffect(() => {
-        const rps = getRowsPerSecond(resolution);
+    const handleResolutionChange = (nextResolution: string) => {
+        setResolution(nextResolution);
+        const rps = getRowsPerSecond(nextResolution);
         if (inputMode === 'time') {
-            setTargetRows(timeDurationMins * 60 * rps);
+            const clampedRows = clampCollectorRows(timeDurationMins * 60 * rps);
+            setTargetRows(clampedRows);
+            setTimeDurationMins(clampedRows / (60 * rps));
         } else {
-            setTimeDurationMins(targetRows / (60 * rps));
+            const clampedRows = clampCollectorRows(targetRows);
+            setTargetRows(clampedRows);
+            setTimeDurationMins(clampedRows / (60 * rps));
         }
-    }, [resolution]);
+    };
 
     const handleRowSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const value = parseInt(e.target.value);
+        const value = parseInt(e.target.value, 10);
+        if (!Number.isFinite(value)) return;
         // Logarithmic scale calculation for smooth slider feel
-        // range 0 to 100 -> maps to 100 to 10,000,000
+        // range 0 to 100 -> maps to 100 to 5,000,000 (backend max cap)
         const minP = 0;
         const maxP = 100;
-        const minV = Math.log(100);
-        const maxV = Math.log(10000000);
+        const minV = Math.log(MIN_COLLECTOR_ROWS);
+        const maxV = Math.log(MAX_COLLECTOR_ROWS);
         const scale = (maxV - minV) / (maxP - minP);
         
-        const mappedValue = Math.round(Math.exp(minV + scale * (value - minP)));
+        const mappedValue = clampCollectorRows(Math.exp(minV + scale * (value - minP)));
         setTargetRows(mappedValue);
         
         const rps = getRowsPerSecond(resolution);
@@ -81,10 +93,11 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
     const getSliderPercentFromRows = (rows: number) => {
         const minP = 0;
         const maxP = 100;
-        const minV = Math.log(100);
-        const maxV = Math.log(10000000);
+        const minV = Math.log(MIN_COLLECTOR_ROWS);
+        const maxV = Math.log(MAX_COLLECTOR_ROWS);
         const scale = (maxV - minV) / (maxP - minP);
-        return Math.max(0, Math.min(100, (Math.log(rows) - minV) / scale + minP));
+        const safeRows = Math.max(MIN_COLLECTOR_ROWS, Math.min(MAX_COLLECTOR_ROWS, rows || MIN_COLLECTOR_ROWS));
+        return Math.max(0, Math.min(100, (Math.log(safeRows) - minV) / scale + minP));
     };
 
     // Estimates
@@ -96,15 +109,23 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
         if (isScheduled && scheduleTime) {
             // Local to UTC ISO conversion
             const localDate = new Date(scheduleTime);
-            finalScheduleTime = localDate.toISOString();
+            if (!Number.isNaN(localDate.getTime())) {
+                finalScheduleTime = localDate.toISOString();
+            }
         }
 
+        const safeRows = clampCollectorRows(targetRows);
+        const safeTriggerValue =
+            triggerType !== 'none' && Number.isFinite(triggerValue) && triggerValue > 0
+                ? triggerValue
+                : null;
+
         onStartCollector({
-            target_rows: targetRows,
+            target_rows: safeRows,
             resolution: resolution,
             schedule_time: finalScheduleTime,
             trigger_type: triggerType !== 'none' ? triggerType : null,
-            trigger_value: triggerType !== 'none' ? triggerValue : null
+            trigger_value: safeTriggerValue
         });
     };
 
@@ -151,7 +172,7 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
                     <select
                         disabled={isDisabled}
                         value={resolution}
-                        onChange={(e) => setResolution(e.target.value)}
+                        onChange={(e) => handleResolutionChange(e.target.value)}
                         className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-xs font-bold text-rose-700 dark:text-rose-200 outline-none focus:border-rose-500/50 transition-colors"
                     >
                         <option value="10ms" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">10ms (100 rows/sec)</option>
@@ -222,8 +243,8 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
                         </div>
                         <div className="flex justify-between text-[9px] font-bold text-slate-500 tracking-wider">
                             <span>100</span>
-                            <span>1M</span>
-                            <span>10M</span>
+                            <span>500K</span>
+                            <span>5M (Max)</span>
                         </div>
                     </div>
                 )}
@@ -346,20 +367,22 @@ export const AdvancedHybridCollectorPanel: React.FC<AdvancedHybridCollectorPanel
                                 {['PENDING', 'RUNNING'].includes(hybridScrapeJob.status) && <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />}
                                 Engine Status
                             </span>
-                            <span className="text-sm font-black text-rose-600 dark:text-rose-400">{hybridScrapeJob.progress}%</span>
+                            <span className="text-sm font-black text-rose-600 dark:text-rose-400">
+                                {Math.max(0, Math.min(100, Number(hybridScrapeJob.progress ?? 0))).toFixed(1)}%
+                            </span>
                         </div>
                         
                         <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2 mb-3 overflow-hidden shadow-inner">
                             <div 
                                 className="bg-gradient-to-r from-rose-500 to-orange-500 h-2 rounded-full transition-all duration-300 relative" 
-                                style={{ width: `${hybridScrapeJob.progress}%` }}
+                                style={{ width: `${Math.max(0, Math.min(100, Number(hybridScrapeJob.progress ?? 0)))}%` }}
                             >
                                 <div className="absolute inset-0 bg-white/20 w-full animate-[shimmer_1.5s_infinite]"></div>
                             </div>
                         </div>
                         
                         <div className="text-[10px] text-slate-700 dark:text-slate-300 font-mono mb-4 p-2 bg-slate-100 dark:bg-black/40 rounded border border-slate-200 dark:border-white/5 break-words">
-                            {hybridScrapeJob.logs && hybridScrapeJob.logs.length > 0 ? hybridScrapeJob.logs[hybridScrapeJob.logs.length - 1] : 'Initializing engine...'}
+                            {Array.isArray(hybridScrapeJob.logs) && hybridScrapeJob.logs.length > 0 ? hybridScrapeJob.logs[hybridScrapeJob.logs.length - 1] : 'Initializing engine...'}
                         </div>
                         
                         {['PENDING', 'RUNNING'].includes(hybridScrapeJob.status) ? (

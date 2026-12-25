@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { BrainCircuit, Layers, GitMerge, CheckSquare, Square, Check, Settings2, Sliders, Dna } from 'lucide-react';
+import { isStubbedExperimentalAlgo, STUBBED_EXPERIMENTAL_REASON } from './mlArchitectures';
 
 interface EnsembleBuilderProps {
     isEnsemble: boolean;
@@ -27,47 +28,47 @@ interface EnsembleBuilderProps {
 }
 
 const AVAILABLE_BASE_MODELS = [
-    // Econometric & Macro
-    { id: 'ARIMA', type: 'Statistical', desc: 'লিনিয়ার ট্রেন্ড এক্সপার্ট' },
-    { id: 'VAR', type: 'Statistical', desc: 'মাল্টি-ভ্যারিয়েবল এক্সপার্ট' },
-    { id: 'GARCH', type: 'Volatility', desc: 'ভোলাটিলিটি এক্সপার্ট' },
-    { id: 'EGARCH', type: 'Volatility', desc: 'অ্যাসিমেট্রিক শক্ এক্সপার্ট' },
-    { id: 'NeuralProphet', type: 'Statistical', desc: 'সিজনালিটি এক্সপার্ট' },
-    { id: 'HMM', type: 'Regime', desc: 'মার্কেট রেজিম এক্সপার্ট' },
-    { id: 'Markov-Switching', type: 'Regime', desc: 'স্ট্রাকচারাল ব্রেক এক্সপার্ট' },
-    { id: 'Bayesian NN', type: 'Probabilistic', desc: 'আনসার্টেইনটি এক্সপার্ট' },
     // Indicator & Tabular
-    { id: 'Random Forest', type: 'Tree', desc: 'বেসিক রুলস এক্সপার্ট' },
-    { id: 'XGBoost', type: 'Boosting', desc: 'হাই-স্পিড অপটিমাইজার' },
-    { id: 'LightGBM', type: 'Boosting', desc: 'ফাস্ট ডিস্ট্রিবিউটেড এক্সপার্ট' },
-    { id: 'CatBoost', type: 'Boosting', desc: 'ক্যাটাগরিকাল ডেটা এক্সপার্ট' },
-    { id: 'TabNet', type: 'Deep Learning', desc: 'ডিপ লার্নিং ট্যাবুলার এক্সপার্ট' },
+    { id: 'Random Forest', type: 'Tree', desc: 'Bagged decision-tree baseline' },
+    { id: 'XGBoost', type: 'Boosting', desc: 'High-speed gradient booster' },
+    { id: 'LightGBM', type: 'Boosting', desc: 'Fast leaf-wise gradient booster' },
+    { id: 'CatBoost', type: 'Boosting', desc: 'Symmetric tree & categorical expert' },
+    { id: 'TabNet', type: 'Deep Learning', desc: 'Attentive deep tabular network' },
     // Trend & Sequence Memory
-    { id: 'LSTM', type: 'Deep Learning', desc: 'লং-টার্ম মেমরি এক্সপার্ট' },
-    { id: 'GRU', type: 'Deep Learning', desc: 'ফাস্ট মেমরি এক্সপার্ট' },
-    { id: 'TCN', type: 'Deep Learning', desc: 'টেম্পোরাল সিকোয়েন্স এক্সপার্ট' },
+    { id: 'LSTM', type: 'Deep Learning', desc: 'Long-term sequence memory expert' },
+    { id: 'GRU', type: 'Deep Learning', desc: 'Fast gated recurrent expert' },
+    { id: 'TCN', type: 'Deep Learning', desc: 'Temporal convolutional sequence expert' },
     // Micro-Pattern & Scalping
-    { id: '1D-CNN', type: 'Deep Learning', desc: 'লোকাল প্যাটার্ন এক্সপার্ট' },
-    { id: 'DeepLOB', type: 'Deep Learning', desc: 'অর্ডারবুক ফ্লো এক্সপার্ট' },
-    { id: 'Transformer', type: 'Deep Learning', desc: 'অ্যাটেনশন বেসড এক্সপার্ট' },
+    { id: '1D-CNN', type: 'Deep Learning', desc: 'Local micro-pattern detector' },
+    { id: 'DeepLOB', type: 'Deep Learning', desc: 'Orderbook microstructure expert' },
+    { id: 'Transformer', type: 'Deep Learning', desc: 'Multi-head attention sequence expert' },
     // RL Active
-    { id: 'PPO-RL', type: 'RL', desc: 'স্টেবল ট্রেডিং এজেন্ট' },
-    { id: 'SAC-RL', type: 'RL', desc: 'অ্যাডাপ্টিভ ট্রেডিং এজেন্ট' },
-    { id: 'A2C-RL', type: 'RL', desc: 'ফাস্ট বেসলাইন এজেন্ট' },
-    { id: 'DDPG-RL', type: 'RL', desc: 'ডিটারমিনিস্টিক এজেন্ট' },
-    { id: 'TD3-RL', type: 'RL', desc: 'টুইন ডিলেড এজেন্ট' },
-    { id: 'DQN-RL', type: 'RL', desc: 'ডিসক্রিট অ্যাকশন এজেন্ট' },
+    { id: 'PPO-RL', type: 'RL', desc: 'Stable proximal-policy trading agent' },
+    { id: 'SAC-RL', type: 'RL', desc: 'Entropy-adaptive continuous RL agent' },
+    { id: 'A2C-RL', type: 'RL', desc: 'Fast actor-critic baseline agent' },
+    { id: 'DDPG-RL', type: 'RL', desc: 'Deterministic continuous policy agent' },
+    { id: 'TD3-RL', type: 'RL', desc: 'Twin-delayed low-variance RL agent' },
+    { id: 'DQN-RL', type: 'RL', desc: 'Discrete Q-value trading agent' },
     // RL Risk & Offline
-    { id: 'QR-DQN', type: 'RL', desc: 'রিস্ক-অ্যাওয়ার এজেন্ট' },
-    { id: 'CQL', type: 'RL', desc: 'অফলাইন হিস্টোরি এক্সপার্ট' },
-    { id: 'GAIL', type: 'RL', desc: 'ইমিটেশন লার্নিং এক্সপার্ট' },
+    { id: 'QR-DQN', type: 'RL', desc: 'Risk-aware distributional RL agent' },
+    { id: 'CQL', type: 'RL', desc: 'Conservative offline RL expert' },
+    { id: 'GAIL', type: 'RL', desc: 'Imitation learning expert' },
     // Next Gen
-    { id: 'Decision-Transformer', type: 'Deep Learning', desc: 'টার্গেট-বেসড এক্সপার্ট' },
-    { id: 'Liquid-NN', type: 'Continuous RNN', desc: 'ডায়নামিক অ্যাডাপ্টিভ এক্সপার্ট' },
+    { id: 'Decision-Transformer', type: 'Deep Learning', desc: 'Return-conditioned sequence expert' },
+    { id: 'Liquid-NN', type: 'Continuous RNN', desc: 'Continuous-time adaptive expert' },
+    // Econometric & Macro
+    { id: 'ARIMA', type: 'Statistical', desc: 'Linear autoregressive trend expert' },
+    { id: 'VAR', type: 'Statistical', desc: 'Multivariate vector autoregression' },
+    { id: 'GARCH', type: 'Volatility', desc: 'Volatility clustering model' },
+    { id: 'EGARCH', type: 'Volatility', desc: 'Asymmetric volatility shock model' },
+    { id: 'NeuralProphet', type: 'Statistical', desc: 'Neural seasonality & trend model' },
+    { id: 'HMM', type: 'Regime', desc: 'Hidden Markov market-regime detector' },
+    { id: 'Markov-Switching', type: 'Regime', desc: 'Structural break regime expert' },
+    { id: 'Bayesian NN', type: 'Probabilistic', desc: 'Uncertainty-aware neural expert' },
     // Anomaly & Fallback
-    { id: 'Auto-Encoder', type: 'Unsupervised', desc: 'অ্যানোমালি/ক্র্যাশ ডিটেক্টর' },
-    { id: 'Logistic Regression', type: 'Linear', desc: 'সিম্পল লিনিয়ার এক্সপার্ট' },
-    { id: 'SVM', type: 'Kernel', desc: 'মার্জিন সেপারেশন এক্সপার্ট' }
+    { id: 'Auto-Encoder', type: 'Unsupervised', desc: 'Anomaly & crash detector' },
+    { id: 'Logistic Regression', type: 'Linear', desc: 'Regularized linear classifier' },
+    { id: 'SVM', type: 'Kernel', desc: 'Maximum-margin kernel separator' }
 ];
 
 const AVAILABLE_META_MODELS = [
@@ -109,7 +110,7 @@ const EnsembleBuilder: React.FC<EnsembleBuilderProps> = ({
     };
 
     const toggleBaseModel = (modelId: string) => {
-        if (disabled) return;
+        if (disabled || isStubbedExperimentalAlgo(modelId)) return;
         setBaseModels(prev => 
             prev.includes(modelId) ? prev.filter(m => m !== modelId) : [...prev, modelId]
         );
@@ -337,22 +338,40 @@ const EnsembleBuilder: React.FC<EnsembleBuilderProps> = ({
                             ) : (
                                 <>
                                     <div className="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-                                        {AVAILABLE_BASE_MODELS.map(model => (
+                                        {AVAILABLE_BASE_MODELS.map(model => {
+                                            const isStubbed = isStubbedExperimentalAlgo(model.id);
+                                            const isSelected = baseModels.includes(model.id) && !isStubbed;
+                                            return (
                                             <div 
                                                 key={model.id}
-                                                onClick={() => toggleBaseModel(model.id)}
-                                                className={`flex items-start gap-3 p-2.5 rounded-lg border cursor-pointer transition-all ${baseModels.includes(model.id) ? 'bg-cyan-500/10 border-cyan-500/50 shadow-[0_0_10px_rgba(6,182,212,0.1)]' : 'bg-slate-50 dark:bg-white/5 border-slate-200 dark:border-white/5 hover:bg-slate-100 dark:hover:bg-white/10 hover:border-slate-300 dark:hover:border-white/20'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                                onClick={() => !isStubbed && toggleBaseModel(model.id)}
+                                                title={isStubbed ? STUBBED_EXPERIMENTAL_REASON : undefined}
+                                                className={`flex items-start gap-3 p-2.5 rounded-lg border transition-all ${
+                                                    isStubbed
+                                                        ? 'bg-slate-100 dark:bg-white/[0.03] border-slate-200 dark:border-white/5 opacity-50 cursor-not-allowed'
+                                                        : isSelected
+                                                            ? 'bg-cyan-500/10 border-cyan-500/50 shadow-[0_0_10px_rgba(6,182,212,0.1)] cursor-pointer'
+                                                            : 'bg-slate-50 dark:bg-white/5 border-slate-200 dark:border-white/5 hover:bg-slate-100 dark:hover:bg-white/10 hover:border-slate-300 dark:hover:border-white/20 cursor-pointer'
+                                                } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                                             >
-                                                <div className={`mt-0.5 min-w-[16px] h-4 rounded flex items-center justify-center border transition-colors ${baseModels.includes(model.id) ? 'bg-cyan-500 border-cyan-400' : 'border-slate-300 dark:border-slate-500'}`}>
-                                                    {baseModels.includes(model.id) && <Check className="w-3 h-3 text-white dark:text-black" />}
+                                                <div className={`mt-0.5 min-w-[16px] h-4 rounded flex items-center justify-center border transition-colors ${isSelected ? 'bg-cyan-500 border-cyan-400' : 'border-slate-300 dark:border-slate-500'}`}>
+                                                    {isSelected && <Check className="w-3 h-3 text-white dark:text-black" />}
                                                 </div>
-                                                <div className="flex flex-col">
-                                                    <div className={`text-[11px] font-bold tracking-wide ${baseModels.includes(model.id) ? 'text-cyan-700 dark:text-cyan-300' : 'text-slate-800 dark:text-slate-200'}`}>{model.id}</div>
+                                                <div className="flex flex-col min-w-0">
+                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                        <div className={`text-[11px] font-bold tracking-wide ${isSelected ? 'text-cyan-700 dark:text-cyan-300' : 'text-slate-800 dark:text-slate-200'}`}>{model.id}</div>
+                                                        {isStubbed && (
+                                                            <span className="text-[7.5px] font-bold uppercase px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                                                Coming Soon
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     <div className="text-[8.5px] font-medium text-emerald-600 dark:text-emerald-400/80 mb-0.5">{model.desc}</div>
                                                     <div className="text-[8px] text-slate-500/80 uppercase tracking-wider">{model.type}</div>
                                                 </div>
                                             </div>
-                                        ))}
+                                            );
+                                        })}
                                     </div>
 
                                     <AnimatePresence>

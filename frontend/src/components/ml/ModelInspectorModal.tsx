@@ -22,6 +22,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { OptunaTrialsChart } from '@/components/ml/OptunaTrialsChart';
 import { PaperReplayPreview } from '@/components/ml/PaperReplayPreview';
+import { isRLArchitecture } from '@/components/ml/mlArchitectures';
 
 export type InspectorTab = 'config' | 'explain' | 'replay' | 'optuna';
 
@@ -48,13 +49,70 @@ const STAT_COLOR_STYLES: Record<string, { borderHover: string; glow: string; ico
     },
 };
 
-function isRLArchitecture(algorithm?: string): boolean {
-    const upper = (algorithm || '').toUpperCase();
-    return (
-        upper.includes('-RL') ||
-        upper.includes('RL-BASED MOE') ||
-        ['QR-DQN', 'CQL', 'GAIL', 'DECISION-TRANSFORMER', 'LIQUID-NN'].includes(upper)
-    );
+function computeTreeNodePositions(
+    nodes: any[],
+    edges: any[],
+): Record<string, { x: number; y: number }> {
+    const positions: Record<string, { x: number; y: number }> = {};
+    const childrenMap = new Map<string, string[]>();
+    const hasParent = new Set<string>();
+
+    for (const edge of edges) {
+        const src = String(edge.source);
+        const tgt = String(edge.target);
+        if (!childrenMap.has(src)) childrenMap.set(src, []);
+        childrenMap.get(src)!.push(tgt);
+        hasParent.add(tgt);
+    }
+
+    const nodeIds = nodes.map((n) => String(n.id));
+    const roots = nodeIds.filter((id) => !hasParent.has(id));
+    if (roots.length === 0 && nodeIds.length > 0) {
+        roots.push(nodeIds[0]);
+    }
+
+    const depthByNode = new Map<string, number>();
+    const queue: Array<{ id: string; depth: number }> = roots.map((id) => ({ id, depth: 0 }));
+    while (queue.length > 0) {
+        const { id, depth } = queue.shift()!;
+        if (depthByNode.has(id)) continue;
+        depthByNode.set(id, depth);
+        for (const childId of childrenMap.get(id) ?? []) {
+            if (!depthByNode.has(childId)) {
+                queue.push({ id: childId, depth: depth + 1 });
+            }
+        }
+    }
+
+    // Any disconnected node falls back to depth 0
+    for (const id of nodeIds) {
+        if (!depthByNode.has(id)) depthByNode.set(id, 0);
+    }
+
+    const levels = new Map<number, string[]>();
+    for (const id of nodeIds) {
+        const d = depthByNode.get(id) ?? 0;
+        if (!levels.has(d)) levels.set(d, []);
+        levels.get(d)!.push(id);
+    }
+
+    const xSpacing = 175;
+    const ySpacing = 105;
+    const maxCount = Math.max(1, ...Array.from(levels.values()).map((arr) => arr.length));
+    const centerX = ((maxCount - 1) * xSpacing) / 2;
+
+    levels.forEach((idsAtLevel, depth) => {
+        const totalWidth = (idsAtLevel.length - 1) * xSpacing;
+        const startX = centerX - totalWidth / 2;
+        idsAtLevel.forEach((id, idx) => {
+            positions[id] = {
+                x: Math.round(startX + idx * xSpacing),
+                y: 20 + depth * ySpacing,
+            };
+        });
+    });
+
+    return positions;
 }
 
 export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = ({ data, algorithm }) => {
@@ -80,8 +138,26 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
     const colors = ['#6366F1', '#8B5CF6', '#EC4899', '#14B8A6', '#F59E0B'];
 
     const hasFeatureImportance = Array.isArray(data.featureImportance) && data.featureImportance.length > 0;
-    const hasPdp = Array.isArray(data.pdpData) && data.pdpData.length > 0;
-    const hasTimeSeries = Array.isArray(data.timeSeriesData) && data.timeSeriesData.length > 0;
+    const validPdpData = Array.isArray(data.pdpData)
+        ? data.pdpData.filter(
+              (pt: any) => pt && typeof pt.y === 'number' && Number.isFinite(pt.y),
+          )
+        : [];
+    const hasPdp = validPdpData.length > 0;
+    const validTimeSeries = Array.isArray(data.timeSeriesData)
+        ? data.timeSeriesData.filter(
+              (pt: any) =>
+                  pt &&
+                  ((typeof pt.actual === 'number' && Number.isFinite(pt.actual)) ||
+                      (typeof pt.predicted === 'number' && Number.isFinite(pt.predicted))),
+          )
+        : [];
+    const hasNonZeroTimeSeries = validTimeSeries.some(
+        (pt: any) =>
+            (typeof pt.actual === 'number' && Number.isFinite(pt.actual) && pt.actual !== 0) ||
+            (typeof pt.predicted === 'number' && Number.isFinite(pt.predicted) && pt.predicted !== 0),
+    );
+    const hasTimeSeries = Array.isArray(data.timeSeriesData);
     const hasConfusion =
         Array.isArray(data.confusionMatrix?.classes) &&
         Array.isArray(data.confusionMatrix?.matrix) &&
@@ -154,10 +230,11 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                                 <YAxis
                                     dataKey="name"
                                     type="category"
+                                    interval={0}
                                     axisLine={false}
                                     tickLine={false}
                                     tick={{ fill: isDark ? '#9CA3AF' : '#475569', fontSize: isPhoneMobileUI ? 10 : 12 }}
-                                    width={isPhoneMobileUI ? 90 : 130}
+                                    width={isPhoneMobileUI ? 95 : 145}
                                 />
                                 <RechartsTooltip cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)' }} contentStyle={tooltipStyle} />
                                 <Bar dataKey="value" radius={[0, 4, 4, 0]}>
@@ -179,7 +256,7 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                             <h3 className="text-sm font-bold text-slate-700 dark:text-gray-300 mb-4">Partial Dependence Plot</h3>
                             <div className="h-48">
                                 <ResponsiveContainer width="100%" height="100%">
-                                    <AreaChart data={data.pdpData} margin={{ top: 5, right: 0, left: -20, bottom: 0 }}>
+                                    <AreaChart data={validPdpData} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
                                         <defs>
                                             <linearGradient id="colorY" x1="0" y1="0" x2="0" y2="1">
                                                 <stop offset="5%" stopColor="#14B8A6" stopOpacity={0.3} />
@@ -187,9 +264,9 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                                             </linearGradient>
                                         </defs>
                                         <XAxis dataKey="x" tick={{ fill: '#6B7280', fontSize: 10 }} tickLine={false} axisLine={false} />
-                                        <YAxis tick={{ fill: '#6B7280', fontSize: 10 }} tickLine={false} axisLine={false} />
+                                        <YAxis width={44} tick={{ fill: '#6B7280', fontSize: 10 }} tickLine={false} axisLine={false} />
                                         <RechartsTooltip contentStyle={tooltipStyle} />
-                                        <Area type="monotone" dataKey="y" stroke="#14B8A6" fillOpacity={1} fill="url(#colorY)" />
+                                        <Area type="monotone" dataKey="y" stroke="#14B8A6" fillOpacity={1} fill="url(#colorY)" isAnimationActive={false} />
                                     </AreaChart>
                                 </ResponsiveContainer>
                             </div>
@@ -199,17 +276,32 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                     {hasTimeSeries && (
                         <div className="bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-xl p-5">
                             <h3 className="text-sm font-bold text-slate-700 dark:text-gray-300 mb-4">Actual vs Predicted (Test Set)</h3>
-                            <div className="h-48">
-                                <ResponsiveContainer width="100%" height="100%">
-                                    <LineChart data={data.timeSeriesData} margin={{ top: 5, right: 0, left: -20, bottom: 0 }}>
-                                        <XAxis dataKey="time" hide />
-                                        <YAxis domain={['auto', 'auto']} tick={{ fill: '#6B7280', fontSize: 10 }} tickLine={false} axisLine={false} />
-                                        <RechartsTooltip contentStyle={tooltipStyle} />
-                                        <Line type="monotone" dataKey="actual" stroke="#6B7280" strokeWidth={2} dot={false} name="Actual" />
-                                        <Line type="monotone" dataKey="predicted" stroke="#6366F1" strokeWidth={2} strokeDasharray="3 3" dot={false} name="Predicted" />
-                                    </LineChart>
-                                </ResponsiveContainer>
-                            </div>
+                            {validTimeSeries.length > 0 && hasNonZeroTimeSeries ? (
+                                <div className="h-48">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <LineChart data={validTimeSeries} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                                            <XAxis dataKey="time" hide />
+                                            <YAxis width={44} domain={['auto', 'auto']} tick={{ fill: '#6B7280', fontSize: 10 }} tickLine={false} axisLine={false} />
+                                            <RechartsTooltip contentStyle={tooltipStyle} />
+                                            <Line type="monotone" dataKey="actual" stroke="#6B7280" strokeWidth={2} dot={false} name="Actual" isAnimationActive={false} />
+                                            <Line type="monotone" dataKey="predicted" stroke="#6366F1" strokeWidth={2} strokeDasharray="3 3" dot={false} name="Predicted" isAnimationActive={false} />
+                                        </LineChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            ) : (
+                                <div className="h-48 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 dark:border-white/10 bg-white/60 dark:bg-black/20 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                                        {validTimeSeries.length === 0
+                                            ? 'No test-set prediction time series recorded'
+                                            : `All ${validTimeSeries.length} sampled test points are constant (0)`}
+                                    </p>
+                                    <p className="text-[11px] leading-relaxed">
+                                        {validTimeSeries.length === 0
+                                            ? 'Use the OOS Paper Replay tab to simulate predictions for this model version.'
+                                            : 'Both actual and predicted values were 0 (Hold/Down) across this test window. Inspect the Confusion Matrix below or run OOS Paper Replay.'}
+                                    </p>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
@@ -298,17 +390,21 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
             )}
 
             {/* 6. Decision Tree */}
-            {hasDecisionTree && (
+            {hasDecisionTree && (() => {
+                const layoutPositions = computeTreeNodePositions(
+                    data.decisionTree.nodes,
+                    data.decisionTree.edges,
+                );
+                return (
                 <div className="bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-xl p-5 h-80 flex flex-col">
                     <h3 className="text-sm font-bold text-slate-700 dark:text-gray-300 mb-2">Decision Tree Logic</h3>
                     <div className="flex-1 border border-slate-200 dark:border-white/5 rounded-lg overflow-hidden bg-white dark:bg-[#050505]">
                         <ReactFlow
-                            nodes={data.decisionTree.nodes.map((n: any, idx: number) => ({
-                                id: String(n.id),
-                                position: n.position || {
-                                    x: n.id === '1' ? 250 : n.id === '2' ? 100 : n.id === '3' ? 400 : n.id === '4' ? 0 : n.id === '5' ? 250 : 120 * idx,
-                                    y: n.id === '1' ? 20 : ['2', '3'].includes(n.id) ? 120 : 220,
-                                },
+                            nodes={data.decisionTree.nodes.map((n: any, idx: number) => {
+                                const nodeId = String(n.id);
+                                return {
+                                id: nodeId,
+                                position: n.position || layoutPositions[nodeId] || { x: 160 * idx, y: 20 },
                                 data: { label: n.label },
                                 style: {
                                     background: n.type === 'leaf' ? (n.color === 'green' ? '#10B981' : n.color === 'red' ? '#EF4444' : '#6B7280') : (isDark ? '#1E1B4B' : '#EEF2FF'),
@@ -321,7 +417,8 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                                     width: 140,
                                     textAlign: 'center',
                                 },
-                            }))}
+                                };
+                            })}
                             edges={data.decisionTree.edges.map((e: any) => ({
                                 id: `e${e.source}-${e.target}`,
                                 source: String(e.source),
@@ -339,7 +436,8 @@ export const ExplainabilityView: React.FC<{ data: any; algorithm?: string }> = (
                         </ReactFlow>
                     </div>
                 </div>
-            )}
+                );
+            })()}
 
             {/* 7. Post-Training Backtest Card */}
             {hasBacktest && (
@@ -461,20 +559,26 @@ export const ModelInspectorModal: React.FC<ModelInspectorModalProps> = ({
     }, [initialTab, modelId]);
 
     useEffect(() => {
+        let cancelled = false;
         setLoading(true);
         Promise.all([
             mlModelsService.getModelConfig(modelId),
             mlModelsService.getModelExplainability(modelId).catch(() => ({})),
         ])
             .then(([configRes, explainRes]) => {
+                if (cancelled) return;
                 setConfig(configRes);
                 setExplainData(explainRes);
                 setLoading(false);
             })
             .catch((err) => {
+                if (cancelled) return;
                 console.error('Failed to load details', err);
                 setLoading(false);
             });
+        return () => {
+            cancelled = true;
+        };
     }, [modelId]);
 
     const handleDownloadBundle = async () => {

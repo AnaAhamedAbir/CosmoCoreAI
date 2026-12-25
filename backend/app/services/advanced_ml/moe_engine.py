@@ -14,6 +14,9 @@ class RLMoEEngine:
     """
     Reinforcement Learning Master Agent for Mixture of Experts.
     Responsible for training PPO/SAC to dynamically weight base models.
+    Persists observation normalization statistics (mean/var/clip) alongside
+    the SB3 policy so inference observations match training normalization
+    and joblib serialization never tries to pickle live Gym/VecEnv handles.
     """
     def __init__(self, rl_algorithm: str = 'PPO', reward_target: str = 'Sharpe', commission: float = 0.001, slippage: float = 0.001):
         self.rl_algorithm = rl_algorithm.upper()
@@ -23,6 +26,30 @@ class RLMoEEngine:
         self.model = None
         self.vec_env = None
         self.base_estimators = []
+        self.rl_model_path = None
+        self.obs_mean = None
+        self.obs_var = None
+        self.obs_clip = 10.0
+        self.obs_eps = 1e-8
+
+    def __getstate__(self):
+        """Exclude non-picklable VecEnv/SB3 runtime handles; reload SB3 zip lazily."""
+        state = self.__dict__.copy()
+        state["vec_env"] = None
+        if self.rl_model_path and os.path.exists(self.rl_model_path):
+            state["model"] = None
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.vec_env = None
+        if self.model is None and self.rl_model_path and os.path.exists(self.rl_model_path):
+            self._load_rl_model(self.rl_model_path)
+
+    def _load_rl_model(self, path: str):
+        algo_map = {'PPO': PPO, 'SAC': SAC, 'A2C': A2C, 'DDPG': DDPG, 'TD3': TD3}
+        cls = algo_map.get(self.rl_algorithm, PPO)
+        self.model = cls.load(path)
         
     def prepare_environment(
         self, 
@@ -31,7 +58,7 @@ class RLMoEEngine:
         actual_returns: np.ndarray
     ) -> DummyVecEnv:
         """
-        Wraps the MoETradingEnv in a DummyVecEnv for Stable-Baselines3.
+        Wraps the MoETradingEnv in a DummyVecEnv + VecNormalize for Stable-Baselines3.
         """
         def make_env():
             return MoETradingEnv(
@@ -45,8 +72,14 @@ class RLMoEEngine:
         
         env = DummyVecEnv([make_env])
         # Normalize observation space automatically
-        env = VecNormalize(env, norm_obs=True, norm_reward=False, clip_obs=10.0)
+        env = VecNormalize(env, norm_obs=True, norm_reward=False, clip_obs=self.obs_clip)
         return env
+
+    def _normalize_obs(self, obs: np.ndarray) -> np.ndarray:
+        if self.obs_mean is not None and self.obs_var is not None:
+            norm = (obs - self.obs_mean) / np.sqrt(self.obs_var + self.obs_eps)
+            return np.clip(norm, -self.obs_clip, self.obs_clip).astype(np.float32)
+        return obs.astype(np.float32)
 
     def train_master_agent(
         self, 
@@ -57,7 +90,7 @@ class RLMoEEngine:
         model_save_path: str = None
     ) -> Dict[str, Any]:
         """
-        Trains the RL agent on the outputs of the base models.
+        Trains the RL agent on out-of-fold outputs of the base models.
         """
         logger.info(f"🚀 Initializing RL-Based MoE Master Agent ({self.rl_algorithm})")
         logger.info(f"Targeting Reward: {self.reward_target}")
@@ -65,29 +98,41 @@ class RLMoEEngine:
         env = self.prepare_environment(base_predictions, market_states, actual_returns)
         
         if self.rl_algorithm == 'PPO':
-            self.model = PPO("MlpPolicy", env, verbose=1, learning_rate=0.0003)
+            self.model = PPO("MlpPolicy", env, verbose=0, learning_rate=0.0003)
         elif self.rl_algorithm == 'SAC':
-            self.model = SAC("MlpPolicy", env, verbose=1, learning_rate=0.0003)
+            self.model = SAC("MlpPolicy", env, verbose=0, learning_rate=0.0003)
         elif self.rl_algorithm == 'A2C':
-            self.model = A2C("MlpPolicy", env, verbose=1, learning_rate=0.0007)
+            self.model = A2C("MlpPolicy", env, verbose=0, learning_rate=0.0007)
         elif self.rl_algorithm == 'DDPG':
-            self.model = DDPG("MlpPolicy", env, verbose=1, learning_rate=0.001)
+            self.model = DDPG("MlpPolicy", env, verbose=0, learning_rate=0.001)
         elif self.rl_algorithm == 'TD3':
-            self.model = TD3("MlpPolicy", env, verbose=1, learning_rate=0.001)
+            self.model = TD3("MlpPolicy", env, verbose=0, learning_rate=0.001)
         else:
             raise ValueError(f"Unsupported RL Algorithm for MoE: {self.rl_algorithm}")
             
         logger.info(f"Starting training for {total_timesteps} timesteps...")
         self.model.learn(total_timesteps=total_timesteps)
         logger.info("✅ Training completed.")
+
+        # Capture VecNormalize observation statistics so predict() applies identical normalization
+        if hasattr(env, "obs_rms") and env.obs_rms is not None:
+            self.obs_mean = np.array(env.obs_rms.mean, dtype=np.float32)
+            self.obs_var = np.array(env.obs_rms.var, dtype=np.float32)
+            self.obs_eps = float(getattr(env, "epsilon", 1e-8))
         
-        # Save model if path provided
+        # Save model + VecNormalize stats if path provided
         if model_save_path:
             os.makedirs(os.path.dirname(model_save_path), exist_ok=True)
             self.model.save(model_save_path)
-            logger.info(f"Model saved to {model_save_path}")
+            self.rl_model_path = model_save_path if model_save_path.endswith(".zip") else model_save_path + ".zip"
+            try:
+                env.save(model_save_path + ".vecnorm.pkl")
+            except Exception as exc:
+                logger.warning(f"Could not persist VecNormalize pickle: {exc}")
+            logger.info(f"Model saved to {self.rl_model_path}")
             
-        # Run a quick evaluation on the same dataset (in-sample)
+        # Run a quick evaluation with frozen obs stats
+        env.training = False
         eval_metrics = self._evaluate(env, len(actual_returns))
         
         return eval_metrics
@@ -100,8 +145,10 @@ class RLMoEEngine:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """
-        Scikit-learn compatible predict method.
+        Scikit-learn compatible predict method (applies captured VecNormalize stats).
         """
+        if self.model is None and self.rl_model_path and os.path.exists(self.rl_model_path):
+            self._load_rl_model(self.rl_model_path)
         if self.model is None:
             raise ValueError("RL Model is not trained yet.")
             
@@ -113,11 +160,12 @@ class RLMoEEngine:
                 preds = preds[:, 0]
             preds_list.append(preds)
         base_preds = np.column_stack(preds_list)
-        market_states = X.values
+        market_states = X.values if hasattr(X, "values") else np.asarray(X)
         
         final_preds = []
         for i in range(len(base_preds)):
-            obs = np.concatenate([base_preds[i], market_states[i]], dtype=np.float32)
+            raw_obs = np.concatenate([base_preds[i], market_states[i]]).astype(np.float32)
+            obs = self._normalize_obs(raw_obs)
             action, _ = self.model.predict(obs, deterministic=True)
             # Softmax
             exp_a = np.exp(action - np.max(action))

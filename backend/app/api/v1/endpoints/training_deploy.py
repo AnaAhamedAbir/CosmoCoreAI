@@ -111,6 +111,8 @@ def retrain_model(
     current_user: User = Depends(deps.get_current_user),
 ):
     """Queue a 1-click incremental retrain/fine-tune Celery job for an owned crypto model."""
+    from app.core.quotas import check_ml_training_access
+    check_ml_training_access(current_user)
     return TrainingDeployService.queue_retrain(
         db=db,
         user_id=current_user.id,

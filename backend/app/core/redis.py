@@ -1,8 +1,26 @@
+from urllib.parse import urlsplit, urlunsplit
 from redis import asyncio as aioredis
 from app.core.config import settings
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _mask_redis_url(url: str) -> str:
+    """Return Redis URL with credentials redacted for safe logging."""
+    try:
+        parts = urlsplit(url)
+        if parts.password is None and parts.username is None:
+            return url
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port_suffix = f":{parts.port}" if parts.port is not None else ""
+        user_prefix = f"{parts.username}:" if parts.username else ":"
+        netloc = f"{user_prefix}***@{host}{port_suffix}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        return "redis://<redacted>"
 
 class RedisManager:
     """
@@ -21,7 +39,7 @@ class RedisManager:
         Initialize the Redis connection pool.
         """
         if not self.redis:
-            logger.info(f"🔌 Connecting to Redis at {settings.REDIS_URL}...")
+            logger.info(f"🔌 Connecting to Redis at {_mask_redis_url(settings.REDIS_URL)}...")
             # max_connections is 10000+ by default in some settings, but we can stick to defaults or set explicit limits if needed.
             # Default is usually enough for typical usage, effectively unbounded or limited by OS.
             # We can set max_connections if strict control is needed, e.g. max_connections=100.

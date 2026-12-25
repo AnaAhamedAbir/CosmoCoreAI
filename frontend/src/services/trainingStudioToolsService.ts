@@ -99,6 +99,7 @@ export interface OptunaTrialsOut {
   model_id: string;
   model_name: string;
   algorithm: string;
+  direction?: 'maximize' | 'minimize' | string | null;
   trials: OptunaTrialItem[];
   best_trial_number?: number | null;
   best_value?: number | null;
@@ -111,6 +112,7 @@ export interface TrainingPresetCreate {
   symbol: string;
   timeframe: string;
   algorithm: string;
+  market_type?: string;
   config: Record<string, any>;
   is_favorite?: boolean;
 }
@@ -123,6 +125,7 @@ export interface TrainingPresetOut {
   symbol: string;
   timeframe: string;
   algorithm: string;
+  market_type?: string | null;
   config: Record<string, any>;
   is_favorite: boolean;
   created_at?: string | null;
@@ -220,8 +223,10 @@ export interface RetrainModelResponse {
 }
 
 export const trainingStudioToolsService = {
-  async runPreFlightCheck(payload: PreFlightRequest): Promise<PreFlightResponse> {
-    const res = await apiClient.post<PreFlightResponse>('/model-training/tools/preflight', payload);
+  async runPreFlightCheck(payload: PreFlightRequest, signal?: AbortSignal): Promise<PreFlightResponse> {
+    const res = await apiClient.post<PreFlightResponse>('/model-training/tools/preflight', payload, {
+      signal,
+    });
     return res.data;
   },
 

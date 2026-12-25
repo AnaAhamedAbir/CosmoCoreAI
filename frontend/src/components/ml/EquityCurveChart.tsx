@@ -17,11 +17,17 @@ const EquityCurveChart: React.FC<EquityCurveChartProps> = ({ data }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
 
-    if (!data || data.length === 0) return null;
+    const safeData = Array.isArray(data)
+        ? data.filter((pt) => pt && typeof pt.equity === 'number' && Number.isFinite(pt.equity))
+        : [];
+    if (safeData.length === 0) return null;
 
-    const initialEquity = data[0].equity;
-    const finalEquity = data[data.length - 1].equity;
-    const profitPct = ((finalEquity - initialEquity) / initialEquity) * 100;
+    const initialEquity = safeData[0].equity;
+    const finalEquity = safeData[safeData.length - 1].equity;
+    const profitPct =
+        Number.isFinite(initialEquity) && Math.abs(initialEquity) > 1e-9
+            ? ((finalEquity - initialEquity) / Math.abs(initialEquity)) * 100
+            : 0;
     const isProfit = profitPct >= 0;
 
     return (
@@ -51,7 +57,7 @@ const EquityCurveChart: React.FC<EquityCurveChartProps> = ({ data }) => {
 
             <div className="h-[250px] w-full relative z-10">
                 <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={data}>
+                    <AreaChart data={safeData}>
                         <defs>
                             <linearGradient id="colorEquity" x1="0" y1="0" x2="0" y2="1">
                                 <stop offset="5%" stopColor={isProfit ? "#10b981" : "#ef4444"} stopOpacity={0.3}/>
@@ -81,7 +87,10 @@ const EquityCurveChart: React.FC<EquityCurveChartProps> = ({ data }) => {
                                 boxShadow: isDark ? 'none' : '0 4px 12px rgba(15,23,42,0.08)'
                             }}
                             itemStyle={{ color: isDark ? '#fff' : '#0f172a' }}
-                            formatter={(value: number) => [`$${value.toFixed(2)}`, 'Equity']}
+                            formatter={(value: any) => {
+                                const n = Number(value);
+                                return [`$${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`, 'Equity'];
+                            }}
                             labelFormatter={(label) => `Step: ${label}`}
                         />
                         <Area 

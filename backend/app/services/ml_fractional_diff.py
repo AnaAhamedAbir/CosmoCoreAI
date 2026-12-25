@@ -37,11 +37,14 @@ def frac_diff(series, d, thres=1e-4):
             break
         w.append(w_)
     
-    w_array = np.array(w[::-1], dtype=np.float64)
+    w_array = np.array(w, dtype=np.float64)
     
-    # Apply weights using convolution
+    # Apply weights using convolution (np.convolve flips the kernel internally,
+    # so w[0]=1.0 multiplies the current bar x[t] and older weights apply to x[t-k]).
     # Ensure float64 precision for maximum accuracy in financial time series
     series_array = series.astype(np.float64).values
+    if len(series_array) < len(w_array):
+        return pd.Series(np.full(len(series), np.nan), index=series.index)
     res = np.convolve(series_array, w_array, mode='valid')
     
     # Pad the beginning with NaNs to match original length

@@ -14,13 +14,23 @@ const EvaluationMetricSelector: React.FC<EvaluationMetricSelectorProps> = ({
 }) => {
   
   const options = useMemo(() => {
-    if (predictionTarget === 'classification') {
+    if (predictionTarget === 'classification' || predictionTarget === 'smc_dynamic_mtf') {
       return [
         { value: 'f1_macro', label: 'F1-Score (Macro) - Best for Imbalance' },
         { value: 'accuracy', label: 'Accuracy' },
         { value: 'roc_auc', label: 'ROC-AUC' },
         { value: 'precision', label: 'Precision' },
         { value: 'recall', label: 'Recall' }
+      ];
+    } else if (predictionTarget === 'advanced_setup' || predictionTarget === 'multi_task') {
+      return [
+        { value: 'f1_macro', label: 'F1-Score (Macro) - Direction + Setup Balance' },
+        { value: 'accuracy', label: 'Direction Accuracy' },
+        { value: 'sharpe_loss', label: 'Sharpe Loss (Risk-Adjusted Return)' },
+        { value: 'max_drawdown_penalty', label: 'Max Drawdown Penalty (Capital Protection)' },
+        { value: 'dxy_loss', label: 'Directional Symmetry Loss (Trend Accuracy)' },
+        { value: 'rmse', label: 'RMSE (Root Mean Square Error)' },
+        { value: 'mae', label: 'MAE (Mean Absolute Error)' }
       ];
     } else {
       return [

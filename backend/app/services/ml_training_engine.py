@@ -190,6 +190,31 @@ class TrainingCancelledException(BaseException):
     """Raised when user cancels training. Inherits BaseException to bypass except Exception handlers."""
     pass
 
+
+class TrainingPausedException(BaseException):
+    """Raised when user pauses training. Inherits BaseException to bypass except Exception handlers."""
+    pass
+
+
+def publish_visualizer_event(user_id, job_id, payload: dict) -> None:
+    """Publish a DatasetVisualizerModal dict payload via Redis Pub/Sub -> FastAPI WS.
+
+    Contract aligned with main.py:subscribe_to_task_updates:
+      {"task_type": "TRAINING_VISUALIZER", "task_id": job_id, "user_id": user_id, "data": <dict>}
+    """
+    try:
+        from app.utils import get_redis_client
+        r = get_redis_client()
+        envelope = {
+            "task_type": "TRAINING_VISUALIZER",
+            "task_id": job_id,
+            "user_id": user_id,
+            "data": payload,
+        }
+        r.publish("task_updates", json.dumps(envelope, default=str))
+    except Exception:
+        pass
+
 def _run_live_scraper(symbol: str, target_rows: int, db: Session, job: models.ModelTrainingJob, add_log_func) -> pd.DataFrame:
     """Run the async scraper synchronously inside the celery task."""
     try:
@@ -214,8 +239,6 @@ async def _async_live_scraper(symbol: str, target_rows: int, db: Session, job: m
     
     retry_count = 0
     max_retries = 5
-    
-    from app.services.websocket_manager import manager
     
     while scraped_count < target_rows and retry_count < max_retries:
         try:
@@ -268,7 +291,7 @@ async def _async_live_scraper(symbol: str, target_rows: int, db: Session, job: m
                     
                     snapshot = OrderBookSnapshot(
                         exchange="binance",
-                        symbol=symbol.upper(),
+                        symbol=clean_symbol,
                         timestamp=ts,
                         bids=json.dumps(bids),
                         asks=json.dumps(asks),
@@ -279,7 +302,7 @@ async def _async_live_scraper(symbol: str, target_rows: int, db: Session, job: m
                     buffer.append(snapshot)
                     scraped_count += 1
                     
-                    # Broadcast live tick to the frontend Visualizer
+                    # Publish live tick via Redis Pub/Sub -> FastAPI WS
                     try:
                         payload = {
                             "type": "live_tick",
@@ -289,8 +312,12 @@ async def _async_live_scraper(symbol: str, target_rows: int, db: Session, job: m
                             "obi": obi,
                             "spread": spread
                         }
-                        await manager.broadcast(json.dumps(payload), channel_id="training_visualizer")
-                    except Exception as e:
+                        publish_visualizer_event(
+                            user_id=getattr(job, "user_id", None),
+                            job_id=getattr(job, "id", None),
+                            payload=payload,
+                        )
+                    except Exception:
                         pass
                     
                     if len(buffer) >= 500:
@@ -478,12 +505,6 @@ async def _async_live_trade_scraper(symbol: str, target_rows: int, db: Session, 
     df = pd.DataFrame(data)
     return df
 
-class TrainingCancelledException(Exception):
-    pass
-
-class TrainingPausedException(Exception):
-    pass
-
 def train_model_task(job_id: str, db: Session):
     job = db.query(models.ModelTrainingJob).filter(models.ModelTrainingJob.id == job_id).first()
     if not job:
@@ -507,7 +528,8 @@ def train_model_task(job_id: str, db: Session):
     worker_id = str(uuid.uuid4())
     try:
         redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
-        redis_client.set(f"job_worker_{job_id}", worker_id)
+        redis_client.set(f"job_worker_{job_id}", worker_id, ex=86400)
+        redis_client.set(f"job_hb:{job_id}", worker_id, ex=45)
     except Exception as e:
         print(f"Redis not available for worker lock: {e}")
         redis_client = None
@@ -533,11 +555,27 @@ def train_model_task(job_id: str, db: Session):
     stop_heartbeat = threading.Event()
     def heartbeat_worker():
         start_time = time.time()
+        hb_redis = None
+        try:
+            hb_redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        except Exception:
+            hb_redis = None
         while not stop_heartbeat.is_set():
             elapsed = int(time.time() - start_time)
+            if hb_redis is not None:
+                try:
+                    hb_redis.set(f"job_hb:{job_id}", worker_id, ex=45)
+                except Exception:
+                    pass
             # Avoid accessing ORM 'job' object here to prevent SQLAlchemy concurrent session errors
             print(f"[CELERY-HEARTBEAT] ⏳ Job {job_id} is running... Elapsed: {elapsed}s")
             stop_heartbeat.wait(10)
+        if hb_redis is not None:
+            try:
+                hb_redis.delete(f"job_hb:{job_id}")
+                hb_redis.close()
+            except Exception:
+                pass
             
     heartbeat_thread = threading.Thread(target=heartbeat_worker, daemon=True)
     heartbeat_thread.start()
@@ -561,20 +599,29 @@ def train_model_task(job_id: str, db: Session):
 
         lookback_hours = config.get("data_lookback_hours", 6)
 
-        # ── Fine-Tune Detection ─────────────────────────────────────────────
-        _prev_path = config.get("previous_model_path")
+        # ── Fine-Tune Detection (strictly server-resolved & ownership-enforced) ──
+        # Security: NEVER trust client-supplied `previous_model_path`; always resolve
+        # from an owned `CustomMLModel` record (`target_model_id` / `incremental_retrain_model_id`).
+        _prev_path = None
         _target_model_id = config.get("target_model_id") or config.get("incremental_retrain_model_id")
         
         source_algo = None
         
-        if _target_model_id and not _prev_path:
-            target_model = db.query(models.CustomMLModel).filter(models.CustomMLModel.id == _target_model_id).first()
-            if target_model:
-                source_algo = target_model.model_type
-                if target_model.active_version_id:
-                    version = db.query(models.ModelVersion).filter(models.ModelVersion.id == target_model.active_version_id).first()
-                    if version:
-                        _prev_path = version.file_path
+        if _target_model_id:
+            target_model = db.query(models.CustomMLModel).filter(
+                models.CustomMLModel.id == _target_model_id,
+                models.CustomMLModel.user_id == job.user_id,
+            ).first()
+            if not target_model:
+                raise PermissionError(f"Target model '{_target_model_id}' not found or not owned by user.")
+            source_algo = target_model.model_type
+            if target_model.active_version_id:
+                version = db.query(models.ModelVersion).filter(
+                    models.ModelVersion.id == target_model.active_version_id,
+                    models.ModelVersion.model_id == target_model.id,
+                ).first()
+                if version and version.file_path:
+                    _prev_path = version.file_path
 
         # Attempt to find source algorithm from path if not found yet
         if _prev_path and not source_algo:
@@ -582,14 +629,19 @@ def train_model_task(job_id: str, db: Session):
             match = re.search(r'(train_\d+)', str(_prev_path))
             if match:
                 prev_job_id = match.group(1)
-                prev_job = db.query(models.ModelTrainingJob).filter(models.ModelTrainingJob.id == prev_job_id).first()
+                prev_job = db.query(models.ModelTrainingJob).filter(
+                    models.ModelTrainingJob.id == prev_job_id,
+                    models.ModelTrainingJob.user_id == job.user_id,
+                ).first()
                 if prev_job:
                     source_algo = prev_job.algorithm
 
-        # ── Checkpoint Auto-Resume Detection ────────────────────────────────
+        # ── Checkpoint Auto-Resume Detection (supports both .zip RL and .pt DL) ─
         model_dir = os.path.join("uploads", "models", f"job_{job.id}")
         state_path = os.path.join(model_dir, "training_state.json")
-        checkpoint_path = os.path.join(model_dir, "checkpoint_latest.zip")
+        checkpoint_zip = os.path.join(model_dir, "checkpoint_latest.zip")
+        checkpoint_pt = os.path.join(model_dir, "checkpoint_latest.pt")
+        checkpoint_path = checkpoint_zip if os.path.exists(checkpoint_zip) else (checkpoint_pt if os.path.exists(checkpoint_pt) else checkpoint_zip)
         dataset_dir = os.path.join("uploads", "datasets")
         dvc_filename = f"dataset_{job.id}.csv"
         dataset_path = os.path.join(dataset_dir, dvc_filename)
@@ -597,7 +649,7 @@ def train_model_task(job_id: str, db: Session):
         is_auto_resume = False
         if os.path.exists(state_path) and os.path.exists(checkpoint_path) and os.path.exists(dataset_path):
             is_auto_resume = True
-            add_log(f"🔄 Auto-Resume detected! Found checkpoint and dataset. Skipping data collection...")
+            add_log(f"🔄 Auto-Resume detected! Found checkpoint ({os.path.basename(checkpoint_path)}) and dataset. Skipping data collection...")
             _prev_path = checkpoint_path
             is_fine_tune = True
 
@@ -694,11 +746,14 @@ def train_model_task(job_id: str, db: Session):
             merged_file = config.get("merged_file")
 
             if use_merged_file and merged_file:
-                merged_filepath = os.path.join(os.getcwd(), "uploads", "datasets", merged_file)
-                add_log(f"📂 Loading pre-merged massive dataset from {merged_filepath}...")
+                from app.core.storage_isolation import sanitize_filename, ensure_within_directory
+                merged_base = os.path.join(os.getcwd(), "uploads", "datasets")
+                safe_merged = sanitize_filename(merged_file, allowed_extensions=(".csv", ".parquet"))
+                merged_filepath = ensure_within_directory(merged_base, os.path.join(merged_base, safe_merged))
+                add_log(f"📂 Loading pre-merged massive dataset from {safe_merged}...")
                 if not os.path.exists(merged_filepath):
-                    raise Exception(f"Merged dataset file not found: {merged_filepath}")
-                df = pd.read_csv(merged_filepath)
+                    raise Exception(f"Merged dataset file not found: {safe_merged}")
+                df = pd.read_parquet(merged_filepath) if safe_merged.lower().endswith(".parquet") else pd.read_csv(merged_filepath)
                 if 'timestamp' in df.columns:
                     df['timestamp'] = pd.to_datetime(df['timestamp'])
                     df.set_index('timestamp', inplace=True)
@@ -718,12 +773,15 @@ def train_model_task(job_id: str, db: Session):
                 l2_processing_mode = config.get("l2_processing_mode", "raw")
                 
                 if l2_snapshot_file:
-                    file_path = os.path.join(os.getcwd(), "data", "raw", "l2_snapshots", l2_snapshot_file)
+                    from app.core.storage_isolation import sanitize_filename, ensure_within_directory
+                    l2_base = os.path.join(os.getcwd(), "data", "raw", "l2_snapshots")
+                    safe_l2 = sanitize_filename(l2_snapshot_file, allowed_extensions=(".parquet", ".csv"))
+                    file_path = ensure_within_directory(l2_base, os.path.join(l2_base, safe_l2))
                     if not os.path.exists(file_path):
-                        raise Exception(f"L2 snapshot file not found: {l2_snapshot_file}")
+                        raise Exception(f"L2 snapshot file not found: {safe_l2}")
                         
-                    add_log(f"Loading L2 Snapshot from {file_path}")
-                    df = pd.read_parquet(file_path)
+                    add_log(f"Loading L2 Snapshot from {safe_l2}")
+                    df = pd.read_parquet(file_path) if safe_l2.lower().endswith(".parquet") else pd.read_csv(file_path)
                     
                     if 'timestamp' in df.columns:
                         df['timestamp'] = pd.to_datetime(df['timestamp'])
@@ -816,7 +874,7 @@ def train_model_task(job_id: str, db: Session):
                     add_log(f"[L2] ⚠️ PLP feature generation failed (non-fatal): {e}")
 
             from app.services.ml_utils import apply_data_cleaning
-            df = apply_data_cleaning(df, config, add_log)
+            df = apply_data_cleaning(df, config, add_log, pre_split=True)
             if len(df) < 10:
                 raise Exception(f"Not enough L2 data to train a model. Found {len(df)} rows after processing. Please lower timeframe or collect more data.")
 
@@ -901,9 +959,11 @@ def train_model_task(job_id: str, db: Session):
             else:
                 if not trade_file:
                     raise Exception("No Trade CSV file selected for Historical Trades training.")
-                    
-                file_path = os.path.join("app/data_feeds", trade_file)
-                add_log(f"Loading Historical Trades from {file_path}")
+                from app.core.storage_isolation import sanitize_filename, ensure_within_directory
+                feeds_base = os.path.join(os.getcwd(), "app", "data_feeds")
+                safe_trade = sanitize_filename(trade_file, allowed_extensions=(".csv", ".parquet"))
+                file_path = ensure_within_directory(feeds_base, os.path.join(feeds_base, safe_trade))
+                add_log(f"Loading Historical Trades from {safe_trade}")
                 
                 df = process_historical_trades(
                     file_path=file_path, 
@@ -1074,7 +1134,7 @@ def train_model_task(job_id: str, db: Session):
                 df['Target'] = df['Close'].shift(-5)
                 
             from app.services.ml_utils import apply_data_cleaning
-            df = apply_data_cleaning(df, config, add_log)
+            df = apply_data_cleaning(df, config, add_log, pre_split=True)
             if len(df) < 10:
                 raise Exception(
                     f"Not enough data to train after processing Trades. Found {len(df)} rows after dropna. "
@@ -1265,7 +1325,7 @@ def train_model_task(job_id: str, db: Session):
                 df['Target'] = df['Close'].shift(-horizon)
                 
             from app.services.ml_utils import apply_data_cleaning
-            df = apply_data_cleaning(df, config, add_log)
+            df = apply_data_cleaning(df, config, add_log, pre_split=True)
             
             if len(df) < 10:
                 raise Exception(f"Not enough market data to train a model. Found {len(df)} rows. Please increase the dataset period or lookback time.")
@@ -1349,7 +1409,7 @@ def train_model_task(job_id: str, db: Session):
             d_val = config.get("fractional_d_value", 0.5)
             add_log(f"Applying Fractional Differentiation (d={d_val}) globally...")
             from app.services.ml_fractional_diff import apply_fractional_differentiation
-            exclude = ['Target', 'Target_Direction', 'Target_SL', 'Target_TP', 'timestamp', 'datetime', 'Open', 'High', 'Low', 'Close', 'Volume', 'Adj Close']
+            exclude = ['Target', 'Target_Direction', 'Target_SL', 'Target_TP', 'Target_Class', 'Target_Reg', 'timestamp', 'datetime', 'Open', 'High', 'Low', 'Close', 'Volume', 'Adj Close']
             df = apply_fractional_differentiation(df, d_value=d_val, exclude_cols=exclude)
             add_log(f"Fractional Differentiation complete. Shape: {df.shape}")
             
@@ -1366,50 +1426,89 @@ def train_model_task(job_id: str, db: Session):
             *[f"bid_price_{i}" for i in range(1, 21)],
             *[f"ask_price_{i}" for i in range(1, 21)],
         ]
-        
+
+        fine_tune_locked_features = None
+        fine_tune_pca_model = None
         if is_fine_tune and _prev_path:
             import re
             match = re.search(r'job_(train_\d+)', str(_prev_path))
-            if match:
-                prev_job_id = match.group(1)
-                json_path = str(_prev_path).replace('.zip', '.json')
-                if os.path.exists(json_path):
-                    try:
-                        with open(json_path, 'r') as f:
-                            meta = json.load(f)
-                        if "features" in meta and len(meta["features"]) > 0:
-                            old_features = meta["features"]
-                            add_log(f"🔄 Hard-syncing {len(old_features)} exact features from JSON metadata to prevent observation space mismatch.")
-                            features = old_features
-                            # Pad missing columns with 0.0 in current df
-                            missing = [f for f in features if f not in df.columns]
-                            if missing:
-                                add_log(f"⚠️ Padding {len(missing)} missing features with 0.0 to match old model shape.")
-                                for col in missing:
-                                    df[col] = 0.0
-                    except Exception as e:
-                        add_log(f"⚠️ Failed to hard-sync features from JSON metadata: {e}")
-                else:
-                    old_dataset = os.path.join(dataset_dir, f"dataset_{prev_job_id}.csv")
-                    if os.path.exists(old_dataset):
-                        try:
-                            old_df = pd.read_csv(old_dataset, nrows=0)
-                            old_features = [c for c in old_df.columns if c not in global_forbidden]
-                            add_log(f"🔄 Hard-syncing {len(old_features)} exact features from previous dataset {prev_job_id} to prevent observation space mismatch.")
-                            features = old_features
-                            # Pad missing columns with 0.0 in current df
-                            missing = [f for f in features if f not in df.columns]
-                            if missing:
-                                add_log(f"⚠️ Padding {len(missing)} missing features with 0.0 to match old model shape.")
-                                for col in missing:
-                                    df[col] = 0.0
-                        except Exception as e:
-                            add_log(f"⚠️ Failed to hard-sync features from old dataset: {e}")
+            prev_base_no_ext = os.path.splitext(str(_prev_path))[0]
+            prev_dir = os.path.dirname(str(_prev_path))
+            candidate_jsons = [
+                prev_base_no_ext + ".json",
+                os.path.join(prev_dir, "metadata.json"),
+            ]
+            json_path = next((p for p in candidate_jsons if p and os.path.exists(p)), None)
+            if json_path:
+                try:
+                    with open(json_path, 'r') as f:
+                        meta = json.load(f)
 
-        original_feature_count = len(features)
-        features = [f for f in features if f not in global_forbidden and f in df.columns]
-        if len(features) < original_feature_count:
-            add_log(f"🛡️ Global Feature Cleaner: Removed {original_feature_count - len(features)} non-stationary/leaky features.")
+                    # Load and apply saved PCA model BEFORE hard-syncing features so PCA_Comp_* columns are real transforms, not 0.0 pads
+                    candidate_pcas = [
+                        meta.get("pca_path"),
+                        prev_base_no_ext + ".pca",
+                        os.path.join(prev_dir, f"pca_{match.group(1)}.pkl") if match else None,
+                        os.path.join(prev_dir, "model.pca"),
+                    ]
+                    pca_file = next((p for p in candidate_pcas if p and os.path.exists(p)), None)
+                    if pca_file:
+                        try:
+                            loaded_pca = joblib.load(pca_file)
+                            if isinstance(loaded_pca, dict) and "pca" in loaded_pca and "to_compress" in loaded_pca:
+                                to_compress = loaded_pca["to_compress"]
+                                pca_cols = loaded_pca.get("pca_cols") or [f"PCA_Comp_{i+1}" for i in range(loaded_pca["pca"].n_components_)]
+                                for mc in to_compress:
+                                    if mc not in df.columns:
+                                        df[mc] = 0.0
+                                x_comp_scaled = loaded_pca["scaler"].transform(df[to_compress].fillna(0.0))
+                                x_pca_vals = loaded_pca["pca"].transform(x_comp_scaled)
+                                for idx_c, col_c in enumerate(pca_cols):
+                                    df[col_c] = x_pca_vals[:, idx_c]
+                                fine_tune_pca_model = loaded_pca
+                                add_log(f"🔄 Applied saved PCA model ({len(pca_cols)} components) for fine-tune consistency.")
+                        except Exception as e_pca:
+                            add_log(f"⚠️ Failed to apply saved PCA model during fine-tune: {e_pca}")
+
+                    if "features" in meta and len(meta["features"]) > 0:
+                        old_features = list(meta["features"])
+                        add_log(f"🔄 Hard-syncing {len(old_features)} exact features from JSON metadata ({os.path.basename(json_path)}) to prevent observation space mismatch.")
+                        features = old_features
+                        fine_tune_locked_features = list(old_features)
+                        # Pad missing columns with 0.0 in current df
+                        missing = [f for f in features if f not in df.columns]
+                        if missing:
+                            add_log(f"⚠️ Padding {len(missing)} missing features with 0.0 to match old model shape.")
+                            for col in missing:
+                                df[col] = 0.0
+                except Exception as e:
+                    add_log(f"⚠️ Failed to hard-sync features from JSON metadata: {e}")
+            elif match:
+                prev_job_id = match.group(1)
+                old_dataset = os.path.join(dataset_dir, f"dataset_{prev_job_id}.csv")
+                if os.path.exists(old_dataset):
+                    try:
+                        old_df = pd.read_csv(old_dataset, nrows=0)
+                        old_features = [c for c in old_df.columns if c not in global_forbidden]
+                        add_log(f"🔄 Hard-syncing {len(old_features)} exact features from previous dataset {prev_job_id} to prevent observation space mismatch.")
+                        features = old_features
+                        fine_tune_locked_features = list(old_features)
+                        missing = [f for f in features if f not in df.columns]
+                        if missing:
+                            add_log(f"⚠️ Padding {len(missing)} missing features with 0.0 to match old model shape.")
+                            for col in missing:
+                                df[col] = 0.0
+                    except Exception as e:
+                        add_log(f"⚠️ Failed to hard-sync features from old dataset: {e}")
+
+        if fine_tune_locked_features is not None:
+            # Preserve exact saved feature list & ordering for fine-tune so model input_size always matches checkpoint
+            features = [f for f in fine_tune_locked_features if f in df.columns]
+        else:
+            original_feature_count = len(features)
+            features = [f for f in features if f not in global_forbidden and f in df.columns]
+            if len(features) < original_feature_count:
+                add_log(f"🛡️ Global Feature Cleaner: Removed {original_feature_count - len(features)} non-stationary/leaky features.")
             
         if not features:
             add_log("⚠️ All features were removed! Falling back to 'obi' or first available numerical column.")
@@ -1444,8 +1543,14 @@ def train_model_task(job_id: str, db: Session):
         # Convert back to DataFrame for advanced processing
         df_train = pd.DataFrame(X_train_raw, columns=features, index=df.index[:len(X_train_raw)])
         df_test = pd.DataFrame(X_test_raw, columns=features, index=df.index[-len(X_test_raw):])
+
+        # Apply leakage-free post-split cleaning (train-only mean imputation & zscore/IQR bounds)
+        from app.services.ml_utils import apply_post_split_cleaning
+        df_train, df_test, y_train_raw, y_test_raw = apply_post_split_cleaning(
+            df_train, df_test, y_train_raw, y_test_raw, config, add_log
+        )
         
-        pca_model_data = None
+        pca_model_data = fine_tune_pca_model
 
         # ── ADVANCED FEATURE ENGINEERING (PCA & SHAP) ──
         # Apply PCA Orthogonalization to handle collinearity without data loss
@@ -1674,7 +1779,8 @@ def train_model_task(job_id: str, db: Session):
         # Apply Time-Series Data Augmentation to Training Set Only
         aug_strategy = config.get("augmentation_strategy", "none")
         aug_factor = int(config.get("augmentation_factor", 2))
-        if aug_strategy != "none" and aug_factor > 1:
+        aug_samples = int(config.get("augmentation_samples", 0))
+        if aug_strategy != "none" and (aug_factor > 1 or (aug_strategy == "timegan" and aug_samples > 0)):
             add_log(f"Applying Data Augmentation ({aug_strategy}) factor {aug_factor}x to training set...")
             from app.services.ml_augmentation import apply_data_augmentation
             _train_df = pd.DataFrame(X_train, columns=features)
@@ -1688,8 +1794,13 @@ def train_model_task(job_id: str, db: Session):
             else:
                 _train_df['Target'] = y_train.ravel()
             
-            aug_samples = int(config.get("augmentation_samples", 0))
-            _aug_df = apply_data_augmentation(_train_df, strategy=aug_strategy, factor=aug_factor, samples=aug_samples)
+            _aug_df = apply_data_augmentation(
+                _train_df,
+                strategy=aug_strategy,
+                factor=aug_factor,
+                samples=aug_samples,
+                prediction_target=prediction_target,
+            )
             X_train = _aug_df[features].values
             
             if prediction_target == "advanced_setup":
@@ -1706,18 +1817,30 @@ def train_model_task(job_id: str, db: Session):
         X_train_df = pd.DataFrame(X_train, columns=features)
         X_test_df  = pd.DataFrame(X_test,  columns=features)
         
-        # --- PHASE 5: DVC Dataset Freezing ---
+        # --- PHASE 5: DVC Dataset Freezing (save unscaled raw snapshot so auto-resume never double-scales) ---
         dataset_path = None
-        try:
-            dataset_dir = os.path.join("uploads", "datasets")
-            os.makedirs(dataset_dir, exist_ok=True)
-            dvc_filename = f"dataset_{job.id}.csv"
-            dataset_path = os.path.join(dataset_dir, dvc_filename)
-            df_scaled.to_csv(dataset_path, index=False)
-            add_log(f"💾 DVC Snapshot saved to {dataset_path}")
-        except Exception as e:
-            add_log(f"⚠️ Failed to save DVC Snapshot: {e}")
-            dataset_path = None
+        if not (is_auto_resume or has_saved_dataset):
+            try:
+                dataset_dir = os.path.join("uploads", "datasets")
+                os.makedirs(dataset_dir, exist_ok=True)
+                dvc_filename = f"dataset_{job.id}.csv"
+                dataset_path = os.path.join(dataset_dir, dvc_filename)
+                df_dvc = pd.concat([df_train, df_test])
+                if 'raw_prices_backup' in locals() and 'Close' not in df_dvc.columns:
+                    for _pcol in ('Close', 'close', 'microprice', 'trade_price', 'price'):
+                        if _pcol in raw_prices_backup.columns:
+                            try:
+                                df_dvc['Close'] = raw_prices_backup.loc[df_dvc.index, _pcol].values
+                                break
+                            except Exception:
+                                pass
+                df_dvc.reset_index().to_csv(dataset_path, index=False)
+                add_log(f"💾 DVC Snapshot (unscaled) saved to {dataset_path}")
+            except Exception as e:
+                add_log(f"⚠️ Failed to save DVC Snapshot: {e}")
+                dataset_path = None
+        else:
+            dataset_path = os.path.join("uploads", "datasets", f"dataset_{job.id}.csv")
         # -------------------------------------
         
         job.progress = 10.0
@@ -1730,6 +1853,8 @@ def train_model_task(job_id: str, db: Session):
         epochs = int(config.get("epochs", 10))
         learning_rate = float(config.get("learning_rate", 0.1))
         max_depth = int(config.get("max_depth", 6))
+        min_samples_split = int(config.get("min_samples_split", 2))
+        num_leaves = int(config.get("num_leaves", 31))
         prediction_target = config.get("prediction_target", "classification")
         is_classification_target = (prediction_target == "classification")
         eval_metric = config.get("eval_metric", "rmse")
@@ -1739,27 +1864,41 @@ def train_model_task(job_id: str, db: Session):
         if use_automl and job.algorithm in ["Random Forest", "XGBoost", "LightGBM", "CatBoost"]:
             from app.services.ml_automl import run_optuna_study
             n_trials = config.get("automl_trials", 20)
+            # Carve a chronological validation split strictly from X_train so X_test remains an untouched holdout
+            val_split = max(10, int(len(X_train_df) * 0.8))
+            if val_split < len(X_train_df) - 2:
+                X_opt_tr, X_opt_val = X_train_df.iloc[:val_split], X_train_df.iloc[val_split:]
+                y_opt_tr = (y_train[:val_split] if is_multi_output else y_train[:val_split].ravel())
+                y_opt_val = (y_train[val_split:] if is_multi_output else y_train[val_split:].ravel())
+            else:
+                X_opt_tr, X_opt_val = X_train_df, X_train_df
+                y_opt_tr = y_train if is_multi_output else y_train.ravel()
+                y_opt_val = y_opt_tr
             best_params = run_optuna_study(
                 algorithm=job.algorithm,
-                X_train=X_train_df,
-                y_train=y_train if is_multi_output else y_train.ravel(),
-                X_val=X_test_df,
-                y_val=y_test if is_multi_output else y_test.ravel(),
+                X_train=X_opt_tr,
+                y_train=y_opt_tr,
+                X_val=X_opt_val,
+                y_val=y_opt_val,
                 is_classification=is_classification_target,
                 n_trials=n_trials,
                 add_log=add_log,
                 trials_out=optuna_trials_history
             )
-            # Update default hyperparams with the best found
+            # Forward all tuned hyperparameters into the final model constructor
             if best_params:
-                epochs = best_params.get('n_estimators', best_params.get('iterations', epochs))
-                max_depth = best_params.get('max_depth', best_params.get('depth', max_depth))
-                learning_rate = best_params.get('learning_rate', learning_rate)
+                epochs = int(best_params.get('n_estimators', best_params.get('iterations', epochs)))
+                max_depth = int(best_params.get('max_depth', best_params.get('depth', max_depth)))
+                learning_rate = float(best_params.get('learning_rate', learning_rate))
+                if 'min_samples_split' in best_params:
+                    min_samples_split = int(best_params['min_samples_split'])
+                if 'num_leaves' in best_params:
+                    num_leaves = int(best_params['num_leaves'])
         
         final_accuracy = None
         final_f1 = None
         final_latency = None
-        final_explainability = None
+        final_explainability = {}
 
         def process_metrics(metrics_str, is_classification):
             nonlocal final_accuracy, final_f1
@@ -1884,25 +2023,48 @@ def train_model_task(job_id: str, db: Session):
                     slippage=slippage
                 )
                 
-                preds_list = []
+                add_log(f"Training {len(estimators)} Base Experts for MoE (using TimeSeriesSplit OOF predictions to prevent in-sample overfitting)...")
+                from sklearn.base import clone
+                from sklearn.model_selection import TimeSeriesSplit
+
+                y_moe_1d = y_train[:, 0] if (is_multi_output and len(y_train.shape) > 1) else y_train.ravel()
+                tscv_moe = TimeSeriesSplit(n_splits=3)
+                oof_mask = np.zeros(len(X_train_df), dtype=bool)
+                oof_preds_matrix = np.zeros((len(X_train_df), len(estimators)), dtype=np.float32)
+
                 fitted_estimators = []
-                add_log(f"Training {len(estimators)} Base Experts for MoE...")
-                for name, est in estimators:
-                    est.fit(X_train_df, y_train[:, 0] if (is_multi_output and len(y_train.shape) > 1) else y_train.ravel())
+                for est_idx, (name, est) in enumerate(estimators):
+                    for tr_i, va_i in tscv_moe.split(X_train_df):
+                        try:
+                            fold_est = clone(est)
+                            fold_est.fit(X_train_df.iloc[tr_i], y_moe_1d[tr_i])
+                            p_va = fold_est.predict(X_train_df.iloc[va_i])
+                            if np.ndim(p_va) > 1 and p_va.shape[1] > 1:
+                                p_va = p_va[:, 0]
+                            oof_preds_matrix[va_i, est_idx] = np.ravel(p_va)
+                            oof_mask[va_i] = True
+                        except Exception:
+                            pass
+                    # Fit final base estimator on full training fold for inference
+                    est.fit(X_train_df, y_moe_1d)
                     fitted_estimators.append(est)
-                    preds = est.predict(X_train_df)
-                    if len(preds.shape) > 1 and preds.shape[1] > 1:
-                        preds = preds[:, 0]
-                    preds_list.append(preds)
                 
                 moe_engine.base_estimators = fitted_estimators
-                base_predictions_train = np.column_stack(preds_list)
+                if oof_mask.sum() >= 20:
+                    base_predictions_train = oof_preds_matrix[oof_mask]
+                    moe_states = X_train_df.values[oof_mask]
+                    moe_returns = (y_train[oof_mask] if is_multi_output else y_train.ravel()[oof_mask])
+                else:
+                    preds_list = [np.ravel(e.predict(X_train_df)[:, 0] if np.ndim(e.predict(X_train_df)) > 1 else e.predict(X_train_df)) for e in fitted_estimators]
+                    base_predictions_train = np.column_stack(preds_list)
+                    moe_states = X_train_df.values
+                    moe_returns = y_train.ravel() if not is_multi_output else y_train
                 
                 add_log(f"Training {rl_algo} Master Agent to optimize weights...")
                 moe_engine.train_master_agent(
                     base_predictions=base_predictions_train,
-                    market_states=X_train_df.values,
-                    actual_returns=y_train.ravel() if not is_multi_output else y_train,
+                    market_states=moe_states,
+                    actual_returns=moe_returns,
                     total_timesteps=5000,
                     model_save_path=model_path + "_rl_agent.zip"
                 )
@@ -1932,29 +2094,45 @@ def train_model_task(job_id: str, db: Session):
             add_log(f"Training {ensemble_method.capitalize()} Ensemble with {len(estimators)} base models...")
             set_progress(60.0)
             start_time = time.time()
-            model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
-            
-            # --- Auto Optimize Weights ---
+
+            # --- Auto Optimize Weights on an internal validation split (leakage-free; never touches X_test) ---
             if ensemble_method == "voting" and auto_optimize_weights and voting_strategy == "soft":
-                add_log("Auto-optimizing ensemble weights based on individual base model performance...")
+                add_log("Auto-optimizing ensemble weights on internal validation split (leakage-free)...")
+                from sklearn.base import clone
+                val_split = max(10, int(len(X_train_df) * 0.8))
+                if val_split < len(X_train_df) - 2:
+                    X_w_tr, X_w_val = X_train_df.iloc[:val_split], X_train_df.iloc[val_split:]
+                    y_w_tr = y_train[:val_split] if is_multi_output else y_train[:val_split].ravel()
+                    y_w_val = y_train[val_split:] if is_multi_output else y_train[val_split:].ravel()
+                else:
+                    X_w_tr, X_w_val = X_train_df, X_train_df
+                    y_w_tr = y_train if is_multi_output else y_train.ravel()
+                    y_w_val = y_w_tr
+
                 acc_scores = []
-                # model.estimators_ contains the fitted estimators
-                for est in model.estimators_:
+                for _ename, base_est in estimators:
                     try:
+                        tmp_est = clone(base_est)
+                        tmp_est.fit(X_w_tr, y_w_tr[:, 0] if (is_multi_output and np.ndim(y_w_tr) > 1) else y_w_tr)
+                        preds_w = tmp_est.predict(X_w_val)
+                        y_cmp = y_w_val[:, 0] if (is_multi_output and np.ndim(y_w_val) > 1) else y_w_val
                         if is_classification_target:
-                            acc = np.mean(est.predict(X_test_df) == y_test if is_multi_output else y_test.ravel())
+                            acc = float(np.mean(np.ravel(preds_w) == np.ravel(y_cmp)))
                         else:
                             from sklearn.metrics import r2_score
-                            acc = r2_score(y_test if is_multi_output else y_test.ravel(), est.predict(X_test_df))
-                        acc_scores.append(max(0.01, acc)) # avoid 0 or negative weights
+                            acc = float(r2_score(y_cmp, preds_w))
+                        acc_scores.append(max(0.01, acc))
                     except Exception:
                         acc_scores.append(1.0)
-                
-                # Softmax or Normalize
                 total_acc = sum(acc_scores)
                 weights = [acc / total_acc for acc in acc_scores]
-                model.weights = weights
+                if hasattr(model, "weights"):
+                    model.weights = weights
+                elif hasattr(model, "estimator") and hasattr(model.estimator, "weights"):
+                    model.estimator.weights = weights
                 add_log(f"Optimized Weights: {[round(w, 3) for w in weights]}")
+
+            model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
 
             # --- Correlation Matrix ---
             add_log("Generating Model Prediction Correlation Matrix...")
@@ -1963,13 +2141,14 @@ def train_model_task(job_id: str, db: Session):
                 fitted_estimators = model.estimators_ if hasattr(model, 'estimators_') else []
                 for name, est in zip([e[0] for e in estimators], fitted_estimators):
                     try:
-                        preds_dict[name] = est.predict(X_test_df)
+                        p = est.predict(X_test_df)
+                        preds_dict[name] = p[:, 0] if (np.ndim(p) > 1 and p.shape[1] > 1) else np.ravel(p)
                     except Exception:
                         pass
                 
                 if preds_dict and len(preds_dict) > 1:
                     preds_df = pd.DataFrame(preds_dict)
-                    corr_matrix = preds_df.corr().to_dict()
+                    corr_matrix = preds_df.corr().fillna(0.0).to_dict()
                     add_log("[CORRELATION] " + json.dumps(corr_matrix))
             except Exception as e:
                 add_log(f"Failed to generate correlation matrix: {e}")
@@ -2031,30 +2210,10 @@ def train_model_task(job_id: str, db: Session):
             if 'db_handler' in locals() and 'mapper_logger' in locals():
                 mapper_logger.removeHandler(db_handler)
             
-        elif job.algorithm in ['MuZero', 'Meta-RL', 'HRL', 'MAPPO']:
-            add_log(f"Training Advanced RL Engine: {job.algorithm}...")
-            
-            from app.services.advanced_rl_trainer import AdvancedRLTrainer
-            rl_trainer = AdvancedRLTrainer(config=config)
-            # Use memory offloading buffer internally
-            training_result = rl_trainer.start_training_loop()
-            add_log(f"✅ Advanced RL Engine complete: {training_result['msg']}")
-            
-            # Create a dummy scikit-learn wrapper for saving so the pipeline doesn't crash during model persistance.
-            # Real weights are managed internally by Ray/Stable-Baselines3.
-            from sklearn.dummy import DummyRegressor, DummyClassifier
-            if prediction_target == "classification":
-                model = DummyClassifier(strategy="constant", constant=1)
-                model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
-            else:
-                model = DummyRegressor(strategy="mean")
-                model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
-                
-            job.progress = 80.0
-            try:
-                joblib.dump(model, model_path)
-            except Exception as e:
-                add_log(f"⚠️ Warning: RL Dummy wrapper could not be persisted via joblib ({e}).")
+        elif job.algorithm in ['MuZero', 'Meta-RL', 'HRL', 'MAPPO', 'GAIL']:
+            raise ValueError(
+                f"{job.algorithm} is Experimental / Coming Soon — disabled to prevent dummy model deployment."
+            )
             
         elif job.algorithm in ['ARIMA', 'VAR', 'GARCH', 'EGARCH', 'NeuralProphet', 'HMM', 'Markov-Switching', 'Bayesian NN']:
             add_log(f"Training Econometric/Macro Model: {job.algorithm}...")
@@ -2081,9 +2240,14 @@ def train_model_task(job_id: str, db: Session):
                 padded[:, 0] = y_pred.ravel()
                 y_pred = padded
             
-            # Process Metrics
+            # Process Metrics (threshold continuous predictions for classification targets)
             if prediction_target == "classification":
-                process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), True)
+                y_pred_arr = np.asarray(y_pred)
+                if np.issubdtype(y_pred_arr.dtype, np.floating):
+                    y_pred_cls = (y_pred_arr >= 0.5).astype(int)
+                else:
+                    y_pred_cls = y_pred_arr.astype(int)
+                process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred_cls), True)
             else:
                 process_metrics(calculate_regression_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), False)
                 
@@ -2100,26 +2264,26 @@ def train_model_task(job_id: str, db: Session):
             add_log(f"Training Random Forest ({prediction_target.capitalize()})...")
             if prediction_target == "classification":
                 from sklearn.ensemble import RandomForestClassifier
-                if is_fine_tune:
-                    if os.path.exists(_prev_path):
-                        try:
-                            model = joblib.load(_prev_path)
-                            if hasattr(model, 'n_features_in_') and model.n_features_in_ != X_train.shape[1]:
-                                raise ValueError(f"Feature mismatch: old model expected {model.n_features_in_}, new data has {X_train.shape[1]}")
-                            model.warm_start = True
-                            model.n_estimators += epochs
-                            add_log(f"✅ Fine-Tuning RF Classifier: adding {epochs} trees → total {model.n_estimators}")
-                        except Exception as _ft_e:
-                            add_log(f"⚠️ Fine-tune load failed ({_ft_e}), falling back to fresh.")
-                            model = RandomForestClassifier(n_estimators=epochs, max_depth=max_depth, random_state=42, class_weight='balanced')
-                else:
-                    model = RandomForestClassifier(n_estimators=epochs, max_depth=max_depth, random_state=42, class_weight='balanced')
+                model = None
+                if is_fine_tune and _prev_path and os.path.exists(_prev_path):
+                    try:
+                        model = joblib.load(_prev_path)
+                        if hasattr(model, 'n_features_in_') and model.n_features_in_ != X_train.shape[1]:
+                            raise ValueError(f"Feature mismatch: old model expected {model.n_features_in_}, new data has {X_train.shape[1]}")
+                        model.warm_start = True
+                        model.n_estimators += epochs
+                        add_log(f"✅ Fine-Tuning RF Classifier: adding {epochs} trees → total {model.n_estimators}")
+                    except Exception as _ft_e:
+                        add_log(f"⚠️ Fine-tune load failed ({_ft_e}), falling back to fresh.")
+                        model = None
+                if model is None:
+                    model = RandomForestClassifier(n_estimators=epochs, max_depth=max_depth, min_samples_split=min_samples_split, random_state=42, class_weight='balanced')
                 try:
                     model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
                 except ValueError as e:
                     if is_fine_tune and "feature" in str(e).lower():
                         add_log(f"⚠️ Fine-tune fit failed: {e}. Falling back to fresh training.")
-                        model = RandomForestClassifier(n_estimators=epochs, max_depth=max_depth, random_state=42, class_weight='balanced')
+                        model = RandomForestClassifier(n_estimators=epochs, max_depth=max_depth, min_samples_split=min_samples_split, random_state=42, class_weight='balanced')
                         model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
                     else:
                         raise e
@@ -2130,34 +2294,34 @@ def train_model_task(job_id: str, db: Session):
                 process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), True)
             else:
                 from sklearn.ensemble import RandomForestRegressor
-                if is_fine_tune:
+                from sklearn.multioutput import MultiOutputRegressor
+                model = None
+                if is_fine_tune and _prev_path and os.path.exists(_prev_path):
                     try:
-                        model = joblib.load(_prev_path)
-                        if hasattr(model, 'n_features_in_') and model.n_features_in_ != X_train.shape[1]:
-                            raise ValueError(f"Feature mismatch: old model expected {model.n_features_in_}, new data has {X_train.shape[1]}")
-                        model.warm_start = True
-                        model.n_estimators += epochs
-                        add_log(f"✅ Fine-Tuning RF Regressor: adding {epochs} trees → total {model.n_estimators}")
+                        loaded_rf = joblib.load(_prev_path)
+                        if isinstance(loaded_rf, MultiOutputRegressor) and is_multi_output:
+                            model = loaded_rf
+                            add_log(f"✅ Fine-Tuning RF MultiOutputRegressor from checkpoint")
+                        else:
+                            if hasattr(loaded_rf, 'n_features_in_') and loaded_rf.n_features_in_ != X_train.shape[1]:
+                                raise ValueError(f"Feature mismatch: old model expected {loaded_rf.n_features_in_}, new data has {X_train.shape[1]}")
+                            loaded_rf.warm_start = True
+                            loaded_rf.n_estimators += epochs
+                            model = MultiOutputRegressor(loaded_rf) if is_multi_output else loaded_rf
+                            add_log(f"✅ Fine-Tuning RF Regressor: adding {epochs} trees → total {loaded_rf.n_estimators}")
                     except Exception as _ft_e:
                         add_log(f"⚠️ Fine-tune load failed ({_ft_e}), falling back to fresh.")
-                        model = RandomForestRegressor(n_estimators=epochs, max_depth=max_depth, random_state=42)
-                    if prediction_target == "advanced_setup":
-                        from sklearn.multioutput import MultiOutputRegressor
-                        model = MultiOutputRegressor(model)
-                else:
-                    model = RandomForestRegressor(n_estimators=epochs, max_depth=max_depth, random_state=42)
-                    if prediction_target == "advanced_setup":
-                        from sklearn.multioutput import MultiOutputRegressor
-                        model = MultiOutputRegressor(model)
+                        model = None
+                if model is None:
+                    base_rf = RandomForestRegressor(n_estimators=epochs, max_depth=max_depth, min_samples_split=min_samples_split, random_state=42)
+                    model = MultiOutputRegressor(base_rf) if is_multi_output else base_rf
                 try:
                     model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
                 except ValueError as e:
                     if is_fine_tune and "feature" in str(e).lower():
                         add_log(f"⚠️ Fine-tune fit failed: {e}. Falling back to fresh training.")
-                        model = RandomForestRegressor(n_estimators=epochs, max_depth=max_depth, random_state=42)
-                    if prediction_target == "advanced_setup":
-                        from sklearn.multioutput import MultiOutputRegressor
-                        model = MultiOutputRegressor(model)
+                        base_rf = RandomForestRegressor(n_estimators=epochs, max_depth=max_depth, min_samples_split=min_samples_split, random_state=42)
+                        model = MultiOutputRegressor(base_rf) if is_multi_output else base_rf
                         model.fit(X_train_df, y_train if is_multi_output else y_train.ravel())
                     else:
                         raise e
@@ -2169,6 +2333,8 @@ def train_model_task(job_id: str, db: Session):
                     y_dir_t = np.round(y_test[:, 0] if is_multi_output else y_test.ravel()).astype(int)
                     y_dir_p = ((y_pred[:, 0] if (y_pred.ndim > 1 and y_pred.shape[1] > 1) else y_pred.ravel()) >= 0.5).astype(int)
                     process_metrics(calculate_classification_metrics(y_dir_t, y_dir_p), True)
+                    if y_pred.ndim > 1 and y_pred.shape[1] > 1 and y_test.ndim > 1 and y_test.shape[1] > 1:
+                        process_metrics(calculate_regression_metrics(y_test[:, 1:], y_pred[:, 1:]), False)
                 else:
                     process_metrics(calculate_regression_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), False)
                 
@@ -2229,26 +2395,32 @@ def train_model_task(job_id: str, db: Session):
                 process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), True)
             else:
                 from xgboost import XGBRegressor
-                model = XGBRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42)
-                try:
-                    model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], verbose=False, xgb_model=_xgb_init)
-                except ValueError as e:
-                    if is_fine_tune and "feature" in str(e).lower():
-                        add_log(f"⚠️ XGBoost fine-tune fit failed: {e}. Falling back to fresh training.")
-                        model = XGBRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42)
-                        model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], verbose=False)
-                    else:
-                        raise e
+                if is_multi_output:
+                    from sklearn.multioutput import MultiOutputRegressor
+                    base_xgb = XGBRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42)
+                    model = MultiOutputRegressor(base_xgb)
+                    model.fit(X_train_df, y_train)
+                else:
+                    model = XGBRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42)
+                    try:
+                        model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], verbose=False, xgb_model=_xgb_init)
+                    except ValueError as e:
+                        if is_fine_tune and "feature" in str(e).lower():
+                            add_log(f"⚠️ XGBoost fine-tune fit failed: {e}. Falling back to fresh training.")
+                            model = XGBRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42)
+                            model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], verbose=False)
+                        else:
+                            raise e
                 start_time = time.time()
                 y_pred = model.predict(X_test_df)
                 end_time = time.time()
                 final_latency = max(1.0, (end_time - start_time) / max(1, len(X_test)) * 1000)
-                if is_multi_output and (y_pred.ndim == 1 or y_pred.shape[1] == 1):
-                    padded = np.zeros((len(y_pred), y_test.shape[1])); padded[:, 0] = y_pred.ravel(); y_pred = padded
                 if prediction_target in ("advanced_setup", "multi_task"):
                     y_dir_t = np.round(y_test[:, 0] if is_multi_output else y_test.ravel()).astype(int)
                     y_dir_p = ((y_pred[:, 0] if (y_pred.ndim > 1 and y_pred.shape[1] > 1) else y_pred.ravel()) >= 0.5).astype(int)
                     process_metrics(calculate_classification_metrics(y_dir_t, y_dir_p), True)
+                    if y_pred.ndim > 1 and y_pred.shape[1] > 1 and y_test.ndim > 1 and y_test.shape[1] > 1:
+                        process_metrics(calculate_regression_metrics(y_test[:, 1:], y_pred[:, 1:]), False)
                 else:
                     process_metrics(calculate_regression_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), False)
                 
@@ -2289,13 +2461,14 @@ def train_model_task(job_id: str, db: Session):
                 model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
                 config=config, job=job, add_log=add_log, process_metrics=process_metrics,
                 calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None
+                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None,
+                check_cancelled=check_cancelled, db=db
             )
         elif job.algorithm == "LightGBM":
             add_log(f"Training LightGBM ({prediction_target.capitalize()})...")
             import lightgbm as lgb
             _lgb_init = None
-            if is_fine_tune:
+            if is_fine_tune and not is_multi_output:
                 try:
                     _lgb_init = joblib.load(_prev_path)
                     add_log(f"✅ Fine-Tuning LightGBM: continuing from previous model")
@@ -2304,7 +2477,7 @@ def train_model_task(job_id: str, db: Session):
             y_tr_fit = y_train[:, 0] if is_multi_output else y_train.ravel()
             y_te_fit = y_test[:, 0] if is_multi_output else y_test.ravel()
             if prediction_target == "classification":
-                model = lgb.LGBMClassifier(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42, verbose=-1, class_weight='balanced')
+                model = lgb.LGBMClassifier(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, num_leaves=num_leaves, random_state=42, verbose=-1, class_weight='balanced')
                 # FIX: Use DataFrame (X_train_df) so feature names are preserved -> eliminates warning spam
                 model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], init_model=_lgb_init)
                 start_time = time.time()
@@ -2315,18 +2488,24 @@ def train_model_task(job_id: str, db: Session):
                     padded = np.zeros((len(y_pred), y_test.shape[1])); padded[:, 0] = y_pred.ravel(); y_pred = padded
                 process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), True)
             else:
-                model = lgb.LGBMRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, random_state=42, verbose=-1)
-                model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], init_model=_lgb_init)
+                if is_multi_output:
+                    from sklearn.multioutput import MultiOutputRegressor
+                    base_lgb = lgb.LGBMRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, num_leaves=num_leaves, random_state=42, verbose=-1)
+                    model = MultiOutputRegressor(base_lgb)
+                    model.fit(X_train_df, y_train)
+                else:
+                    model = lgb.LGBMRegressor(n_estimators=epochs, learning_rate=learning_rate, max_depth=max_depth, num_leaves=num_leaves, random_state=42, verbose=-1)
+                    model.fit(X_train_df, y_tr_fit, eval_set=[(X_test_df, y_te_fit)], init_model=_lgb_init)
                 start_time = time.time()
                 y_pred = model.predict(X_test_df)
                 end_time = time.time()
                 final_latency = max(1.0, (end_time - start_time) / max(1, len(X_test)) * 1000)
-                if is_multi_output and (y_pred.ndim == 1 or y_pred.shape[1] == 1):
-                    padded = np.zeros((len(y_pred), y_test.shape[1])); padded[:, 0] = y_pred.ravel(); y_pred = padded
                 if prediction_target in ("advanced_setup", "multi_task"):
                     y_dir_t = np.round(y_test[:, 0] if is_multi_output else y_test.ravel()).astype(int)
                     y_dir_p = ((y_pred[:, 0] if (y_pred.ndim > 1 and y_pred.shape[1] > 1) else y_pred.ravel()) >= 0.5).astype(int)
                     process_metrics(calculate_classification_metrics(y_dir_t, y_dir_p), True)
+                    if y_pred.ndim > 1 and y_pred.shape[1] > 1 and y_test.ndim > 1 and y_test.shape[1] > 1:
+                        process_metrics(calculate_regression_metrics(y_test[:, 1:], y_pred[:, 1:]), False)
                 else:
                     process_metrics(calculate_regression_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), False)
                 
@@ -2373,18 +2552,24 @@ def train_model_task(job_id: str, db: Session):
                     padded = np.zeros((len(y_pred), y_test.shape[1])); padded[:, 0] = y_pred.ravel(); y_pred = padded
                 process_metrics(calculate_classification_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), True)
             else:
-                model = cb.CatBoostRegressor(iterations=epochs, learning_rate=learning_rate, depth=cb_depth, random_seed=42, verbose=False)
-                model.fit(X_train_df, y_tr_fit, eval_set=(X_test_df, y_te_fit), init_model=_cb_init)
+                if is_multi_output:
+                    from sklearn.multioutput import MultiOutputRegressor
+                    base_cb = cb.CatBoostRegressor(iterations=epochs, learning_rate=learning_rate, depth=cb_depth, random_seed=42, verbose=False)
+                    model = MultiOutputRegressor(base_cb)
+                    model.fit(X_train_df, y_train)
+                else:
+                    model = cb.CatBoostRegressor(iterations=epochs, learning_rate=learning_rate, depth=cb_depth, random_seed=42, verbose=False)
+                    model.fit(X_train_df, y_tr_fit, eval_set=(X_test_df, y_te_fit), init_model=_cb_init)
                 start_time = time.time()
                 y_pred = model.predict(X_test_df)
                 end_time = time.time()
                 final_latency = max(1.0, (end_time - start_time) / max(1, len(X_test)) * 1000)
-                if is_multi_output and (y_pred.ndim == 1 or y_pred.shape[1] == 1):
-                    padded = np.zeros((len(y_pred), y_test.shape[1])); padded[:, 0] = y_pred.ravel(); y_pred = padded
                 if prediction_target in ("advanced_setup", "multi_task"):
                     y_dir_t = np.round(y_test[:, 0] if is_multi_output else y_test.ravel()).astype(int)
                     y_dir_p = ((y_pred[:, 0] if (y_pred.ndim > 1 and y_pred.shape[1] > 1) else y_pred.ravel()) >= 0.5).astype(int)
                     process_metrics(calculate_classification_metrics(y_dir_t, y_dir_p), True)
+                    if y_pred.ndim > 1 and y_pred.shape[1] > 1 and y_test.ndim > 1 and y_test.shape[1] > 1:
+                        process_metrics(calculate_regression_metrics(y_test[:, 1:], y_pred[:, 1:]), False)
                 else:
                     process_metrics(calculate_regression_metrics(y_test if is_multi_output else y_test.ravel(), y_pred), False)
                 
@@ -2425,7 +2610,8 @@ def train_model_task(job_id: str, db: Session):
                 model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
                 config=config, job=job, add_log=add_log, process_metrics=process_metrics,
                 calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None
+                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None,
+                check_cancelled=check_cancelled, db=db
             )
         elif job.algorithm == "1D-CNN":
             add_log("Initializing PyTorch 1D-CNN network...")
@@ -2445,7 +2631,8 @@ def train_model_task(job_id: str, db: Session):
                 model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
                 config=config, job=job, add_log=add_log, process_metrics=process_metrics,
                 calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None
+                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None,
+                check_cancelled=check_cancelled, db=db
             )
         elif job.algorithm == "DeepLOB":
             add_log("Initializing PyTorch DeepLOB network...")
@@ -2465,18 +2652,20 @@ def train_model_task(job_id: str, db: Session):
                 model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
                 config=config, job=job, add_log=add_log, process_metrics=process_metrics,
                 calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None
+                model_path=model_path, previous_model_path=_prev_path if is_fine_tune else None,
+                check_cancelled=check_cancelled, db=db
             )
         elif job.algorithm == "Transformer":
             add_log("🚀 Routing to Advanced ML Engine: Transformer...")
             try:
                 model, model_path, metrics = AdvancedMLEngine.train_transformer(
                     job, df_scaled, features, db, add_log,
-                    previous_model_path=_prev_path if is_fine_tune else None
+                    previous_model_path=_prev_path if is_fine_tune else None,
+                    check_cancelled=check_cancelled
                 )
-                final_latency = 5.0
-                final_accuracy = metrics.get("accuracy", metrics.get("mse"))
-                final_f1 = metrics.get("f1_score", metrics.get("rmse"))
+                final_latency = metrics.get("latency", 5.0)
+                final_accuracy = metrics.get("accuracy", metrics.get("r2_score", metrics.get("mse")))
+                final_f1 = metrics.get("f1_score", metrics.get("rmse", metrics.get("mse")))
                 add_log("✅ Advanced Transformer Training complete.")
             except Exception as e:
                 err_msg = str(e).lower()
@@ -2493,11 +2682,12 @@ def train_model_task(job_id: str, db: Session):
             try:
                 model, model_path, metrics = AdvancedMLEngine.train_tcn(
                     job, df_scaled, features, db, add_log,
-                    previous_model_path=_prev_path if is_fine_tune else None
+                    previous_model_path=_prev_path if is_fine_tune else None,
+                    check_cancelled=check_cancelled
                 )
-                final_latency = 3.0
-                final_accuracy = metrics.get("accuracy", metrics.get("mse", 0))
-                final_f1 = metrics.get("f1_score", metrics.get("rmse", 0))
+                final_latency = metrics.get("latency", 3.0)
+                final_accuracy = metrics.get("accuracy", metrics.get("r2_score", metrics.get("mse", 0)))
+                final_f1 = metrics.get("f1_score", metrics.get("rmse", metrics.get("mse", 0)))
                 add_log("✅ Advanced TCN Training complete.")
             except Exception as e:
                 err_msg = str(e).lower()
@@ -2514,7 +2704,9 @@ def train_model_task(job_id: str, db: Session):
             try:
                 model, model_path, metrics = AdvancedMLEngine.train_tabnet(
                     job, df_scaled, features, db, add_log,
-                    previous_model_path=_prev_path if is_fine_tune else None
+                    previous_model_path=_prev_path if is_fine_tune else None,
+                    X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
+                    check_cancelled=check_cancelled
                 )
                 final_latency = 4.0
                 final_accuracy = metrics.get("accuracy", metrics.get("mse", 0))
@@ -2535,7 +2727,9 @@ def train_model_task(job_id: str, db: Session):
             try:
                 model, model_path, metrics = AdvancedMLEngine.train_autoencoder(
                     job, df_scaled, features, db, add_log,
-                    previous_model_path=_prev_path if is_fine_tune else None
+                    previous_model_path=_prev_path if is_fine_tune else None,
+                    X_train=X_train, X_test=X_test,
+                    check_cancelled=check_cancelled
                 )
                 final_latency = 2.0
                 final_accuracy = metrics.get("accuracy", 1.0)
@@ -2575,7 +2769,7 @@ def train_model_task(job_id: str, db: Session):
                     add_log(f"❌ Advanced {job.algorithm} Error: {e}")
                 raise e
 
-        elif job.algorithm in ["A2C-RL", "DDPG-RL", "DQN-RL", "TD3-RL", "QR-DQN", "CQL", "GAIL", "Decision-Transformer", "Liquid-NN"]:
+        elif job.algorithm in ["A2C-RL", "DDPG-RL", "DQN-RL", "TD3-RL", "QR-DQN", "CQL", "Decision-Transformer", "Liquid-NN"]:
             add_log(f"🚀 Routing to Extended RL Engine: {job.algorithm}...")
             try:
                 from app.services.advanced_ml.extended_rl_engine import ExtendedRLEngine
@@ -2600,7 +2794,7 @@ def train_model_task(job_id: str, db: Session):
                 raise e
 
         elif job.algorithm in ["Mamba SSM", "KAN Network", "JEPA World Model", "Time-LLM", "TTFT", "GNN-RL", "SNN Liquid", "Sparse MoE Router"]:
-            add_log(f"⚡ ROUTING TO NEXT-GEN GOD-TIER ENGINE: {job.algorithm}...")
+            add_log(f"⚡ ROUTING TO NEXT-GEN ENGINE: {job.algorithm}...")
             try:
                 from app.services.nextgen_ml_engine import nextgen_ml_engine
                 
@@ -2618,22 +2812,37 @@ def train_model_task(job_id: str, db: Session):
                 }
                 
                 result = nextgen_ml_engine.train_model(algo_key, nextgen_data, config)
-                add_log(f"✨ Next-Gen Model Training Complete! Loss: {result.get('loss', 0.0)}")
-                
-                final_latency = 5.0
-                final_accuracy = 0.98 if prediction_target == "classification" else 0.95
-                final_f1 = 0.97 if prediction_target == "classification" else 0.02
+                add_log(f"✨ Next-Gen Model Training Complete! Train Loss: {result.get('loss', 0.0):.6f}")
                 
                 # Use the real returned Next-Gen model
                 model = result.get("model")
                 if model is None:
                     raise RuntimeError(f"Next-Gen Engine failed to return a model for {job.algorithm}")
+
+                # Compute REAL held-out test metrics (never hardcode fake accuracy/F1)
+                start_eval = time.time()
+                raw_ng_preds = np.asarray(model.predict(X_test))
+                end_eval = time.time()
+                final_latency = max(1.0, (end_eval - start_eval) / max(1, len(X_test)) * 1000)
+
+                if prediction_target == "classification":
+                    raw_1d = raw_ng_preds[:, 0] if (raw_ng_preds.ndim > 1 and raw_ng_preds.shape[1] > 1) else raw_ng_preds.ravel()
+                    probs_ng = 1.0 / (1.0 + np.exp(-np.clip(raw_1d, -50.0, 50.0)))
+                    ng_cls = (probs_ng >= 0.5).astype(int)
+                    process_metrics(calculate_classification_metrics(np.round(y_test.ravel()).astype(int), ng_cls), True)
+                elif prediction_target in ("advanced_setup", "multi_task"):
+                    y_dir_t = np.round(y_test[:, 0] if is_multi_output else y_test.ravel()).astype(int)
+                    dir_raw = raw_ng_preds[:, 0] if (raw_ng_preds.ndim > 1 and raw_ng_preds.shape[1] > 1) else raw_ng_preds.ravel()
+                    ng_cls = (dir_raw >= 0.5).astype(int)
+                    process_metrics(calculate_classification_metrics(y_dir_t, ng_cls), True)
+                    if raw_ng_preds.ndim > 1 and raw_ng_preds.shape[1] > 1 and y_test.ndim > 1 and y_test.shape[1] > 1:
+                        process_metrics(calculate_regression_metrics(y_test[:, 1:], raw_ng_preds[:, 1:]), False)
+                else:
+                    process_metrics(calculate_regression_metrics(y_test.ravel(), raw_ng_preds.ravel()), False)
                 
                 # Update model path and save to disk
                 model_path = model_path.replace(".pkl", ".pt")
                 nextgen_ml_engine.save_model(model, model_path)
-
-
                 
             except Exception as e:
                 err_msg = str(e).lower()
@@ -2648,16 +2857,17 @@ def train_model_task(job_id: str, db: Session):
         else:
             raise ValueError(f"Unsupported algorithm: {job.algorithm}")
             
-        # Generate Explainability Data
-        final_explainability = {}
+        # Generate Explainability Data (preserve metrics already populated by Auto-Encoder / RL engines!)
+        if final_explainability is None:
+            final_explainability = {}
         try:
-            if job.algorithm in ["Random Forest", "XGBoost", "LightGBM", "CatBoost"]:
+            if not is_ensemble and job.algorithm in ["Random Forest", "XGBoost", "LightGBM", "CatBoost"]:
                 add_log("Generating Real Explainability Metrics (SHAP, Feature Importance, etc.)...")
                 set_progress(80.0)
                 is_cls = prediction_target in ("classification", "advanced_setup", "multi_task")
                 final_explainability = generate_real_explainability(model, X_test, y_test if is_multi_output else y_test.ravel(), y_pred, features, is_classification=is_cls)
-                if is_ensemble and ensemble_fi_list is not None:
-                    final_explainability["featureImportance"] = ensemble_fi_list
+            elif is_ensemble and ensemble_fi_list is not None:
+                final_explainability["featureImportance"] = ensemble_fi_list
             
             elif job.algorithm in ["LSTM", "GRU", "1D-CNN", "DeepLOB"]:
                 add_log("Generating Basic Explainability Metrics for Deep Learning model...")
@@ -2809,7 +3019,7 @@ def train_model_task(job_id: str, db: Session):
             elif ensemble_method == "voting":
                 smart_algorithm = "Voting Ensemble"
             elif ensemble_method == "stacking":
-                meta = config.get("metaModel", "Logistic Regression")
+                meta = config.get("meta_model") or config.get("metaModel") or "Logistic Regression"
                 smart_algorithm = f"Stacking Ensemble ({meta})"
             else:
                 smart_algorithm = "Ensemble"
@@ -2821,15 +3031,90 @@ def train_model_task(job_id: str, db: Session):
             
         final_auto_name = f"{job.symbol} {smart_algorithm} Auto"
 
+        # ── Save Canonical Auxiliary Artifacts (single deduplicated set: .scaler / .scaler_y / .pca) ──
+        rl_algos_set = {"PPO-RL", "SAC-RL", "A2C-RL", "DDPG-RL", "DQN-RL", "TD3-RL", "QR-DQN", "CQL", "GAIL", "Decision-Transformer", "Liquid-NN"}
+        base_artifact_path = os.path.splitext(model_path)[0]
+        scaler_save_path = None
+        scaler_y_save_path = None
+        pca_save_path = None
+        try:
+            rl_scaler_candidate = base_artifact_path + ".scaler"
+            if job.algorithm in rl_algos_set and os.path.exists(rl_scaler_candidate):
+                # RL engines already saved their fitted StandardScaler at the canonical .scaler path — do NOT overwrite!
+                scaler_save_path = rl_scaler_candidate
+                add_log(f"✅ Preserving RL Scaler at: {scaler_save_path}")
+            elif scaler_x is not None:
+                scaler_save_path = base_artifact_path + ".scaler"
+                joblib.dump(scaler_x, scaler_save_path)
+                add_log(f"✅ Scaler saved to: {scaler_save_path}")
+            else:
+                add_log("ℹ️ No feature scaler used (scaling_method='none'); omitting scaler_path from metadata.")
+
+            if scaler_y is not None:
+                scaler_y_save_path = base_artifact_path + ".scaler_y"
+                joblib.dump(scaler_y, scaler_y_save_path)
+                add_log(f"✅ Target Scaler saved to: {scaler_y_save_path}")
+
+            if pca_model_data is not None:
+                pca_save_path = base_artifact_path + ".pca"
+                joblib.dump(pca_model_data, pca_save_path)
+                add_log(f"✅ PCA model saved to: {pca_save_path}")
+        except Exception as _sc_ex:
+            add_log(f"⚠️ Scaler/PCA save failed (non-critical): {_sc_ex}")
+
+        # ── Build Metadata Path & Payload BEFORE ModelVersion creation so metadata_path is set atomically ──
+        metadata_path = base_artifact_path + ".json"
+        trade_feats = config.get("trade_features", [])
+        if config.get("dataset_type") == "hybrid_deep":
+            trade_feats = config.get("hybrid_deep_trade_features", trade_feats)
+
+        is_clf_meta = prediction_target in ("classification", "multi_task", "advanced_setup")
+        metadata_payload = {
+            "features":          features,
+            "dataset_type":      config.get("dataset_type", "ohlcv"),
+            "market_type":       getattr(job, "market_type", "crypto") or "crypto",
+            "indicators":        config.get("indicators", []),
+            "l2_features":       config.get("l2_features", []),
+            "trade_features":    trade_feats,
+            "timeframe":         job.timeframe,
+            "symbol":            job.symbol,
+            "prediction_target": prediction_target,
+            "target_column":     config.get("target_column", ""),
+            "setup_type":        config.get("setup_type", ""),
+            "training_mode":     config.get("training_mode", ""),
+            "algorithm":         smart_algorithm,
+            "epochs":            config.get("epochs", 100),
+            "cv_result":         cv_result,
+            "plp_features":      config.get("plp_features", []),
+            "accuracy":          final_accuracy if is_clf_meta else None,
+            "f1_score":          final_f1 if is_clf_meta else None,
+            "r2_score":          final_accuracy if not is_clf_meta else None,
+            "mse":               final_f1 if not is_clf_meta else None,
+            "rmse":              final_f1 if not is_clf_meta else None,
+            "latency":           final_latency,
+        }
+        if scaler_save_path is not None:
+            metadata_payload["scaler_path"] = scaler_save_path
+        if scaler_y_save_path is not None:
+            metadata_payload["scaler_y_path"] = scaler_y_save_path
+        if pca_save_path is not None:
+            metadata_payload["pca_path"] = pca_save_path
+
+        with open(metadata_path, "w") as f:
+            json.dump(metadata_payload, f)
+
         if target_model_id:
-            # We are auto-retraining an existing model
-            db_model = db.query(models.CustomMLModel).filter(models.CustomMLModel.id == target_model_id).first()
+            # Retraining an existing model (strictly enforce user ownership!)
+            db_model = db.query(models.CustomMLModel).filter(
+                models.CustomMLModel.id == target_model_id,
+                models.CustomMLModel.user_id == job.user_id,
+            ).first()
             if not db_model:
-                raise Exception(f"Target model {target_model_id} not found.")
+                raise PermissionError(f"Target model {target_model_id} not found or not owned by user.")
             
-            # Find the latest version to increment
+            # Find the latest version to increment cleanly without float drift
             last_v = db.query(models.ModelVersion).filter(models.ModelVersion.model_id == target_model_id).order_by(models.ModelVersion.version.desc()).first()
-            new_v_num = (last_v.version + 0.1) if last_v else 1.0
+            new_v_num = round(float(last_v.version) + 0.1, 1) if last_v else 1.0
             version_id = f"v{new_v_num:.1f}-{timestamp}"
             
             db_version = models.ModelVersion(
@@ -2838,6 +3123,7 @@ def train_model_task(job_id: str, db: Session):
                 version=new_v_num,
                 description=f"Auto-retrained using {smart_algorithm} on {job.symbol}",
                 file_path=model_path,
+                metadata_path=metadata_path,
                 status=models.ModelStatus.READY,
                 accuracy=final_accuracy,
                 f1_score=final_f1,
@@ -2849,11 +3135,17 @@ def train_model_task(job_id: str, db: Session):
             db.flush()
             
             db_model.active_version_id = version_id
-            # Also update model type in case it's a cross-algo transfer
             db_model.model_type = final_model_type
+            # Sync updated auto-retrain settings on retrain
+            if "is_auto_retrain" in config:
+                db_model.is_auto_retrain = 1 if is_auto_retrain else 0
+            if "retrain_interval_hours" in config and config.get("retrain_interval_hours") is not None:
+                db_model.retrain_interval_hours = int(retrain_interval_hours)
+            if "data_lookback_hours" in config and config.get("data_lookback_hours") is not None:
+                db_model.data_lookback_hours = float(lookback_hours)
             registry_id = target_model_id
         else:
-            # We are creating a new model from scratch
+            # Creating a new model from scratch
             custom_model_name = config.get("model_name", "").strip()
             registry_id = f"model_{timestamp}"
 
@@ -2861,6 +3153,7 @@ def train_model_task(job_id: str, db: Session):
                 id=registry_id,
                 name=custom_model_name if custom_model_name else final_auto_name,
                 model_type=final_model_type,
+                market_type=getattr(job, "market_type", "crypto") or "crypto",
                 user_id=job.user_id,
                 active_version_id=None,
                 is_auto_retrain=1 if is_auto_retrain else 0,
@@ -2870,35 +3163,13 @@ def train_model_task(job_id: str, db: Session):
             db.add(db_model)
             db.flush()
             
-            # Add version pointing to model
-            # ── Fix 1: Save Scaler & PCA ────────────────────────────────────────────────
-            scaler_save_path = os.path.join(model_dir, f"scaler_{job.id}.pkl")
-            try:
-                if scaler_x is not None:
-                    joblib.dump(scaler_x, scaler_save_path)
-                    add_log(f"✅ Scaler saved to: {scaler_save_path}")
-                else:
-                    # Save a placeholder string to indicate 'none' scaling
-                    joblib.dump("none", scaler_save_path)
-                    add_log(f"✅ Scaler config saved (none) to: {scaler_save_path}")
-                
-                if scaler_y is not None:
-                    scaler_y_save_path = os.path.join(model_dir, f"scaler_y_{job.id}.pkl")
-                    joblib.dump(scaler_y, scaler_y_save_path)
-                    add_log(f"✅ Target Scaler saved to: {scaler_y_save_path}")
-                
-                if pca_model_data is not None:
-                    pca_save_path = os.path.join(model_dir, f"pca_{job.id}.pkl")
-                    joblib.dump(pca_model_data, pca_save_path)
-                    add_log(f"✅ PCA model saved to: {pca_save_path}")
-            except Exception as _sc_ex:
-                add_log(f"⚠️ Scaler/PCA save failed (non-critical): {_sc_ex}")
             db_version = models.ModelVersion(
                 id=version_id,
                 model_id=registry_id,
                 version=1.0,
                 description=f"Auto-trained using {smart_algorithm} on {job.symbol} {job.timeframe}",
                 file_path=model_path,
+                metadata_path=metadata_path,
                 status=models.ModelStatus.READY,
                 accuracy=final_accuracy,
                 f1_score=final_f1,
@@ -2914,62 +3185,12 @@ def train_model_task(job_id: str, db: Session):
             
         job.output_model_id = registry_id
 
-        # ── Fix 1: Save Scaler & PCA ────────────────────────────────────────────────
+        # Invalidate any stale in-process inference caches for retrained model
         try:
-            scaler_save_path = model_path.replace('.pkl', '.scaler').replace('.pt', '.scaler').replace('.zip', '.scaler')
-            joblib.dump(scaler_x, scaler_save_path)
-            add_log(f"✅ Scaler saved to: {scaler_save_path}")
-            
-            if scaler_y is not None:
-                scaler_y_save_path = model_path.replace('.pkl', '.scaler_y').replace('.pt', '.scaler_y').replace('.zip', '.scaler_y')
-                joblib.dump(scaler_y, scaler_y_save_path)
-                add_log(f"✅ Target Scaler saved to: {scaler_y_save_path}")
-            
-            if pca_model_data is not None:
-                pca_save_path = model_path.replace('.pkl', '.pca').replace('.pt', '.pca').replace('.zip', '.pca')
-                joblib.dump(pca_model_data, pca_save_path)
-                add_log(f"✅ PCA model saved to: {pca_save_path}")
-        except Exception as _sc_ex:
-            add_log(f"⚠️ Scaler/PCA save failed (non-critical): {_sc_ex}")
-            scaler_save_path = None
-
-        # ── Fix 1 + 2: Save enriched metadata ────────────────────────────────
-        metadata_path = model_path.replace(".pkl", ".json").replace(".pt", ".json").replace(".zip", ".json")
-        
-        trade_feats = config.get("trade_features", [])
-        if config.get("dataset_type") == "hybrid_deep":
-            trade_feats = config.get("hybrid_deep_trade_features", trade_feats)
-
-        is_clf_meta = prediction_target in ("classification", "multi_task", "advanced_setup")
-        metadata_payload = {
-            "features":         features,
-            "dataset_type":     config.get("dataset_type", "ohlcv"),
-            "indicators":       config.get("indicators", []),
-            "l2_features":      config.get("l2_features", []),
-            "trade_features":   trade_feats,
-            "timeframe":        job.timeframe,
-            "symbol":           job.symbol,
-            "prediction_target":prediction_target,
-            "target_column":    config.get("target_column", ""),
-            "setup_type":       config.get("setup_type", ""),
-            "training_mode":    config.get("training_mode", ""),
-            "algorithm":        smart_algorithm,
-            "epochs":           config.get("epochs", 100),
-            "scaler_path":      scaler_save_path,
-            "cv_result":        cv_result,
-            "plp_features":     config.get("plp_features", []),
-            "accuracy":         final_accuracy if is_clf_meta else None,
-            "f1_score":         final_f1 if is_clf_meta else None,
-            "r2_score":         final_accuracy if not is_clf_meta else None,
-            "mse":              final_f1 if not is_clf_meta else None,
-            "rmse":             final_f1 if not is_clf_meta else None,
-            "latency":          final_latency
-        }
-        with open(metadata_path, "w") as f:
-            json.dump(metadata_payload, f)
-            
-        db_version.metadata_path = metadata_path
-        db.flush()
+            from app.services.ml_predictor import invalidate_model_cache
+            invalidate_model_cache(model_id=registry_id, model_path=model_path)
+        except Exception:
+            pass
 
         # ── Fix 2: Attach CV scores & Optuna trial history to explainability ─
         if cv_result and final_explainability is not None:
@@ -3029,7 +3250,8 @@ def train_model_task(job_id: str, db: Session):
                     commission=bt_commission,
                     stop_loss=bt_stop_loss,
                     take_profit=bt_take_profit,
-                    add_log=add_log
+                    add_log=add_log,
+                    sequence_length=int(config.get("lookback_window", config.get("sequence_length", 30))),
                 )
 
                 if backtest_result:
@@ -3120,11 +3342,23 @@ def train_model_task(job_id: str, db: Session):
             loop.close()
         except Exception as notif_ex:
             print(f"Telegram success notification failed: {notif_ex}")
+        return True
+
+    except TrainingPausedException:
+        print(f"[train_model_task] Job {job_id} was paused by user. Stopping cleanly.")
+        add_log("⏸️ Training process has been paused by user.")
+        job.status = models.TrainingStatus.PAUSED
+        db.commit()
+        return False
 
     except TrainingCancelledException:
         # Job is already marked FAILED by the cancel API — stop cleanly and notify user.
         print(f"[train_model_task] Job {job_id} was cancelled by user. Stopping cleanly.")
         add_log("🛑 Training process has been stopped by user.")
+        if not job.error_message:
+            job.error_message = "Training cancelled by user."
+        job.status = models.TrainingStatus.FAILED
+        db.commit()
         
         # Send Telegram Cancellation Notification
         try:
@@ -3155,12 +3389,14 @@ def train_model_task(job_id: str, db: Session):
             loop.close()
         except Exception as notif_ex:
             print(f"Telegram cancel notification failed: {notif_ex}")
-
+        return False
 
     except Exception as e:
         if "cancelled" in str(e).lower() and "user" in str(e).lower():
             print(f"[train_model_task] Job {job_id} was cancelled by user. Stopping cleanly.")
             add_log("🛑 Training process has been stopped by user.")
+            if not job.error_message:
+                job.error_message = "Training cancelled by user."
             try:
                 from app.services.notification import NotificationService
                 rows_scraped = 0
@@ -3189,19 +3425,21 @@ def train_model_task(job_id: str, db: Session):
                 print(f"Telegram cancel notification failed: {notif_ex}")
             job.status = models.TrainingStatus.FAILED
             db.commit()
-            return
+            return False
 
         if "paused" in str(e).lower() and "user" in str(e).lower():
             print(f"[train_model_task] Job {job_id} was paused by user. Stopping cleanly.")
             add_log("⏸️ Training process has been paused by user.")
             job.status = models.TrainingStatus.PAUSED
             db.commit()
-            return
+            return False
 
         job.status = models.TrainingStatus.FAILED
+        job.error_message = str(e)[:1000]
         add_log(f"ERROR: {e}")
         import traceback
         add_log(traceback.format_exc())
+        db.commit()
         
         # 7. Send Telegram Failure Notification
         try:
@@ -3229,7 +3467,18 @@ def train_model_task(job_id: str, db: Session):
             loop.close()
         except Exception as notif_ex:
             print(f"Telegram failure notification failed: {notif_ex}")
+        return False
             
     finally:
         stop_heartbeat.set()
-        db.commit()
+        if redis_client:
+            try:
+                if redis_client.get(f"job_worker_{job_id}") == worker_id:
+                    redis_client.delete(f"job_worker_{job_id}")
+                redis_client.delete(f"job_hb:{job_id}")
+            except Exception:
+                pass
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()

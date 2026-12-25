@@ -97,45 +97,62 @@ class DatasetMergerService:
         merged_df = merged_df.sort_values(by='timestamp')
 
         # 5. Save the Merged Dataset
+        os.makedirs(MERGED_DIR, exist_ok=True)
         date_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
         merged_filename = f"dataset_merged_{clean_symbol}_{date_str}.csv"
-        merged_filepath = os.path.join(MERGED_DIR, merged_filename)
+        from app.core.storage_isolation import ensure_within_directory
+        merged_filepath = ensure_within_directory(MERGED_DIR, os.path.join(MERGED_DIR, merged_filename))
 
         print(f"[DatasetMerger] Saving merged mega-dataset to {merged_filepath}...")
         merged_df.to_csv(merged_filepath, index=False)
-        
+
         total_rows = len(merged_df)
         print(f"[DatasetMerger] Merge Complete! Total Rows: {total_rows}")
+
+        had_uploaded_csv = bool(uploaded_csv_path and os.path.exists(uploaded_csv_path))
 
         # Clean up the uploaded temp file
         try:
             if uploaded_csv_path and os.path.exists(uploaded_csv_path):
                 os.remove(uploaded_csv_path)
-        except:
+        except Exception:
             pass
 
-        if user_id and db:
-            from app.services.notification import NotificationService
+        if user_id:
+            import threading
             import asyncio
+            from app.db.session import SessionLocal
+            from app.services.notification import NotificationService
+
             msg = f"✅ *Dataset Merge Complete!*\nSymbol: {symbol}\nTotal Rows: {total_rows:,}\nFile: `{merged_filename}`"
-            
-            # Since merge_datasets is synchronous, run the async notification synchronously
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    asyncio.create_task(NotificationService.send_message(db, user_id, msg, parse_mode="Markdown"))
-                else:
-                    loop.run_until_complete(NotificationService.send_message(db, user_id, msg, parse_mode="Markdown"))
-            except RuntimeError:
-                asyncio.run(NotificationService.send_message(db, user_id, msg, parse_mode="Markdown"))
+
+            def _notify_in_bg():
+                notif_db = SessionLocal()
+                try:
+                    asyncio.run(
+                        NotificationService.send_message(
+                            notif_db,
+                            user_id,
+                            msg,
+                            parse_mode="Markdown",
+                            in_app_category="ml_training",
+                            skip_in_app=True,
+                        )
+                    )
+                except Exception as notif_err:
+                    print(f"[DatasetMerger] Notification warning: {notif_err}")
+                finally:
+                    notif_db.close()
+
+            threading.Thread(target=_notify_in_bg, daemon=True).start()
 
         return {
             "status": "success",
             "merged_filename": merged_filename,
             "total_rows": total_rows,
             "sources": {
-                "uploaded_csv": True,
+                "uploaded_csv": had_uploaded_csv,
                 "parquet_archives": len(archive_files),
-                "live_db": True if live_snapshots else False
+                "live_db": bool(live_snapshots)
             }
         }

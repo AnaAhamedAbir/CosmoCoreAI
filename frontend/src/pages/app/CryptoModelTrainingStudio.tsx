@@ -1,9 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { BrainCircuit, Play, Square, Settings, Database, Activity, Terminal, CheckCircle2, XCircle, Loader2, Trash2, Zap, Layers, Check, Target, Cpu, GitCompare, Bookmark, Rocket } from 'lucide-react';
+import { toast } from 'react-hot-toast';
+import { BrainCircuit, Play, Pause, Square, Settings, Database, Activity, Terminal, CheckCircle2, XCircle, Loader2, Trash2, Zap, Layers, Check, Target, Cpu, GitCompare, Bookmark, Rocket } from 'lucide-react';
 import { mlTrainingService, TrainingJob } from '@/services/mlTrainingService';
 import apiClient from '@/services/client';
+import { useSettings } from '@/context/SettingsContext';
+import {
+    ADVANCED_SETUP_SUPPORTED_ALGOS,
+    STUBBED_EXPERIMENTAL_REASON,
+    isRLArchitecture,
+    isStubbedExperimentalAlgo,
+} from '@/components/ml/mlArchitectures';
 import TargetSelection from '@/components/ml/TargetSelection';
 import DatasetSplitConfig from '@/components/ml/DatasetSplitConfig';
 import ForecastConfigurator from '@/components/ml/ForecastConfigurator';
@@ -200,9 +208,123 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
     const [asmcLtf, setAsmcLtf] = useState('15m');
 
     const handleAddCustomFeature = (name: string, formula: string) => {
-        setCustomFeatures(prev => [...prev, { name, formula }]);
-        // Automatically select the newly built feature (simulate addition to active dataset)
-        setSelectedL2Features(prev => [...prev, name]);
+        const cleanName = name.trim();
+        const cleanFormula = formula.trim();
+        if (!cleanName || !cleanFormula) return;
+        setCustomFeatures(prev => {
+            const exists = prev.some(f => f.name === cleanName);
+            if (exists) {
+                return prev.map(f => (f.name === cleanName ? { name: cleanName, formula: cleanFormula } : f));
+            }
+            return [...prev, { name: cleanName, formula: cleanFormula }];
+        });
+    };
+
+    const [pendingAutoMlFeatures, setPendingAutoMlFeatures] = useState<string[]>([]);
+
+    const applyAutoMLFeaturesForDataSource = (features: string[]) => {
+        if (!Array.isArray(features) || features.length === 0) return;
+
+        // Map backend indicator/feature names to Studio indicator IDs
+        const mapToStudioIndicator = (raw: string): string | null => {
+            const directIndicators = [
+                'RSI', 'MACD', 'Stoch', 'ROC', 'CCI', 'WillR', 'MFI', 'VWAP_SD',
+                'SMA', 'EMA', 'BBANDS', 'ATR', 'OBV', 'VWAP', 'CMF', 'ADOSC',
+                'ADX', 'Supertrend', 'Parabolic SAR', 'Keltner Channel', 'Donchian Channel',
+            ];
+            if (directIndicators.includes(raw)) return raw;
+            const upper = raw.toUpperCase();
+            if (upper.startsWith('RSI')) return 'RSI';
+            if (upper.startsWith('MACD')) return 'MACD';
+            if (upper.startsWith('EMA')) return 'EMA';
+            if (upper.startsWith('SMA')) return 'SMA';
+            if (upper.startsWith('BB') || upper.includes('BOLLINGER')) return 'BBANDS';
+            if (upper.startsWith('ATR')) return 'ATR';
+            if (upper.startsWith('ADX')) return 'ADX';
+            if (upper.startsWith('OBV')) return 'OBV';
+            if (upper.startsWith('STOCH')) return 'Stoch';
+            if (upper.startsWith('CCI')) return 'CCI';
+            if (upper.startsWith('ROC')) return 'ROC';
+            if (upper.startsWith('MFI')) return 'MFI';
+            if (upper.startsWith('WILLR')) return 'WillR';
+            if (upper.startsWith('VWAP')) return 'VWAP';
+            if (upper.startsWith('CMF')) return 'CMF';
+            if (upper.startsWith('KELTNER')) return 'Keltner Channel';
+            if (upper.startsWith('DONCHIAN')) return 'Donchian Channel';
+            if (upper.startsWith('SUPERTREND')) return 'Supertrend';
+            if (upper.startsWith('SAR')) return 'Parabolic SAR';
+            return null;
+        };
+
+        const knownTradeFeatureIds = new Set([
+            ...ALL_TRADE_FEATURES.map((f) => f.internal),
+            ...ALL_HYBRID_DEEP_TRADE_FEATURES.map((f) => f.internal),
+        ]);
+        const knownL2FeatureIds = new Set(ALL_L2_FEATURES.map((f) => f.internal));
+
+        const selectedInds = new Set<string>();
+        const selectedTrades = new Set<string>();
+        const selectedL2 = new Set<string>();
+
+        const allowIndicators = ['ohlcv', 'hybrid', 'historical_trades'].includes(dataSource);
+        const allowTrades = ['historical_trades', 'hybrid_deep'].includes(dataSource);
+        const allowL2 = ['l2_orderbook', 'hybrid', 'hybrid_deep'].includes(dataSource);
+
+        features.forEach((f) => {
+            const mappedInd = mapToStudioIndicator(f);
+            if (mappedInd && allowIndicators) {
+                selectedInds.add(mappedInd);
+                return;
+            }
+            if (knownTradeFeatureIds.has(f) && allowTrades) {
+                selectedTrades.add(f);
+                return;
+            }
+            if (allowL2) {
+                if (f.includes('price_1') || f.includes('volume_1')) {
+                    selectedL2.add('Level_1_Imbalance');
+                    selectedL2.add('spread');
+                    selectedL2.add('microprice');
+                    selectedL2.add('obi');
+                } else if (f.match(/_(2|3|4|5)$/)) {
+                    selectedL2.add('Multi_Level_Imbalance_Top5');
+                    selectedL2.add('Depth_Ratio');
+                } else if (f.match(/_(6|7|8|9|10)$/)) {
+                    selectedL2.add('Multi_Level_Imbalance_Top10');
+                    selectedL2.add('Ask_Wall_Distance');
+                    selectedL2.add('Bid_Wall_Distance');
+                } else if (f.match(/_(11|12|13|14|15|16|17|18|19|20)$/)) {
+                    selectedL2.add('Order_Book_Skewness');
+                    selectedL2.add('Imbalance_Momentum');
+                } else if (knownL2FeatureIds.has(f)) {
+                    selectedL2.add(f);
+                }
+            }
+        });
+
+        let appliedCount = 0;
+        if (allowIndicators && selectedInds.size > 0) {
+            setSelectedIndicators(Array.from(selectedInds));
+            appliedCount += selectedInds.size;
+        }
+        if (allowTrades && selectedTrades.size > 0) {
+            if (dataSource === 'hybrid_deep') {
+                setSelectedHybridDeepTradeFeatures(Array.from(selectedTrades));
+            } else {
+                setSelectedTradeFeatures(Array.from(selectedTrades));
+            }
+            appliedCount += selectedTrades.size;
+        }
+        if (allowL2 && selectedL2.size > 0) {
+            setSelectedL2Features(Array.from(selectedL2));
+            appliedCount += selectedL2.size;
+        }
+
+        if (appliedCount > 0) {
+            toast.success(`Applied ${appliedCount} top ${dataSource.replace('_', ' ').toUpperCase()} features`);
+        } else {
+            toast('No directly mappable studio features found for the current data source.', { icon: 'ℹ️' });
+        }
     };
 
     const handleAutoMLSelect = async () => {
@@ -212,64 +334,21 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 timeframe,
                 dataset_type: dataSource
             });
-            if (res.data && res.data.top_features) {
+            if (res.data && Array.isArray(res.data.top_features)) {
                 const features: string[] = res.data.top_features;
-                
-                if (res.data.top_features_with_scores) {
+                if (Array.isArray(res.data.top_features_with_scores) && res.data.top_features_with_scores.length > 0) {
+                    // Defer applying features until the user explicitly clicks "Apply Features" in ShapValueModal
+                    setPendingAutoMlFeatures(features);
                     setShapData(res.data.top_features_with_scores);
                     setShapMethod(res.data.method || "XGBoost + SHAP");
                     setShowShapModal(true);
-                }
-                
-                // Known indicators and trade features mapping
-                const knownIndicators = ['RSI', 'MACD', 'Stoch', 'ROC', 'CCI', 'WillR', 'MFI', 'VWAP_SD', 'SMA', 'EMA', 'BB', 'ATR', 'OBV'];
-                const knownTradeFeatures = ['buy_volume', 'sell_volume', 'trade_count', 'liquidation_volume', 'avg_trade_size', 'volume'];
-                
-                const selectedInds: string[] = [];
-                const selectedTrades: string[] = [];
-                const selectedL2 = new Set<string>();
-                
-                features.forEach(f => {
-                    if (knownIndicators.includes(f)) {
-                        selectedInds.push(f);
-                    } else if (knownTradeFeatures.includes(f)) {
-                        selectedTrades.push(f);
-                    } else {
-                        // Map raw L2 columns to derived features
-                        if (f.includes('price_1') || f.includes('volume_1')) {
-                            selectedL2.add('Level_1_Imbalance');
-                            selectedL2.add('spread');
-                            selectedL2.add('microprice');
-                            selectedL2.add('obi');
-                        }
-                        if (f.match(/_(2|3|4|5)$/)) {
-                            selectedL2.add('Multi_Level_Imbalance_Top5');
-                            selectedL2.add('Depth_Ratio');
-                        }
-                        if (f.match(/_(6|7|8|9|10)$/)) {
-                            selectedL2.add('Multi_Level_Imbalance_Top10');
-                            selectedL2.add('Ask_Wall_Distance');
-                            selectedL2.add('Bid_Wall_Distance');
-                        }
-                        if (f.match(/_(11|12|13|14|15|16|17|18|19|20)$/)) {
-                            selectedL2.add('Order_Book_Skewness');
-                            selectedL2.add('Imbalance_Momentum');
-                        }
-                        selectedL2.add(f);
-                    }
-                });
-                
-                if (selectedInds.length > 0) setSelectedIndicators(selectedInds);
-                if (selectedTrades.length > 0) setSelectedTradeFeatures(selectedTrades);
-                if (selectedL2.size > 0) setSelectedL2Features(Array.from(selectedL2));
-                
-                if (!res.data.top_features_with_scores) {
-                    alert(`✅ AutoML Analysis Complete! Top features distributed smartly across engines. Method: ${res.data.method}`);
+                } else {
+                    applyAutoMLFeaturesForDataSource(features);
                 }
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("AutoML selection failed", error);
-            alert("Failed to run AutoML feature selection.");
+            toast.error(error?.response?.data?.detail || "Failed to run AutoML feature selection.");
         }
     };
     const [shapData, setShapData] = useState<any[]>([]);
@@ -349,17 +428,28 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
     const [mobileTvChartTrigger, setMobileTvChartTrigger] = useState(0);
     const [deployModelId, setDeployModelId] = useState<string | null>(null);
     const { isPhoneMobileUI } = useDeviceProfile();
-    const [mobileColumnTab, setMobileColumnTab] = useState<'all' | 'core' | 'neural' | 'data'>(() =>
-        typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui')
-            ? 'core'
-            : 'all'
-    );
-    useEffect(() => {
-        if (isPhoneMobileUI && mobileColumnTab === 'all') {
-            setMobileColumnTab('core');
+    const { userProfile } = useSettings();
+    const isSuperuser = Boolean(userProfile?.is_superuser);
+    const [mobileColumnTab, setMobileColumnTab] = useState<'all' | 'core' | 'neural' | 'data'>(() => {
+        if (typeof window === 'undefined') return 'all';
+        if (document.documentElement.classList.contains('mobile-phone-ui') || window.innerWidth < 1024) {
+            return 'core';
         }
-    }, [isPhoneMobileUI, mobileColumnTab]);
+        return 'all';
+    });
+    useEffect(() => {
+        if (isPhoneMobileUI) {
+            setMobileColumnTab(prev => (prev === 'all' ? 'core' : prev));
+        } else if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+            setMobileColumnTab('all');
+        }
+    }, [isPhoneMobileUI]);
     const [algoSearchQuery, setAlgoSearchQuery] = useState('');
+
+    // Reset stale merged dataset summary whenever symbol changes
+    useEffect(() => {
+        setMergedResult(null);
+    }, [symbol]);
 
     const activeDatasetFile =
         dataSource === 'l2_orderbook'
@@ -370,14 +460,164 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 ? selectedTradeFile
                 : null;
 
-    const allStudioFeatures = [
-        ...selectedIndicators,
-        ...selectedL2Features,
-        ...selectedTradeFeatures,
-        ...selectedPlpFeatures,
-        ...selectedAltFeatures,
-        ...selectedGodModeFeatures,
-    ];
+    // Strictly scope active features to the active dataSource so OHLCV never leaks L2/Trade/PLP signals
+    const allStudioFeatures = useMemo(() => {
+        const list: string[] = [];
+        if (dataSource === 'ohlcv' || dataSource === 'hybrid' || dataSource === 'historical_trades') {
+            list.push(...selectedIndicators);
+        }
+        if (dataSource === 'l2_orderbook' || dataSource === 'hybrid' || dataSource === 'hybrid_deep') {
+            list.push(...selectedL2Features);
+            list.push(...selectedPlpFeatures);
+        }
+        if (dataSource === 'historical_trades') {
+            list.push(...selectedTradeFeatures);
+        }
+        if (dataSource === 'hybrid_deep') {
+            list.push(...selectedHybridDeepTradeFeatures);
+        }
+        list.push(...selectedAltFeatures);
+        list.push(...selectedGodModeFeatures);
+        list.push(...customFeatures.map((f) => f.name));
+        return Array.from(new Set(list.filter(Boolean)));
+    }, [
+        dataSource,
+        selectedIndicators,
+        selectedL2Features,
+        selectedTradeFeatures,
+        selectedHybridDeepTradeFeatures,
+        selectedPlpFeatures,
+        selectedAltFeatures,
+        selectedGodModeFeatures,
+        customFeatures,
+    ]);
+
+    const correlationFeatures = allStudioFeatures;
+
+    const hydrateStudioConfig = (
+        snapshot: {
+            symbol?: string;
+            timeframe?: string;
+            algorithm?: string;
+            config?: Record<string, any>;
+        },
+        options?: { trackInitial?: boolean },
+    ) => {
+        const trackInitial = Boolean(options?.trackInitial);
+        if (snapshot.symbol && snapshot.symbol !== 'N/A') setSymbol(snapshot.symbol);
+        if (snapshot.timeframe && snapshot.timeframe !== 'N/A') setTimeframe(snapshot.timeframe);
+        if (snapshot.algorithm && snapshot.algorithm !== 'N/A') {
+            if (!isStubbedExperimentalAlgo(snapshot.algorithm)) {
+                setAlgorithm(snapshot.algorithm);
+            }
+            if (trackInitial) setInitialAlgorithm(snapshot.algorithm);
+        }
+
+        const cfg = snapshot.config || {};
+        const resolvedDataSource = cfg.dataset_type || cfg.data_source;
+        if (resolvedDataSource) setDataSource(resolvedDataSource);
+        if (cfg.exchange) setExchange(cfg.exchange);
+        if (typeof cfg.model_name === 'string' && !trackInitial) setModelName(cfg.model_name);
+        if (typeof cfg.epochs === 'number' && Number.isFinite(cfg.epochs)) setEpochs(cfg.epochs);
+        if (typeof cfg.learning_rate === 'number' && Number.isFinite(cfg.learning_rate)) setLearningRate(cfg.learning_rate);
+        if (typeof cfg.max_depth === 'number' && Number.isFinite(cfg.max_depth)) setMaxDepth(cfg.max_depth);
+        if (cfg.prediction_target) setPredictionTarget(cfg.prediction_target);
+        if (cfg.eval_metric) setEvalMetric(cfg.eval_metric);
+        if (cfg.split_method) setSplitMethod(cfg.split_method);
+        if (typeof cfg.purge_length === 'number' && Number.isFinite(cfg.purge_length)) setPurgeLength(cfg.purge_length);
+        if (typeof cfg.train_ratio === 'number' && Number.isFinite(cfg.train_ratio)) setTrainRatio(cfg.train_ratio);
+        if (typeof cfg.val_ratio === 'number' && Number.isFinite(cfg.val_ratio)) setValRatio(cfg.val_ratio);
+        if (typeof cfg.test_ratio === 'number' && Number.isFinite(cfg.test_ratio)) setTestRatio(cfg.test_ratio);
+        if (cfg.imbalance_strategy) setImbalanceStrategy(cfg.imbalance_strategy);
+        if (typeof cfg.forecast_horizon === 'number' && Number.isFinite(cfg.forecast_horizon)) setForecastHorizon(cfg.forecast_horizon);
+        if (typeof cfg.lookback_window === 'number' && Number.isFinite(cfg.lookback_window)) setLookbackWindow(cfg.lookback_window);
+        if (typeof cfg.sequence_length === 'number' && Number.isFinite(cfg.sequence_length)) setSequenceLength(cfg.sequence_length);
+        if (typeof cfg.initial_balance === 'number' && Number.isFinite(cfg.initial_balance)) setInitialBalance(cfg.initial_balance);
+        if (typeof cfg.commission === 'number' && Number.isFinite(cfg.commission)) setTradingFees(cfg.commission);
+        if (typeof cfg.slippage === 'number' && Number.isFinite(cfg.slippage)) setSlippage(cfg.slippage);
+        if (typeof cfg.max_allowed_drawdown === 'number' && Number.isFinite(cfg.max_allowed_drawdown)) setMaxAllowedDrawdown(cfg.max_allowed_drawdown);
+        if (typeof cfg.fee_threshold === 'number' && Number.isFinite(cfg.fee_threshold)) setFeeThreshold(cfg.fee_threshold);
+
+        if (cfg.missing_data_strategy) setMissingDataStrategy(cfg.missing_data_strategy);
+        if (typeof cfg.missing_data_threshold === 'number' && Number.isFinite(cfg.missing_data_threshold)) setMissingDataThreshold(cfg.missing_data_threshold);
+        if (cfg.outlier_removal) setOutlierRemoval(cfg.outlier_removal);
+        if (cfg.scaling_method) setScalingMethod(cfg.scaling_method);
+        if (typeof cfg.apply_pca_collinearity === 'boolean') setApplyPcaCollinearity(cfg.apply_pca_collinearity);
+        if (typeof cfg.apply_shap_selection === 'boolean') setApplyShapSelection(cfg.apply_shap_selection);
+        if (typeof cfg.shap_variance_threshold === 'number' && Number.isFinite(cfg.shap_variance_threshold)) setShapVarianceThreshold(cfg.shap_variance_threshold);
+        if (typeof cfg.auto_feature_selection === 'boolean') setAutoFeatureSelection(cfg.auto_feature_selection);
+        if (typeof cfg.auto_feature_count === 'number' && Number.isFinite(cfg.auto_feature_count)) setAutoFeatureCount(cfg.auto_feature_count);
+        if (typeof cfg.fractional_diff === 'boolean') setFractionalDiff(cfg.fractional_diff);
+        if (typeof cfg.fractional_d_value === 'number' && Number.isFinite(cfg.fractional_d_value)) setFractionalDValue(cfg.fractional_d_value);
+        if (cfg.augmentation_strategy) setAugmentationStrategy(cfg.augmentation_strategy);
+        if (typeof cfg.augmentation_factor === 'number' && Number.isFinite(cfg.augmentation_factor)) setAugmentationFactor(cfg.augmentation_factor);
+        if (typeof cfg.augmentation_samples === 'number' && Number.isFinite(cfg.augmentation_samples)) setAugmentationSamples(cfg.augmentation_samples);
+        if (typeof cfg.use_clustered_importance === 'boolean') setUseClusteredImportance(cfg.use_clustered_importance);
+        if (typeof cfg.enable_adversarial === 'boolean') setEnableAdversarial(cfg.enable_adversarial);
+        if (typeof cfg.adversarial_epsilon === 'number' && Number.isFinite(cfg.adversarial_epsilon)) setAdversarialEpsilon(cfg.adversarial_epsilon);
+
+        if (typeof cfg.is_auto_retrain === 'boolean') setIsAutoRetrain(cfg.is_auto_retrain);
+        if (typeof cfg.retrain_interval_hours === 'number' && Number.isFinite(cfg.retrain_interval_hours)) setRetrainInterval(cfg.retrain_interval_hours);
+        if (typeof cfg.data_lookback_hours === 'number' && Number.isFinite(cfg.data_lookback_hours)) setDataLookback(cfg.data_lookback_hours);
+        if (typeof cfg.enable_ewc === 'boolean') setEnableEwc(cfg.enable_ewc);
+        if (typeof cfg.ewc_lambda === 'number' && Number.isFinite(cfg.ewc_lambda)) setEwcLambda(cfg.ewc_lambda);
+
+        if (cfg.ohlcv_start_date) setOhlcvStartDate(cfg.ohlcv_start_date);
+        if (cfg.ohlcv_end_date) setOhlcvEndDate(cfg.ohlcv_end_date);
+        if (typeof cfg.resample_l2 === 'boolean') setIsResampleL2(cfg.resample_l2);
+        if (cfg.l2_processing_mode === 'raw' || cfg.l2_processing_mode === 'bars') setL2ProcessingMode(cfg.l2_processing_mode);
+        if (cfg.bar_type) setTradeBarType(cfg.bar_type);
+        if (cfg.bar_size) setTradeBarSize(cfg.bar_size);
+        if (cfg.volume_threshold !== undefined && cfg.volume_threshold !== null) setTradeVolumeThreshold(String(cfg.volume_threshold));
+        if (cfg.execution_strategy) setExecutionStrategy(cfg.execution_strategy);
+        if (typeof cfg.iceberg_slices === 'number' && Number.isFinite(cfg.iceberg_slices)) setIcebergSlices(cfg.iceberg_slices);
+        if (typeof cfg.twap_duration_minutes === 'number' && Number.isFinite(cfg.twap_duration_minutes)) setTwapDuration(cfg.twap_duration_minutes);
+        if (cfg.asmc_htf) setAsmcHtf(cfg.asmc_htf);
+        if (cfg.asmc_ltf) setAsmcLtf(cfg.asmc_ltf);
+
+        if (typeof cfg.use_automl === 'boolean') setUseAutoML(cfg.use_automl);
+        if (typeof cfg.automl_trials === 'number' && Number.isFinite(cfg.automl_trials)) setAutomlTrials(cfg.automl_trials);
+        if (typeof cfg.is_ensemble === 'boolean') setIsEnsemble(cfg.is_ensemble);
+        if (cfg.ensemble_method === 'voting' || cfg.ensemble_method === 'stacking' || cfg.ensemble_method === 'rl_moe') {
+            setEnsembleMethod(cfg.ensemble_method);
+        }
+        if (Array.isArray(cfg.base_models)) {
+            const safeBase = cfg.base_models.filter((m: string) => !isStubbedExperimentalAlgo(m));
+            if (safeBase.length > 0) setBaseModels(safeBase);
+        }
+        if (cfg.meta_model || cfg.metaModel) setMetaModel(cfg.meta_model || cfg.metaModel);
+        if (cfg.voting_strategy === 'hard' || cfg.voting_strategy === 'soft') setVotingStrategy(cfg.voting_strategy);
+        if (typeof cfg.auto_optimize_weights === 'boolean') setAutoOptimizeWeights(cfg.auto_optimize_weights);
+        if (typeof cfg.feature_subspacing === 'boolean') setFeatureSubspacing(cfg.feature_subspacing);
+        if (['PPO', 'SAC', 'A2C', 'DDPG', 'TD3'].includes(cfg.rlAlgorithm)) setRlAlgorithm(cfg.rlAlgorithm);
+        if (['PnL', 'Sharpe', 'Sortino'].includes(cfg.moeRewardTarget)) setMoeRewardTarget(cfg.moeRewardTarget);
+        if (cfg.moeMode === 'preset' || cfg.moeMode === 'custom') setMoeMode(cfg.moeMode);
+
+        if (Array.isArray(cfg.indicators)) {
+            setSelectedIndicators(cfg.indicators);
+            if (trackInitial) setInitialLoadedIndicators(cfg.indicators);
+        }
+        if (Array.isArray(cfg.l2_features)) {
+            setSelectedL2Features(cfg.l2_features);
+            if (trackInitial) setInitialLoadedL2Features(cfg.l2_features);
+        }
+        if (Array.isArray(cfg.trade_features)) {
+            setSelectedTradeFeatures(cfg.trade_features);
+            setSelectedHybridDeepTradeFeatures(cfg.trade_features);
+            if (trackInitial) setInitialLoadedTradeFeatures(cfg.trade_features);
+        }
+        if (Array.isArray(cfg.hybrid_deep_trade_features)) {
+            setSelectedHybridDeepTradeFeatures(cfg.hybrid_deep_trade_features);
+            if (trackInitial) setInitialLoadedTradeFeatures(cfg.hybrid_deep_trade_features);
+        }
+        if (Array.isArray(cfg.plp_features)) {
+            setSelectedPlpFeatures(cfg.plp_features);
+            if (trackInitial) setInitialLoadedPlpFeatures(cfg.plp_features);
+        }
+        if (Array.isArray(cfg.alt_features)) setSelectedAltFeatures(cfg.alt_features);
+        if (Array.isArray(cfg.god_mode_features)) setSelectedGodModeFeatures(cfg.god_mode_features);
+        if (Array.isArray(cfg.custom_features)) setCustomFeatures(cfg.custom_features);
+    };
 
     const handleApplyPresetOrCloneConfig = (snapshot: {
         symbol: string;
@@ -385,31 +625,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         algorithm: string;
         config: Record<string, any>;
     }) => {
-        if (snapshot.symbol) setSymbol(snapshot.symbol);
-        if (snapshot.timeframe) setTimeframe(snapshot.timeframe);
-        if (snapshot.algorithm) setAlgorithm(snapshot.algorithm);
-        const cfg = snapshot.config || {};
-        if (cfg.dataset_type) setDataSource(cfg.dataset_type);
-        if (cfg.exchange) setExchange(cfg.exchange);
-        if (typeof cfg.epochs === 'number') setEpochs(cfg.epochs);
-        if (typeof cfg.learning_rate === 'number') setLearningRate(cfg.learning_rate);
-        if (typeof cfg.max_depth === 'number') setMaxDepth(cfg.max_depth);
-        if (cfg.prediction_target) setPredictionTarget(cfg.prediction_target);
-        if (cfg.eval_metric) setEvalMetric(cfg.eval_metric);
-        if (cfg.split_method) setSplitMethod(cfg.split_method);
-        if (typeof cfg.is_auto_retrain === 'boolean') setIsAutoRetrain(cfg.is_auto_retrain);
-        if (typeof cfg.retrain_interval_hours === 'number') setRetrainInterval(cfg.retrain_interval_hours);
-        if (Array.isArray(cfg.indicators)) setSelectedIndicators(cfg.indicators);
-        if (Array.isArray(cfg.l2_features)) setSelectedL2Features(cfg.l2_features);
-        if (Array.isArray(cfg.trade_features)) {
-            setSelectedTradeFeatures(cfg.trade_features);
-            setSelectedHybridDeepTradeFeatures(cfg.trade_features);
-        }
-        if (Array.isArray(cfg.hybrid_deep_trade_features)) {
-            setSelectedHybridDeepTradeFeatures(cfg.hybrid_deep_trade_features);
-        }
-        if (Array.isArray(cfg.plp_features)) setSelectedPlpFeatures(cfg.plp_features);
-        if (Array.isArray(cfg.alt_features)) setSelectedAltFeatures(cfg.alt_features);
+        hydrateStudioConfig(snapshot, { trackInitial: false });
     };
 
     React.useEffect(() => {
@@ -420,101 +636,101 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
     }, [algorithm, predictionTarget]);
 
     useEffect(() => {
-        if (retrainModelId) {
-            setIsRetrainMode(true);
-            mlModelsService.getModelConfig(retrainModelId).then((config: any) => {
-                if (config.model_name) setRetrainModelName(config.model_name);
-                if (config.symbol) setSymbol(config.symbol);
-                if (config.timeframe) setTimeframe(config.timeframe);
-                if (config.algorithm) {
-                    setAlgorithm(config.algorithm);
-                    setInitialAlgorithm(config.algorithm);
-                }
-                if (config.config?.indicators) {
-                    setSelectedIndicators(config.config.indicators);
-                    setInitialLoadedIndicators(config.config.indicators);
-                }
-                if (config.config?.l2_features) {
-                    setSelectedL2Features(config.config.l2_features);
-                    setInitialLoadedL2Features(config.config.l2_features);
-                }
-                if (config.config?.trade_features) {
-                    setSelectedTradeFeatures(config.config.trade_features);
-                    setSelectedHybridDeepTradeFeatures(config.config.trade_features);
-                    setInitialLoadedTradeFeatures(config.config.trade_features);
-                }
-                if (config.config?.plp_features) {
-                    setSelectedPlpFeatures(config.config.plp_features);
-                    setInitialLoadedPlpFeatures(config.config.plp_features);
-                }
-                if (config.config?.alt_features) {
-                    setSelectedAltFeatures(config.config.alt_features);
-                }
-                if (config.config?.dataset_type) setDataSource(config.config.dataset_type);
-                if (config.config?.exchange) setExchange(config.config.exchange);
-                if (config.config?.epochs) setEpochs(config.config.epochs);
-            }).catch(err => {
-                console.error("Failed to load retrain config", err);
-            });
+        if (!retrainModelId) {
+            setIsRetrainMode(false);
+            setRetrainModelName('');
+            setInitialAlgorithm('');
+            setIsCrossAlgorithmTransfer(false);
+            setInitialLoadedIndicators([]);
+            setInitialLoadedL2Features([]);
+            setInitialLoadedTradeFeatures([]);
+            setInitialLoadedPlpFeatures([]);
+            return;
         }
+        let cancelled = false;
+        setIsRetrainMode(true);
+        mlModelsService.getModelConfig(retrainModelId).then((config: any) => {
+            if (cancelled || !config) return;
+            if (config.model_name) setRetrainModelName(config.model_name);
+            hydrateStudioConfig(config, { trackInitial: true });
+        }).catch(err => {
+            if (!cancelled) {
+                console.error("Failed to load retrain config", err);
+                toast.error(err?.response?.data?.detail || 'Failed to load model config for retraining');
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
     }, [retrainModelId]);
 
     useEffect(() => {
-        const ADVANCED_SETUP_SUPPORTED_ALGOS = [
-            'LSTM', 'GRU', 'TCN', '1D-CNN', 'DeepLOB', 'Transformer', 
-            'PPO-RL', 'SAC-RL', 'DDPG-RL', 'TD3-RL', 'Ensemble Model',
-            'MuZero', 'Meta-RL', 'HRL', 'MAPPO',
-            'Mamba SSM', 'KAN Network', 'JEPA World Model', 'Time-LLM', 'TTFT', 'GNN-RL', 'SNN Liquid', 'Sparse MoE Router'
-        ];
-        
-        if (predictionTarget === 'advanced_setup' && !ADVANCED_SETUP_SUPPORTED_ALGOS.includes(algorithm)) {
+        const effectiveAlgo = isEnsemble ? 'Ensemble Model' : algorithm;
+        if (predictionTarget === 'advanced_setup' && !ADVANCED_SETUP_SUPPORTED_ALGOS.includes(effectiveAlgo)) {
             setPredictionTarget('classification');
         }
-    }, [algorithm, predictionTarget]);
+    }, [algorithm, isEnsemble, predictionTarget]);
 
 
     useEffect(() => {
-        if (dataSource === 'historical_trades') {
-            apiClient.get('/backtest/trade-files').then((res) => {
-                setTradeFiles(res.data);
-                if (res.data.length > 0 && !selectedTradeFile) {
-                    setSelectedTradeFile(res.data[0]);
-                }
-            }).catch(e => console.error("Failed to load trade files", e));
-        }
-    }, [dataSource, selectedTradeFile]);
+        if (dataSource !== 'historical_trades') return;
+        let cancelled = false;
+        apiClient.get('/backtest/trade-files').then((res) => {
+            if (cancelled) return;
+            const files: string[] = Array.isArray(res.data) ? res.data : [];
+            setTradeFiles(files);
+            setSelectedTradeFile(prev => (prev && files.includes(prev) ? prev : files[0] || ''));
+        }).catch(e => {
+            if (!cancelled) console.error("Failed to load trade files", e);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [dataSource]);
 
     useEffect(() => {
-        if (dataSource === 'l2_orderbook') {
-            apiClient.get('/model-training/l2-snapshots').then((res) => {
-                setL2SnapshotFiles(res.data);
-                if (!selectedL2File) {
-                    setSelectedL2File('');
-                }
-            }).catch(e => console.error("Failed to load L2 snapshots", e));
-        }
-    }, [dataSource, selectedL2File]);
+        if (dataSource !== 'l2_orderbook') return;
+        let cancelled = false;
+        apiClient.get('/model-training/l2-snapshots').then((res) => {
+            if (cancelled) return;
+            const files: string[] = Array.isArray(res.data) ? res.data : [];
+            setL2SnapshotFiles(files);
+            setSelectedL2File(prev => (prev && files.includes(prev) ? prev : ''));
+        }).catch(e => {
+            if (!cancelled) console.error("Failed to load L2 snapshots", e);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [dataSource]);
 
     useEffect(() => {
-        if (dataSource === 'hybrid_deep') {
-            apiClient.get('/model-training/hybrid-snapshots').then((res) => {
-                setHybridSnapshotFiles(res.data);
-            }).catch(e => console.error("Failed to load hybrid snapshots", e));
-        }
+        if (dataSource !== 'hybrid_deep') return;
+        let cancelled = false;
+        apiClient.get('/model-training/hybrid-snapshots').then((res) => {
+            if (cancelled) return;
+            const files: string[] = Array.isArray(res.data) ? res.data : [];
+            setHybridSnapshotFiles(files);
+        }).catch(e => {
+            if (!cancelled) console.error("Failed to load hybrid snapshots", e);
+        });
+        return () => {
+            cancelled = true;
+        };
     }, [dataSource]);
 
     const handleDeleteL2SnapshotFile = async (e: React.MouseEvent) => {
         e.preventDefault();
-        if (!selectedL2File) return;
+        if (!selectedL2File || !isSuperuser) return;
         if (!confirm(`Are you sure you want to delete ${selectedL2File}?`)) return;
         
         try {
-            await apiClient.delete(`/model-training/l2-snapshots/${selectedL2File}`);
+            await apiClient.delete(`/model-training/l2-snapshots/${encodeURIComponent(selectedL2File)}`);
             setL2SnapshotFiles(prev => prev.filter(f => f !== selectedL2File));
             setSelectedL2File('');
-            alert(`✅ Deleted L2 snapshot: ${selectedL2File}`);
+            toast.success(`Deleted L2 snapshot: ${selectedL2File}`);
         } catch (error: any) {
-            alert(`❌ Failed to delete L2 snapshot: ${error?.response?.data?.detail || error.message}`);
+            toast.error(`Failed to delete L2 snapshot: ${error?.response?.data?.detail || error.message}`);
         }
     };
 
@@ -556,20 +772,6 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         { name: 'Kitchen Sink', icon: '🏆', list: ['SMC FVG', 'ICT Killzones', 'Order Blocks', 'Market Structure', 'Wick Rejection', 'VWAP_SD', 'RSI', 'Stoch', 'ROC', 'CCI', 'WillR', 'MFI', 'MACD', 'EMA', 'SMA', 'ADX', 'Supertrend', 'Parabolic SAR', 'BBANDS', 'ATR', 'Keltner Channel', 'Donchian Channel', 'OBV', 'VWAP', 'CMF', 'ADOSC', 'Advanced Trend & Momentum', 'Advanced Volume & Flow', 'Advanced Volatility & Risk', 'Advanced Geometric Cycles', 'Advanced Hedge Fund Confluence'] }
     ];
     const ALGORITHM_CATEGORIES = [
-        { 
-            name: "Econometric & Macro Engines", 
-            desc: "Volatility, Regime Shifts & Probabilistic (Forex Core)", 
-            algos: [
-                { id: 'ARIMA', type: 'Statistical', desc: 'AutoRegressive Integrated Moving Average' },
-                { id: 'VAR', type: 'Statistical', desc: 'Vector AutoRegression for multi-variables' },
-                { id: 'GARCH', type: 'Volatility', desc: 'Predicts market volatility clustering' },
-                { id: 'EGARCH', type: 'Volatility', desc: 'Exponential GARCH for asymmetric shocks' },
-                { id: 'NeuralProphet', type: 'Statistical', desc: 'Facebook Prophet with Neural Networks' },
-                { id: 'HMM', type: 'Regime', desc: 'Hidden Markov Model for market regimes' },
-                { id: 'Markov-Switching', type: 'Regime', desc: 'Detects structural breaks in market' },
-                { id: 'Bayesian NN', type: 'Probabilistic', desc: 'Neural Network with uncertainty estimates' }
-            ] 
-        },
         { 
             name: "Indicator & Tabular Engines", 
             desc: "Fastest. Best for Technical Indicators & L2 Snapshots", 
@@ -623,23 +825,23 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             desc: "Learn from historical or expert trader demonstrations", 
             algos: [
                 { id: 'CQL', type: 'Offline RL', desc: 'Conservative Q-Learning (Learn from history)' },
-                { id: 'GAIL', type: 'Imitation Learning', desc: 'Generative Adversarial Imitation Learning' }
+                { id: 'GAIL', type: 'Imitation Learning', desc: 'Generative Adversarial Imitation Learning', disabled: true, disabledBadge: 'COMING SOON', disabledReason: STUBBED_EXPERIMENTAL_REASON }
             ] 
         },
         { 
             name: "RL: Advanced & Model-Based", 
             desc: "Learns internal environment dynamics and meta-strategies", 
             algos: [
-                { id: 'MuZero', type: 'Model-Based RL', desc: 'Predicts future market states internally' },
-                { id: 'Meta-RL', type: 'Meta-Learning', desc: 'Rapidly adapts to new market regimes' }
+                { id: 'MuZero', type: 'Model-Based RL', desc: 'Predicts future market states internally', disabled: true, disabledBadge: 'COMING SOON', disabledReason: STUBBED_EXPERIMENTAL_REASON },
+                { id: 'Meta-RL', type: 'Meta-Learning', desc: 'Rapidly adapts to new market regimes', disabled: true, disabledBadge: 'COMING SOON', disabledReason: STUBBED_EXPERIMENTAL_REASON }
             ] 
         },
         { 
             name: "RL: Multi-Agent & Hierarchical", 
             desc: "Complex agent interactions and task delegation", 
             algos: [
-                { id: 'HRL', type: 'Hierarchical RL', desc: 'Manager-Worker architecture for risk & execution' },
-                { id: 'MAPPO', type: 'Multi-Agent RL', desc: 'Cooperative multi-agent portfolio management' }
+                { id: 'HRL', type: 'Hierarchical RL', desc: 'Manager-Worker architecture for risk & execution', disabled: true, disabledBadge: 'COMING SOON', disabledReason: STUBBED_EXPERIMENTAL_REASON },
+                { id: 'MAPPO', type: 'Multi-Agent RL', desc: 'Cooperative multi-agent portfolio management', disabled: true, disabledBadge: 'COMING SOON', disabledReason: STUBBED_EXPERIMENTAL_REASON }
             ] 
         },
         { 
@@ -665,6 +867,20 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             ] 
         },
         { 
+            name: "Econometric & Macro Engines", 
+            desc: "Volatility, Regime Shifts & Probabilistic (Forex Core)", 
+            algos: [
+                { id: 'ARIMA', type: 'Statistical', desc: 'AutoRegressive Integrated Moving Average' },
+                { id: 'VAR', type: 'Statistical', desc: 'Vector AutoRegression for multi-variables' },
+                { id: 'GARCH', type: 'Volatility', desc: 'Predicts market volatility clustering' },
+                { id: 'EGARCH', type: 'Volatility', desc: 'Exponential GARCH for asymmetric shocks' },
+                { id: 'NeuralProphet', type: 'Statistical', desc: 'Facebook Prophet with Neural Networks' },
+                { id: 'HMM', type: 'Regime', desc: 'Hidden Markov Model for market regimes' },
+                { id: 'Markov-Switching', type: 'Regime', desc: 'Detects structural breaks in market' },
+                { id: 'Bayesian NN', type: 'Probabilistic', desc: 'Neural Network with uncertainty estimates' }
+            ] 
+        },
+        { 
             name: "Anomaly Detection", 
             desc: "Unsupervised learning for crash/pump detection", 
             algos: [
@@ -681,26 +897,38 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         }
     }, [currentJob?.logs, showTerminal]);
 
-    // Polling logic
+    const isJobPaused = currentJob?.status === 'PAUSED';
+
+    // Polling logic (tracks PENDING, RUNNING, and PAUSED cleanly without deadlocking UI)
     useEffect(() => {
-        let interval: NodeJS.Timeout;
-        if (isTraining && currentJob && ['PENDING', 'RUNNING'].includes(currentJob.status)) {
-            const pollMs = isThermalGuardActive() ? 2000 : 1000;
+        let interval: ReturnType<typeof setInterval> | undefined;
+        let cancelled = false;
+        if (currentJob && ['PENDING', 'RUNNING', 'PAUSED'].includes(currentJob.status)) {
+            const isPausedState = currentJob.status === 'PAUSED';
+            const pollMs = isPausedState ? 3000 : isThermalGuardActive() ? 2000 : 1000;
             interval = setInterval(async () => {
                 try {
                     const latestJob = await mlTrainingService.getJobStatus(currentJob.id);
+                    if (cancelled) return;
                     setCurrentJob(latestJob);
-                    if (['COMPLETED', 'FAILED'].includes(latestJob.status)) {
+                    if (latestJob.status === 'PAUSED') {
                         setIsTraining(false);
-                        clearInterval(interval);
+                    } else if (['PENDING', 'RUNNING'].includes(latestJob.status)) {
+                        setIsTraining(true);
+                    } else if (['COMPLETED', 'FAILED'].includes(latestJob.status)) {
+                        setIsTraining(false);
+                        if (interval) clearInterval(interval);
                     }
                 } catch (error) {
                     console.error("Error fetching job status:", error);
                 }
             }, pollMs);
         }
-        return () => clearInterval(interval);
-    }, [isTraining, currentJob?.id, currentJob?.status]);
+        return () => {
+            cancelled = true;
+            if (interval) clearInterval(interval);
+        };
+    }, [currentJob?.id, currentJob?.status]);
 
     // L2 Scraper Polling logic
     useEffect(() => {
@@ -770,22 +998,38 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         try {
             await apiClient.post(`/model-training/jobs/${hybridScrapeJob.id}/cancel`);
             setHybridScrapeJob(prev => prev ? { ...prev, status: 'FAILED', error_message: 'Cancelled by user' } : null);
+            toast.success('Hybrid collector stopped');
         } catch (error: any) {
-            alert(`Failed to cancel: ${error.message}`);
+            try {
+                const refreshed = await mlTrainingService.getJobStatus(hybridScrapeJob.id);
+                setHybridScrapeJob(refreshed);
+                if (refreshed.status === 'COMPLETED') {
+                    toast.success('Hybrid collector already completed!');
+                    if (dataSource === 'hybrid_deep') {
+                        apiClient.get('/model-training/hybrid-snapshots').then((res) => {
+                            if (Array.isArray(res.data)) setHybridSnapshotFiles(res.data);
+                        }).catch(() => {});
+                    }
+                    return;
+                }
+            } catch {
+                // Ignore refresh failure
+            }
+            toast.error(`Failed to stop collector: ${error?.response?.data?.detail || error.message}`);
         }
     };
 
     const handleDeleteHybridSnapshotFile = async (e: React.MouseEvent) => {
         e.preventDefault();
-        if (!selectedHybridFile) return;
+        if (!selectedHybridFile || !isSuperuser) return;
         if (!confirm(`Are you sure you want to delete ${selectedHybridFile}?`)) return;
         try {
-            await apiClient.delete(`/model-training/hybrid-snapshots/${selectedHybridFile}`);
+            await apiClient.delete(`/model-training/hybrid-snapshots/${encodeURIComponent(selectedHybridFile)}`);
             setHybridSnapshotFiles(prev => prev.filter(f => f !== selectedHybridFile));
             setSelectedHybridFile('');
-            alert(`✅ Deleted Hybrid snapshot: ${selectedHybridFile}`);
+            toast.success(`Deleted Hybrid snapshot: ${selectedHybridFile}`);
         } catch (error: any) {
-            alert(`❌ Failed to delete Hybrid snapshot: ${error?.response?.data?.detail || error.message}`);
+            toast.error(`Failed to delete Hybrid snapshot: ${error?.response?.data?.detail || error.message}`);
         }
     };
 
@@ -801,14 +1045,15 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
 
     const handleStartL2Collector = async () => {
         try {
-            const targetRows = parseInt(manualTargetRows, 10) || targetRowOptions[targetRowsIndex];
+            const rawRows = parseInt(manualTargetRows, 10) || targetRowOptions[targetRowsIndex];
+            const targetRows = Math.max(100, Math.min(5_000_000, Math.round(rawRows)));
             const response = await apiClient.post('/model-training/start-l2-collector', {
                 symbol: symbol,
                 target_rows: targetRows
             });
             setL2ScrapeJob(response.data);
         } catch (error: any) {
-            alert(`❌ Failed to start L2 Collector: ${error.response?.data?.detail || error.message}`);
+            toast.error(`Failed to start L2 Collector: ${error.response?.data?.detail || error.message}`);
         }
     };
 
@@ -818,8 +1063,24 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         try {
             await apiClient.post(`/model-training/jobs/${l2ScrapeJob.id}/cancel`);
             setL2ScrapeJob(prev => prev ? { ...prev, status: 'FAILED', error_message: 'Cancelled by user' } : null);
+            toast.success('L2 collector stopped');
         } catch (error: any) {
-            alert(`Failed to cancel: ${error.message}`);
+            try {
+                const refreshed = await mlTrainingService.getJobStatus(l2ScrapeJob.id);
+                setL2ScrapeJob(refreshed);
+                if (refreshed.status === 'COMPLETED') {
+                    toast.success('L2 collector already completed!');
+                    if (dataSource === 'l2_orderbook') {
+                        apiClient.get('/model-training/l2-snapshots').then((res) => {
+                            if (Array.isArray(res.data)) setL2SnapshotFiles(res.data);
+                        }).catch(() => {});
+                    }
+                    return;
+                }
+            } catch {
+                // Ignore refresh failure
+            }
+            toast.error(`Failed to stop L2 collector: ${error?.response?.data?.detail || error.message}`);
         }
     };
 
@@ -840,7 +1101,35 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         }
     };
 
+    const attachToTrainingJob = async (jobId: string) => {
+        try {
+            const job = await mlTrainingService.getJobStatus(jobId);
+            setCurrentJob(job);
+            setIsTraining(['PENDING', 'RUNNING'].includes(job.status));
+            setShowTerminal(true);
+        } catch (err: any) {
+            toast.error(err?.response?.data?.detail || 'Failed to attach to training job');
+        }
+    };
+
     const handleStartTraining = async () => {
+        if (!isEnsemble && isStubbedExperimentalAlgo(algorithm)) {
+            toast.error(`${algorithm}: ${STUBBED_EXPERIMENTAL_REASON}`);
+            return;
+        }
+        if (isEnsemble && baseModels.some((m) => isStubbedExperimentalAlgo(m))) {
+            toast.error(`Remove Experimental / Coming Soon base models before launching ensemble.`);
+            return;
+        }
+        if (dataSource === 'historical_trades' && !isDeepTraining && !selectedTradeFile) {
+            toast.error('Select a historical trade CSV file or enable Deep Training live scraping.');
+            return;
+        }
+        if (dataSource === 'hybrid_deep' && (isHybridScraping || (!selectedHybridFile && !isIncludeArchived))) {
+            toast.error('Select a Hybrid snapshot file or enable Merge Archived Data before training.');
+            return;
+        }
+
         let finalMergedResult = mergedResult;
 
         if (['l2_orderbook', 'hybrid_deep'].includes(dataSource) && isIncludeArchived && !mergedResult) {
@@ -851,11 +1140,10 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             } catch (error: any) {
                 const errorDetail = error?.response?.data?.detail || error.message;
                 if (errorDetail.includes("No data sources found")) {
-                    alert(`⚠️ No archived data found for ${symbol} yet. Starting training with live data only!`);
-                    // We can proceed with training without the merged file
+                    toast(`No archived data found for ${symbol} yet — proceeding with available data.`, { icon: '⚠️' });
                     finalMergedResult = null;
                 } else {
-                    alert(`❌ Merge failed: ${errorDetail}`);
+                    toast.error(`Merge failed: ${errorDetail}`);
                     setIsMerging(false);
                     return;
                 }
@@ -863,74 +1151,112 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             setIsMerging(false);
         }
 
+        const safeFinite = (val: number, fallback: number, min?: number, max?: number) => {
+            let n = Number.isFinite(val) ? val : fallback;
+            if (min !== undefined) n = Math.max(min, n);
+            if (max !== undefined) n = Math.min(max, n);
+            return n;
+        };
+
         try {
             setIsTraining(true);
             setShowTerminal(true);
             setCurrentJob(null);
             
-            // Fix: Send "Tick" instead of the default timeframe if we are using raw unresampled L2 data
-            const actualTimeframe = (dataSource === 'l2_orderbook' && l2ProcessingMode === 'raw') ? 'Tick' : timeframe;
+            // Honor both isResampleL2 toggle and l2ProcessingMode cleanly
+            const shouldResampleL2 =
+                dataSource === 'hybrid_deep'
+                    ? isResampleL2
+                    : dataSource === 'l2_orderbook'
+                      ? (isResampleL2 || l2ProcessingMode === 'bars')
+                      : dataSource === 'hybrid'
+                        ? true
+                        : undefined;
+            const actualTimeframe =
+                dataSource === 'l2_orderbook' && !shouldResampleL2
+                    ? 'Tick'
+                    : dataSource === 'hybrid_deep' && !isResampleL2
+                      ? 'Tick'
+                      : timeframe;
 
-            // Hybrid Deep always collects at tick level — no resampling needed
-            const hybridDeepTargetRows = parseInt(manualTargetRows, 10) || targetRowOptions[targetRowsIndex];
+            const safeEpochs = Math.round(safeFinite(epochs, 10, 1, 500));
+            const safeLearningRate = safeFinite(learningRate, 0.1, 0.0001, 1.0);
+            const safeMaxDepth = Math.round(safeFinite(maxDepth, 6, 1, 50));
+            const safeSequenceLength = Math.round(safeFinite(sequenceLength, 30, 2, 500));
+            const safeLookbackWindow = Math.round(safeFinite(lookbackWindow, 30, 1, 500));
+            const safeForecastHorizon = Math.round(safeFinite(forecastHorizon, 1, 1, 100));
+            const safeInitialBalance = safeFinite(initialBalance, 10000, 10);
+            const safeTradingFees = safeFinite(tradingFees, 0.02, 0, 5);
+            const safeSlippage = safeFinite(slippage, 0.01, 0, 5);
+            const safeMaxAllowedDrawdown = safeFinite(maxAllowedDrawdown, 0, 0, 100);
+            const safeFractionalD = safeFinite(fractionalDValue, 0.5, 0.05, 1.0);
+            const safeAutomlTrials = Math.round(safeFinite(automlTrials, 20, 5, 100));
+            const safeTrainRatio = Math.round(safeFinite(trainRatio, 70, 50, 90));
+            const safeValRatio = Math.round(safeFinite(valRatio, 15, 5, Math.min(30, 100 - safeTrainRatio)));
+            const safeTestRatio = Math.max(0, 100 - safeTrainRatio - safeValRatio);
+
+            const parsedManualRows = parseInt(manualTargetRows, 10);
+            const hybridDeepTargetRows = Math.round(
+                safeFinite(parsedManualRows, targetRowOptions[targetRowsIndex], 1, 100_000_000)
+            );
 
             const job = await mlTrainingService.startTraining({
                 symbol,
-                timeframe: (dataSource === 'hybrid_deep' && !isResampleL2) ? 'Tick' : actualTimeframe,
+                timeframe: actualTimeframe,
                 algorithm,
                 config: {
                     indicators: (dataSource === 'ohlcv' || dataSource === 'hybrid' || dataSource === 'historical_trades') ? selectedIndicators : [],
-                    epochs,
+                    epochs: safeEpochs,
                     dataset_type: dataSource,
                     use_merged_file: (['l2_orderbook', 'hybrid_deep'].includes(dataSource) && isIncludeArchived && !!finalMergedResult),
                     is_auto_retrain: isAutoRetrain,
                     retrain_interval_hours: isAutoRetrain ? retrainInterval : undefined,
                     enable_ewc: enableEwc,
-                    ewc_lambda: ewcLambda,
-                    data_lookback_hours: dataLookback,
+                    ewc_lambda: safeFinite(ewcLambda, 1.0, 0.01, 100),
+                    data_lookback_hours: safeFinite(dataLookback, 6, 0.05, 720),
                     ohlcv_start_date: (dataSource === 'ohlcv' || dataSource === 'hybrid') ? ohlcvStartDate : undefined,
                     ohlcv_end_date: (dataSource === 'ohlcv' || dataSource === 'hybrid') ? ohlcvEndDate : undefined,
-                    resample_l2: dataSource === 'hybrid_deep' ? isResampleL2 : (dataSource === 'l2_orderbook' ? (l2ProcessingMode === 'bars') : (dataSource === 'hybrid' ? true : undefined)),
+                    resample_l2: shouldResampleL2,
                     prediction_target: predictionTarget,
                     missing_data_strategy: missingDataStrategy,
-                    missing_data_threshold: missingDataThreshold,
+                    missing_data_threshold: safeFinite(missingDataThreshold, 0.2, 0.01, 0.99),
                     auto_feature_selection: autoFeatureSelection,
-                    auto_feature_count: autoFeatureCount,
+                    auto_feature_count: Math.round(safeFinite(autoFeatureCount, 50, 5, 500)),
                     outlier_removal: outlierRemoval,
                     scaling_method: scalingMethod,
                     apply_pca_collinearity: applyPcaCollinearity,
                     apply_shap_selection: applyShapSelection,
-                    shap_variance_threshold: shapVarianceThreshold,
+                    shap_variance_threshold: safeFinite(shapVarianceThreshold, 0.95, 0.5, 0.99),
                     fractional_diff: fractionalDiff,
-                    fractional_d_value: fractionalDValue,
-                    fee_threshold: feeThreshold,
+                    fractional_d_value: safeFractionalD,
+                    fee_threshold: safeFinite(feeThreshold, 0.001, 0, 0.5),
                     augmentation_strategy: augmentationStrategy,
-                    augmentation_factor: augmentationFactor,
-                    augmentation_samples: augmentationSamples,
+                    augmentation_factor: Math.round(safeFinite(augmentationFactor, 2, 1, 5)),
+                    augmentation_samples: Math.round(safeFinite(augmentationSamples, 100000, 1000, 10_000_000)),
                     use_clustered_importance: useClusteredImportance,
                     enable_adversarial: enableAdversarial,
-                    adversarial_epsilon: adversarialEpsilon,
+                    adversarial_epsilon: safeFinite(adversarialEpsilon, 0.01, 0.0001, 1.0),
                     eval_metric: evalMetric,
                     split_method: splitMethod,
-                    purge_length: purgeLength,
-                    train_ratio: trainRatio,
-                    val_ratio: valRatio,
-                    test_ratio: testRatio,
+                    purge_length: Math.round(safeFinite(purgeLength, 5, 1, 100)),
+                    train_ratio: safeTrainRatio,
+                    val_ratio: safeValRatio,
+                    test_ratio: safeTestRatio,
                     imbalance_strategy: imbalanceStrategy,
-                    forecast_horizon: forecastHorizon,
-                    lookback_window: lookbackWindow,
-                    learning_rate: learningRate,
-                    max_depth: maxDepth,
+                    forecast_horizon: safeForecastHorizon,
+                    lookback_window: safeLookbackWindow,
+                    learning_rate: safeLearningRate,
+                    max_depth: safeMaxDepth,
                     model_name: modelName,
-                    initial_balance: initialBalance,
-                    commission: tradingFees,
-                    slippage: slippage,
-                    max_allowed_drawdown: maxAllowedDrawdown,
-                    sequence_length: sequenceLength,
+                    initial_balance: safeInitialBalance,
+                    commission: safeTradingFees,
+                    slippage: safeSlippage,
+                    max_allowed_drawdown: safeMaxAllowedDrawdown,
+                    sequence_length: safeSequenceLength,
                     exchange: exchange,
                     is_deep_training: (dataSource === 'l2_orderbook' || dataSource === 'hybrid' || dataSource === 'historical_trades') ? isDeepTraining : false,
                     target_rows: ((dataSource === 'l2_orderbook' || dataSource === 'hybrid' || dataSource === 'historical_trades') && isDeepTraining)
-                        ? (parseInt(manualTargetRows, 10) || targetRowOptions[targetRowsIndex])
+                        ? hybridDeepTargetRows
                         : (dataSource === 'hybrid_deep' ? hybridDeepTargetRows : 0),
                     l2_features: (dataSource === 'l2_orderbook' || dataSource === 'hybrid' || dataSource === 'hybrid_deep') ? selectedL2Features : [],
                     target_model_id: isRetrainMode ? (retrainModelId || undefined) : undefined,
@@ -953,8 +1279,8 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                     merged_file: (['l2_orderbook', 'hybrid_deep'].includes(dataSource) && isIncludeArchived) ? finalMergedResult?.merged_filename : undefined,
                     // Execution strategy params
                     execution_strategy: executionStrategy,
-                    iceberg_slices: executionStrategy === 'iceberg' ? icebergSlices : undefined,
-                    twap_duration_minutes: executionStrategy === 'twap' ? twapDuration : undefined,
+                    iceberg_slices: executionStrategy === 'iceberg' ? Math.round(safeFinite(icebergSlices, 10, 1, 1000)) : undefined,
+                    twap_duration_minutes: executionStrategy === 'twap' ? Math.round(safeFinite(twapDuration, 30, 1, 1440)) : undefined,
                     // Alternative Data params
                     alt_features: selectedAltFeatures,
                     custom_indicators: customIndicators.filter(ind => ind.isActive),
@@ -962,7 +1288,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                     asmc_htf: asmcHtf,
                     asmc_ltf: asmcLtf,
                     use_automl: useAutoML,
-                    automl_trials: automlTrials,
+                    automl_trials: safeAutomlTrials,
                     is_ensemble: isEnsemble,
                     ensemble_method: isEnsemble ? ensembleMethod : undefined,
                     base_models: isEnsemble ? baseModels : undefined,
@@ -979,12 +1305,40 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             setCurrentJob(job);
 
             // Auto-open visualizer on Desktop/Tablet only (on phones avoid stacking two modals over Live Console)
-            if (!isPhoneMobileUI && !algorithm.includes('-RL') && (isDeepTraining || dataSource === 'hybrid' || dataSource === 'l2_orderbook' || dataSource === 'hybrid_deep')) {
+            if (!isPhoneMobileUI && !isRLArchitecture(algorithm) && (isDeepTraining || dataSource === 'hybrid' || dataSource === 'l2_orderbook' || dataSource === 'hybrid_deep')) {
                 setShowVisualizer(true);
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Failed to start training", error);
             setIsTraining(false);
+            setShowTerminal(false);
+            const detail = error?.response?.data?.detail;
+            const msg = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((d: any) => d?.msg || '').filter(Boolean).join('; ') : error?.message;
+            toast.error(msg || 'Failed to start training job');
+        }
+    };
+
+    const handlePauseTraining = async () => {
+        if (!currentJob || !['PENDING', 'RUNNING'].includes(currentJob.status)) return;
+        try {
+            const updated = await mlTrainingService.pauseTraining(currentJob.id);
+            setCurrentJob(updated);
+            setIsTraining(false);
+            toast.success('Training paused — resume anytime.');
+        } catch (error: any) {
+            toast.error(error?.response?.data?.detail || 'Failed to pause training job.');
+        }
+    };
+
+    const handleResumeTraining = async () => {
+        if (!currentJob || currentJob.status !== 'PAUSED') return;
+        try {
+            const updated = await mlTrainingService.resumeTraining(currentJob.id);
+            setCurrentJob(updated);
+            setIsTraining(true);
+            toast.success('Training resumed!');
+        } catch (error: any) {
+            toast.error(error?.response?.data?.detail || 'Failed to resume training job.');
         }
     };
 
@@ -996,32 +1350,34 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             await mlTrainingService.cancelTraining(currentJob.id);
             setIsTraining(false);
             setCurrentJob(prev => prev ? { ...prev, status: 'FAILED', error_message: 'Training cancelled by user.' } : null);
-        } catch (error) {
+            toast.success('Training job cancelled.');
+        } catch (error: any) {
             console.error("Failed to cancel training", error);
-            alert("Failed to cancel training job.");
+            toast.error(error?.response?.data?.detail || 'Failed to cancel training job.');
         }
     };
 
     const handleClearL2Cache = async () => {
+        if (!isSuperuser) return;
         if (!window.confirm("Are you sure you want to delete all cached L2 orderbook data? This cannot be undone.")) return;
         try {
             setIsClearing(true);
             const res = await apiClient.delete('/system/prune-l2-data');
-            alert(res.data.message || "Cache cleared successfully.");
+            toast.success(res.data.message || "Cache cleared successfully.");
         } catch (error: any) {
             console.error("Failed to clear L2 cache", error);
-            alert("Failed to clear cache: " + (error.response?.data?.detail || error.message));
+            toast.error("Failed to clear cache: " + (error.response?.data?.detail || error.message));
         } finally {
             setIsClearing(false);
         }
     };
 
     const handleDeleteTradeFile = async () => {
-        if (!selectedTradeFile) return;
+        if (!selectedTradeFile || !isSuperuser) return;
         if (!window.confirm(`Are you sure you want to delete ${selectedTradeFile}? This cannot be undone.`)) return;
         
         try {
-            const res = await apiClient.delete(`/backtest/trade-files/${selectedTradeFile}`);
+            const res = await apiClient.delete(`/backtest/trade-files/${encodeURIComponent(selectedTradeFile)}`);
             if (res.data.success) {
                 const updatedFiles = tradeFiles.filter(f => f !== selectedTradeFile);
                 setTradeFiles(updatedFiles);
@@ -1030,11 +1386,11 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 } else {
                     setSelectedTradeFile('');
                 }
-                alert(res.data.message || "File deleted successfully");
+                toast.success(res.data.message || "File deleted successfully");
             }
         } catch (error: any) {
             console.error("Failed to delete trade file", error);
-            alert("Failed to delete file: " + (error.response?.data?.detail || error.message));
+            toast.error("Failed to delete file: " + (error.response?.data?.detail || error.message));
         }
     };
 
@@ -1113,15 +1469,25 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
         { label: 'Metric', value: evalMetric.toUpperCase(), toneClass: 'text-amber-600 dark:text-amber-300' },
     ];
 
+    const isLaunchDisabled =
+        !symbol ||
+        (!isEnsemble && isStubbedExperimentalAlgo(algorithm)) ||
+        (dataSource === 'hybrid_deep' && (isHybridScraping || (!selectedHybridFile && !isIncludeArchived))) ||
+        (dataSource === 'historical_trades' && !isDeepTraining && !selectedTradeFile);
+
+    const safeJobProgress = Number.isFinite(Number(currentJob?.progress))
+        ? Math.max(0, Math.min(100, Number(currentJob?.progress)))
+        : 0;
+
     return (
         <div data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined} className={`cosmo-studio-root h-full flex flex-col ${isPhoneMobileUI ? 'space-y-0 bg-slate-100 dark:bg-[#05070B]' : 'space-y-2.5'} relative overflow-hidden`}>
             {isPhoneMobileUI ? (
                 <MobileStudioHeader
                     variant="crypto"
                     title={isRetrainMode ? 'Fine-Tune ML Studio' : 'Crypto ML Studio'}
-                    statusLabel={isTraining ? 'TRAINING' : isRetrainMode ? 'FINE-TUNE' : 'READY'}
-                    statusTone={isTraining ? 'training' : isRetrainMode ? 'retrain' : 'ready'}
-                    progressPct={currentJob?.progress}
+                    statusLabel={isJobPaused ? 'PAUSED' : isTraining ? 'TRAINING' : isRetrainMode ? 'FINE-TUNE' : 'READY'}
+                    statusTone={isTraining || isJobPaused ? 'training' : isRetrainMode ? 'retrain' : 'ready'}
+                    progressPct={safeJobProgress}
                     hasJob={Boolean(currentJob)}
                     onOpenConsole={() => setShowTerminal(true)}
                     onOpenTools={() => setShowMobileToolsSheet(true)}
@@ -1132,27 +1498,29 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             ) : (
             <>
             {/* Pro SaaS Command Header */}
-            <header className="cosmo-studio-header flex flex-wrap items-center justify-between gap-2.5 z-20 px-3 py-2.5 rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 shadow-sm flex-shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 border border-cyan-500/35 flex items-center justify-center flex-shrink-0">
+            <header className="cosmo-studio-header flex flex-wrap items-center justify-between gap-2 sm:gap-2.5 z-20 px-2.5 py-2 sm:px-3 sm:py-2.5 rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 shadow-sm flex-shrink-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 border border-cyan-500/35 flex items-center justify-center flex-shrink-0">
                         <BrainCircuit className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
                     </div>
                     <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                            <h2 className="text-xs sm:text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
                                 {isRetrainMode ? 'Incremental Model Retraining Studio' : 'Crypto ML Training & Feature Engineering Desk'}
                             </h2>
-                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase tracking-wider border ${
-                                isTraining
+                            <span className={`shrink-0 px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase tracking-wider border ${
+                                isJobPaused
                                     ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
-                                    : isRetrainMode
-                                        ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
-                                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/35'
+                                    : isTraining
+                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35'
+                                        : isRetrainMode
+                                            ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/35'
+                                            : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/35'
                             }`}>
-                                {isTraining ? 'TRAINING ACTIVE' : isRetrainMode ? 'FINE-TUNE MODE' : 'PIPELINE READY'}
+                                {isJobPaused ? 'PAUSED' : isTraining ? 'TRAINING ACTIVE' : isRetrainMode ? 'FINE-TUNE MODE' : 'PIPELINE READY'}
                             </span>
                         </div>
-                        <div className="cosmo-studio-header-sub text-slate-500 dark:text-slate-400 text-[11px] truncate mt-0.5">
+                        <div className="cosmo-studio-header-sub hidden sm:block text-slate-500 dark:text-slate-400 text-[11px] truncate mt-0.5">
                             {isRetrainMode ? (
                                 <>
                                     Target Checkpoint: <span className="text-purple-600 dark:text-purple-300 font-mono font-bold">{retrainModelName || retrainModelId}</span> · Append features or transfer weights
@@ -1165,28 +1533,28 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 </div>
 
                 {/* Phase 3 Studio Pro Action Bar */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                    <WorkerQueueEtaBanner isTraining={isTraining} />
+                <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 w-full sm:w-auto overflow-x-auto hide-scrollbar">
+                    <WorkerQueueEtaBanner isTraining={isTraining} className="shrink-0" />
                     {currentJob && (
                         <button
                             type="button"
                             onClick={() => setShowTerminal(true)}
-                            className="px-3 h-8 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-slate-100 dark:bg-[#0B1120] hover:border-cyan-500/45 text-cyan-600 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 transition-colors cursor-pointer"
+                            className="shrink-0 whitespace-nowrap px-2.5 sm:px-3 h-7 sm:h-8 rounded-xl text-[10px] sm:text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-slate-100 dark:bg-[#0B1120] hover:border-cyan-500/45 text-cyan-600 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 transition-colors cursor-pointer"
                         >
-                            <Terminal className="w-3.5 h-3.5" /> Console ({currentJob.progress.toFixed(0)}%)
+                            <Terminal className="w-3.5 h-3.5" /> Console ({safeJobProgress.toFixed(0)}%)
                         </button>
                     )}
                     <button
                         type="button"
                         onClick={() => setShowCompareModal(true)}
-                        className="px-3 h-8 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 transition-colors cursor-pointer"
+                        className="shrink-0 whitespace-nowrap px-2.5 sm:px-3 h-7 sm:h-8 rounded-xl text-[10px] sm:text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 transition-colors cursor-pointer"
                     >
                         <GitCompare className="w-3.5 h-3.5" /> Compare &amp; Replay
                     </button>
                     <button
                         type="button"
                         onClick={() => setShowPresetsModal(true)}
-                        className="px-3 h-8 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer"
+                        className="shrink-0 whitespace-nowrap px-2.5 sm:px-3 h-7 sm:h-8 rounded-xl text-[10px] sm:text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer"
                     >
                         <Bookmark className="w-3.5 h-3.5" /> Presets / Clone
                     </button>
@@ -1196,86 +1564,86 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             setDeployModelId(currentJob?.output_model_id || null);
                             setShowDeployModal(true);
                         }}
-                        className="px-3 h-8 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                        className="shrink-0 whitespace-nowrap px-2.5 sm:px-3 h-7 sm:h-8 rounded-xl text-[10px] sm:text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
                     >
                         <Rocket className="w-3.5 h-3.5" /> 1-Click Deploy
                     </button>
                 </div>
             </header>
 
-            {/* Institutional Pipeline Telemetry KPI Ribbon */}
-            <div className="cosmo-studio-kpi-ribbon grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 flex-shrink-0">
-                <div className="px-3 py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+            {/* Institutional Pipeline Telemetry KPI Ribbon (compact scrollable strip on <sm to avoid vertical bloat) */}
+            <div className="cosmo-studio-kpi-ribbon flex flex-nowrap overflow-x-auto hide-scrollbar gap-1.5 sm:grid sm:grid-cols-3 lg:grid-cols-5 sm:gap-2 flex-shrink-0">
+                <div className="shrink-0 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">01 · Target Asset</span>
                         <span className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate block">{symbol} · {timeframe}</span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25">
                         {exchange}
                     </span>
                 </div>
-                <div className="px-3 py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+                <div className="shrink-0 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">02 · Neural Engine</span>
                         <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">
                             {isEnsemble ? `Ensemble (${ensembleMethod.toUpperCase()})` : algorithm}
                         </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25">
                         {useAutoML ? `Optuna ${automlTrials}` : `${epochs} ep`}
                     </span>
                 </div>
-                <div className="px-3 py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+                <div className="shrink-0 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">03 · Data &amp; Split</span>
                         <span className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate block">
                             {dataSource.replace('_', ' ').toUpperCase()}
                         </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-100 dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-100 dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800">
                         {trainRatio}/{valRatio}/{testRatio}
                     </span>
                 </div>
-                <div className="px-3 py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+                <div className="shrink-0 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">04 · Feature Matrix</span>
                         <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono truncate block">
                             {allStudioFeatures.length} Active Signals
                         </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25">
                         {applyShapSelection ? `SHAP ${(shapVarianceThreshold * 100).toFixed(0)}%` : 'RAW'}
                     </span>
                 </div>
-                <div className="col-span-2 sm:col-span-1 px-3 py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+                <div className="shrink-0 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">05 · Horizon &amp; Guard</span>
                         <span className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate block">
                             L:{lookbackWindow} → H:+{forecastHorizon}
                         </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25 uppercase">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25 uppercase">
                         {evalMetric}
                     </span>
                 </div>
             </div>
 
             {/* Mobile / Tablet Column Focus Switcher (< lg) */}
-            <div className="flex lg:hidden items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex-shrink-0 overflow-x-auto hide-scrollbar">
+            <div className="flex lg:hidden flex-nowrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#070B14] border border-slate-200 dark:border-slate-800/80 flex-shrink-0 overflow-x-auto hide-scrollbar">
                 {[
+                    { id: 'core', label: '01 · Core' },
+                    { id: 'neural', label: '02 · Neural' },
+                    { id: 'data', label: '03 · Data' },
                     { id: 'all', label: 'All Stages' },
-                    { id: 'core', label: '01 · Core & Split' },
-                    { id: 'neural', label: '02 · Neural Engine' },
-                    { id: 'data', label: '03 · Data & Features' },
                 ].map((t) => (
                     <button
                         key={t.id}
                         type="button"
                         onClick={() => setMobileColumnTab(t.id as any)}
-                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider whitespace-nowrap transition-colors cursor-pointer ${
+                        className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold uppercase tracking-wider whitespace-nowrap transition-colors cursor-pointer ${
                             mobileColumnTab === t.id
                                 ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/35'
-                                : 'text-slate-500 dark:text-slate-400'
+                                : 'text-slate-500 dark:text-slate-400 border border-transparent'
                         }`}
                     >
                         {t.label}
@@ -1287,10 +1655,16 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
 
             <div className="flex-1 flex flex-col min-h-0 relative z-10">
                 {/* Configuration Workbench */}
-                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] ${isPhoneMobileUI ? 'flex-1 min-h-0 rounded-none border-0 p-2 bg-transparent dark:bg-transparent shadow-none' : 'border border-slate-200 dark:border-slate-800/80 rounded-2xl p-3.5 laptop:p-3 shadow-sm h-full'} relative overflow-hidden`}>
-                    <div className={isPhoneMobileUI ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'grid grid-cols-1 lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'}>
+                <div className={`cosmo-studio-workbench w-full flex flex-col bg-white dark:bg-[#070B14] ${isPhoneMobileUI ? 'flex-1 min-h-0 rounded-none border-0 p-2 bg-transparent dark:bg-transparent shadow-none' : 'border border-slate-200 dark:border-slate-800/80 rounded-2xl p-2.5 sm:p-3.5 laptop:p-3 shadow-sm h-full'} relative overflow-hidden`}>
+                    <div className={
+                        isPhoneMobileUI
+                            ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
+                            : mobileColumnTab === 'all'
+                              ? 'flex flex-col lg:grid lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden'
+                              : 'flex flex-col lg:grid lg:grid-cols-3 gap-4 laptop:gap-3.5 flex-1 min-h-0 overflow-hidden'
+                    }>
                         {/* COLUMN 1: Core Parameters */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-cyan-500 overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'core' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : mobileColumnTab === 'all' ? 'shrink-0 lg:shrink lg:h-full rounded-2xl' : 'flex-1 min-h-0 lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-cyan-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-cyan-600 dark:text-cyan-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Settings className="w-4 h-4" /> 01 · Core Parameters &amp; Split
@@ -1300,13 +1674,13 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 </span>
                             </div>
                             <div className={`cosmo-studio-col-body ${isPhoneMobileUI ? 'p-2.5 space-y-3.5 touch-pan-y' : 'p-4 space-y-5'} flex-1 min-h-0 overflow-y-auto custom-scrollbar h-full`}>
-                                <div className={`grid ${isPhoneMobileUI ? 'grid-cols-1 gap-2.5' : 'grid-cols-2 gap-4 items-end'}`}>
-                            <div>
+                                <div className={`grid ${isPhoneMobileUI ? 'grid-cols-1 gap-2.5' : 'grid-cols-1 2xl:grid-cols-2 gap-3 items-end'}`}>
+                            <div className="min-w-0">
                                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Asset & Exchange</label>
                                 <div className={isTraining ? 'opacity-50 pointer-events-none' : ''}>
                                     <HeatmapSymbolSelector 
                                         compact={isPhoneMobileUI}
-                                        fullWidth={isPhoneMobileUI}
+                                        fullWidth
                                         symbol={symbol} 
                                         exchange={exchange} 
                                         onSymbolChange={setSymbol} 
@@ -1334,6 +1708,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             setPredictionTarget={setPredictionTarget}
                             isTraining={isTraining}
                             selectedAlgorithm={algorithm}
+                            isEnsemble={isEnsemble}
                         />
 
                         <ForecastConfigurator
@@ -1614,7 +1989,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
 
                         {/* COLUMN 2: Neural Architecture */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'neural' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : mobileColumnTab === 'all' ? 'shrink-0 lg:shrink lg:h-full rounded-2xl' : 'flex-1 min-h-0 lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-indigo-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Cpu className="w-4 h-4" /> 02 · Neural Architecture
@@ -1716,12 +2091,17 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                     <p className="text-[10px] text-slate-500 font-medium">{category.desc}</p>
                                                 </div>
                                                 <div className="grid grid-cols-1 gap-2">
-                                                    {visibleAlgos.map(algo => (
+                                                    {visibleAlgos.map(algo => {
+                                                        const isDisabledAlgo = Boolean((algo as any).disabled);
+                                                        const disabledBadge = (algo as any).disabledBadge || 'CUDA REQUIRED';
+                                                        const disabledReason = (algo as any).disabledReason || 'This algorithm is currently disabled.';
+                                                        return (
                                                         <div 
                                                             key={algo.id} 
+                                                            title={isDisabledAlgo ? disabledReason : undefined}
                                                             onClick={() => {
-                                                                if ((algo as any).disabled) {
-                                                                    alert((algo as any).disabledReason || "This algorithm is currently disabled.");
+                                                                if (isDisabledAlgo) {
+                                                                    toast.error(`${algo.id}: ${disabledReason}`);
                                                                     return;
                                                                 }
                                                                 if (!isTraining) {
@@ -1731,17 +2111,23 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                                     setAlgorithm(algo.id);
                                                                 }
                                                             }}
-                                                            className={`flex items-start p-3 rounded-xl border cursor-pointer transition-all duration-300 relative overflow-hidden ${algorithm === algo.id ? (isRetrainMode && initialAlgorithm === algo.id ? 'border-purple-500 dark:border-purple-400 bg-purple-500/15 dark:bg-purple-500/20 shadow-[0_0_20px_rgba(168,85,247,0.2)] dark:shadow-[0_0_20px_rgba(168,85,247,0.3)]' : 'border-purple-500 bg-purple-500/10 shadow-[0_0_15px_rgba(168,85,247,0.12)] dark:shadow-[0_0_15px_rgba(168,85,247,0.15)]') : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10'} ${isTraining || (isRetrainMode && !isCrossAlgorithmTransfer && algo.id !== initialAlgorithm) || (algo as any).disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                                            className={`flex items-start p-3 rounded-xl border cursor-pointer transition-all duration-300 relative overflow-hidden ${algorithm === algo.id ? (isRetrainMode && initialAlgorithm === algo.id ? 'border-purple-500 dark:border-purple-400 bg-purple-500/15 dark:bg-purple-500/20 shadow-[0_0_20px_rgba(168,85,247,0.2)] dark:shadow-[0_0_20px_rgba(168,85,247,0.3)]' : 'border-purple-500 bg-purple-500/10 shadow-[0_0_15px_rgba(168,85,247,0.12)] dark:shadow-[0_0_15px_rgba(168,85,247,0.15)]') : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10'} ${isTraining || (isRetrainMode && !isCrossAlgorithmTransfer && algo.id !== initialAlgorithm) || isDisabledAlgo ? 'opacity-50 cursor-not-allowed' : ''}`}
                                                         >
                                                             <div className={`mt-1 w-3.5 h-3.5 rounded-full border flex items-center justify-center flex-shrink-0 ${algorithm === algo.id ? 'border-purple-500 dark:border-purple-400' : 'border-slate-300 dark:border-white/30'}`}>
                                                                 {algorithm === algo.id && <div className="w-1.5 h-1.5 rounded-full bg-purple-500 dark:bg-purple-400 shadow-[0_0_5px_#a855f7]"></div>}
                                                             </div>
                                                             <div className="ml-3 flex-1 pr-16">
-                                                                <div className="flex items-center gap-2">
+                                                                <div className="flex items-center gap-2 flex-wrap">
                                                                     <span className={`text-sm font-semibold tracking-wide ${algorithm === algo.id && isRetrainMode && initialAlgorithm === algo.id ? 'text-purple-700 dark:text-purple-300' : 'text-slate-900 dark:text-slate-200'}`}>{algo.id}</span>
                                                                     <span className="text-[8px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 px-1.5 py-0.5 rounded uppercase tracking-widest">{algo.type}</span>
-                                                                    {(algo as any).disabled && (
-                                                                        <span className="text-[8px] font-bold text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-900/30 border border-red-300 dark:border-red-500/30 px-1.5 py-0.5 rounded uppercase tracking-widest">CUDA REQUIRED</span>
+                                                                    {isDisabledAlgo && (
+                                                                        <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded uppercase tracking-widest border ${
+                                                                            disabledBadge === 'COMING SOON'
+                                                                                ? 'text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/30 border-amber-300 dark:border-amber-500/35'
+                                                                                : 'text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-900/30 border-red-300 dark:border-red-500/30'
+                                                                        }`}>
+                                                                            {disabledBadge === 'COMING SOON' ? 'EXPERIMENTAL / COMING SOON' : disabledBadge}
+                                                                        </span>
                                                                     )}
                                                                 </div>
                                                                 <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">{algo.desc}</p>
@@ -1752,7 +2138,8 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                                 </span>
                                                             )}
                                                         </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             </div>
                                             );
@@ -1767,8 +2154,11 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Epochs / Trees</label>
                             <input 
                                 type="number" 
-                                value={epochs} 
-                                onChange={e => setEpochs(parseInt(e.target.value))}
+                                value={Number.isFinite(epochs) ? epochs : 10} 
+                                onChange={e => {
+                                    const v = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(v)) setEpochs(Math.max(1, Math.min(500, v)));
+                                }}
                                 disabled={isTraining}
                                 min={1}
                                 max={500}
@@ -1782,6 +2172,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     maxDepth={maxDepth}
                                     setMaxDepth={setMaxDepth}
                                     isTraining={isTraining}
+                                    selectedAlgorithm={algorithm}
                                 />
                             )}
                             
@@ -1797,7 +2188,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 </div>
                             )}
 
-                            {/* 🚀 Hedge-Fund Supervised ML Pipeline Settings */}
+                            {/* 🚀 Hedge-Fund Supervised ML Pipeline Settings (Fractional Diff & Class Imbalance consolidated in Column 1) */}
                             {['Random Forest', 'XGBoost', 'LightGBM', 'CatBoost'].includes(algorithm) && (
                                 <motion.div 
                                     initial={{ opacity: 0, y: -10 }} 
@@ -1808,7 +2199,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                         <Layers className="w-5 h-5" />
                                         <h3 className="font-bold">Supervised ML Pipeline Settings</h3>
                                     </div>
-                                    <div className="space-y-4">
+                                    <div className="space-y-3">
                                         {/* Fee Threshold */}
                                         <div>
                                             <div className="flex justify-between text-sm text-slate-600 dark:text-gray-400 mb-1">
@@ -1818,54 +2209,17 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                             <input 
                                                 type="range" min="0" max="1" step="0.01"
                                                 value={feeThreshold * 100} 
-                                                onChange={(e) => setFeeThreshold(parseFloat(e.target.value) / 100)}
+                                                onChange={(e) => {
+                                                    const v = parseFloat(e.target.value);
+                                                    if (Number.isFinite(v)) setFeeThreshold(v / 100);
+                                                }}
                                                 className="w-full accent-cyan-500 bg-slate-200 dark:bg-gray-700 h-2 rounded-lg appearance-none cursor-pointer"
                                             />
                                             <p className="text-xs text-slate-500 dark:text-gray-500 mt-1">Targets below this return will be classified as 0 (No Trade) to avoid getting eaten by fees.</p>
                                         </div>
-
-                                        {/* Fractional Differencing */}
-                                        <div className="flex items-center justify-between p-3 bg-white dark:bg-white/5 rounded-xl border border-slate-200 dark:border-white/10 hover:border-cyan-500/50 transition-colors">
-                                            <div>
-                                                <h4 className="text-sm font-semibold text-slate-800 dark:text-gray-200">Apply Fractional Differencing</h4>
-                                                <p className="text-xs text-slate-500 dark:text-gray-500">Makes data stationary while preserving long-term memory (Hedge-fund standard).</p>
-                                            </div>
-                                            <div className="flex items-center gap-3">
-                                                {fractionalDiff && (
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="text-xs text-slate-600 dark:text-gray-400">d = </span>
-                                                        <input 
-                                                            type="number" min="0" max="1" step="0.1" 
-                                                            value={fractionalDValue}
-                                                            onChange={(e) => setFractionalDValue(parseFloat(e.target.value))}
-                                                            className="w-16 bg-slate-50 dark:bg-gray-900 border border-slate-300 dark:border-gray-600 rounded p-1 text-sm text-center text-slate-900 dark:text-white focus:border-cyan-500 focus:outline-none"
-                                                        />
-                                                    </div>
-                                                )}
-                                                <button
-                                                    onClick={(e) => { e.preventDefault(); setFractionalDiff(!fractionalDiff); }}
-                                                    className={`w-12 h-6 rounded-full transition-colors relative ${fractionalDiff ? 'bg-cyan-500' : 'bg-slate-300 dark:bg-gray-600'}`}
-                                                >
-                                                    <div className={`w-4 h-4 bg-white rounded-full absolute top-1 transition-transform ${fractionalDiff ? 'translate-x-7' : 'translate-x-1'}`} />
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        {/* Imbalance Strategy */}
-                                        <div>
-                                            <label className="block text-sm text-slate-700 dark:text-gray-400 mb-2">Class Imbalance Strategy</label>
-                                            <select
-                                                value={imbalanceStrategy}
-                                                onChange={(e) => setImbalanceStrategy(e.target.value)}
-                                                className="w-full bg-white dark:bg-gray-800/50 border border-slate-300 dark:border-gray-700 text-slate-900 dark:text-white text-sm rounded-xl focus:ring-cyan-500 focus:border-cyan-500 block p-2.5 transition-all outline-none"
-                                            >
-                                                <option value="none" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">None (Raw Data)</option>
-                                                <option value="undersampling" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">Undersampling (Drop Majority Class)</option>
-                                                <option value="class_weights" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">Class Weights (Algorithmic Penalty)</option>
-                                                {/* Purposely omitted SMOTE per hedge fund standards to avoid fake candle generation */}
-                                            </select>
-                                            <p className="text-xs text-slate-500 dark:text-gray-500 mt-1">SMOTE is disabled by default to preserve the true integrity of financial tick distributions.</p>
-                                        </div>
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-cyan-200/70 dark:border-cyan-500/20">
+                                            Fractional Differencing ({fractionalDiff ? `d=${fractionalDValue.toFixed(2)}` : 'Off'}) &amp; Class Imbalance ({imbalanceStrategy}) are configured in <strong>01 · Core Parameters &amp; Split</strong>.
+                                        </p>
                                     </div>
                                 </motion.div>
                             )}
@@ -1915,7 +2269,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             )}
 
                             {/* ✅ Advanced RL & Transformer Settings */}
-                            {(algorithm === 'Transformer' || algorithm.includes('-RL') || ['QR-DQN', 'CQL', 'GAIL'].includes(algorithm)) && (
+                            {(algorithm === 'Transformer' || isRLArchitecture(algorithm)) && (
                                 <motion.div 
                                     initial={{ opacity: 0 }} 
                                     animate={{ opacity: 1 }}
@@ -1930,21 +2284,30 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                             <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 mb-1 uppercase">Sequence Length (Window)</label>
                                             <input 
                                                 type="number" 
-                                                value={sequenceLength} 
-                                                onChange={e => setSequenceLength(parseInt(e.target.value))}
+                                                min={2}
+                                                max={500}
+                                                value={Number.isFinite(sequenceLength) ? sequenceLength : 30} 
+                                                onChange={e => {
+                                                    const v = parseInt(e.target.value, 10);
+                                                    if (Number.isFinite(v)) setSequenceLength(Math.max(2, Math.min(500, v)));
+                                                }}
                                                 className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none"
                                             />
                                         </div>
                                     )}
 
-                                    {(algorithm.includes('-RL') || ['QR-DQN', 'CQL', 'GAIL'].includes(algorithm)) && (
+                                    {isRLArchitecture(algorithm) && (
                                         <div className="grid grid-cols-2 gap-3">
                                             <div>
                                                 <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 mb-1 uppercase">Initial Balance ($)</label>
                                                 <input 
                                                     type="number" 
-                                                    value={initialBalance} 
-                                                    onChange={e => setInitialBalance(parseInt(e.target.value))}
+                                                    min={10}
+                                                    value={Number.isFinite(initialBalance) ? initialBalance : 10000} 
+                                                    onChange={e => {
+                                                        const v = parseFloat(e.target.value);
+                                                        if (Number.isFinite(v)) setInitialBalance(Math.max(10, v));
+                                                    }}
                                                     className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none"
                                                 />
                                             </div>
@@ -1953,8 +2316,12 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                 <input 
                                                     type="number" 
                                                     step="0.0001"
-                                                    value={tradingFees} 
-                                                    onChange={e => setTradingFees(parseFloat(e.target.value))}
+                                                    min={0}
+                                                    value={Number.isFinite(tradingFees) ? tradingFees : 0.02} 
+                                                    onChange={e => {
+                                                        const v = parseFloat(e.target.value);
+                                                        if (Number.isFinite(v)) setTradingFees(Math.max(0, v));
+                                                    }}
                                                     className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none"
                                                 />
                                             </div>
@@ -1963,8 +2330,12 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                 <input 
                                                     type="number" 
                                                     step="0.0001"
-                                                    value={slippage} 
-                                                    onChange={e => setSlippage(parseFloat(e.target.value))}
+                                                    min={0}
+                                                    value={Number.isFinite(slippage) ? slippage : 0.01} 
+                                                    onChange={e => {
+                                                        const v = parseFloat(e.target.value);
+                                                        if (Number.isFinite(v)) setSlippage(Math.max(0, v));
+                                                    }}
                                                     className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none"
                                                 />
                                             </div>
@@ -1973,8 +2344,13 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                 <input 
                                                     type="number" 
                                                     step="0.1"
-                                                    value={maxAllowedDrawdown} 
-                                                    onChange={e => setMaxAllowedDrawdown(parseFloat(e.target.value) || 0)}
+                                                    min={0}
+                                                    max={100}
+                                                    value={Number.isFinite(maxAllowedDrawdown) ? maxAllowedDrawdown : 0} 
+                                                    onChange={e => {
+                                                        const v = parseFloat(e.target.value);
+                                                        if (Number.isFinite(v)) setMaxAllowedDrawdown(Math.max(0, Math.min(100, v)));
+                                                    }}
                                                     className="w-full bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none"
                                                     placeholder="0 = Disabled"
                                                 />
@@ -1988,7 +2364,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         </div>
 
                         {/* COLUMN 3: Data Engine & Features */}
-                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : 'lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 overflow-hidden`}>
+                        <div className={`${mobileColumnTab !== 'all' && mobileColumnTab !== 'data' ? 'hidden lg:flex' : 'flex'} flex-col ${isPhoneMobileUI ? 'h-full min-h-0 rounded-xl' : mobileColumnTab === 'all' ? 'shrink-0 lg:shrink lg:h-full rounded-2xl' : 'flex-1 min-h-0 lg:h-full rounded-2xl'} bg-slate-50/60 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/90 border-t-2 border-t-emerald-500 overflow-hidden`}>
                             <div className="cosmo-studio-col-header px-4 py-3 bg-slate-100/80 dark:bg-[#070B14] border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between flex-shrink-0 relative z-20">
                                 <h3 className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-2 uppercase tracking-wider">
                                     <Database className="w-4 h-4" /> 03 · Data Engine &amp; Features
@@ -2021,6 +2397,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 <label className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-white mb-3">
                                     <Database className="w-4 h-4 text-cyan-600 dark:text-cyan-400" /> Data Source Engine
                                 </label>
+                                {isSuperuser && (
                                 <button 
                                     onClick={handleClearL2Cache}
                                     disabled={isTraining || isClearing}
@@ -2029,6 +2406,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     {isClearing ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <Trash2 className="w-3.5 h-3.5" />}
                                     Clear L2 Cache
                                 </button>
+                                )}
                             </div>
                             <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-2">
                                 <button
@@ -2206,16 +2584,18 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                 <div className="mt-4 p-4 bg-slate-50 dark:bg-black/40 border border-purple-200 dark:border-purple-500/30 rounded-xl">
                                                     <div className="flex justify-between items-center mb-2">
                                                         <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Live Scraping Progress</span>
-                                                        <span className="text-xs text-purple-600 dark:text-purple-400">{l2ScrapeJob.progress.toFixed(1)}%</span>
+                                                        <span className="text-xs text-purple-600 dark:text-purple-400">
+                                                            {Math.max(0, Math.min(100, Number(l2ScrapeJob.progress ?? 0))).toFixed(1)}%
+                                                        </span>
                                                     </div>
                                                     <div className="w-full h-2 bg-purple-100 dark:bg-purple-900/30 rounded-full overflow-hidden mb-3">
                                                         <div 
                                                             className="h-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all duration-300"
-                                                            style={{ width: `${l2ScrapeJob.progress}%` }}
+                                                            style={{ width: `${Math.max(0, Math.min(100, Number(l2ScrapeJob.progress ?? 0)))}%` }}
                                                         />
                                                     </div>
                                                     <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono mb-3 truncate">
-                                                        {l2ScrapeJob.logs && l2ScrapeJob.logs.length > 0 ? l2ScrapeJob.logs[l2ScrapeJob.logs.length - 1] : 'Initializing...'}
+                                                        {Array.isArray(l2ScrapeJob.logs) && l2ScrapeJob.logs.length > 0 ? l2ScrapeJob.logs[l2ScrapeJob.logs.length - 1] : 'Initializing...'}
                                                     </div>
                                                     
                                                     {['PENDING', 'RUNNING'].includes(l2ScrapeJob.status) ? (
@@ -2240,6 +2620,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                             <div>
                                                 <div className="flex justify-between items-center mb-1">
                                                     <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Select L2 Snapshot File</label>
+                                                    {isSuperuser && (
                                                     <button
                                                         onClick={handleDeleteL2SnapshotFile}
                                                         disabled={isTraining || !selectedL2File}
@@ -2249,6 +2630,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                         <Trash2 className="w-3 h-3" />
                                                         Delete
                                                     </button>
+                                                    )}
                                                 </div>
                                                 <select 
                                                     value={selectedL2File} 
@@ -2308,6 +2690,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                         <div className="p-4 bg-amber-50 dark:bg-amber-500/10 rounded-xl border border-amber-200 dark:border-amber-500/20 shadow-inner">
                                             <div className="flex justify-between items-center mb-1">
                                                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Select Downloaded Trade Data</label>
+                                                {isSuperuser && (
                                                 <button
                                                     onClick={handleDeleteTradeFile}
                                                     disabled={isTraining || !selectedTradeFile}
@@ -2317,6 +2700,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                     <Trash2 className="w-3 h-3" />
                                                     Delete
                                                 </button>
+                                                )}
                                             </div>
                                             <select 
                                                 value={selectedTradeFile} 
@@ -2562,6 +2946,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                             <div className="p-4 bg-rose-50 dark:bg-rose-500/10 rounded-xl border border-rose-200 dark:border-rose-500/20 shadow-inner">
                                                 <div className="flex justify-between items-center mb-1">
                                                     <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Select Hybrid Snapshot File</label>
+                                                    {isSuperuser && (
                                                     <button
                                                         onClick={handleDeleteHybridSnapshotFile}
                                                         disabled={isTraining || !selectedHybridFile}
@@ -2571,6 +2956,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                         <Trash2 className="w-3 h-3" />
                                                         Delete
                                                     </button>
+                                                    )}
                                                 </div>
                                                 <select 
                                                     value={selectedHybridFile} 
@@ -3263,39 +3649,6 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 </div>
                             )}
 
-                            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-white/5">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Prediction Target</label>
-                                <select 
-                                    value={predictionTarget}
-                                    onChange={(e) => setPredictionTarget(e.target.value)}
-                                    disabled={isTraining}
-                                    className="w-full bg-white dark:bg-black/50 backdrop-blur-md border border-slate-200 dark:border-white/10 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-400 outline-none transition-all shadow-inner"
-                                >
-                                    <option 
-                                        value="classification" 
-                                        disabled={['MuZero', 'Meta-RL', 'HRL', 'MAPPO'].includes(algorithm)}
-                                        className={`bg-white dark:bg-gray-900 text-slate-900 dark:text-white ${['MuZero', 'Meta-RL', 'HRL', 'MAPPO'].includes(algorithm) ? 'opacity-30' : ''}`}
-                                    >
-                                        Classification (Up/Down Return)
-                                    </option>
-                                    <option 
-                                        value="regression"
-                                        disabled={['MuZero', 'Meta-RL', 'HRL', 'MAPPO'].includes(algorithm)}
-                                        className={`bg-white dark:bg-gray-900 text-slate-900 dark:text-white ${['MuZero', 'Meta-RL', 'HRL', 'MAPPO'].includes(algorithm) ? 'opacity-30' : ''}`}
-                                    >
-                                        Regression (Exact Future Price)
-                                    </option>
-                                    <option value="advanced_setup" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">Advanced SMC Setups (Aether)</option>
-                                    <option value="smc_dynamic_mtf" className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">SMC Dynamic MTF Target (1:2 R:R)</option>
-                                </select>
-                                {['MuZero', 'Meta-RL', 'HRL', 'MAPPO'].includes(algorithm) && (
-                                    <p className="text-[10px] text-purple-600 dark:text-purple-400 mt-2 flex items-start gap-1.5">
-                                        <Layers className="w-3 h-3 flex-shrink-0 mt-0.5" />
-                                        <span>Advanced RL models use SL/TP setup as reward bounds. Classification/Regression is faded out.</span>
-                                    </p>
-                                )}
-                            </div>
-                            
                             {isAutoRetrain && (
                                 <div className="mt-4">
                                     <ContinualLearningConfig 
@@ -3320,13 +3673,13 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             </span>
                         </div>
                         <div className="flex-1 sm:max-w-xl">
-                            {!isTraining ? (
+                            {!isTraining && !isJobPaused ? (
                                 <button
                                     type="button"
                                     onClick={handleStartTraining}
-                                    disabled={!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile))}
+                                    disabled={isLaunchDisabled}
                                     className={`cosmo-studio-launch-btn w-full py-3 px-6 rounded-xl text-xs gap-2.5 font-bold uppercase tracking-wider flex items-center justify-center transition-colors shadow-md cursor-pointer ${
-                                        (!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile)))
+                                        isLaunchDisabled
                                             ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-500'
                                             : isRetrainMode
                                                 ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white border border-purple-400/30'
@@ -3345,6 +3698,24 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     >
                                         <Activity className="w-3.5 h-3.5" /> Live Console
                                     </button>
+                                    {isJobPaused ? (
+                                        <button
+                                            type="button"
+                                            onClick={handleResumeTraining}
+                                            className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                                        >
+                                            <Play className="w-3.5 h-3.5 fill-current" /> Resume
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={handlePauseTraining}
+                                            disabled={!currentJob || currentJob.status !== 'RUNNING'}
+                                            className="flex-1 py-3 px-4 text-xs rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                        >
+                                            <Pause className="w-3.5 h-3.5" /> Pause
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={handleCancelTraining}
@@ -3368,10 +3739,13 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             featureCount={allStudioFeatures.length}
                             dataLabel="Data"
                             isTraining={isTraining}
+                            isPaused={isJobPaused}
                             isRetrainMode={isRetrainMode}
-                            isLaunchDisabled={!symbol || (dataSource === 'hybrid_deep' && (isHybridScraping || !selectedHybridFile))}
+                            isLaunchDisabled={isLaunchDisabled}
                             onLaunch={handleStartTraining}
                             onOpenConsole={() => setShowTerminal(true)}
+                            onPauseJob={currentJob?.status === 'RUNNING' ? handlePauseTraining : undefined}
+                            onResumeJob={isJobPaused ? handleResumeTraining : undefined}
                             onStopJob={handleCancelTraining}
                             onOpenTools={() => setShowMobileToolsSheet(true)}
                         />
@@ -3381,7 +3755,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                             variant="crypto"
                             chips={mobileCryptoChips}
                             hasJob={Boolean(currentJob)}
-                            progressPct={currentJob?.progress}
+                            progressPct={safeJobProgress}
                             onOpenConsole={() => setShowTerminal(true)}
                             onOpenCompare={() => setShowCompareModal(true)}
                             onOpenPresets={() => setShowPresetsModal(true)}
@@ -3449,7 +3823,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 </span>
                                 {isPhoneMobileUI && currentJob && (
                                     <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/35 text-[9.5px] font-mono font-bold text-cyan-200 shrink-0">
-                                        {currentJob.progress.toFixed(0)}%
+                                        {safeJobProgress.toFixed(0)}%
                                     </span>
                                 )}
                             </div>
@@ -3462,7 +3836,24 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     >
                                         <Activity className="w-3 h-3" /> Viz
                                     </button>
-                                    {isTraining && (
+                                    {isJobPaused ? (
+                                        <button
+                                            type="button"
+                                            onClick={handleResumeTraining}
+                                            className="h-7 px-2 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[9.5px] font-mono font-bold cursor-pointer"
+                                        >
+                                            Resume
+                                        </button>
+                                    ) : currentJob?.status === 'RUNNING' ? (
+                                        <button
+                                            type="button"
+                                            onClick={handlePauseTraining}
+                                            className="h-7 px-2 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[9.5px] font-mono font-bold cursor-pointer"
+                                        >
+                                            Pause
+                                        </button>
+                                    ) : null}
+                                    {(isTraining || isJobPaused) && (
                                         <button
                                             type="button"
                                             onClick={handleCancelTraining}
@@ -3481,10 +3872,45 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                     </button>
                                 </div>
                             ) : (
-                                <div className="flex gap-2">
-                                    <div className="w-3.5 h-3.5 rounded-full bg-red-500/50 border border-red-400 shadow-[0_0_10px_#ef4444]"></div>
-                                    <div className="w-3.5 h-3.5 rounded-full bg-yellow-500/50 border border-yellow-400 shadow-[0_0_10px_#eab308]"></div>
-                                    <div className="w-3.5 h-3.5 rounded-full bg-green-500/50 border border-green-400 shadow-[0_0_10px_#22c55e]"></div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowVisualizer(true)}
+                                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-[11px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                        <Activity className="w-3 h-3" /> Visualizer
+                                    </button>
+                                    {isJobPaused ? (
+                                        <button
+                                            type="button"
+                                            onClick={handleResumeTraining}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <Play className="w-3 h-3 fill-current" /> Resume
+                                        </button>
+                                    ) : currentJob?.status === 'RUNNING' ? (
+                                        <button
+                                            type="button"
+                                            onClick={handlePauseTraining}
+                                            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <Pause className="w-3 h-3" /> Pause
+                                        </button>
+                                    ) : null}
+                                    {(isTraining || isJobPaused) && (
+                                        <button
+                                            type="button"
+                                            onClick={handleCancelTraining}
+                                            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-[11px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <XCircle className="w-3 h-3" /> Stop
+                                        </button>
+                                    )}
+                                    <div className="flex gap-1.5 ml-2">
+                                        <div className="w-3 h-3 rounded-full bg-red-500/50 border border-red-400 shadow-[0_0_10px_#ef4444]"></div>
+                                        <div className="w-3 h-3 rounded-full bg-yellow-500/50 border border-yellow-400 shadow-[0_0_10px_#eab308]"></div>
+                                        <div className="w-3 h-3 rounded-full bg-green-500/50 border border-green-400 shadow-[0_0_10px_#22c55e]"></div>
+                                    </div>
                                 </div>
                             )}
                         </div>
@@ -3493,9 +3919,9 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                     {currentJob && (
                         <div className="h-1.5 bg-gray-900 w-full relative overflow-hidden shadow-inner">
                             <motion.div 
-                                className={`absolute top-0 left-0 h-full ${currentJob.status === 'FAILED' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : currentJob.status === 'COMPLETED' ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : 'bg-gradient-to-r from-cyan-400 to-purple-500 shadow-[0_0_15px_#22d3ee]'}`}
+                                className={`absolute top-0 left-0 h-full ${currentJob.status === 'FAILED' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : currentJob.status === 'COMPLETED' ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : currentJob.status === 'PAUSED' ? 'bg-amber-400 shadow-[0_0_10px_#f59e0b]' : 'bg-gradient-to-r from-cyan-400 to-purple-500 shadow-[0_0_15px_#22d3ee]'}`}
                                 initial={{ width: 0 }}
-                                animate={{ width: `${currentJob.progress}%` }}
+                                animate={{ width: `${safeJobProgress}%` }}
                                 transition={{ duration: 0.5 }}
                             />
                         </div>
@@ -3511,25 +3937,33 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                         ) : (
                             <div className="space-y-1.5 pb-8">
                                 <AnimatePresence>
-                                    {currentJob.logs.map((log, idx) => {
+                                    {(Array.isArray(currentJob.logs) ? currentJob.logs : []).map((rawLog, idx) => {
+                                        if (typeof rawLog !== 'string') return null;
+                                        const log = rawLog;
                                         // Ignore raw timestamps for JSON extraction
                                         const cleanLog = log.replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, '');
                                         
                                         if (cleanLog.startsWith('[METRICS]')) {
                                             try {
-                                                const metrics = JSON.parse(cleanLog.replace('[METRICS]', '').trim());
+                                                const metrics = JSON.parse(cleanLog.replace('[METRICS]', '').trim().replace(/\bNaN\b/g, 'null'));
+                                                if (!metrics || typeof metrics !== 'object') return null;
                                                 return (
                                                     <motion.div key={idx} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="mt-4 mb-4 p-4 bg-gradient-to-br from-emerald-900/40 to-cyan-900/20 border border-emerald-500/30 rounded-xl shadow-[0_0_20px_rgba(10,185,129,0.15)]">
                                                         <h4 className="text-emerald-400 font-bold text-xs mb-2 tracking-widest flex items-center gap-2">
                                                             <Activity className="w-4 h-4" /> PERFORMANCE METRICS
                                                         </h4>
                                                         <div className="grid grid-cols-2 gap-4">
-                                                            {Object.entries(metrics).map(([k, v]) => (
+                                                            {Object.entries(metrics).map(([k, v]) => {
+                                                                const numVal = Number(v);
+                                                                return (
                                                                 <div key={k} className="bg-black/40 rounded-lg p-3 border border-emerald-500/10">
                                                                     <div className="text-emerald-100/50 text-[10px] uppercase font-bold tracking-wider">{k}</div>
-                                                                    <div className="text-emerald-400 text-lg font-black mt-1 drop-shadow-[0_0_5px_#10b981]">{Number(v).toFixed(4)}</div>
+                                                                    <div className="text-emerald-400 text-lg font-black mt-1 drop-shadow-[0_0_5px_#10b981]">
+                                                                        {v !== null && v !== undefined && Number.isFinite(numVal) ? numVal.toFixed(4) : String(v ?? '--')}
+                                                                    </div>
                                                                 </div>
-                                                            ))}
+                                                                );
+                                                            })}
                                                         </div>
                                                     </motion.div>
                                                 );
@@ -3538,21 +3972,22 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
 
                                         if (cleanLog.startsWith('[EQUITY_CURVE]')) {
                                             try {
-                                                const equityData = JSON.parse(cleanLog.replace('[EQUITY_CURVE]', '').trim());
+                                                const equityData = JSON.parse(cleanLog.replace('[EQUITY_CURVE]', '').trim().replace(/\bNaN\b/g, 'null'));
                                                 return <EquityCurveChart key={idx} data={equityData} />;
                                             } catch (e) { return null; }
                                         }
 
                                         if (cleanLog.startsWith('[FEATURE_IMPORTANCE]')) {
                                             try {
-                                                const featureData = JSON.parse(cleanLog.replace('[FEATURE_IMPORTANCE]', '').trim());
+                                                const featureData = JSON.parse(cleanLog.replace('[FEATURE_IMPORTANCE]', '').trim().replace(/\bNaN\b/g, 'null'));
                                                 return <FeatureImportanceChart key={idx} data={featureData} />;
                                             } catch (e) { return null; }
                                         }
 
                                         if (cleanLog.startsWith('[CORRELATION]')) {
                                             try {
-                                                const corrData = JSON.parse(cleanLog.replace('[CORRELATION]', '').trim());
+                                                const corrData = JSON.parse(cleanLog.replace('[CORRELATION]', '').trim().replace(/\bNaN\b/g, 'null'));
+                                                if (!corrData || typeof corrData !== 'object') return null;
                                                 const models = Object.keys(corrData);
                                                 return (
                                                     <motion.div key={idx} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="mt-4 mb-4 p-4 bg-gradient-to-br from-indigo-900/40 to-purple-900/20 border border-indigo-500/30 rounded-xl shadow-[0_0_20px_rgba(99,102,241,0.15)]">
@@ -3572,12 +4007,13 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                                                         <tr key={rowModel} className="border-b border-indigo-500/10 last:border-0 hover:bg-white/5">
                                                                             <td className="p-2 font-bold text-slate-200">{rowModel}</td>
                                                                             {models.map(colModel => {
-                                                                                const val = corrData[rowModel][colModel];
-                                                                                const isHigh = val > 0.85;
-                                                                                const isLow = val < 0.4;
+                                                                                const rawVal = corrData?.[rowModel]?.[colModel];
+                                                                                const val = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : null;
+                                                                                const isHigh = val !== null && val > 0.85;
+                                                                                const isLow = val !== null && val < 0.4;
                                                                                 return (
                                                                                     <td key={colModel} className={`p-2 text-center font-mono font-bold ${isHigh && rowModel !== colModel ? 'text-red-400' : isLow ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                                                                        {val.toFixed(2)}
+                                                                                        {val !== null ? val.toFixed(2) : '--'}
                                                                                     </td>
                                                                                 );
                                                                             })}
@@ -3648,11 +4084,14 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                 ? 'bg-orange-500/20 text-orange-400 border-t border-orange-500/30'
                                 : currentJob.status === 'FAILED'
                                     ? 'bg-red-500/20 text-red-400 border-t border-red-500/30'
-                                    : 'bg-cyan-500/10 text-cyan-400 border-t border-cyan-500/20';
+                                    : currentJob.status === 'PAUSED'
+                                        ? 'bg-amber-500/20 text-amber-300 border-t border-amber-500/30'
+                                        : 'bg-cyan-500/10 text-cyan-400 border-t border-cyan-500/20';
                         
                         const StatusIcon = currentJob.status === 'COMPLETED' ? CheckCircle2
                             : isCancelled ? XCircle
                             : currentJob.status === 'FAILED' ? XCircle
+                            : currentJob.status === 'PAUSED' ? Pause
                             : Loader2;
                         
                         return (
@@ -3666,15 +4105,16 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                                         <button
                                             type="button"
                                             onClick={() => {
+                                                setShowTerminal(false);
                                                 setDeployModelId(currentJob.output_model_id!);
                                                 setShowDeployModal(true);
                                             }}
-                                            className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-400/40 font-sans text-xs font-bold flex items-center gap-1.5 transition-all"
+                                            className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-400/40 font-sans text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                                         >
                                             <Rocket className="w-3.5 h-3.5" /> 1-Click Deploy
                                         </button>
                                     )}
-                                    <span>{currentJob.progress.toFixed(0)}%</span>
+                                    <span>{safeJobProgress.toFixed(0)}%</span>
                                 </div>
                             </div>
                         );
@@ -3689,7 +4129,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             </div>
 
             {/* Visualizer Floating Modal */}
-            {algorithm.includes('-RL') ? (
+            {isRLArchitecture(algorithm) ? (
                 <RLTrainingVisualizer
                     isOpen={showVisualizer}
                     onClose={() => setShowVisualizer(false)}
@@ -3708,6 +4148,10 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             <ShapValueModal
                 isOpen={showShapModal}
                 onClose={() => setShowShapModal(false)}
+                onApply={() => {
+                    applyAutoMLFeaturesForDataSource(pendingAutoMlFeatures);
+                    setPendingAutoMlFeatures([]);
+                }}
                 data={shapData}
                 method={shapMethod}
             />
@@ -3715,7 +4159,11 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
             <FeatureCorrelationModal
                 isOpen={showCorrelationModal}
                 onClose={() => setShowCorrelationModal(false)}
-                selectedFeatures={[...selectedIndicators, ...selectedL2Features, ...selectedTradeFeatures, ...selectedPlpFeatures, ...selectedAltFeatures, ...selectedGodModeFeatures, ...customFeatures.map(f => f.name)]}
+                selectedFeatures={correlationFeatures}
+                symbol={symbol}
+                timeframe={timeframe}
+                exchange={exchange}
+                dataSource={dataSource}
             />
 
             <CustomFeatureBuilder
@@ -3734,13 +4182,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 }}
                 onRetrainSuccess={async (jobId) => {
                     setShowCompareModal(false);
-                    try {
-                        const job = await mlTrainingService.getJobStatus(jobId);
-                        setCurrentJob(job);
-                        setShowTerminal(true);
-                    } catch {
-                        // Ignore if polling handles later
-                    }
+                    await attachToTrainingJob(jobId);
                 }}
             />
 
@@ -3754,20 +4196,82 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                     dataSource,
                     config: {
                         dataset_type: dataSource,
+                        data_source: dataSource,
                         exchange,
+                        model_name: modelName,
                         epochs,
                         learning_rate: learningRate,
                         max_depth: maxDepth,
                         prediction_target: predictionTarget,
                         eval_metric: evalMetric,
                         split_method: splitMethod,
+                        purge_length: purgeLength,
+                        train_ratio: trainRatio,
+                        val_ratio: valRatio,
+                        test_ratio: testRatio,
+                        imbalance_strategy: imbalanceStrategy,
+                        forecast_horizon: forecastHorizon,
+                        lookback_window: lookbackWindow,
+                        sequence_length: sequenceLength,
+                        initial_balance: initialBalance,
+                        commission: tradingFees,
+                        slippage,
+                        max_allowed_drawdown: maxAllowedDrawdown,
+                        fee_threshold: feeThreshold,
+                        missing_data_strategy: missingDataStrategy,
+                        missing_data_threshold: missingDataThreshold,
+                        outlier_removal: outlierRemoval,
+                        scaling_method: scalingMethod,
+                        apply_pca_collinearity: applyPcaCollinearity,
+                        apply_shap_selection: applyShapSelection,
+                        shap_variance_threshold: shapVarianceThreshold,
+                        auto_feature_selection: autoFeatureSelection,
+                        auto_feature_count: autoFeatureCount,
+                        fractional_diff: fractionalDiff,
+                        fractional_d_value: fractionalDValue,
+                        augmentation_strategy: augmentationStrategy,
+                        augmentation_factor: augmentationFactor,
+                        augmentation_samples: augmentationSamples,
+                        use_clustered_importance: useClusteredImportance,
+                        enable_adversarial: enableAdversarial,
+                        adversarial_epsilon: adversarialEpsilon,
                         is_auto_retrain: isAutoRetrain,
                         retrain_interval_hours: retrainInterval,
+                        data_lookback_hours: dataLookback,
+                        enable_ewc: enableEwc,
+                        ewc_lambda: ewcLambda,
+                        ohlcv_start_date: ohlcvStartDate,
+                        ohlcv_end_date: ohlcvEndDate,
+                        resample_l2: isResampleL2,
+                        l2_processing_mode: l2ProcessingMode,
+                        bar_type: tradeBarType,
+                        bar_size: tradeBarSize,
+                        volume_threshold: tradeVolumeThreshold,
+                        execution_strategy: executionStrategy,
+                        iceberg_slices: icebergSlices,
+                        twap_duration_minutes: twapDuration,
+                        asmc_htf: asmcHtf,
+                        asmc_ltf: asmcLtf,
+                        use_automl: useAutoML,
+                        automl_trials: automlTrials,
+                        is_ensemble: isEnsemble,
+                        ensemble_method: ensembleMethod,
+                        base_models: baseModels,
+                        meta_model: metaModel,
+                        voting_strategy: votingStrategy,
+                        auto_optimize_weights: autoOptimizeWeights,
+                        feature_subspacing: featureSubspacing,
+                        rlAlgorithm,
+                        moeRewardTarget,
+                        moeMode,
                         indicators: selectedIndicators,
                         l2_features: selectedL2Features,
                         trade_features: selectedTradeFeatures,
+                        hybrid_deep_trade_features: selectedHybridDeepTradeFeatures,
                         plp_features: selectedPlpFeatures,
                         alt_features: selectedAltFeatures,
+                        god_mode_features: selectedGodModeFeatures,
+                        custom_features: customFeatures,
                     },
                 }}
                 onApplyConfig={handleApplyPresetOrCloneConfig}
@@ -3777,6 +4281,7 @@ const CryptoModelTrainingStudio: React.FC<{ retrainModelId?: string | null }> = 
                 isOpen={showDeployModal}
                 onClose={() => setShowDeployModal(false)}
                 initialModelId={deployModelId}
+                onRetrainSuccess={attachToTrainingJob}
             />
         </div>
     );

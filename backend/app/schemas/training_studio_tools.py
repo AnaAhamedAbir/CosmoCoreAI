@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PreFlightRequest(BaseModel):
@@ -103,6 +103,7 @@ class OptunaTrialsOut(BaseModel):
     model_id: str
     model_name: str
     algorithm: str
+    direction: Literal["maximize", "minimize"] = "maximize"
     trials: List[OptunaTrialItem] = Field(default_factory=list)
     best_trial_number: Optional[int] = None
     best_value: Optional[float] = None
@@ -117,6 +118,13 @@ class TrainingPresetCreate(BaseModel):
     algorithm: str = Field(..., min_length=1, max_length=64)
     config: Dict[str, Any] = Field(default_factory=dict)
     is_favorite: bool = False
+
+    @field_validator("name", "symbol", "timeframe", "algorithm", mode="before")
+    @classmethod
+    def _strip_required_strings(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip()
+        return v
 
 
 class TrainingPresetOut(BaseModel):

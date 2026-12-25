@@ -1,5 +1,6 @@
 import os
 import shutil
+from typing import Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from sqlalchemy.orm import Session
 from app.api import deps
@@ -10,32 +11,36 @@ router = APIRouter()
 UPLOAD_DIR = os.path.join(os.getcwd(), "uploads", "datasets", "temp")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-from typing import Optional
 
 @router.post("/merge")
-async def merge_historical_dataset(
+def merge_historical_dataset(
     symbol: str = Form(...),
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.get_current_active_user)
+    current_user=Depends(deps.get_current_active_user),
 ):
     """
     Merge archived Parquet files and the live database to create a continuous dataset.
     Optionally merge with an uploaded historical DVC dataset (CSV).
+    Runs synchronously in FastAPI's threadpool so heavy pandas I/O never blocks the event loop.
     """
     temp_file_path = None
-    
+
     if file and file.filename:
         from app.core.storage_isolation import sanitize_filename, ensure_within_directory
         try:
             safe_csv_name = sanitize_filename(file.filename, allowed_extensions=(".csv",))
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
             temp_file_path = ensure_within_directory(
                 UPLOAD_DIR,
                 os.path.join(UPLOAD_DIR, f"temp_{current_user.id}_{safe_csv_name}"),
             )
         except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid filename. Only CSV files are supported for historical DVC datasets.")
-        
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid filename. Only CSV files are supported for historical DVC datasets.",
+            )
+
         with open(temp_file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
@@ -63,14 +68,19 @@ async def merge_historical_dataset(
             )
         except Exception:
             pass
-        
+
         return result
 
-    except HTTPException as he:
-        raise he
+    except HTTPException:
+        raise
     except Exception as e:
-        from app.services.notification import NotificationService
-        NotificationService.broadcast_admin_alert_sync(db, f"❌ *Dataset Merger Failed*\nSymbol: {symbol}\nError: {e}", parse_mode="Markdown")
+        try:
+            from app.services.notification import NotificationService
+            NotificationService.broadcast_admin_alert_sync(
+                db, f"❌ *Dataset Merger Failed*\nSymbol: {symbol}\nError: {e}", parse_mode="Markdown"
+            )
+        except Exception:
+            pass
         try:
             from app.services.system_notification_service import SystemNotificationService
 
@@ -86,3 +96,9 @@ async def merge_historical_dataset(
         except Exception:
             pass
         raise HTTPException(status_code=500, detail=f"Merge failed: {str(e)}")
+    finally:
+        if temp_file_path and os.path.exists(temp_file_path):
+            try:
+                os.remove(temp_file_path)
+            except Exception:
+                pass

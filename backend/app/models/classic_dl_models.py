@@ -41,15 +41,21 @@ class SimpleGRU(nn.Module):
 class CNN1D(nn.Module):
     def __init__(self, input_size, output_size=1):
         super(CNN1D, self).__init__()
+        self.input_size = max(1, int(input_size))
         self.conv1 = nn.Conv1d(in_channels=1, out_channels=32, kernel_size=3, padding=1)
         self.pool = nn.MaxPool1d(kernel_size=2)
         self.conv2 = nn.Conv1d(in_channels=32, out_channels=64, kernel_size=3, padding=1)
+        self.use_pool1 = self.input_size >= 2
+        self.use_pool2 = self.input_size >= 4
         
-        # Calculate size after convolutions and pooling
-        # Using a dummy tensor to determine the flattened size
-        dummy = torch.zeros(1, 1, input_size)
-        dummy = self.pool(F.relu(self.conv1(dummy)))
-        dummy = self.pool(F.relu(self.conv2(dummy)))
+        # Calculate size after convolutions and conditional pooling (safe for < 4 features)
+        dummy = torch.zeros(1, 1, self.input_size)
+        dummy = F.relu(self.conv1(dummy))
+        if self.use_pool1:
+            dummy = self.pool(dummy)
+        dummy = F.relu(self.conv2(dummy))
+        if self.use_pool2:
+            dummy = self.pool(dummy)
         flattened_size = dummy.view(-1).size(0)
         
         self.fc1 = nn.Linear(flattened_size, 64)
@@ -62,8 +68,12 @@ class CNN1D(nn.Module):
             x = x.view(x.size(0), -1)
             
         x = x.unsqueeze(1) # Add channel dim
-        x = self.pool(F.relu(self.conv1(x)))
-        x = self.pool(F.relu(self.conv2(x)))
+        x = F.relu(self.conv1(x))
+        if self.use_pool1:
+            x = self.pool(x)
+        x = F.relu(self.conv2(x))
+        if self.use_pool2:
+            x = self.pool(x)
         x = x.view(x.size(0), -1)
         x = F.relu(self.fc1(x))
         out = self.fc2(x)

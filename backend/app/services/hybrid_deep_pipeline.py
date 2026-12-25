@@ -147,10 +147,7 @@ async def _async_hybrid_deep_scraper(
     stop_event   = asyncio.Event()
     log_interval = max(10, target_rows // 20)
 
-    try:
-        from app.services.websocket_manager import manager as _ws_manager
-    except Exception:
-        _ws_manager = None
+    from app.services.ml_training_engine import publish_visualizer_event
 
     # Shared trade accumulators for the current 100ms frame
     trade_lock = asyncio.Lock()
@@ -208,22 +205,23 @@ async def _async_hybrid_deep_scraper(
                             if vol > 50000:
                                 current_trades['large_trade_flag'] = 1
                             
-                        # Broadcast live tick
-                        if _ws_manager:
-                            try:
-                                await _ws_manager.broadcast(
-                                    json.dumps({
-                                        "type":      "hybrid_deep_tick",
-                                        "symbol":    symbol,
-                                        "timestamp": datetime.utcnow().isoformat(),
-                                        "price":     price,
-                                        "qty":       qty,
-                                        "side":      "sell" if is_sell else "buy",
-                                    }),
-                                    channel_id="training_visualizer"
-                                )
-                            except Exception:
-                                pass
+                        # Publish live tick via Redis Pub/Sub -> FastAPI WS (normalized for DatasetVisualizerModal)
+                        try:
+                            publish_visualizer_event(
+                                user_id=getattr(job, "user_id", None),
+                                job_id=getattr(job, "id", None),
+                                payload={
+                                    "type":      "hybrid_deep_tick",
+                                    "symbol":    symbol,
+                                    "timestamp": datetime.utcnow().isoformat(),
+                                    "Close":     price,
+                                    "price":     price,
+                                    "qty":       qty,
+                                    "side":      "sell" if is_sell else "buy",
+                                },
+                            )
+                        except Exception:
+                            pass
 
             except asyncio.CancelledError:
                 break
@@ -256,11 +254,11 @@ async def _async_hybrid_deep_scraper(
                                 if job.status == _models.TrainingStatus.PAUSED:
                                     add_log_func("⏸️ HybridDeep paused by user.")
                                     stop_event.set()
-                                    raise TrainingPausedException("Paused during hybrid deep scraping.")
+                                    raise TrainingPausedException("Training paused by user during hybrid deep scraping.")
                                 if (job.status == _models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower()):
                                     add_log_func("🛑 HybridDeep stopped by cancellation.")
                                     stop_event.set()
-                                    raise TrainingCancelledException("Cancelled during hybrid deep scraping.")
+                                    raise TrainingCancelledException("Training cancelled by user during hybrid deep scraping.")
                             continue
                         
                         data = json.loads(raw)
@@ -321,11 +319,11 @@ async def _async_hybrid_deep_scraper(
                                 if job.status == _models.TrainingStatus.PAUSED:
                                     add_log_func("⏸️ HybridDeep paused by user.")
                                     stop_event.set()
-                                    raise TrainingPausedException("Paused.")
+                                    raise TrainingPausedException("Training paused by user.")
                                 if (job.status == _models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower()):
                                     add_log_func("🛑 HybridDeep stopped by cancellation.")
                                     stop_event.set()
-                                    raise TrainingCancelledException("Cancelled.")
+                                    raise TrainingCancelledException("Training cancelled by user.")
 
                         # Progress log (User's request to show both Trade and L2 counts!)
                         if l2_count % log_interval == 0:
@@ -480,15 +478,18 @@ def build_hybrid_deep_dataset(job, db: Session, config: dict, add_log, check_can
         add_log(f"[HybridDeep] PLP features selected: {len(sel_plp)}")
 
     # ── Step 1: Dual WebSocket Collection OR File Load ────────────────────────
-    
+    from app.core.storage_isolation import sanitize_filename, ensure_within_directory
+
     if use_merged_file and merged_file:
         import os
-        file_path = os.path.join(os.getcwd(), "uploads", "datasets", merged_file)
+        base_dir = os.path.join(os.getcwd(), "uploads", "datasets")
+        safe_name = sanitize_filename(merged_file, allowed_extensions=(".csv", ".parquet"))
+        file_path = ensure_within_directory(base_dir, os.path.join(base_dir, safe_name))
         if not os.path.exists(file_path):
-            raise Exception(f"[HybridDeep] Merged dataset file not found: {file_path}")
+            raise Exception(f"[HybridDeep] Merged dataset file not found: {safe_name}")
             
-        df = pd.read_csv(file_path)
-        add_log(f"[HybridDeep] 📂 Loading merged archive dataset: {merged_file} (Rows: {len(df)})")
+        df = pd.read_parquet(file_path) if safe_name.lower().endswith(".parquet") else pd.read_csv(file_path)
+        add_log(f"[HybridDeep] 📂 Loading merged archive dataset: {safe_name} (Rows: {len(df)})")
         
         # Ensure timestamp is the index
         if 'timestamp' in df.columns:
@@ -497,12 +498,14 @@ def build_hybrid_deep_dataset(job, db: Session, config: dict, add_log, check_can
             
     elif hybrid_snapshot_file:
         import os
-        file_path = os.path.join(os.getcwd(), "data", "raw", "hybrid_snapshots", hybrid_snapshot_file)
+        base_dir = os.path.join(os.getcwd(), "data", "raw", "hybrid_snapshots")
+        safe_name = sanitize_filename(hybrid_snapshot_file, allowed_extensions=(".parquet", ".csv"))
+        file_path = ensure_within_directory(base_dir, os.path.join(base_dir, safe_name))
         if not os.path.exists(file_path):
-            raise Exception(f"[HybridDeep] Selected hybrid snapshot file not found: {hybrid_snapshot_file}")
+            raise Exception(f"[HybridDeep] Selected hybrid snapshot file not found: {safe_name}")
             
-        df = pd.read_parquet(file_path)
-        add_log(f"[HybridDeep] 📂 Loading dataset from snapshot: {hybrid_snapshot_file} (Rows: {len(df)})")
+        df = pd.read_parquet(file_path) if safe_name.lower().endswith(".parquet") else pd.read_csv(file_path)
+        add_log(f"[HybridDeep] 📂 Loading dataset from snapshot: {safe_name} (Rows: {len(df)})")
         
         # Ensure timestamp is the index
         if 'timestamp' in df.columns:
@@ -729,11 +732,9 @@ def build_hybrid_deep_dataset(job, db: Session, config: dict, add_log, check_can
         f"(L2: {l2_cnt} | Trade Tick: {trade_cnt} | PLP: {plp_cnt})"
     )
 
-    # ── Broadcast preview to frontend visualizer ───────────────────────────────
+    # ── Publish preview to frontend visualizer via Redis Pub/Sub ──────────────
     try:
-        import json as _json
-        import asyncio as _aio
-        from app.services.websocket_manager import manager as _mgr
+        from app.services.ml_training_engine import publish_visualizer_event
 
         preview = []
         for ts, row in df.tail(200).iterrows():
@@ -742,20 +743,16 @@ def build_hybrid_deep_dataset(job, db: Session, config: dict, add_log, check_can
             rec = {k: (None if pd.isna(v) else v) for k, v in rec.items()}
             preview.append(rec)
 
-        payload = _json.dumps({
-            "type": "final_dataset",
-            "symbol": symbol,
-            "mode": "hybrid_deep",
-            "data": preview,
-        })
-        try:
-            loop = _aio.get_event_loop()
-            if loop.is_running():
-                loop.create_task(_mgr.broadcast(payload, channel_id="training_visualizer"))
-            else:
-                _aio.run(_mgr.broadcast(payload, channel_id="training_visualizer"))
-        except RuntimeError:
-            _aio.run(_mgr.broadcast(payload, channel_id="training_visualizer"))
+        publish_visualizer_event(
+            user_id=getattr(job, "user_id", None),
+            job_id=getattr(job, "id", None),
+            payload={
+                "type": "final_dataset",
+                "symbol": symbol,
+                "mode": "hybrid_deep",
+                "data": preview,
+            },
+        )
     except Exception as e:
         add_log(f"⚠️ Dataset preview broadcast failed (non-fatal): {e}")
 

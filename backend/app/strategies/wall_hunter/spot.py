@@ -334,12 +334,27 @@ class WallHunterBot(BaseWallHunterBot):
         self.enable_ml_filter = config.get("enable_ml_filter", False)
         self.ml_execution_mode = config.get("ml_execution_mode", "basic")
         self.ai_model_id = config.get("ai_model_id", "")
+        try:
+            _fallback_conf = float(config.get("ml_min_confidence", 0.5)) if config.get("ml_min_confidence") is not None else 0.5
+        except (TypeError, ValueError):
+            _fallback_conf = 0.5
+        self.ml_min_confidence = max(0.0, min(1.0, _fallback_conf))
+        try:
+            self.ml_bullish_threshold = max(0.0, min(1.0, float(config.get("ml_bullish_threshold", self.ml_min_confidence))))
+        except (TypeError, ValueError):
+            self.ml_bullish_threshold = self.ml_min_confidence
+        try:
+            self.ml_bearish_threshold = max(0.0, min(1.0, float(config.get("ml_bearish_threshold", self.ml_min_confidence))))
+        except (TypeError, ValueError):
+            self.ml_bearish_threshold = self.ml_min_confidence
         self.ml_predictor = None
         if self.enable_ml_filter and self.ai_model_id:
             try:
                 from app.strategies.helpers.ml_l2_predictor import MLL2Predictor
                 self.ml_predictor = MLL2Predictor(self.ai_model_id)
-                self.logger.info(f"🤖 [WallHunter {self.bot_id}] ML L2 Filter initialized with model: {self.ai_model_id}")
+                self.ml_predictor.bullish_threshold = self.ml_bullish_threshold
+                self.ml_predictor.bearish_threshold = self.ml_bearish_threshold
+                self.logger.info(f"🤖 [WallHunter {self.bot_id}] ML L2 Filter initialized with model: {self.ai_model_id} (Conf: {self.ml_bullish_threshold:.0%}/{self.ml_bearish_threshold:.0%})")
             except Exception as e:
                 self.logger.error(f"[WallHunter {self.bot_id}] Failed to initialize ML Predictor: {e}")
 

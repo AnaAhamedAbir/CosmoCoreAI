@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -99,36 +99,68 @@ export const PreFlightHealthCard: React.FC<PreFlightHealthCardProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PreFlightResponse | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Reset cached audit when dataset source inputs change
+  // Reset cached audit and cancel any in-flight request when dataset source inputs change
   useEffect(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
     setResult(null);
     setError(null);
-  }, [symbol, dataSource, datasetFile]);
+  }, [symbol, timeframe, dataSource, exchange, datasetFile, predictionTarget]);
+
+  // Abort on unmount
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleRunCheck = async () => {
     if (loading || disabled) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
-      const response = await trainingStudioToolsService.runPreFlightCheck({
-        symbol,
-        timeframe,
-        data_source: dataSource,
-        exchange,
-        dataset_file: datasetFile,
-        features,
-        prediction_target: predictionTarget,
-      });
-      setResult(response);
+      const response = await trainingStudioToolsService.runPreFlightCheck(
+        {
+          symbol,
+          timeframe,
+          data_source: dataSource,
+          exchange,
+          dataset_file: datasetFile,
+          features,
+          prediction_target: predictionTarget,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setResult(response);
+      }
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+        return;
+      }
       const msg =
         err?.response?.data?.detail ||
         err?.message ||
         'Pre-flight dataset audit failed. Verify dataset availability.';
       setError(typeof msg === 'string' ? msg : 'Pre-flight dataset audit failed.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -256,17 +288,17 @@ export const PreFlightHealthCard: React.FC<PreFlightHealthCardProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:col-span-8 sm:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Rows</div>
-                <div className="mt-1 font-mono text-sm font-bold text-slate-900 dark:text-white">
+            <div className="grid grid-cols-2 gap-2 sm:col-span-8">
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
+                <div className="whitespace-nowrap text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Rows</div>
+                <div className="mt-1 whitespace-nowrap font-mono text-sm font-bold text-slate-900 dark:text-white">
                   {result.total_rows.toLocaleString()}
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Missing %</div>
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
+                <div className="whitespace-nowrap text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Missing %</div>
                 <div
-                  className={`mt-1 font-mono text-sm font-bold ${
+                  className={`mt-1 whitespace-nowrap font-mono text-sm font-bold ${
                     result.missing_pct > 5
                       ? 'text-rose-600 dark:text-rose-400'
                       : result.missing_pct > 0
@@ -277,20 +309,20 @@ export const PreFlightHealthCard: React.FC<PreFlightHealthCardProps> = ({
                   {result.missing_pct.toFixed(2)}%
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Outliers %</div>
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
+                <div className="whitespace-nowrap text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Outliers %</div>
                 <div
-                  className={`mt-1 font-mono text-sm font-bold ${
+                  className={`mt-1 whitespace-nowrap font-mono text-sm font-bold ${
                     result.outlier_pct > 5 ? 'text-amber-600 dark:text-amber-300' : 'text-cyan-700 dark:text-cyan-300'
                   }`}
                 >
                   {result.outlier_pct.toFixed(2)}%
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Duplicates</div>
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5">
+                <div className="whitespace-nowrap text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Duplicates</div>
                 <div
-                  className={`mt-1 font-mono text-sm font-bold ${
+                  className={`mt-1 whitespace-nowrap font-mono text-sm font-bold ${
                     result.duplicate_rows > 0 ? 'text-amber-600 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
@@ -300,8 +332,8 @@ export const PreFlightHealthCard: React.FC<PreFlightHealthCardProps> = ({
             </div>
           </div>
 
-          {/* Class Balance Split Bar */}
-          {balance && (
+          {/* Class Balance Split Bar (hide for continuous regression targets) */}
+          {balance && predictionTarget !== 'regression' && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
               <div className="mb-1.5 flex items-center justify-between text-[11px]">
                 <span className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">

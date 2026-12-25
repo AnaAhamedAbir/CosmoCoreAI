@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -103,7 +104,24 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
     setIsLoadingJobs(true);
     try {
       const data = await mlTrainingService.getJobs();
-      const sorted = [...(data || [])]
+      const cryptoTrainingJobs = (data || []).filter((job) => {
+        const algoLower = String(job.algorithm || '').toLowerCase();
+        const idLower = String(job.id || '').toLowerCase();
+        const marketLower = String(job.market_type || '').toLowerCase();
+        const sym = String(job.symbol || '');
+        const isCollector =
+          algoLower.includes('collector') ||
+          algoLower.includes('scraper') ||
+          idLower.startsWith('l2_scrape') ||
+          idLower.startsWith('hybrid_scrape') ||
+          idLower.startsWith('l2_collect') ||
+          idLower.startsWith('hybrid_collect');
+        const isForex =
+          marketLower === 'forex' ||
+          (sym.includes('_') && !sym.includes('/'));
+        return !isCollector && !isForex;
+      });
+      const sorted = cryptoTrainingJobs
         .sort(
           (a, b) =>
             new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
@@ -143,8 +161,13 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
     setIsSaving(true);
     try {
       const mergedConfig: Record<string, any> = {
-        ...(currentConfig.dataSource ? { data_source: currentConfig.dataSource } : {}),
         ...(currentConfig.config || {}),
+        ...(currentConfig.dataSource
+          ? {
+              dataset_type: currentConfig.dataSource,
+              data_source: currentConfig.dataSource,
+            }
+          : {}),
       };
       await trainingStudioToolsService.createPreset({
         name: trimmedName,
@@ -152,6 +175,7 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
         symbol: currentConfig.symbol,
         timeframe: currentConfig.timeframe,
         algorithm: currentConfig.algorithm,
+        market_type: 'crypto',
         config: mergedConfig,
         is_favorite: isFavorite,
       });
@@ -210,11 +234,11 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <AnimatePresence>
-      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[115] flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-md">
+      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[99995] flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-md">
         <div className="absolute inset-0" onClick={onClose} />
 
         <motion.div
@@ -487,7 +511,7 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
                           </span>
                         </div>
                         <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-400 font-mono">
-                          <span>ID: {job.id.slice(0, 8)}</span>
+                          <span title={job.id}>ID: {job.id.length > 10 ? `...${job.id.slice(-8)}` : job.id}</span>
                           <span>Progress: {Math.round(job.progress ?? 0)}%</span>
                           <span className="flex items-center gap-1 text-slate-500 font-sans">
                             <Clock className="w-3 h-3" />
@@ -517,7 +541,8 @@ export const TrainingPresetsModal: React.FC<TrainingPresetsModalProps> = ({
           </div>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };
 

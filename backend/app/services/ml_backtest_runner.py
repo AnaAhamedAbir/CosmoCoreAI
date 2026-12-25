@@ -33,7 +33,8 @@ def run_post_training_backtest(
     commission: float,
     stop_loss: float,
     take_profit: float,
-    add_log: Callable
+    add_log: Callable,
+    sequence_length: int = 30
 ) -> Optional[dict]:
     """
     Run automated post-training backtest using ML signals.
@@ -58,7 +59,7 @@ def run_post_training_backtest(
         add_log(f"[Post-Backtest] Generating ML signals on test set ({len(X_test)} rows)...")
 
         # ── Step 1: Generate signals ───────────────────────────────────────
-        signals = _generate_signals(model, algorithm, X_test, prediction_target, add_log, features)
+        signals = _generate_signals(model, algorithm, X_test, prediction_target, add_log, features, sequence_length=sequence_length)
 
         if signals is None or len(signals) == 0:
             add_log("[Post-Backtest] ⚠️ Could not generate signals. Backtest skipped.")
@@ -88,7 +89,7 @@ def run_post_training_backtest(
 
 # ─── Internal Helpers ────────────────────────────────────────────────────────
 
-def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_target: str, add_log: Callable, features: list = None):
+def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_target: str, add_log: Callable, features: list = None, sequence_length: int = 30):
     """Generate binary signals (0/1) from the trained model."""
     DEEP_LEARNING_ALGOS = {"LSTM", "GRU", "1D-CNN", "DeepLOB", "Transformer", "TCN", "TabNet", "Auto-Encoder"}
     NEXT_GEN_ALGOS = {"Mamba SSM", "KAN Network", "JEPA World Model", "Time-LLM", "TTFT", "GNN-RL", "SNN Liquid", "Sparse MoE Router"}
@@ -116,34 +117,46 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                 import torch
                 model.eval()
                 with torch.no_grad():
-                    if algorithm in ["LSTM", "GRU", "TCN", "Transformer"]:
-                        X_t = torch.FloatTensor(X_test).unsqueeze(1)
+                    if algorithm in ["TCN", "Transformer"] and np.ndim(X_test) == 2:
+                        seq_len = max(1, min(int(sequence_length or 30), len(X_test)))
+                        if seq_len > 1 and len(X_test) >= seq_len:
+                            windows = np.lib.stride_tricks.sliding_window_view(
+                                X_test, window_shape=(seq_len, X_test.shape[1])
+                            ).squeeze(1)
+                            X_t = torch.FloatTensor(np.array(windows, copy=True))
+                        else:
+                            X_t = torch.FloatTensor(X_test).unsqueeze(1)
+                    elif algorithm in ["LSTM", "GRU"]:
+                        X_t = torch.FloatTensor(X_test).unsqueeze(1) if np.ndim(X_test) == 2 else torch.FloatTensor(X_test)
                     else:
                         X_t = torch.FloatTensor(X_test)
-                    
-                    if prediction_target == "classification":
-                        out = torch.sigmoid(model(X_t)).numpy().flatten()
-                        signals = (out > 0.5).astype(int).tolist()
-                    elif prediction_target == "multi_task":
-                        out_tuple = model(X_t)
-                        class_logits = out_tuple[0]
-                        out = torch.sigmoid(class_logits).numpy().flatten()
+
+                    # Batched forward pass to avoid OOM
+                    out_chunks = []
+                    for start_i in range(0, len(X_t), 256):
+                        out_chunks.append(model(X_t[start_i:start_i + 256]))
+
+                    if prediction_target == "multi_task":
+                        cls_logits = torch.cat([c[0] for c in out_chunks], dim=0)
+                        out = torch.sigmoid(cls_logits).cpu().numpy().flatten()
                         signals = (out > 0.5).astype(int).tolist()
                     else:
-                        out_tensor = model(X_t)
-                        if isinstance(out_tensor, tuple):
-                            out_tensor = out_tensor[0]
-                        out_np = out_tensor.numpy()
-                        if out_np.ndim > 1 and out_np.shape[1] > 1:
-                            out_np = out_np[:, 0]
-                        out = out_np.flatten()
-                        if prediction_target == "advanced_setup":
-                            sig_arr = (out >= 0.5).astype(int)
-                            if sig_arr.sum() == 0 or sig_arr.sum() == len(sig_arr):
-                                sig_arr = (out > np.median(out)).astype(int)
-                            signals = sig_arr.tolist()
+                        out_tensor = torch.cat([c[0] if isinstance(c, tuple) else c for c in out_chunks], dim=0)
+                        if prediction_target == "classification":
+                            out = torch.sigmoid(out_tensor).cpu().numpy().flatten()
+                            signals = (out > 0.5).astype(int).tolist()
                         else:
-                            signals = (out > np.median(out)).astype(int).tolist()
+                            out_np = out_tensor.cpu().numpy()
+                            if out_np.ndim > 1 and out_np.shape[1] > 1:
+                                out_np = out_np[:, 0]
+                            out = out_np.flatten()
+                            if prediction_target == "advanced_setup":
+                                sig_arr = (out >= 0.5).astype(int)
+                                if sig_arr.sum() == 0 or sig_arr.sum() == len(sig_arr):
+                                    sig_arr = (out > np.median(out)).astype(int)
+                                signals = sig_arr.tolist()
+                            else:
+                                signals = (out > np.median(out)).astype(int).tolist()
 
         elif algorithm in ["PPO-RL", "SAC-RL", "A2C-RL", "DDPG-RL", "DQN-RL", "TD3-RL", "QR-DQN", "CQL", "GAIL", "Decision-Transformer", "Liquid-NN"]:
             add_log(f"[Post-Backtest] {algorithm} backtest via signal replay not supported. Skipped.")

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional, Any
 from datetime import datetime
 
@@ -13,6 +13,8 @@ class ModelVersionResponse(ModelVersionBase):
     id: str
     model_id: str
     file_path: str
+    dataset_path: Optional[str] = None
+    metadata_path: Optional[str] = None
     upload_date: datetime
     status: str
     accuracy: Optional[float] = None
@@ -33,6 +35,11 @@ class CustomMLModelCreate(CustomMLModelBase):
 
 class CustomMLModelUpdate(BaseModel):
     active_version_id: str
+
+class AutoRetrainConfigUpdate(BaseModel):
+    is_auto_retrain: bool
+    retrain_interval_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    data_lookback_hours: Optional[float] = Field(default=None, gt=0, le=8760)
 
 class CustomMLModelResponse(CustomMLModelBase):
     id: str

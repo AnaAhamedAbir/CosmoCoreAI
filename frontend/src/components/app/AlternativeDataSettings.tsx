@@ -37,29 +37,36 @@ const useLivePreviews = () => {
     const [nlpScore, setNlpScore] = useState<number | null>(null);
 
     useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+
         // Fear & Greed
-        fetch('/api/v1/sentiment/fear-greed')
+        fetch('/api/v1/sentiment/fear-greed', { signal })
             .then(r => r.ok ? r.json() : null)
-            .then(d => { if (d?.value !== undefined) setFng(Number(d.value)); })
+            .then(d => { if (!signal.aborted && d?.value !== undefined && Number.isFinite(Number(d.value))) setFng(Number(d.value)); })
             .catch(() => {});
 
-        // Exchange Flow
-        fetch('/api/v1/on-chain/exchange-flow')
+        // Exchange Flow (backend computes net_flow = outflow - inflow; positive = bullish)
+        fetch('/api/v1/on-chain/exchange-flow', { signal })
             .then(r => r.ok ? r.json() : null)
-            .then(d => { if (d?.net_flow !== undefined) setNetFlow(Number(d.net_flow)); })
+            .then(d => { if (!signal.aborted && d?.net_flow !== undefined && Number.isFinite(Number(d.net_flow))) setNetFlow(Number(d.net_flow)); })
             .catch(() => {});
             
         // Funding Rate
-        fetch('/api/v1/derivatives/funding-rate')
+        fetch('/api/v1/derivatives/funding-rate', { signal })
             .then(r => r.ok ? r.json() : null)
-            .then(d => { if (d?.funding_rate !== undefined) setFundingRate(Number(d.funding_rate)); })
+            .then(d => { if (!signal.aborted && d?.funding_rate !== undefined && Number.isFinite(Number(d.funding_rate))) setFundingRate(Number(d.funding_rate)); })
             .catch(() => {});
 
         // NLP Score
-        fetch('/api/v1/nlp-sentiment/live-score')
+        fetch('/api/v1/nlp-sentiment/live-score', { signal })
             .then(r => r.ok ? r.json() : null)
-            .then(d => { if (d?.composite_score !== undefined) setNlpScore(Number(d.composite_score)); })
+            .then(d => { if (!signal.aborted && d?.composite_score !== undefined && Number.isFinite(Number(d.composite_score))) setNlpScore(Number(d.composite_score)); })
             .catch(() => {});
+
+        return () => {
+            controller.abort();
+        };
     }, []);
 
     return { fng, netFlow, fundingRate, nlpScore };
@@ -113,7 +120,7 @@ const CATEGORIES: Category[] = [
             {
                 id: 'exchange_net_flow',
                 name: 'Exchange Net Flow',
-                desc: 'Inflow − Outflow (ETH). Negative = bullish (coins leaving exchanges), Positive = bearish.',
+                desc: 'Outflow − Inflow (ETH). Positive = bullish (coins leaving exchanges), Negative = bearish.',
                 icon: DollarSign,
                 color: 'text-emerald-400',
                 bg: 'bg-emerald-500/10',
@@ -524,11 +531,11 @@ export const AlternativeDataSettings: React.FC<AlternativeDataSettingsProps> = (
                             <div className="w-px h-4 bg-slate-200 dark:bg-white/10" />
                             <div className="flex items-center gap-1.5">
                                 <span className="text-[10px] text-slate-500">Net Flow</span>
-                                <span className={`text-xs font-black font-mono ${netFlow > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                <span className={`text-xs font-black font-mono ${netFlow > 0 ? 'text-emerald-600 dark:text-emerald-400' : netFlow < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-slate-300'}`}>
                                     {netFlow > 0 ? '+' : ''}{netFlow.toFixed(2)} ETH
                                 </span>
-                                <span className={`text-[9px] font-bold ${netFlow > 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
-                                    {netFlow > 0 ? '▲ BEARISH' : '▼ BULLISH'}
+                                <span className={`text-[9px] font-bold ${netFlow > 0 ? 'text-emerald-500' : netFlow < 0 ? 'text-rose-500' : 'text-slate-500'}`}>
+                                    {netFlow > 0 ? '▲ BULLISH' : netFlow < 0 ? '▼ BEARISH' : '• NEUTRAL'}
                                 </span>
                             </div>
                         </>

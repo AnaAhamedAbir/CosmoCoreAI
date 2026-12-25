@@ -1,18 +1,21 @@
-import os
-import json
-import shutil
-import time
 import asyncio
-from typing import List, Any
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import zipfile
+from typing import Any, List, Optional
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, WebSocket
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.redis import redis_manager
-from app.services.live_inference_engine import inference_engine
+from app.services.live_inference_engine import LiveInferenceEngine, invalidate_live_inference_cache
 
-from app import crud, models, schemas
+from app import models, schemas
 from app.api import deps
 from app.core.storage_isolation import sanitize_filename, get_user_scoped_dir, ensure_within_directory
 from app.core.ws_auth import authenticate_websocket
@@ -23,6 +26,71 @@ router = APIRouter()
 
 UPLOAD_DIR = "uploads/models"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+_PINNED_MANUAL_TRADE_PREF_KEY = "pinned_manual_trade_ml"
+
+
+def _first_not_none(mapping: dict, *keys, default=None):
+    """Return the first non-None value for keys in mapping (preserves 0.0 / False)."""
+    for k in keys:
+        if k in mapping and mapping[k] is not None:
+            return mapping[k]
+    return default
+
+
+def _resolve_version_metadata_path(version: Optional[models.ModelVersion], model_path: Optional[str] = None) -> Optional[str]:
+    """Resolve metadata JSON path with sibling .json and metadata.json fallbacks."""
+    if not version:
+        return None
+    candidates = [getattr(version, "metadata_path", None)]
+    for path in (model_path, getattr(version, "file_path", None)):
+        if not path:
+            continue
+        stem, _ = os.path.splitext(path)
+        candidates.append(f"{stem}.json")
+        parent = os.path.dirname(path)
+        if parent:
+            candidates.append(os.path.join(parent, "metadata.json"))
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _is_dedicated_model_subdir(dir_path: str) -> bool:
+    """Return True only when dir_path is a dedicated leaf model/version folder strictly below UPLOAD_DIR and user_<id>."""
+    if not dir_path or not os.path.isdir(dir_path):
+        return False
+    abs_upload = os.path.realpath(UPLOAD_DIR)
+    abs_dir = os.path.realpath(dir_path)
+    if abs_dir == abs_upload or not abs_dir.startswith(abs_upload + os.sep):
+        return False
+    rel_parts = os.path.relpath(abs_dir, abs_upload).split(os.sep)
+    if not rel_parts:
+        return False
+    # Never treat uploads/models/user_<id> itself as a single model folder
+    if len(rel_parts) == 1 and re.fullmatch(r"user_\d+", rel_parts[0]):
+        return False
+    return True
+
+
+def _invalidate_predictor_caches(model_id: str, model_paths: Optional[List[str]] = None) -> None:
+    """Safely invalidate LiveInferenceEngine and ml_predictor caches (if helper is available)."""
+    try:
+        invalidate_live_inference_cache(model_id)
+    except Exception:
+        pass
+    try:
+        from app.services import ml_predictor
+
+        inv_fn = getattr(ml_predictor, "invalidate_model_cache", None)
+        if callable(inv_fn):
+            if model_paths:
+                for p in model_paths:
+                    inv_fn(model_id=model_id, model_path=p)
+            else:
+                inv_fn(model_id=model_id)
+    except Exception:
+        pass
 
 async def simulate_processing(version_id: str):
     """Background task to finalize model processing after upload.
@@ -52,21 +120,15 @@ async def simulate_processing(version_id: str):
     
         version.status = models.ModelStatus.READY
     
-        # --- Metrics: prefer real values from metadata ---
-        version.accuracy = (
-            meta.get("accuracy") or meta.get("val_accuracy") or meta.get("test_accuracy")
-            or meta.get("r2_score") or meta.get("win_rate")
-            or (0.85 + random.uniform(-0.05, 0.05))
-        )
-        version.f1_score = (
-            meta.get("f1_score") or meta.get("f1") or meta.get("sharpe_ratio")
-            or meta.get("mse") or meta.get("rmse")
-            or (0.82 + random.uniform(-0.05, 0.05))
-        )
-        version.latency = (
-            meta.get("inference_latency_ms") or meta.get("latency_ms") or meta.get("latency")
-            or (12.5 + random.uniform(-2, 5))
-        )
+        # --- Metrics: prefer real values from metadata (preserve explicit 0.0) ---
+        acc_val = _first_not_none(meta, "accuracy", "val_accuracy", "test_accuracy", "r2_score", "win_rate")
+        version.accuracy = float(acc_val) if acc_val is not None else (0.85 + random.uniform(-0.05, 0.05))
+
+        f1_val = _first_not_none(meta, "f1_score", "f1", "sharpe_ratio", "mse", "rmse")
+        version.f1_score = float(f1_val) if f1_val is not None else (0.82 + random.uniform(-0.05, 0.05))
+
+        lat_val = _first_not_none(meta, "inference_latency_ms", "latency_ms", "latency")
+        version.latency = float(lat_val) if lat_val is not None else (12.5 + random.uniform(-2, 5))
     
         # --- Explainability: build from metadata fields, fall back to mock ---
         if meta:
@@ -169,24 +231,31 @@ async def simulate_processing(version_id: str):
 
 @router.get("", response_model=List[schemas.CustomMLModelResponse])
 def get_custom_models(
-    mode: str = None,
-    symbol: str = None,
+    mode: Optional[str] = None,
+    symbol: Optional[str] = None,
+    market_type: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(deps.get_current_user),
 ) -> Any:
     """
-    Retrieve all custom models for the current user.
+    Retrieve all custom models for the current user (optionally filtered by market_type or mode).
     """
-    models_list = db.query(models.CustomMLModel).filter(models.CustomMLModel.user_id == current_user.id).order_by(models.CustomMLModel.created_at.desc()).all()
+    query = db.query(models.CustomMLModel).filter(models.CustomMLModel.user_id == current_user.id)
+    if market_type:
+        clean_mt = market_type.strip().lower()
+        if clean_mt in ("crypto", "forex", "stocks"):
+            query = query.filter(models.CustomMLModel.market_type == clean_mt)
+    models_list = query.order_by(models.CustomMLModel.created_at.desc()).all()
     
     if mode == 'advanced_sl_tp':
         filtered_models = []
         for model in models_list:
             if model.active_version_id:
                 version = next((v for v in model.versions if v.id == model.active_version_id), None)
-                if version and version.metadata_path and os.path.exists(version.metadata_path):
+                meta_path = _resolve_version_metadata_path(version)
+                if version and meta_path and os.path.exists(meta_path):
                     try:
-                        with open(version.metadata_path, 'r') as f:
+                        with open(meta_path, 'r', encoding='utf-8') as f:
                             meta = json.load(f)
                             target_col = meta.get('target_column', '')
                             # Check if the target columns relate to SL/TP directly
@@ -415,8 +484,38 @@ def set_active_version(
     db_model.active_version_id = update_data.active_version_id
     db.commit()
     db.refresh(db_model)
+    _invalidate_predictor_caches(model_id)
 
     return db_model
+
+
+@router.patch("/{model_id}/auto-retrain", response_model=schemas.CustomMLModelResponse)
+def update_auto_retrain_settings(
+    model_id: str,
+    payload: schemas.AutoRetrainConfigUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(deps.get_current_user),
+) -> Any:
+    """
+    Toggle or update auto-retrain schedule settings for an owned custom ML model.
+    """
+    db_model = db.query(models.CustomMLModel).filter(
+        models.CustomMLModel.id == model_id,
+        models.CustomMLModel.user_id == current_user.id,
+    ).first()
+    if not db_model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    db_model.is_auto_retrain = 1 if payload.is_auto_retrain else 0
+    if payload.retrain_interval_hours is not None:
+        db_model.retrain_interval_hours = int(payload.retrain_interval_hours)
+    if payload.data_lookback_hours is not None:
+        db_model.data_lookback_hours = float(payload.data_lookback_hours)
+
+    db.commit()
+    db.refresh(db_model)
+    return db_model
+
 
 @router.delete("/{model_id}")
 def delete_model(
@@ -425,28 +524,73 @@ def delete_model(
     current_user: models.User = Depends(deps.get_current_user),
 ) -> Any:
     """
-    Delete a custom ML model and its files.
+    Delete a custom ML model, its version artifacts, unreferenced dataset snapshots,
+    any matching Manual Trade ML pin, and cached predictor state.
     """
-    db_model = db.query(models.CustomMLModel).filter(models.CustomMLModel.id == model_id, models.CustomMLModel.user_id == current_user.id).first()
+    db_model = db.query(models.CustomMLModel).filter(
+        models.CustomMLModel.id == model_id,
+        models.CustomMLModel.user_id == current_user.id,
+    ).first()
     if not db_model:
         raise HTTPException(status_code=404, detail="Model not found")
 
-    # Delete physical files and folders
+    version_ids = [v.id for v in db_model.versions]
+    model_paths = [v.file_path for v in db_model.versions if v.file_path]
+    dataset_paths = {v.dataset_path for v in db_model.versions if v.dataset_path}
+
+    # Delete physical model files and dedicated per-model folders
     for version in db_model.versions:
         if version.file_path and os.path.exists(version.file_path):
             try:
                 parent_dir = os.path.dirname(version.file_path)
-                # If the file is in a subdirectory of UPLOAD_DIR, remove the whole directory
-                if parent_dir != os.path.abspath(UPLOAD_DIR) and parent_dir != UPLOAD_DIR:
-                    shutil.rmtree(parent_dir)
+                if _is_dedicated_model_subdir(parent_dir):
+                    shutil.rmtree(parent_dir, ignore_errors=True)
                 else:
                     os.remove(version.file_path)
-                    # Also try to remove associated .json if exists
-                    json_path = version.file_path.replace(".pkl", ".json").replace(".pt", ".json")
-                    if os.path.exists(json_path):
-                        os.remove(json_path)
+                    stem, _ = os.path.splitext(version.file_path)
+                    for ext in (".json", ".scaler", ".scaler_y", ".pca"):
+                        companion = f"{stem}{ext}"
+                        if os.path.isfile(companion):
+                            os.remove(companion)
             except Exception as e:
                 print(f"Error removing files for version {version.id}: {e}")
+
+    # Remove unreferenced DVC dataset CSV snapshots on disk (strictly under uploads/datasets)
+    datasets_root = os.path.realpath(os.path.join("uploads", "datasets"))
+    for ds_path in dataset_paths:
+        try:
+            abs_ds = os.path.realpath(ds_path)
+            if not abs_ds.startswith(datasets_root + os.sep) or not os.path.isfile(abs_ds):
+                continue
+            still_referenced = (
+                db.query(models.ModelVersion)
+                .filter(
+                    models.ModelVersion.dataset_path == ds_path,
+                    models.ModelVersion.id.notin_(version_ids) if version_ids else True,
+                )
+                .first()
+            )
+            if not still_referenced:
+                os.remove(abs_ds)
+        except Exception as e:
+            print(f"Error removing dataset snapshot {ds_path}: {e}")
+
+    # Clear matching Manual Trade ML Filter pin for this user/model
+    try:
+        notif_settings = (
+            db.query(models.NotificationSettings)
+            .filter(models.NotificationSettings.user_id == current_user.id)
+            .first()
+        )
+        if notif_settings and isinstance(notif_settings.in_app_prefs, dict):
+            pinned = notif_settings.in_app_prefs.get(_PINNED_MANUAL_TRADE_PREF_KEY)
+            if isinstance(pinned, dict) and pinned.get("model_id") == model_id:
+                prefs = dict(notif_settings.in_app_prefs)
+                prefs.pop(_PINNED_MANUAL_TRADE_PREF_KEY, None)
+                notif_settings.in_app_prefs = prefs
+                flag_modified(notif_settings, "in_app_prefs")
+    except Exception as e:
+        print(f"Error clearing manual trade ML pin for deleted model {model_id}: {e}")
 
     # Break circular foreign key dependency before deletion
     db_model.active_version_id = None
@@ -454,6 +598,8 @@ def delete_model(
 
     db.delete(db_model)
     db.commit()
+
+    _invalidate_predictor_caches(model_id, model_paths=model_paths)
 
     return {"status": "success"}
 
@@ -465,7 +611,7 @@ def get_model_config(
 ) -> Any:
     """
     Get the training configuration for a specific model.
-    Priority: (1) Most recent COMPLETED training job, (2) metadata.json from custom upload.
+    Priority: (1) Most recent COMPLETED training job, (2) metadata.json / sibling .json on active or latest version.
     """
     db_model = db.query(models.CustomMLModel).filter(
         models.CustomMLModel.id == model_id, 
@@ -475,6 +621,8 @@ def get_model_config(
     if not db_model:
         raise HTTPException(status_code=404, detail="Model not found")
 
+    market_type = (db_model.market_type or "crypto").strip().lower()
+
     # Priority 1: Find the most recent COMPLETED training job for this model
     job = db.query(models.ModelTrainingJob).filter(
         models.ModelTrainingJob.output_model_id == model_id,
@@ -482,45 +630,54 @@ def get_model_config(
     ).order_by(models.ModelTrainingJob.completed_at.desc()).first()
 
     if job:
-        job_config = dict(job.config) if job.config else {}
+        job_config = dict(job.config) if isinstance(job.config, dict) else {}
         if job_config.get("dataset_type") == "hybrid_deep" and "hybrid_deep_trade_features" in job_config:
             job_config["trade_features"] = job_config["hybrid_deep_trade_features"]
             
         return {
             "model_name": db_model.name,
+            "market_type": market_type,
             "symbol": job.symbol,
             "timeframe": job.timeframe,
             "algorithm": db_model.model_type,
             "config": job_config
         }
 
-    # Priority 2: Read from metadata.json on the active version
+    # Priority 2: Read from metadata.json (or sibling <model>.json) on active or latest version
+    version = None
     if db_model.active_version_id:
         version = db.query(models.ModelVersion).filter(
             models.ModelVersion.id == db_model.active_version_id
         ).first()
-        if version and version.metadata_path and os.path.exists(version.metadata_path):
-            try:
-                with open(version.metadata_path, "r") as f:
-                    meta = json.load(f)
-                # Flexible key mapping - support multiple common metadata schemas
+    if version is None:
+        version = (
+            db.query(models.ModelVersion)
+            .filter(models.ModelVersion.model_id == model_id)
+            .order_by(models.ModelVersion.version.desc(), models.ModelVersion.upload_date.desc())
+            .first()
+        )
+
+    meta_path = _resolve_version_metadata_path(version)
+    if version and meta_path and os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if isinstance(meta, dict):
+                resolved_symbol = meta.get("symbol") or meta.get("target_asset") or meta.get("pair")
+                resolved_timeframe = meta.get("timeframe") or meta.get("interval")
                 return {
                     "model_name": meta.get("model_name") or meta.get("name") or db_model.name,
-                    "symbol": meta.get("symbol") or meta.get("target_asset") or meta.get("pair") or "N/A",
-                    "timeframe": meta.get("timeframe") or meta.get("interval") or "N/A",
+                    "market_type": market_type,
+                    "symbol": resolved_symbol,
+                    "timeframe": resolved_timeframe,
                     "algorithm": db_model.model_type or meta.get("algorithm") or meta.get("model_type") or meta.get("arch"),
                     "config": {
-                        # Flexible epoch/steps lookup for all model types:
-                        # - Neural nets (LSTM, GRU, CNN, Transformer): epochs
-                        # - RL agents (SAC-RL, PPO-RL): total_timesteps / total_steps / training_steps / n_steps
-                        # - Tree models (RF, XGB, LGB, CatBoost): n_estimators / num_trees / num_boost_round
                         "epochs": next((meta.get(k) for k in (
                             "epochs",
                             "total_timesteps", "total_steps", "training_steps", "n_steps", "max_steps",
                             "n_episodes", "max_episodes",
                             "n_estimators", "num_trees", "num_boost_round", "num_leaves",
                         ) if meta.get(k) is not None), None),
-                        # indicators: prefer existing keys even if empty
                         "indicators": meta.get("indicators") if "indicators" in meta else meta.get("features", meta.get("feature_list", [])),
                         "l2_features": meta.get("l2_features") if "l2_features" in meta else meta.get("orderbook_features", []),
                         "trade_features": meta.get("trade_features") if "trade_features" in meta else meta.get("tick_features", []),
@@ -529,7 +686,6 @@ def get_model_config(
                         "train_size": meta.get("train_size") or meta.get("train_split"),
                         "dataset_type": meta.get("dataset_type"),
                         "prediction_target": meta.get("prediction_target"),
-                        # Include all remaining raw metadata fields
                         **{k: v for k, v in meta.items() if k not in (
                             "symbol", "timeframe", "algorithm", "model_type", "arch",
                             "epochs", "n_estimators", "indicators", "features", "feature_list",
@@ -540,12 +696,15 @@ def get_model_config(
                     },
                     "_source": "metadata_json"
                 }
-            except Exception as e:
-                print(f"[ML Registry] Warning: Could not parse metadata.json for {model_id}: {e}")
+        except Exception as e:
+            print(f"[ML Registry] Warning: Could not parse metadata.json for {model_id}: {e}")
 
-    # Fallback: basic info only
+    # Fallback: basic info only (never emit bogus "N/A" strings that overwrite Studio symbol/timeframe)
     return {
-        "symbol": "N/A",
+        "model_name": db_model.name,
+        "market_type": market_type,
+        "symbol": None,
+        "timeframe": None,
         "algorithm": db_model.model_type,
         "config": {}
     }
@@ -623,27 +782,60 @@ def download_model(
 
     dir_path = os.path.dirname(file_path)
     safe_model_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in db_model.name)
-    
-    import zipfile
-    import io
-    from fastapi.responses import Response
-    
-    # Create a ZIP file in memory
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for root, _, files in os.walk(dir_path):
-            for file in files:
-                full_path = os.path.join(root, file)
-                # Keep folder structure relative to the model directory
-                arcname = os.path.relpath(full_path, dir_path)
-                zip_file.write(full_path, arcname=arcname)
-                
+
+    # Stream ZIP via SpooledTemporaryFile (spills to disk >16MB instead of holding huge models in RAM)
+    # Guard strictly so we never zip shared UPLOAD_DIR or user_<id> folders containing sibling models
+    spooled = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    try:
+        with zipfile.ZipFile(spooled, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            if _is_dedicated_model_subdir(dir_path):
+                for root, _, files in os.walk(dir_path):
+                    for fname in sorted(files):
+                        full_path = os.path.join(root, fname)
+                        if os.path.isfile(full_path):
+                            arcname = os.path.relpath(full_path, dir_path)
+                            zip_file.write(full_path, arcname=arcname)
+            else:
+                # Flat file directly inside UPLOAD_DIR or user_<id>: include ONLY this file + its specific companions
+                added = set()
+                stem, _ = os.path.splitext(file_path)
+                specific_candidates = [
+                    file_path,
+                    getattr(version, "metadata_path", None),
+                    f"{stem}.json",
+                    f"{stem}.scaler",
+                    f"{stem}.scaler_y",
+                    f"{stem}.pca",
+                ]
+                for cand in specific_candidates:
+                    if not cand or not os.path.isfile(cand):
+                        continue
+                    real_cand = os.path.realpath(cand)
+                    if real_cand in added:
+                        continue
+                    added.add(real_cand)
+                    zip_file.write(cand, arcname=os.path.basename(cand))
+        spooled.seek(0)
+    except Exception:
+        spooled.close()
+        raise
+
+    def _iter_zip_chunks():
+        try:
+            while True:
+                chunk = spooled.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            spooled.close()
+
     download_filename = f"{safe_model_name}_v{version.version:.1f}_complete_bundle.zip"
-    
-    return Response(
-        content=zip_buffer.getvalue(),
+
+    return StreamingResponse(
+        _iter_zip_chunks(),
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename={download_filename}"}
+        headers={"Content-Disposition": f"attachment; filename={download_filename}"},
     )
 
 
@@ -706,8 +898,10 @@ async def ml_inference_stream(websocket: WebSocket, model_id: str, exchange_id: 
         db.close()
 
     await websocket.accept()
-    
-    if not inference_engine.load_model(model_id):
+
+    # Dedicated per-connection inference session (isolated state/throttle, read-only shared model bundle cache)
+    session_engine = LiveInferenceEngine()
+    if not session_engine.load_model(model_id):
         await websocket.send_json({"error": f"Failed to load model {model_id}"})
         await websocket.close(code=1011, reason="Model load failed")
         return
@@ -735,8 +929,8 @@ async def ml_inference_stream(websocket: WebSocket, model_id: str, exchange_id: 
                     try:
                         payload = json.loads(data)
                         
-                        # Process market data through inference engine
-                        prediction = inference_engine.process_market_data(payload)
+                        # Process market data through isolated session inference engine
+                        prediction = session_engine.process_market_data(payload)
                         if prediction:
                             await websocket.send_json({
                                 "event": "AI_PREDICTION",

@@ -124,7 +124,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const triggerRef = useRef<HTMLButtonElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
-    const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+    const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
     const symbolRef = useRef<string>(symbol);
     symbolRef.current = symbol;
@@ -167,12 +167,12 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         const vh = window.innerHeight;
         const desiredWidth = compact ? Math.min(430, vw - 16) : Math.min(560, vw - 16);
         const clampedLeft = Math.max(8, Math.min(rect.left, vw - desiredWidth - 8));
-        const estimatedHeight = compact ? 380 : 495;
+        const estimatedHeight = Math.min(compact ? 380 : 495, vh - 16);
         const spaceBelow = vh - rect.bottom - 10;
         const top =
             spaceBelow < 240 && rect.top > estimatedHeight * 0.65
                 ? Math.max(8, rect.top - estimatedHeight - 8)
-                : rect.bottom + 8;
+                : Math.max(8, Math.min(rect.bottom + 8, vh - estimatedHeight - 8));
 
         setDropdownPos({ top, left: clampedLeft, width: desiredWidth });
     }, [compact]);
@@ -218,6 +218,13 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
         const handleScroll = (event: Event) => {
             if (dropdownRef.current && event.target instanceof Node && dropdownRef.current.contains(event.target)) {
                 return;
+            }
+            if (triggerRef.current) {
+                const rect = triggerRef.current.getBoundingClientRect();
+                if (rect.bottom < 0 || rect.top > window.innerHeight) {
+                    setIsDropdownOpen(false);
+                    return;
+                }
             }
             computeDropdownPosition();
         };
@@ -528,19 +535,21 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
     const dropdownPortal = isDropdownOpen ? (
         <div
             ref={dropdownRef}
+            data-testid="symbol-selector-portal"
             style={{
                 top: dropdownPos.top,
                 left: dropdownPos.left,
                 width: dropdownPos.width,
+                maxHeight: 'calc(100vh - 16px)',
                 position: 'fixed',
                 zIndex: 200000,
+                display: 'flex',
+                flexDirection: 'column',
             }}
-            className={`rounded-2xl overflow-hidden border border-slate-200 dark:border-white/[0.11] bg-white dark:bg-[#090D16] ${
-                thermalGuard ? '' : 'dark:bg-[#090D16]/95 backdrop-blur-2xl'
-            } shadow-[0_24px_60px_-12px_rgba(15,23,42,0.24)] dark:shadow-[0_28px_70px_-12px_rgba(0,0,0,0.88)]`}
+            className="rounded-2xl overflow-hidden border border-slate-200 dark:border-white/[0.14] bg-white dark:bg-[#090D16] shadow-[0_24px_60px_-12px_rgba(15,23,42,0.28)] dark:shadow-[0_28px_70px_-12px_rgba(0,0,0,0.92)]"
         >
             {/* Search Header */}
-            <div className={`${compact ? 'p-2' : 'p-3'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]`}>
+            <div className={`${compact ? 'p-2' : 'p-3'} shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810]`}>
                 <div className="relative flex items-center bg-white dark:bg-[#090D16] border border-slate-200 dark:border-white/[0.08] focus-within:border-slate-400 dark:focus-within:border-white/25 rounded-xl transition-colors">
                     <Search size={compact ? 14 : 16} className="ml-3 text-slate-400 shrink-0" />
                     <input
@@ -748,7 +757,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
             </div>
 
             {/* Two-Column Body */}
-            <div className={`flex ${compact ? 'h-[225px]' : 'h-[320px]'}`}>
+            <div className={`flex flex-1 min-h-0 ${compact ? 'h-[225px]' : 'h-[320px]'}`}>
                 {/* Left Venue Rail */}
                 <div
                     className={`${
@@ -875,16 +884,14 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                 const rowIsFx = false;
                                 const rowExLoading = Boolean(loadingExchanges[normalizeExchangeKey(row.exchange)]);
                                 return (
-                                    <button
+                                    <div
                                         key={`${row.exchange}:${row.symbol}`}
                                         ref={(el) => {
                                             itemRefs.current[idx] = el;
                                         }}
-                                        type="button"
                                         onMouseEnter={() => setHighlightedIndex(idx)}
-                                        onClick={() => commitPairSelection(row.exchange, row.symbol)}
-                                        className={`w-full flex items-center justify-between gap-2 rounded-xl transition-colors group border cursor-pointer ${
-                                            compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
+                                        className={`w-full flex items-center justify-between gap-1 rounded-xl transition-colors group border ${
+                                            compact ? 'px-1.5 py-1' : 'px-2 py-1.5'
                                         } ${
                                             isSelected
                                                 ? 'bg-slate-900/5 dark:bg-white/[0.08] border-slate-300 dark:border-white/[0.16]'
@@ -893,74 +900,81 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
                                                   : 'border-transparent hover:bg-slate-50 dark:hover:bg-white/[0.04]'
                                         }`}
                                     >
-                                        <div className="flex items-center gap-2 min-w-0">
-                                            <CoinLogo
-                                                symbol={cleanLogoSym}
-                                                className={compact ? 'h-4 w-4 shrink-0' : 'h-5 w-5 shrink-0'}
-                                            />
-                                            <div className="flex items-center gap-1.5 min-w-0">
-                                                {renderSymbolPairText(row.symbol)}
-                                                {getMarketBadge(row.symbol, row.exchange)}
-                                                {activeTab === 'favorites' && (
-                                                    <span className="text-[8.5px] font-mono uppercase text-slate-400 dark:text-slate-500">
-                                                        {row.exchange}
+                                        <button
+                                            type="button"
+                                            onClick={() => commitPairSelection(row.exchange, row.symbol)}
+                                            className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer py-0.5 px-0.5"
+                                        >
+                                            <div className="flex items-center gap-2 min-w-0">
+                                                <CoinLogo
+                                                    symbol={cleanLogoSym}
+                                                    className={compact ? 'h-4 w-4 shrink-0' : 'h-5 w-5 shrink-0'}
+                                                />
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                    {renderSymbolPairText(row.symbol)}
+                                                    {getMarketBadge(row.symbol, row.exchange)}
+                                                    {activeTab === 'favorites' && (
+                                                        <span className="text-[8.5px] font-mono uppercase text-slate-400 dark:text-slate-500">
+                                                            {row.exchange}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                {/* Live Price & 24h Change % Readout */}
+                                                {rowTicker ? (
+                                                    <div className="flex items-center gap-1.5 tabular-nums">
+                                                        <div className="hidden sm:flex flex-col items-end leading-tight">
+                                                            <span className="text-[10.5px] font-mono font-semibold text-slate-700 dark:text-slate-200">
+                                                                {rowIsFx ? '' : '$'}
+                                                                {formatTickerPrice(rowTicker.price, rowIsFx)}
+                                                            </span>
+                                                            {sortMode === 'volume' && rowTicker.volume24h > 0 && (
+                                                                <span className="text-[8.5px] font-mono text-slate-400 dark:text-slate-500">
+                                                                    Vol {formatCompactQuoteVolume(rowTicker.volume24h)}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <span
+                                                            className={`min-w-[54px] text-right px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums border ${
+                                                                rowTicker.change24h > 0
+                                                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                                                                    : rowTicker.change24h < 0
+                                                                      ? 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25'
+                                                                      : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
+                                                            }`}
+                                                            title={`24h Change: ${formatChangePercent(rowTicker.change24h)} | Last: ${rowIsFx ? '' : '$'}${formatTickerPrice(rowTicker.price, rowIsFx)}${rowTicker.volume24h > 0 ? ` | 24h Vol: ${formatCompactQuoteVolume(rowTicker.volume24h)}` : ''}`}
+                                                        >
+                                                            {formatChangePercent(rowTicker.change24h)}
+                                                        </span>
+                                                    </div>
+                                                ) : rowExLoading ? (
+                                                    <span className="w-12 h-4 rounded-md bg-slate-200/70 dark:bg-white/5 animate-pulse" />
+                                                ) : null}
+
+                                                {isSelected && (
+                                                    <span className="w-4 h-4 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                                                        <Check size={10} strokeWidth={3} />
                                                     </span>
                                                 )}
                                             </div>
-                                        </div>
+                                        </button>
 
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                            {/* Live Price & 24h Change % Readout */}
-                                            {rowTicker ? (
-                                                <div className="flex items-center gap-1.5 tabular-nums">
-                                                    <div className="hidden sm:flex flex-col items-end leading-tight">
-                                                        <span className="text-[10.5px] font-mono font-semibold text-slate-700 dark:text-slate-200">
-                                                            {rowIsFx ? '' : '$'}
-                                                            {formatTickerPrice(rowTicker.price, rowIsFx)}
-                                                        </span>
-                                                        {sortMode === 'volume' && rowTicker.volume24h > 0 && (
-                                                            <span className="text-[8.5px] font-mono text-slate-400 dark:text-slate-500">
-                                                                Vol {formatCompactQuoteVolume(rowTicker.volume24h)}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <span
-                                                        className={`min-w-[54px] text-right px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums border ${
-                                                            rowTicker.change24h > 0
-                                                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
-                                                                : rowTicker.change24h < 0
-                                                                  ? 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25'
-                                                                  : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
-                                                        }`}
-                                                        title={`24h Change: ${formatChangePercent(rowTicker.change24h)} | Last: ${rowIsFx ? '' : '$'}${formatTickerPrice(rowTicker.price, rowIsFx)}${rowTicker.volume24h > 0 ? ` | 24h Vol: ${formatCompactQuoteVolume(rowTicker.volume24h)}` : ''}`}
-                                                    >
-                                                        {formatChangePercent(rowTicker.change24h)}
-                                                    </span>
-                                                </div>
-                                            ) : rowExLoading ? (
-                                                <span className="w-12 h-4 rounded-md bg-slate-200/70 dark:bg-white/5 animate-pulse" />
-                                            ) : null}
-
-                                            {isSelected && (
-                                                <span className="w-4 h-4 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                                                    <Check size={10} strokeWidth={3} />
-                                                </span>
-                                            )}
-                                            <span
-                                                role="button"
-                                                tabIndex={-1}
-                                                onClick={(e) => toggleFavorite(row.exchange, row.symbol, e)}
-                                                title={fav ? 'Remove from Watchlist' : 'Add to Watchlist'}
-                                                className={`p-1 rounded-md transition-colors ${
-                                                    fav
-                                                        ? 'text-amber-500 dark:text-amber-400 hover:bg-amber-500/15'
-                                                        : 'text-slate-400 dark:text-slate-500 opacity-50 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-500 dark:hover:text-amber-400 hover:bg-slate-200/50 dark:hover:bg-white/5'
-                                                }`}
-                                            >
-                                                <Star size={12} className={fav ? 'fill-current' : ''} />
-                                            </span>
-                                        </div>
-                                    </button>
+                                        <button
+                                            type="button"
+                                            onClick={(e) => toggleFavorite(row.exchange, row.symbol, e)}
+                                            title={fav ? 'Remove from Watchlist' : 'Add to Watchlist'}
+                                            aria-label={fav ? `Remove ${row.symbol} from Watchlist` : `Add ${row.symbol} to Watchlist`}
+                                            className={`shrink-0 p-1 rounded-md transition-colors cursor-pointer ${
+                                                fav
+                                                    ? 'text-amber-500 dark:text-amber-400 hover:bg-amber-500/15'
+                                                    : 'text-slate-400 dark:text-slate-500 opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:text-amber-500 dark:hover:text-amber-400 hover:bg-slate-200/50 dark:hover:bg-white/5'
+                                            }`}
+                                        >
+                                            <Star size={12} className={fav ? 'fill-current' : ''} />
+                                        </button>
+                                    </div>
                                 );
                             })}
 
@@ -975,7 +989,7 @@ export const HeatmapSymbolSelector: React.FC<HeatmapSymbolSelectorProps> = ({
             </div>
 
             {/* Footer Keyboard Hints */}
-            <div className="px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex items-center justify-between text-[9.5px] font-mono text-slate-400 dark:text-slate-500">
+            <div className="shrink-0 px-3 py-1.5 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex items-center justify-between text-[9.5px] font-mono text-slate-400 dark:text-slate-500">
                 <div className="flex items-center gap-3">
                     <span>
                         <kbd className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-white/10 text-slate-600 dark:text-slate-300">

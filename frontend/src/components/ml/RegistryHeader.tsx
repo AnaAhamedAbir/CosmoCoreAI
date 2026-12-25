@@ -234,8 +234,16 @@ export const RegistryHeader: React.FC<RegistryHeaderProps> = ({
                                 )}
                             </div>
                             <p className="mt-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
-                                {championModel.name}{' '}
-                                <span className="text-slate-400 font-mono">({championModel.algorithm})</span>
+                                {championModel.name}
+                                {championModel.algorithm &&
+                                !championModel.name
+                                    .toLowerCase()
+                                    .includes(`(${championModel.algorithm.toLowerCase()})`) && (
+                                    <>
+                                        {' '}
+                                        <span className="text-slate-400 font-mono">({championModel.algorithm})</span>
+                                    </>
+                                )}
                             </p>
                         </>
                     ) : (

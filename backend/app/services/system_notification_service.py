@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -762,7 +763,7 @@ class SystemNotificationService:
 
     @staticmethod
     def update_preferences(db: Session, user_id: int, prefs_dict: Dict[str, Any]) -> Dict[str, bool]:
-        """Persist user's in-app notification preferences on NotificationSettings."""
+        """Persist user's in-app notification preferences on NotificationSettings while preserving non-UI keys (e.g. pinned_manual_trade_ml)."""
         settings_row = (
             db.query(NotificationSettings)
             .filter(NotificationSettings.user_id == user_id)
@@ -772,13 +773,16 @@ class SystemNotificationService:
             settings_row = NotificationSettings(user_id=user_id)
             db.add(settings_row)
 
-        base = SystemNotificationService._normalize_prefs(settings_row.in_app_prefs)
+        existing_raw = dict(settings_row.in_app_prefs) if isinstance(settings_row.in_app_prefs, dict) else {}
+        base = SystemNotificationService._normalize_prefs(existing_raw)
         if isinstance(prefs_dict, dict):
             for key in DEFAULT_IN_APP_PREFS:
                 if key in prefs_dict and prefs_dict[key] is not None:
                     base[key] = bool(prefs_dict[key])
 
-        settings_row.in_app_prefs = base
+        merged_storage = {**existing_raw, **base}
+        settings_row.in_app_prefs = merged_storage
+        flag_modified(settings_row, "in_app_prefs")
         db.commit()
         db.refresh(settings_row)
         return dict(base)

@@ -274,7 +274,16 @@ async def collect_hybrid_data(target_rows: int, symbol: str = SYMBOL, job_id: st
             wait_seconds = (target_time_utc - now_utc).total_seconds()
             if wait_seconds > 0:
                 add_job_log(db, job_id, f"🕒 Scheduled run. Waiting {int(wait_seconds)} seconds until {schedule_time}...")
-                await asyncio.sleep(wait_seconds)
+                remaining = wait_seconds
+                while remaining > 0:
+                    cancelled, _ = _check_job_cancelled(db, job_id)
+                    if cancelled:
+                        add_job_log(db, job_id, "🛑 Scheduled Hybrid Collector cancelled before start.")
+                        db.close()
+                        return
+                    step = min(2.0, remaining)
+                    await asyncio.sleep(step)
+                    remaining -= step
         except Exception as e:
             add_job_log(db, job_id, f"⚠️ Failed to parse schedule_time: {e}. Starting immediately.")
     db.close()
@@ -315,6 +324,7 @@ async def collect_hybrid_data(target_rows: int, symbol: str = SYMBOL, job_id: st
                 if job and job.status == TrainingStatus.RUNNING:
                     job.progress = 100.0
                     job.status = TrainingStatus.COMPLETED
+                    job.completed_at = datetime.utcnow()
                     db.commit()
                     if job.user_id:
                         from app.services.notification import NotificationService

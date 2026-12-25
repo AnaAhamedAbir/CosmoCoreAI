@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -26,12 +27,32 @@ interface OneClickDeployModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialModelId?: string | null;
+  onRetrainSuccess?: (jobId: string) => void;
 }
+
+const clampConfidence = (val: number): number =>
+  Math.max(0.4, Math.min(0.9, Math.round(val * 100) / 100));
+
+const formatModelWithAlgo = (name: string, modelType?: string | null): string => {
+  const cleanName = (name || '').trim();
+  const cleanAlgo = (modelType || '').trim();
+  if (!cleanAlgo) return cleanName;
+  if (cleanName.toLowerCase().includes(`(${cleanAlgo.toLowerCase()})`)) {
+    return cleanName;
+  }
+  return `${cleanName} (${cleanAlgo})`;
+};
+
+const formatShortId = (id?: string | null): string => {
+  if (!id) return '--';
+  return id.length > 10 ? `...${id.slice(-8)}` : id;
+};
 
 export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
   isOpen,
   onClose,
   initialModelId,
+  onRetrainSuccess,
 }) => {
   const [models, setModels] = useState<CustomMLModel[]>([]);
   const [bots, setBots] = useState<WallHunterBotItem[]>([]);
@@ -77,13 +98,23 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
         return cryptoModels[0]?.id ?? '';
       });
 
+      const list = botList || [];
+      let resolvedBotId: number | '' = '';
       setSelectedBotId((prev) => {
-        const list = botList || [];
         if (prev !== '' && list.some((b) => b.id === prev)) {
+          resolvedBotId = prev;
           return prev;
         }
-        return list[0]?.id ?? '';
+        resolvedBotId = list[0]?.id ?? '';
+        return resolvedBotId;
       });
+
+      const targetBot = list.find((b) => b.id === resolvedBotId) || list[0];
+      if (targetBot && typeof targetBot.ml_min_confidence === 'number' && Number.isFinite(targetBot.ml_min_confidence)) {
+        setMinConfidence(clampConfidence(targetBot.ml_min_confidence));
+      } else if (pinInfo && typeof pinInfo.min_confidence === 'number' && Number.isFinite(pinInfo.min_confidence)) {
+        setMinConfidence(clampConfidence(pinInfo.min_confidence));
+      }
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || 'Failed to load deployment targets');
     } finally {
@@ -119,7 +150,7 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
     (modelId?: string | null) => {
       if (!modelId) return 'None';
       const found = models.find((m) => m.id === modelId);
-      return found ? `${found.name} (${found.modelType})` : modelId.slice(0, 8);
+      return found ? formatModelWithAlgo(found.name, found.modelType) : formatShortId(modelId);
     },
     [models]
   );
@@ -190,8 +221,10 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
     try {
       const res = await trainingStudioToolsService.triggerOneClickRetrain(selectedModelId);
       toast.success(
-        `Retrain queued: ${res.symbol} (${res.algorithm}) · Job ${res.job_id.slice(0, 8)}`
+        `Retrain queued: ${res.symbol} (${res.algorithm}) · Job ${formatShortId(res.job_id)}`
       );
+      onRetrainSuccess?.(res.job_id);
+      onClose();
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || 'Failed to trigger 1-Click Retrain');
     } finally {
@@ -199,11 +232,11 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <AnimatePresence>
-      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[115] flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md">
+      <div className="cosmo-phone-glass-backdrop fixed inset-0 z-[99995] flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md">
         <div className="absolute inset-0" onClick={onClose} />
 
         <motion.div
@@ -276,7 +309,7 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
                           );
                           return (
                             <option key={m.id} value={m.id} className="bg-white dark:bg-gray-900 text-slate-900 dark:text-white">
-                              {m.name} ({m.modelType}) · v{activeVer?.version ?? '1'}
+                              {formatModelWithAlgo(m.name, m.modelType)} · v{activeVer?.version ?? '1'}
                             </option>
                           );
                         })}
@@ -288,7 +321,7 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
                           {selectedModel.modelType}
                         </span>
                         <span>•</span>
-                        <span>ID: {selectedModel.id.slice(0, 8)}</span>
+                        <span className="font-mono" title={selectedModel.id}>ID: {formatShortId(selectedModel.id)}</span>
                       </div>
                     )}
                   </div>
@@ -310,7 +343,10 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
                         max={0.90}
                         step={0.01}
                         value={minConfidence}
-                        onChange={(e) => setMinConfidence(parseFloat(e.target.value))}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v)) setMinConfidence(clampConfidence(v));
+                        }}
                         className="w-full accent-emerald-500 dark:accent-emerald-400 cursor-pointer"
                       />
                       <div className="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
@@ -363,7 +399,14 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
                             </label>
                             <select
                               value={selectedBotId}
-                              onChange={(e) => setSelectedBotId(Number(e.target.value))}
+                              onChange={(e) => {
+                                const nextId = Number(e.target.value);
+                                setSelectedBotId(nextId);
+                                const nextBot = bots.find((b) => b.id === nextId);
+                                if (nextBot && typeof nextBot.ml_min_confidence === 'number' && Number.isFinite(nextBot.ml_min_confidence)) {
+                                  setMinConfidence(clampConfidence(nextBot.ml_min_confidence));
+                                }
+                              }}
                               className="w-full px-3 py-2 rounded-lg bg-white dark:bg-black/60 border border-slate-200 dark:border-white/15 focus:border-blue-500/50 text-xs font-semibold text-slate-900 dark:text-white outline-none cursor-pointer"
                             >
                               {bots.map((bot) => (
@@ -389,6 +432,14 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
                                 <span>Attached Model</span>
                                 <span className="font-mono text-blue-600 dark:text-blue-300 truncate">
                                   {resolveModelLabel(selectedBot.current_ai_model_id)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 gap-2">
+                                <span>Current Bot Min Conf</span>
+                                <span className="font-mono text-cyan-700 dark:text-cyan-300">
+                                  {Number.isFinite(selectedBot.ml_min_confidence)
+                                    ? `${(selectedBot.ml_min_confidence * 100).toFixed(0)}%`
+                                    : '60%'}
                                 </span>
                               </div>
                             </div>
@@ -510,7 +561,8 @@ export const OneClickDeployModal: React.FC<OneClickDeployModalProps> = ({
           </div>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };
 

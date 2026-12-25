@@ -78,8 +78,13 @@ const DataAugmentationConfig: React.FC<DataAugmentationConfigProps> = ({
                             type="number" 
                             min="1000"
                             step="1000"
-                            value={augmentationSamples}
-                            onChange={(e) => setAugmentationSamples && setAugmentationSamples(parseInt(e.target.value) || 0)}
+                            value={Number.isFinite(augmentationSamples) ? augmentationSamples : 100000}
+                            onChange={(e) => {
+                                const v = parseInt(e.target.value, 10);
+                                if (setAugmentationSamples && Number.isFinite(v)) {
+                                    setAugmentationSamples(Math.max(1000, v));
+                                }
+                            }}
                             className="w-full bg-white dark:bg-black/40 border border-teal-300 dark:border-teal-500/30 rounded-md px-2 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-teal-500 dark:focus:border-teal-400"
                         />
                     </div>

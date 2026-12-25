@@ -25,15 +25,39 @@ class AdvancedMLEngine:
     """
 
     @staticmethod
-    def train_transformer(job, df, features, db, add_log, previous_model_path=None):
+    def _split_and_window_sequences(df, features, target_col, seq_len, config, add_log):
+        """Split time-series chronologically BEFORE creating sliding windows to prevent train/test overlap leakage."""
+        from app.services.advanced_ml.data_handler import AdvancedDataHandler
+
+        train_ratio = float(config.get("train_ratio", 80.0)) / 100.0
+        purge_len = int(config.get("purge_length", 5)) if config.get("split_method") == "purged_cv" else 0
+        split_idx = int(len(df) * train_ratio)
+        train_end = max(seq_len, split_idx - purge_len)
+        df_tr = df.iloc[:train_end]
+        df_te = df.iloc[split_idx:]
+
+        if len(df_tr) < seq_len or len(df_te) < seq_len:
+            # Fallback if test slice is shorter than seq_len: include minimal lookback context strictly before split_idx
+            ctx_start = max(0, split_idx - (seq_len - 1))
+            df_te = df.iloc[ctx_start:]
+
+        add_log(f"Building leakage-free sequence windows (seq_len={seq_len}, train_rows={len(df_tr)}, test_rows={len(df_te)})...")
+        X_train, y_train = AdvancedDataHandler.create_sequences(df_tr, features, sequence_length=seq_len, target_col=target_col)
+        X_test, y_test = AdvancedDataHandler.create_sequences(df_te, features, sequence_length=seq_len, target_col=target_col)
+        if len(X_train) == 0 or len(X_test) == 0:
+            raise ValueError(f"Insufficient sequence windows generated (train={len(X_train)}, test={len(X_test)}). Reduce sequence_length or collect more data.")
+        return X_train, X_test, y_train, y_test
+
+    @staticmethod
+    def train_transformer(job, df, features, db, add_log, previous_model_path=None, check_cancelled=None):
         """Supervised Training for Transformer Model."""
         config = job.config or {}
         seq_len = int(config.get("lookback_window", config.get("sequence_length", 30)))
         
         add_log(f"Preparing sequence data (Window Size: {seq_len})...")
         
-        if len(df) < seq_len:
-            error_msg = f"❌ Not enough data: You have {len(df)} candles but sequence length is {seq_len}. Suggestion: Decrease 'Sequence Length' to {max(1, len(df)-1)} or use a lower 'Timeframe' to generate more candles."
+        if len(df) < seq_len + 2:
+            error_msg = f"❌ Not enough data: You have {len(df)} candles but sequence length is {seq_len}. Suggestion: Decrease 'Sequence Length' to {max(1, len(df)-2)} or use a lower 'Timeframe' to generate more candles."
             add_log(error_msg)
             raise Exception(error_msg)
 
@@ -45,11 +69,9 @@ class AdvancedMLEngine:
         else:
             target_col = "Target"
 
-        from app.services.advanced_ml.data_handler import AdvancedDataHandler
-        X, y = AdvancedDataHandler.create_sequences(df, features, sequence_length=seq_len, target_col=target_col)
-        
-        from app.services.ml_training_engine import apply_data_split
-        X_train, X_test, y_train, y_test = apply_data_split(X, y, config, add_log)
+        X_train, X_test, y_train, y_test = AdvancedMLEngine._split_and_window_sequences(
+            df, features, target_col, seq_len, config, add_log
+        )
         
         add_log(f"Initializing Transformer Architecture (Input Dim: {len(features)})...")
         from app.services.advanced_ml.architectures import TimeSeriesTransformer
@@ -68,31 +90,49 @@ class AdvancedMLEngine:
             out_size = 3 if prediction_target == "advanced_setup" else 1
             model = TimeSeriesTransformer(input_dim=len(features), d_model=64, nhead=4, num_layers=3, output_dim=out_size)
             
-        def dummy_process_metrics(metrics_str, is_classification):
+        parsed_metrics = {}
+        def capture_process_metrics(metrics_str, is_classification):
             add_log(metrics_str)
+            try:
+                md = json.loads(metrics_str.replace("[METRICS] ", ""))
+                if is_classification:
+                    parsed_metrics["accuracy"] = md.get("Accuracy")
+                    parsed_metrics["f1_score"] = md.get("F1_Score")
+                    if "Precision" in md:
+                        parsed_metrics["precision"] = md.get("Precision")
+                    if "Recall" in md:
+                        parsed_metrics["recall"] = md.get("Recall")
+                else:
+                    if prediction_target not in ("multi_task", "advanced_setup"):
+                        parsed_metrics["r2_score"] = md.get("R2_Score")
+                        parsed_metrics["mse"] = md.get("MSE")
+                        parsed_metrics["rmse"] = float(np.sqrt(max(0.0, md.get("MSE", 0.0))))
+            except Exception:
+                pass
             
         from app.services.ml_training_engine import calculate_classification_metrics, calculate_regression_metrics
         
         final_latency, _ = PyTorchTrainer.train_model(
             model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
-            config=config, job=job, add_log=add_log, process_metrics=dummy_process_metrics,
+            config=config, job=job, add_log=add_log, process_metrics=capture_process_metrics,
             calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-            model_path=model_path, previous_model_path=previous_model_path
+            model_path=model_path, previous_model_path=previous_model_path,
+            check_cancelled=check_cancelled, db=db
         )
         
-        metrics = {"latency": final_latency}
-        return model, model_path, metrics
+        parsed_metrics["latency"] = final_latency
+        return model, model_path, parsed_metrics
 
     @staticmethod
-    def train_tcn(job, df, features, db, add_log, previous_model_path=None):
+    def train_tcn(job, df, features, db, add_log, previous_model_path=None, check_cancelled=None):
         """Supervised Training for TCN Model."""
         config = job.config or {}
         seq_len = int(config.get("lookback_window", config.get("sequence_length", 30)))
         
         add_log(f"Preparing sequence data (Window Size: {seq_len})...")
         
-        if len(df) < seq_len:
-            error_msg = f"❌ Not enough data: You have {len(df)} candles but sequence length is {seq_len}. Suggestion: Decrease 'Sequence Length' to {max(1, len(df)-1)} or use a lower 'Timeframe' to generate more candles."
+        if len(df) < seq_len + 2:
+            error_msg = f"❌ Not enough data: You have {len(df)} candles but sequence length is {seq_len}. Suggestion: Decrease 'Sequence Length' to {max(1, len(df)-2)} or use a lower 'Timeframe' to generate more candles."
             add_log(error_msg)
             raise Exception(error_msg)
 
@@ -104,11 +144,9 @@ class AdvancedMLEngine:
         else:
             target_col = "Target"
 
-        from app.services.advanced_ml.data_handler import AdvancedDataHandler
-        X, y = AdvancedDataHandler.create_sequences(df, features, sequence_length=seq_len, target_col=target_col)
-        
-        from app.services.ml_training_engine import apply_data_split
-        X_train, X_test, y_train, y_test = apply_data_split(X, y, config, add_log)
+        X_train, X_test, y_train, y_test = AdvancedMLEngine._split_and_window_sequences(
+            df, features, target_col, seq_len, config, add_log
+        )
         
         add_log(f"Initializing TCN Architecture (Input Dim: {len(features)})...")
         from app.services.advanced_ml.architectures import TCNModel
@@ -127,38 +165,62 @@ class AdvancedMLEngine:
             out_size = 3 if prediction_target == "advanced_setup" else 1
             model = TCNModel(input_size=len(features), num_channels=[32, 64, 128], output_size=out_size)
             
-        def dummy_process_metrics(metrics_str, is_classification):
+        parsed_metrics = {}
+        def capture_process_metrics(metrics_str, is_classification):
             add_log(metrics_str)
+            try:
+                md = json.loads(metrics_str.replace("[METRICS] ", ""))
+                if is_classification:
+                    parsed_metrics["accuracy"] = md.get("Accuracy")
+                    parsed_metrics["f1_score"] = md.get("F1_Score")
+                    if "Precision" in md:
+                        parsed_metrics["precision"] = md.get("Precision")
+                    if "Recall" in md:
+                        parsed_metrics["recall"] = md.get("Recall")
+                else:
+                    if prediction_target not in ("multi_task", "advanced_setup"):
+                        parsed_metrics["r2_score"] = md.get("R2_Score")
+                        parsed_metrics["mse"] = md.get("MSE")
+                        parsed_metrics["rmse"] = float(np.sqrt(max(0.0, md.get("MSE", 0.0))))
+            except Exception:
+                pass
             
         from app.services.ml_training_engine import calculate_classification_metrics, calculate_regression_metrics
         
         final_latency, _ = PyTorchTrainer.train_model(
             model=model, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
-            config=config, job=job, add_log=add_log, process_metrics=dummy_process_metrics,
+            config=config, job=job, add_log=add_log, process_metrics=capture_process_metrics,
             calculate_classification_metrics=calculate_classification_metrics, calculate_regression_metrics=calculate_regression_metrics,
-            model_path=model_path, previous_model_path=previous_model_path
+            model_path=model_path, previous_model_path=previous_model_path,
+            check_cancelled=check_cancelled, db=db
         )
         
-        metrics = {"latency": final_latency}
-        return model, model_path, metrics
+        parsed_metrics["latency"] = final_latency
+        return model, model_path, parsed_metrics
 
     @staticmethod
-    def train_tabnet(job, df, features, db, add_log, previous_model_path=None):
-        """Supervised Training for TabNet Model."""
+    def train_tabnet(job, df, features, db, add_log, previous_model_path=None, X_train=None, y_train=None, X_test=None, y_test=None, check_cancelled=None):
+        """Supervised Training for TabNet Model (uses pre-split train/test when provided to avoid double splitting)."""
         config = job.config or {}
         epochs = int(config.get("epochs", 10))
         lr = float(config.get("learning_rate", 0.01))
-        batch_size = 64
+        batch_size = max(2, int(config.get("batch_size", 64)))
         
-        X = df[features].fillna(0).values.copy()
-        y = df['Target'].fillna(0).values.copy()
+        if X_train is None or X_test is None or y_train is None or y_test is None:
+            X = df[features].fillna(0).values.copy()
+            y = df['Target'].fillna(0).values.copy()
+            X_train, X_test, y_train, y_test = apply_data_split(X, y, config, add_log)
+
+        y_tr_1d = y_train[:, 0] if (np.ndim(y_train) > 1 and y_train.shape[1] > 1) else np.ravel(y_train)
+        y_te_1d = y_test[:, 0] if (np.ndim(y_test) > 1 and y_test.shape[1] > 1) else np.ravel(y_test)
         
-        X_train, X_test, y_train, y_test = apply_data_split(X, y, config, add_log)
+        X_train_t, X_test_t = torch.FloatTensor(X_train), torch.FloatTensor(X_test)
+        y_train_t, y_test_t = torch.FloatTensor(y_tr_1d).view(-1, 1), torch.FloatTensor(y_te_1d).view(-1, 1)
         
-        X_train, X_test = torch.FloatTensor(X_train), torch.FloatTensor(X_test)
-        y_train, y_test = torch.FloatTensor(y_train).view(-1, 1), torch.FloatTensor(y_test).view(-1, 1)
-        
-        train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, shuffle=True)
+        # BatchNorm1d crashes on a trailing 1-sample batch: drop_last when len > batch_size and remainder == 1
+        eff_bs = min(batch_size, max(2, len(X_train_t)))
+        need_drop_last = len(X_train_t) > eff_bs and (len(X_train_t) % eff_bs == 1)
+        train_loader = DataLoader(TensorDataset(X_train_t, y_train_t), batch_size=eff_bs, shuffle=True, drop_last=need_drop_last)
         
         model = TabNetEncoder(input_dim=len(features), output_dim=1)
         
@@ -189,8 +251,8 @@ class AdvancedMLEngine:
                 
         is_classification = config.get("prediction_target") == "classification"
         if is_classification:
-            num_pos = max(y_train.sum().item(), 1.0)
-            num_neg = max(len(y_train) - y_train.sum().item(), 0.0)
+            num_pos = max(y_train_t.sum().item(), 1.0)
+            num_neg = max(len(y_train_t) - y_train_t.sum().item(), 0.0)
             pos_weight = torch.tensor([num_neg / num_pos], dtype=torch.float32)
             criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
         else:
@@ -200,9 +262,13 @@ class AdvancedMLEngine:
         checkpoint_interval = max(1, epochs // 20)
 
         for epoch in range(start_epoch, epochs):
+            if check_cancelled:
+                check_cancelled()
             model.train()
-            epoch_loss = 0
+            epoch_loss = 0.0
             for batch_X, batch_y in train_loader:
+                if len(batch_X) < 2:
+                    continue  # BatchNorm1d safety guard
                 optimizer.zero_grad()
                 outputs = model(batch_X)
                 loss = criterion(outputs, batch_y)
@@ -218,9 +284,9 @@ class AdvancedMLEngine:
             if job.status == models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower():
                 raise Exception("Training cancelled by user.")
                 
-            job.progress = 40 + (50 * (epoch + 1) / epochs)
+            job.progress = 40 + (50 * (epoch + 1) / max(1, epochs))
             db.commit()
-            add_log(f"Epoch [{epoch+1}/{epochs}], Avg Loss: {(epoch_loss / len(train_loader)):.6f}")
+            add_log(f"Epoch [{epoch+1}/{epochs}], Avg Loss: {(epoch_loss / max(1, len(train_loader))):.6f}")
 
             if (epoch + 1) % checkpoint_interval == 0 or (epoch + 1) == epochs:
                 torch.save(model.state_dict(), checkpoint_path)
@@ -233,10 +299,10 @@ class AdvancedMLEngine:
         
         model.eval()
         with torch.no_grad():
-            test_outputs = model(X_test)
-            preds = (torch.sigmoid(test_outputs).squeeze() > 0.5).int().numpy() if config.get("prediction_target") == "classification" else test_outputs.squeeze().numpy()
-            y_true = y_test.int().numpy() if config.get("prediction_target") == "classification" else y_test.squeeze().numpy()
-            if config.get("prediction_target") == "classification":
+            test_outputs = model(X_test_t)
+            preds = (torch.sigmoid(test_outputs).squeeze(-1) > 0.5).int().numpy() if is_classification else test_outputs.squeeze(-1).numpy()
+            y_true = y_test_t.squeeze(-1).int().numpy() if is_classification else y_test_t.squeeze(-1).numpy()
+            if is_classification:
                 metrics = {
                     "accuracy": float(accuracy_score(y_true, preds)),
                     "precision": float(precision_score(y_true, preds, zero_division=0)),
@@ -254,18 +320,26 @@ class AdvancedMLEngine:
         return model, model_path, metrics
 
     @staticmethod
-    def train_autoencoder(job, df, features, db, add_log, previous_model_path=None):
-        """Unsupervised Training for AutoEncoder (Anomaly Detection)."""
+    def train_autoencoder(job, df, features, db, add_log, previous_model_path=None, X_train=None, X_test=None, check_cancelled=None):
+        """Unsupervised Training for AutoEncoder (Anomaly Detection) fit strictly on training split."""
         config = job.config or {}
         epochs = int(config.get("epochs", 20))
         lr = float(config.get("learning_rate", 0.001))
-        batch_size = 64
+        batch_size = max(1, int(config.get("batch_size", 64)))
         
-        X = df[features].fillna(0).values
-        # AutoEncoder reconstructs its own input
-        X_tensor = torch.FloatTensor(X)
+        if X_train is not None:
+            X_tr_arr = np.nan_to_num(np.asarray(X_train, dtype=np.float32), nan=0.0)
+            X_te_arr = np.nan_to_num(np.asarray(X_test, dtype=np.float32), nan=0.0) if X_test is not None else X_tr_arr
+        else:
+            X_all = df[features].fillna(0).values.astype(np.float32)
+            split_idx = max(1, int(len(X_all) * float(config.get("train_ratio", 80.0)) / 100.0))
+            X_tr_arr = X_all[:split_idx]
+            X_te_arr = X_all[split_idx:] if split_idx < len(X_all) else X_all
+
+        X_train_tensor = torch.FloatTensor(X_tr_arr)
+        X_test_tensor = torch.FloatTensor(X_te_arr)
         
-        train_loader = DataLoader(TensorDataset(X_tensor, X_tensor), batch_size=batch_size, shuffle=True)
+        train_loader = DataLoader(TensorDataset(X_train_tensor, X_train_tensor), batch_size=min(batch_size, max(1, len(X_train_tensor))), shuffle=True)
         
         model = AutoEncoder(input_dim=len(features), hidden_dim=32)
         
@@ -299,8 +373,10 @@ class AdvancedMLEngine:
         checkpoint_interval = max(1, epochs // 20)
 
         for epoch in range(start_epoch, epochs):
+            if check_cancelled:
+                check_cancelled()
             model.train()
-            epoch_loss = 0
+            epoch_loss = 0.0
             for batch_X, _ in train_loader:
                 optimizer.zero_grad()
                 outputs = model(batch_X)
@@ -317,9 +393,9 @@ class AdvancedMLEngine:
             if job.status == models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower():
                 raise Exception("Training cancelled by user.")
                 
-            job.progress = 40 + (50 * (epoch + 1) / epochs)
+            job.progress = 40 + (50 * (epoch + 1) / max(1, epochs))
             db.commit()
-            add_log(f"Epoch [{epoch+1}/{epochs}], Reconstruction Loss: {(epoch_loss / len(train_loader)):.6f}")
+            add_log(f"Epoch [{epoch+1}/{epochs}], Reconstruction Loss: {(epoch_loss / max(1, len(train_loader))):.6f}")
 
             if (epoch + 1) % checkpoint_interval == 0 or (epoch + 1) == epochs:
                 torch.save(model.state_dict(), checkpoint_path)
@@ -330,13 +406,16 @@ class AdvancedMLEngine:
         model_path = os.path.join(model_dir, model_filename)
         torch.save(model.state_dict(), model_path)
         
-        # Calculate Anomaly Threshold (Mean + 2 StdDev of reconstruction error)
+        # Calculate Anomaly Threshold strictly on training set (leakage-free), evaluate MSE on test set
         model.eval()
         with torch.no_grad():
-            reconstructed = model(X_tensor)
-            mse = torch.mean((reconstructed - X_tensor) ** 2, dim=1).numpy()
-            threshold = float(np.mean(mse) + 2 * np.std(mse))
-            mean_mse = float(np.mean(mse))
+            rec_train = model(X_train_tensor)
+            mse_train = torch.mean((rec_train - X_train_tensor) ** 2, dim=1).numpy()
+            threshold = float(np.mean(mse_train) + 2 * np.std(mse_train))
+
+            rec_test = model(X_test_tensor)
+            mse_test = torch.mean((rec_test - X_test_tensor) ** 2, dim=1).numpy()
+            mean_mse = float(np.mean(mse_test))
             
             # Prevent Infinity/NaN which breaks Postgres JSON parser
             import math
@@ -345,7 +424,7 @@ class AdvancedMLEngine:
             if math.isinf(mean_mse) or math.isnan(mean_mse):
                 mean_mse = 1e9
 
-            add_log(f"Anomaly Threshold set to: {threshold:.6f}")
+            add_log(f"Anomaly Threshold (train mean + 2*std): {threshold:.6f} | Holdout Test MSE: {mean_mse:.6f}")
             
             # Save threshold in metrics
             metrics = {
@@ -374,28 +453,43 @@ class AdvancedMLEngine:
         slippage = slippage_pct / 100.0
         
         model_dir = os.path.join("uploads", "models", f"job_{job.id}")
-        scaler_path = os.path.join(model_dir, "scaler.pkl")
-        
-        # Apply TimeGAN Data Augmentation if requested
+        os.makedirs(model_dir, exist_ok=True)
+        # Canonical scaler path so ml_predictor & deploy always load the exact RL StandardScaler
+        scaler_path = os.path.join(model_dir, f"model_{job.id}.scaler")
+
+        # Chronological 80/20 Train / OOS-Evaluation split (prevents in-sample eval & scaler leakage)
+        train_ratio = float(config.get("train_ratio", 80.0)) / 100.0
+        rl_split = int(len(df) * train_ratio)
+        if rl_split < 80 or (len(df) - rl_split) < 20:
+            rl_split = len(df)  # Dataset too small to split cleanly
+
+        # Apply TimeGAN Data Augmentation ONLY to training slice if requested
         aug_strategy = config.get("augmentation_strategy", "none")
         if aug_strategy == "timegan":
             from app.services.ml_augmentation import apply_data_augmentation
             aug_factor = int(config.get("augmentation_factor", 2))
             aug_samples = int(config.get("augmentation_samples", 0))
-            add_log(f"Applying Data Augmentation ({aug_strategy}) to RL Environment...")
-            df = apply_data_augmentation(df, strategy=aug_strategy, factor=aug_factor, samples=aug_samples, is_rl=True)
-            add_log(f"Data Augmentation complete. RL env train size: {len(df)} rows.")
-
-        env_df = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path)
+            add_log(f"Applying Data Augmentation ({aug_strategy}) to RL Training Split...")
+            df_train_raw = apply_data_augmentation(df.iloc[:rl_split].copy(), strategy=aug_strategy, factor=aug_factor, samples=aug_samples, is_rl=True)
+            df_eval_raw = df.iloc[rl_split:].copy() if rl_split < len(df) else df.copy()
+            env_df_train = AdvancedDataHandler.prepare_rl_data(df_train_raw, features, scaler_path=scaler_path)
+            import joblib as _jl
+            fitted_rl_scaler = _jl.load(scaler_path) if os.path.exists(scaler_path) else None
+            env_df_eval = AdvancedDataHandler.prepare_rl_data(df_eval_raw, features, existing_scaler=fitted_rl_scaler)
+            add_log(f"Data Augmentation complete. RL env train size: {len(env_df_train)} rows.")
+        else:
+            env_df_all = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path, fit_rows=rl_split)
+            env_df_train = env_df_all.iloc[:rl_split].reset_index(drop=True)
+            env_df_eval = env_df_all.iloc[rl_split:].reset_index(drop=True) if rl_split < len(env_df_all) else env_df_train
         
-        if len(env_df) < 100:
-            error_msg = f"❌ Not enough data for RL: You have {len(env_df)} candles. Please collect more rows or use a lower 'Timeframe'."
+        if len(env_df_train) < 100:
+            error_msg = f"❌ Not enough data for RL: You have {len(env_df_train)} training candles. Please collect more rows or use a lower 'Timeframe'."
             add_log(error_msg)
             raise Exception(error_msg)
         
-        def make_env():
+        def _build_env(slice_df):
             base_env = AdvancedTradingEnv(
-                df=env_df, 
+                df=slice_df, 
                 features=features,
                 initial_balance=initial_balance, 
                 commission=commission,
@@ -409,8 +503,8 @@ class AdvancedMLEngine:
                 return MaxDrawdownActionMasker(base_env, max_allowed_drawdown=max_allowed_drawdown)
             return base_env
         
-        env = DummyVecEnv([make_env])
-        total_timesteps = epochs * len(df)
+        env = DummyVecEnv([lambda: _build_env(env_df_train)])
+        total_timesteps = epochs * len(env_df_train)
         
         # Cap LR at 0.001 to prevent exploding gradients in fresh and fine-tuned RL agents
         safe_lr = min(lr, 0.001)
@@ -615,6 +709,7 @@ class AdvancedMLEngine:
                         message = {
                             "task_type": "RL_TRAINING_STEP",
                             "task_id": job.id,
+                            "user_id": job.user_id,
                             "status": "processing",
                             "progress": int(capped_progress),
                             "data": payload,
@@ -627,10 +722,10 @@ class AdvancedMLEngine:
                         except Exception as e:
                             add_log(f"⚠️ Live Stream Error: {e}")
                 
-                # 3. Save Checkpoint
+                # 3. Save Checkpoint (use .tmp.zip suffix so SB3 does not auto-append an extra .zip)
                 current_job_timestep = self.n_calls + start_timestep
                 if current_job_timestep > 0 and current_job_timestep % self.checkpoint_interval == 0:
-                    tmp_path = self.checkpoint_path + ".tmp"
+                    tmp_path = self.checkpoint_path[:-4] + ".tmp.zip" if self.checkpoint_path.endswith(".zip") else self.checkpoint_path + ".tmp.zip"
                     self.model.save(tmp_path)
                     os.replace(tmp_path, self.checkpoint_path)
                     with open(self.state_path, "w") as f:
@@ -659,12 +754,12 @@ class AdvancedMLEngine:
         model_path = os.path.join(model_dir, model_filename)
         model.save(model_path)
         
-        # ✅ Save Replay File and Log Equity Curve
-        add_log("Running final evaluation pass to generate accurate metrics...")
+        # ✅ Save Replay File and Log Equity Curve (strictly Out-of-Sample on held-out 20% eval slice)
+        add_log(f"Running final Out-of-Sample evaluation pass ({len(env_df_eval)} bars) to generate accurate metrics...")
         equity_data = []
         trade_data = []
+        eval_env = _build_env(env_df_eval)
         try:
-            eval_env = env.envs[0]
             obs, _info = eval_env.reset()
             done = False
             while not done:

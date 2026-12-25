@@ -831,7 +831,17 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
         return null;
     };
     const activeSettingsSection = getDynamicSection('/settings');
-    const retrainModelIdParam = getDynamicSection('/model-training-studio');
+    const rawRetrainParam = getDynamicSection('/model-training-studio');
+    const retrainModelIdParam = (() => {
+        if (!rawRetrainParam) return null;
+        const trimmed = rawRetrainParam.replace(/\/+$/, '');
+        if (!trimmed) return null;
+        try {
+            return decodeURIComponent(trimmed);
+        } catch {
+            return trimmed;
+        }
+    })();
     const { userProfile } = useSettings();
 
     const [walletAddress, setWalletAddress] = useState<string | null>(null);

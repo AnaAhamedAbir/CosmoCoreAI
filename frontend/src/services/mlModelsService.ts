@@ -2,23 +2,37 @@ import api from './api';
 import { CustomMLModel } from '@/types';
 
 const mapModel = (data: any): CustomMLModel => {
+    const versions =
+        data.versions?.map((v: any) => ({
+            ...v,
+            fileName: v.file_path?.split('/').pop() || v.file_path,
+            uploadDate: v.upload_date,
+            datasetPath: v.dataset_path ?? v.datasetPath,
+        })) || [];
+    const activeVer =
+        versions.find((v: any) => v.id === data.active_version_id) || versions[0];
     return {
         ...data,
         modelType: data.model_type,
         marketType: data.market_type,
         activeVersionId: data.active_version_id,
-        versions: data.versions?.map((v: any) => ({
-            ...v,
-            fileName: v.file_path?.split('/').pop() || v.file_path,
-            uploadDate: v.upload_date,
-        })) || []
+        datasetPath: data.dataset_path ?? data.datasetPath ?? activeVer?.datasetPath,
+        versions,
     };
 };
 
 export const mlModelsService = {
-    // Get all custom models for the user
+    // Get all custom models for the user (zero-arg compatible with React Query queryFn)
     getModels: async (): Promise<CustomMLModel[]> => {
         const response = await api.get('/ml-models');
+        return response.data.map(mapModel);
+    },
+
+    // Get custom models filtered by market type
+    getModelsByMarket: async (marketType: 'crypto' | 'forex' | 'stocks'): Promise<CustomMLModel[]> => {
+        const response = await api.get('/ml-models', {
+            params: { market_type: marketType },
+        });
         return response.data.map(mapModel);
     },
 

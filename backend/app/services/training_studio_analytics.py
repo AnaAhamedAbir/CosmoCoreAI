@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -11,7 +12,15 @@ import pandas as pd
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import CustomMLModel, MarketData, ModelTrainingJob, ModelVersion, TrainingPreset, TrainingStatus
+from app.models import (
+    CustomMLModel,
+    MarketData,
+    ModelTrainingJob,
+    ModelVersion,
+    OrderBookSnapshot,
+    TrainingPreset,
+    TrainingStatus,
+)
 from app.schemas.training_studio_tools import (
     CloneJobConfigOut,
     LeakageRiskInfo,
@@ -31,29 +40,42 @@ DATASET_DIR_MAP: Dict[str, str] = {
     "l2_orderbook": os.path.join("data", "raw", "l2_snapshots"),
     "hybrid_deep": os.path.join("data", "raw", "hybrid_snapshots"),
     "historical_trades": os.path.join("app", "data_feeds"),
+    "merged": os.path.join("uploads", "datasets"),
 }
 
 DATASET_FALLBACK_DIRS: Dict[str, List[str]] = {
     "l2_orderbook": [
         os.path.join("data", "raw", "l2_snapshots"),
         os.path.join("uploads", "l2_snapshots"),
-        os.path.join("uploads", "datasets"),
     ],
     "hybrid_deep": [
         os.path.join("data", "raw", "hybrid_snapshots"),
         os.path.join("uploads", "hybrid_snapshots"),
-        os.path.join("uploads", "datasets"),
     ],
     "historical_trades": [
         os.path.join("app", "data_feeds"),
         os.path.join("uploads", "historical_trades"),
+    ],
+    "merged": [
         os.path.join("uploads", "datasets"),
     ],
 }
 
+_ALLOWED_DATASET_EXTENSIONS = (".csv", ".parquet")
+_PRICE_CANDIDATE_COLS = ("close", "microprice", "mid_price", "bid_price_1", "trade_price", "price")
+_COLLECTOR_ALGORITHMS = {"L2 Data Collector", "Hybrid Data Collector"}
+_CLONE_INTERNAL_STRIP_KEYS = {
+    "target_model_id",
+    "incremental_retrain_model_id",
+    "fine_tune",
+    "previous_model_path",
+    "celery_task_id",
+}
 _SUSPICIOUS_COL_RE = re.compile(r"(future|target|next_|lead_)", re.IGNORECASE)
 _TIMESTAMP_COLS = {"timestamp", "datetime", "date", "time"}
 _DEFAULT_ALGO_DURATION_SEC = 120.0
+_MAX_PRESETS_PER_USER = 100
+_LARGE_CSV_TAIL_THRESHOLD_BYTES = 5 * 1024 * 1024  # 5 MB
 
 
 def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -83,10 +105,21 @@ def _safe_int(val: Any) -> Optional[int]:
         return None
 
 
+def _is_collector_job(job: ModelTrainingJob) -> bool:
+    if job.algorithm in _COLLECTOR_ALGORITHMS:
+        return True
+    if str(job.id or "").startswith(("l2_job_", "hybrid_job_")):
+        return True
+    if isinstance(job.config, dict) and job.config.get("dataset_type") in ("l2_collector", "hybrid_collector"):
+        return True
+    return False
+
+
 def _validate_safe_dataset_path(base_dir: str, dataset_file: str) -> str:
-    """Validate dataset filename and ensure resolved path remains strictly inside base_dir."""
+    """Validate dataset filename (including extension whitelist) and confine strictly inside base_dir."""
     if (
         not dataset_file
+        or "\x00" in dataset_file
         or ".." in dataset_file
         or "/" in dataset_file
         or "\\" in dataset_file
@@ -95,6 +128,12 @@ def _validate_safe_dataset_path(base_dir: str, dataset_file: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid dataset filename: path traversal is not allowed.")
 
     safe_name = os.path.basename(dataset_file)
+    if not safe_name.lower().endswith(_ALLOWED_DATASET_EXTENSIONS):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported dataset file extension. Allowed: .csv, .parquet",
+        )
+
     base_real = os.path.realpath(base_dir)
     target_real = os.path.realpath(os.path.join(base_real, safe_name))
     if not target_real.startswith(base_real + os.sep):
@@ -102,16 +141,103 @@ def _validate_safe_dataset_path(base_dir: str, dataset_file: str) -> str:
     return target_real
 
 
-def _load_local_dataset(data_source: str, dataset_file: Optional[str], lookback_limit: int) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
+def _read_csv_tail(resolved_path: str, lookback_limit: int) -> pd.DataFrame:
+    """Read the header + last `lookback_limit` lines of large CSV files without loading 100MB+ into RAM."""
+    file_size = os.path.getsize(resolved_path)
+    if file_size <= _LARGE_CSV_TAIL_THRESHOLD_BYTES:
+        df = pd.read_csv(resolved_path)
+        if len(df) > lookback_limit:
+            df = df.tail(lookback_limit).reset_index(drop=True)
+        return df
+
+    with open(resolved_path, "rb") as f:
+        header = f.readline()
+        if not header:
+            return pd.DataFrame()
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        header_end = len(header)
+        block_size = 65536
+        chunks: List[bytes] = []
+        newline_count = 0
+        needed = lookback_limit + 2
+
+        while pos > header_end and newline_count < needed:
+            read_size = min(block_size, pos - header_end)
+            pos -= read_size
+            f.seek(pos)
+            chunk = f.read(read_size)
+            chunks.append(chunk)
+            newline_count += chunk.count(b"\n")
+
+        tail_bytes = b"".join(reversed(chunks))
+        lines = [ln for ln in tail_bytes.splitlines(keepends=True) if ln.strip()]
+        if pos > header_end and len(lines) > lookback_limit:
+            # Drop potentially partial leading line when we didn't read from start of data
+            lines = lines[1:]
+        tail_slice = lines[-lookback_limit:]
+        buf = io.BytesIO(header + b"".join(tail_slice))
+        return pd.read_csv(buf)
+
+
+def _user_can_access_shared_dataset(db: Session, user_id: Optional[int], filename: str) -> bool:
+    """Verify whether user_id owns a DVC dataset_train_*.csv inside shared uploads/datasets."""
+    if not filename.startswith("dataset_train_"):
+        # dataset_merged_* or other files not tied to a single private training job
+        return True
+    if user_id is None:
+        return False
+    job_id = os.path.splitext(filename)[0].replace("dataset_", "", 1)
+    owned_job = (
+        db.query(ModelTrainingJob.id)
+        .filter(ModelTrainingJob.id == job_id, ModelTrainingJob.user_id == user_id)
+        .first()
+    )
+    if owned_job:
+        return True
+    owned_ver = (
+        db.query(ModelVersion.id)
+        .join(CustomMLModel, CustomMLModel.id == ModelVersion.model_id)
+        .filter(
+            CustomMLModel.user_id == user_id,
+            ModelVersion.dataset_path.like(f"%{filename}"),
+        )
+        .first()
+    )
+    return owned_ver is not None
+
+
+def _load_local_dataset(
+    data_source: str,
+    dataset_file: Optional[str],
+    lookback_limit: int,
+    db: Optional[Session] = None,
+    user_id: Optional[int] = None,
+) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
     base_dir = DATASET_DIR_MAP[data_source]
     if not dataset_file:
         return None, f"No dataset_file provided for data_source='{data_source}'."
 
-    candidate_dirs = DATASET_FALLBACK_DIRS.get(data_source, [base_dir])
+    # Always prioritize DATASET_DIR_MAP[data_source] first (respects config & test patches)
+    candidate_dirs: List[str] = [base_dir]
+    for fb_dir in DATASET_FALLBACK_DIRS.get(data_source, []):
+        if fb_dir not in candidate_dirs:
+            candidate_dirs.append(fb_dir)
+    if user_id is not None:
+        user_ds_dir = os.path.join("uploads", "datasets", f"user_{int(user_id)}")
+        if user_ds_dir not in candidate_dirs:
+            candidate_dirs.append(user_ds_dir)
+
     resolved_path = None
     for c_dir in candidate_dirs:
         cand = _validate_safe_dataset_path(c_dir, dataset_file)
         if os.path.isfile(cand):
+            if (
+                os.path.realpath(c_dir) == os.path.realpath(os.path.join("uploads", "datasets"))
+                and db is not None
+                and not _user_can_access_shared_dataset(db, user_id, os.path.basename(cand))
+            ):
+                continue
             resolved_path = cand
             break
 
@@ -121,13 +247,74 @@ def _load_local_dataset(data_source: str, dataset_file: Optional[str], lookback_
     try:
         if resolved_path.lower().endswith(".parquet"):
             df = pd.read_parquet(resolved_path)
+            if len(df) > lookback_limit:
+                df = df.tail(lookback_limit).reset_index(drop=True)
         else:
-            df = pd.read_csv(resolved_path)
-        if len(df) > lookback_limit:
-            df = df.tail(lookback_limit).reset_index(drop=True)
+            df = _read_csv_tail(resolved_path, lookback_limit)
         return df, None
     except Exception as exc:
         return None, f"Failed to read dataset file '{os.path.basename(dataset_file)}': {exc}"
+
+
+def _orderbook_symbol_candidates(symbol: str) -> List[str]:
+    """Return normalized OrderBookSnapshot.symbol variants (e.g. BTC/USDT, BTCUSDT, BTC/USDT:USDT)."""
+    raw = (symbol or "").upper().strip()
+    if not raw:
+        return []
+    base = raw.split(":")[0].strip()
+    no_slash = base.replace("/", "").replace("-", "").replace("_", "")
+    candidates: List[str] = []
+    for sym in (raw, base, base.replace("-", "/"), no_slash):
+        if sym and sym not in candidates:
+            candidates.append(sym)
+    return candidates
+
+
+def _fetch_db_l2_dataframe(
+    db: Session,
+    symbol: str,
+    lookback_limit: int,
+) -> Tuple[Optional[pd.DataFrame], List[str]]:
+    """Load recent L2 OrderBookSnapshot rows from Postgres when no local snapshot file is selected."""
+    warnings: List[str] = []
+    candidates = _orderbook_symbol_candidates(symbol)
+    display_sym = (symbol or "").upper().strip() or "UNKNOWN"
+    limit = min(max(int(lookback_limit), 10), 5000)
+
+    if not candidates:
+        warnings.append("No symbol provided for L2 OrderBookSnapshot lookup.")
+        return None, warnings
+
+    rows = (
+        db.query(OrderBookSnapshot)
+        .filter(OrderBookSnapshot.symbol.in_(candidates))
+        .order_by(OrderBookSnapshot.timestamp.desc())
+        .limit(limit)
+        .all()
+    )
+    if not rows:
+        warnings.append(
+            f"No live OrderBookSnapshot rows found in database for '{display_sym}' (checked: {', '.join(candidates)})."
+        )
+        return None, warnings
+
+    rows.reverse()
+    df = pd.DataFrame(
+        [
+            {
+                "timestamp": r.timestamp,
+                "microprice": r.microprice,
+                "obi": r.obi,
+                "spread": r.spread,
+                "trade_count": r.trade_count,
+                "buy_volume": r.buy_volume,
+                "sell_volume": r.sell_volume,
+                "trade_price": r.trade_price,
+            }
+            for r in rows
+        ]
+    )
+    return df, warnings
 
 
 def _fetch_ohlcv_dataframe(
@@ -141,10 +328,12 @@ def _fetch_ohlcv_dataframe(
     ex_id = (exchange_name or "binance").lower().strip()
     limit = min(max(int(lookback_limit), 10), 5000)
 
-    exchange_cls = getattr(ccxt, ex_id, None)
-    if exchange_cls is not None:
-        client = exchange_cls({"enableRateLimit": True, "timeout": 6000})
+    valid_exchanges = set(getattr(ccxt, "exchanges", []) or [])
+    exchange_cls = getattr(ccxt, ex_id, None) if ex_id in valid_exchanges else None
+    if exchange_cls is not None and callable(exchange_cls):
+        client = None
         try:
+            client = exchange_cls({"enableRateLimit": True, "timeout": 6000})
             bars = client.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
             if bars:
                 df = pd.DataFrame(bars, columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -153,12 +342,13 @@ def _fetch_ohlcv_dataframe(
         except Exception as exc:
             warnings.append(f"CCXT '{ex_id}' unavailable ({exc}); falling back to local MarketData.")
         finally:
-            close_fn = getattr(client, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except Exception:
-                    pass
+            if client is not None:
+                close_fn = getattr(client, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
     else:
         warnings.append(f"Unknown CCXT exchange '{ex_id}'; falling back to local MarketData.")
 
@@ -222,7 +412,18 @@ def _empty_fail_preflight(warning_msg: str, recommendation_msg: str) -> PreFligh
     )
 
 
-def _compute_dataframe_health(df: pd.DataFrame, requested_features: List[str]) -> PreFlightResponse:
+def _is_unhashable_series(series: pd.Series) -> bool:
+    if series.dtype != object:
+        return False
+    sample = series.dropna().head(5)
+    return any(isinstance(v, (list, dict, set, np.ndarray)) for v in sample)
+
+
+def _compute_dataframe_health(
+    df: pd.DataFrame,
+    requested_features: List[str],
+    prediction_target: str = "classification",
+) -> PreFlightResponse:
     warnings: List[str] = []
     recommendations: List[str] = []
 
@@ -256,13 +457,33 @@ def _compute_dataframe_health(df: pd.DataFrame, requested_features: List[str]) -
     nan_columns.sort(key=lambda x: (-x.missing_count, x.column))
     nan_columns = nan_columns[:10]
 
-    duplicate_rows = int(work_df.duplicated().sum())
+    # Safely compute duplicates & constant columns even when parquet contains list/dict columns (e.g. bids/asks)
+    unhashable_cols = {c for c in work_df.columns if _is_unhashable_series(work_df[c])}
+    try:
+        if unhashable_cols:
+            hashable_df = work_df.copy()
+            for uc in unhashable_cols:
+                hashable_df[uc] = hashable_df[uc].map(lambda v: json.dumps(v, default=str) if v is not None else None)
+            duplicate_rows = int(hashable_df.duplicated().sum())
+        else:
+            duplicate_rows = int(work_df.duplicated().sum())
+    except TypeError:
+        scalar_cols = [c for c in work_df.columns if c not in unhashable_cols]
+        duplicate_rows = int(work_df[scalar_cols].duplicated().sum()) if scalar_cols else 0
 
     # Constant columns (zero variance / <= 1 distinct non-null value)
     constant_columns: List[str] = []
     for col in feature_cols:
-        if work_df[col].dropna().nunique() <= 1:
-            constant_columns.append(str(col))
+        try:
+            series = work_df[col].dropna()
+            if col in unhashable_cols:
+                nunique = series.map(lambda v: json.dumps(v, default=str)).nunique()
+            else:
+                nunique = series.nunique()
+            if nunique <= 1:
+                constant_columns.append(str(col))
+        except TypeError:
+            continue
 
     # Outliers: rows with |z-score| > 4 on any non-constant numeric feature column
     numeric_cols = [
@@ -279,15 +500,16 @@ def _compute_dataframe_health(df: pd.DataFrame, requested_features: List[str]) -
                 outlier_row_mask = outlier_row_mask | (z > 4.0).fillna(False)
         outlier_pct = round(float(outlier_row_mask.sum()) / total_rows * 100.0, 2)
 
-    # Class balance from next-bar return > 0 if close exists
-    close_col = next((c for c in work_df.columns if str(c).lower() == "close"), None)
+    # Price column lookup supporting OHLCV ('close') and L2/Hybrid ('microprice', 'bid_price_1', 'trade_price')
+    col_map_lower = {str(c).lower(): c for c in work_df.columns}
+    price_col = next((col_map_lower[cand] for cand in _PRICE_CANDIDATE_COLS if cand in col_map_lower), None)
     class_balance: Optional[Dict[str, float]] = None
     next_ret: Optional[pd.Series] = None
-    if close_col is not None and total_rows >= 2:
-        close_series = pd.to_numeric(work_df[close_col], errors="coerce")
-        next_ret = close_series.pct_change().shift(-1)
-        valid_ret = next_ret.dropna()
-        if len(valid_ret) > 0:
+    if price_col is not None and total_rows >= 2:
+        price_series = pd.to_numeric(work_df[price_col], errors="coerce").replace(0.0, np.nan)
+        next_ret = price_series.pct_change().shift(-1)
+        valid_ret = next_ret.replace([np.inf, -np.inf], np.nan).dropna()
+        if len(valid_ret) > 0 and str(prediction_target or "classification").lower() != "regression":
             up_pct = round(float((valid_ret > 0).mean() * 100.0), 2)
             down_pct = round(100.0 - up_pct, 2)
             class_balance = {"up_pct": up_pct, "down_pct": down_pct}
@@ -314,7 +536,7 @@ def _compute_dataframe_health(df: pd.DataFrame, requested_features: List[str]) -
             if col_str in flagged_cols:
                 continue
             series = pd.to_numeric(work_df[col], errors="coerce")
-            aligned = pd.concat([series, next_ret], axis=1).dropna()
+            aligned = pd.concat([series, next_ret], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
             if len(aligned) >= 5:
                 s_std = aligned.iloc[:, 0].std(ddof=0)
                 r_std = aligned.iloc[:, 1].std(ddof=0)
@@ -411,23 +633,47 @@ def _compute_dataframe_health(df: pd.DataFrame, requested_features: List[str]) -
     )
 
 
-def run_preflight_check(db: Session, payload: PreFlightRequest) -> PreFlightResponse:
+def run_preflight_check(
+    db: Session,
+    payload: PreFlightRequest,
+    user_id: Optional[int] = None,
+) -> PreFlightResponse:
     """Validate dataset source, detect path traversal, and compute Pre-Flight data health metrics."""
     if payload.dataset_file:
-        # Enforce traversal check regardless of data_source if dataset_file is provided
+        # Enforce traversal & extension check regardless of data_source if dataset_file is provided
         check_dir = DATASET_DIR_MAP.get(payload.data_source, os.path.join("uploads", "datasets"))
         _validate_safe_dataset_path(check_dir, payload.dataset_file)
 
     if payload.data_source in DATASET_DIR_MAP:
-        df, err_msg = _load_local_dataset(payload.data_source, payload.dataset_file, payload.lookback_limit)
+        if payload.data_source == "l2_orderbook" and not payload.dataset_file:
+            df_l2, l2_warnings = _fetch_db_l2_dataframe(db=db, symbol=payload.symbol, lookback_limit=payload.lookback_limit)
+            if df_l2 is None or df_l2.empty:
+                return _empty_fail_preflight(
+                    " ".join(l2_warnings) or "No L2 snapshot file or live DB snapshots available.",
+                    "Select an L2 parquet snapshot or wait for live L2 orderbook collection.",
+                )
+            res = _compute_dataframe_health(df_l2, payload.features, payload.prediction_target)
+            if l2_warnings:
+                res.warnings = l2_warnings + res.warnings
+                if res.status == "PASS":
+                    res.status = "WARN"
+            return res
+
+        df, err_msg = _load_local_dataset(
+            payload.data_source,
+            payload.dataset_file,
+            payload.lookback_limit,
+            db=db,
+            user_id=user_id,
+        )
         if err_msg:
             return _empty_fail_preflight(
                 err_msg,
                 "Upload or select a valid CSV/Parquet dataset before starting training.",
             )
-        return _compute_dataframe_health(df, payload.features)
+        return _compute_dataframe_health(df, payload.features, payload.prediction_target)
 
-    if payload.data_source == "ohlcv":
+    if payload.data_source in ("ohlcv", "hybrid"):
         df, fetch_warnings = _fetch_ohlcv_dataframe(
             db=db,
             symbol=payload.symbol,
@@ -440,7 +686,21 @@ def run_preflight_check(db: Session, payload: PreFlightRequest) -> PreFlightResp
                 " ".join(fetch_warnings) or f"Could not fetch OHLCV bars for {payload.symbol}.",
                 "Verify symbol/exchange format (e.g. BTC/USDT on binance) or populate MarketData.",
             )
-        result = _compute_dataframe_health(df, payload.features)
+        result = _compute_dataframe_health(df, payload.features, payload.prediction_target)
+        if payload.data_source == "hybrid":
+            candidates = _orderbook_symbol_candidates(payload.symbol)
+            l2_count = (
+                db.query(OrderBookSnapshot.id)
+                .filter(OrderBookSnapshot.symbol.in_(candidates))
+                .limit(100)
+                .count()
+                if candidates
+                else 0
+            )
+            if l2_count < 10:
+                fetch_warnings.append(
+                    f"Hybrid mode: only {l2_count} cached L2 DB snapshots found for {payload.symbol}; live L2 scraping will be used during training."
+                )
         if fetch_warnings:
             result.warnings = fetch_warnings + result.warnings
             if result.status == "PASS":
@@ -449,19 +709,34 @@ def run_preflight_check(db: Session, payload: PreFlightRequest) -> PreFlightResp
 
     return _empty_fail_preflight(
         f"Unsupported data_source '{payload.data_source}'.",
-        "Use 'ohlcv', 'l2_orderbook', 'hybrid_deep', or 'historical_trades'.",
+        "Use 'ohlcv', 'hybrid', 'l2_orderbook', 'hybrid_deep', 'historical_trades', or 'merged'.",
     )
 
 
-def _read_metadata_file(metadata_path: Optional[str]) -> Dict[str, Any]:
-    if not metadata_path or not os.path.exists(metadata_path):
-        return {}
-    try:
-        with open(metadata_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+def _read_metadata_file(
+    metadata_path: Optional[str],
+    file_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Load metadata JSON from explicit metadata_path or fallback sibling .json / metadata.json."""
+    candidates: List[Optional[str]] = [metadata_path]
+    if file_path:
+        stem, ext = os.path.splitext(file_path)
+        if ext.lower() in (".pkl", ".joblib", ".pt", ".pth", ".zip"):
+            candidates.append(stem + ".json")
+        model_dir = os.path.dirname(file_path)
+        if model_dir:
+            candidates.append(os.path.join(model_dir, "metadata.json"))
+
+    for mp in candidates:
+        if mp and os.path.exists(mp):
+            try:
+                with open(mp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                continue
+    return {}
 
 
 def _get_active_or_latest_version(db: Session, model: CustomMLModel) -> Optional[ModelVersion]:
@@ -497,6 +772,15 @@ def _extract_top_features(explain: Dict[str, Any], limit: int = 5) -> List[TopFe
     return items[:limit]
 
 
+def _first_valid_float(*values: Any) -> Optional[float]:
+    """Return the first non-None finite float without treating 0.0 as falsy."""
+    for v in values:
+        parsed = _safe_float(v)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def compare_user_models(db: Session, user_id: int) -> List[ModelCompareItem]:
     """Compare all non-forex CustomMLModels owned by the user."""
     models_list = (
@@ -520,7 +804,10 @@ def compare_user_models(db: Session, user_id: int) -> List[ModelCompareItem]:
             .first()
         )
 
-        meta = _read_metadata_file(version.metadata_path if version else None)
+        meta = _read_metadata_file(
+            version.metadata_path if version else None,
+            file_path=version.file_path if version else None,
+        )
         explain = (
             dict(version.explainability)
             if version and isinstance(version.explainability, dict)
@@ -529,14 +816,16 @@ def compare_user_models(db: Session, user_id: int) -> List[ModelCompareItem]:
         bt = explain.get("backtest_result") if isinstance(explain.get("backtest_result"), dict) else {}
 
         job_cfg = job.config if (job and isinstance(job.config, dict)) else {}
-        optuna_trials = explain.get("optuna_trials")
+        optuna_trials = explain.get("optuna_trials") or meta.get("optuna_trials")
+        if not optuna_trials and isinstance(meta.get("explainability"), dict):
+            optuna_trials = meta["explainability"].get("optuna_trials")
         optuna_count = len(optuna_trials) if isinstance(optuna_trials, list) else 0
 
-        sharpe_or_var = (
-            _safe_float(explain.get("sharpe_ratio"))
-            or _safe_float(bt.get("sharpe_ratio"))
-            or _safe_float(bt.get("monte_carlo_var"))
-            or _safe_float(explain.get("monte_carlo_var"))
+        sharpe_or_var = _first_valid_float(
+            explain.get("sharpe_ratio"),
+            bt.get("sharpe_ratio"),
+            bt.get("monte_carlo_var"),
+            explain.get("monte_carlo_var"),
         )
 
         results.append(
@@ -568,10 +857,26 @@ def compare_user_models(db: Session, user_id: int) -> List[ModelCompareItem]:
 
 
 def _get_celery_workers_online() -> int:
+    """Count online Celery workers specifically consuming the 'heavy' ML training queue."""
     try:
         from app.celery_app import celery_app
 
         insp = celery_app.control.inspect(timeout=0.8)
+        queues_map = insp.active_queues() if hasattr(insp, "active_queues") else None
+        if isinstance(queues_map, dict) and queues_map:
+            heavy_workers = [
+                w_name
+                for w_name, q_list in queues_map.items()
+                if isinstance(q_list, list)
+                and any(isinstance(q, dict) and q.get("name") == "heavy" for q in q_list)
+            ]
+            if heavy_workers:
+                return len(heavy_workers)
+            # If queues_map is populated with valid queue dicts and none subscribe to 'heavy', 0 heavy workers online
+            if any(isinstance(q_list, list) and len(q_list) > 0 for q_list in queues_map.values()):
+                return 0
+
+        # Fallback for unit test mocks that only stub insp.active()
         active = insp.active()
         if isinstance(active, dict):
             return len(active)
@@ -581,14 +886,15 @@ def _get_celery_workers_online() -> int:
 
 
 def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
-    """Summarize active/pending training jobs, historical ETA by algorithm, and Celery worker count."""
+    """Summarize active/pending Crypto ML training jobs, ETA by algorithm, and heavy Celery worker count."""
     now = datetime.now(timezone.utc)
 
-    # Historical average duration per algorithm from recent completed jobs
+    # Historical average duration per algorithm from recent completed Crypto training jobs
     completed_jobs = (
         db.query(ModelTrainingJob)
         .filter(
             ModelTrainingJob.status == TrainingStatus.COMPLETED,
+            ModelTrainingJob.market_type != "forex",
             ModelTrainingJob.completed_at.isnot(None),
             ModelTrainingJob.created_at.isnot(None),
         )
@@ -600,6 +906,8 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
     durations_by_algo: Dict[str, List[float]] = {}
     all_durations: List[float] = []
     for cj in completed_jobs:
+        if _is_collector_job(cj):
+            continue
         start = _to_utc(cj.created_at)
         end = _to_utc(cj.completed_at)
         if start and end:
@@ -611,12 +919,16 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
     avg_by_algo = {algo: sum(vals) / len(vals) for algo, vals in durations_by_algo.items()}
     overall_avg = (sum(all_durations) / len(all_durations)) if all_durations else _DEFAULT_ALGO_DURATION_SEC
 
-    open_jobs = (
+    open_jobs_raw = (
         db.query(ModelTrainingJob)
-        .filter(ModelTrainingJob.status.in_([TrainingStatus.RUNNING, TrainingStatus.PENDING]))
+        .filter(
+            ModelTrainingJob.status.in_([TrainingStatus.RUNNING, TrainingStatus.PENDING]),
+            ModelTrainingJob.market_type != "forex",
+        )
         .order_by(ModelTrainingJob.created_at.asc())
         .all()
     )
+    open_jobs = [j for j in open_jobs_raw if not _is_collector_job(j)]
 
     celery_workers_online = _get_celery_workers_online()
     concurrency = max(1, celery_workers_online)
@@ -633,7 +945,7 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
     running_list = [j for j in open_jobs if j.status == TrainingStatus.RUNNING]
     pending_list = [j for j in open_jobs if j.status == TrainingStatus.PENDING]
 
-    for j in running_list:
+    for idx, j in enumerate(running_list, start=1):
         active_jobs += 1
         is_mine = j.user_id == user_id
         if is_mine:
@@ -644,11 +956,12 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
         expected = avg_by_algo.get(j.algorithm, overall_avg)
         eta = max(0.0, round(expected * max(0.0, 1.0 - prog / 100.0), 1))
         running_remaining_total += eta
+        # Redact foreign tenants' job_id, symbol, and algorithm
         job_items.append(
             WorkerQueueJobItem(
-                job_id=j.id,
-                symbol=j.symbol,
-                algorithm=j.algorithm,
+                job_id=j.id if is_mine else f"queue_active_{idx}",
+                symbol=j.symbol if is_mine else "Private Job",
+                algorithm=j.algorithm if is_mine else "ML Job",
                 status=j.status.value if hasattr(j.status, "value") else str(j.status),
                 progress=round(prog, 2),
                 elapsed_seconds=round(elapsed, 1),
@@ -658,7 +971,7 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
         )
 
     base_wait = running_remaining_total / concurrency
-    for j in pending_list:
+    for idx, j in enumerate(pending_list, start=1):
         queued_jobs += 1
         is_mine = j.user_id == user_id
         if is_mine:
@@ -668,11 +981,12 @@ def get_worker_queue_status(db: Session, user_id: int) -> WorkerQueueStatusOut:
         expected = avg_by_algo.get(j.algorithm, overall_avg)
         eta = round(base_wait + pending_ahead_wait + expected, 1)
         pending_ahead_wait += expected / concurrency
+        # Redact foreign tenants' job_id, symbol, and algorithm
         job_items.append(
             WorkerQueueJobItem(
-                job_id=j.id,
-                symbol=j.symbol,
-                algorithm=j.algorithm,
+                job_id=j.id if is_mine else f"queue_pending_{idx}",
+                symbol=j.symbol if is_mine else "Private Job",
+                algorithm=j.algorithm if is_mine else "ML Job",
                 status=j.status.value if hasattr(j.status, "value") else str(j.status),
                 progress=round(float(j.progress or 0.0), 2),
                 elapsed_seconds=round(elapsed, 1),
@@ -706,7 +1020,10 @@ def get_model_optuna_trials(db: Session, model_id: str, user_id: int) -> OptunaT
 
     version = _get_active_or_latest_version(db, model)
     explain = dict(version.explainability) if (version and isinstance(version.explainability, dict)) else {}
-    meta = _read_metadata_file(version.metadata_path if version else None)
+    meta = _read_metadata_file(
+        version.metadata_path if version else None,
+        file_path=version.file_path if version else None,
+    )
 
     raw_trials = explain.get("optuna_trials")
     if not raw_trials and isinstance(meta.get("explainability"), dict):
@@ -717,19 +1034,26 @@ def get_model_optuna_trials(db: Session, model_id: str, user_id: int) -> OptunaT
     trials: List[OptunaTrialItem] = []
     if isinstance(raw_trials, list):
         for item in raw_trials:
-            if isinstance(item, dict) and "number" in item:
-                trials.append(
-                    OptunaTrialItem(
-                        number=int(item["number"]),
-                        value=_safe_float(item.get("value")),
-                        params=dict(item.get("params") or {}),
-                        state=str(item.get("state") or "COMPLETE"),
-                    )
+            if not isinstance(item, dict) or "number" not in item:
+                continue
+            trial_num = _safe_int(item.get("number"))
+            if trial_num is None:
+                continue
+            raw_params = item.get("params")
+            params = dict(raw_params) if isinstance(raw_params, dict) else {}
+            trials.append(
+                OptunaTrialItem(
+                    number=trial_num,
+                    value=_safe_float(item.get("value")),
+                    params=params,
+                    state=str(item.get("state") or "COMPLETE"),
                 )
+            )
         trials.sort(key=lambda t: t.number)
 
     prediction_target = explain.get("prediction_target") or meta.get("prediction_target") or "classification"
     is_regression = str(prediction_target).lower() == "regression"
+    direction = "minimize" if is_regression else "maximize"
 
     valued = [t for t in trials if t.value is not None and t.state.upper() == "COMPLETE"]
     if not valued:
@@ -743,6 +1067,7 @@ def get_model_optuna_trials(db: Session, model_id: str, user_id: int) -> OptunaT
         model_id=model.id,
         model_name=model.name,
         algorithm=model.model_type,
+        direction=direction,
         trials=trials,
         best_trial_number=best_trial.number if best_trial else None,
         best_value=best_trial.value if best_trial else None,
@@ -760,10 +1085,17 @@ def list_presets(db: Session, user_id: int) -> List[TrainingPreset]:
 
 
 def create_preset(db: Session, user_id: int, payload: TrainingPresetCreate) -> TrainingPreset:
+    existing_count = db.query(TrainingPreset.id).filter(TrainingPreset.user_id == user_id).count()
+    if existing_count >= _MAX_PRESETS_PER_USER:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum preset limit ({_MAX_PRESETS_PER_USER}) reached. Delete an existing preset first.",
+        )
+
     preset = TrainingPreset(
         user_id=user_id,
         name=payload.name.strip(),
-        description=payload.description,
+        description=payload.description.strip() if isinstance(payload.description, str) else payload.description,
         symbol=payload.symbol.strip(),
         timeframe=payload.timeframe.strip(),
         algorithm=payload.algorithm.strip(),
@@ -792,15 +1124,27 @@ def delete_preset(db: Session, user_id: int, preset_id: int) -> int:
 def get_clone_job_config(db: Session, user_id: int, job_id: str) -> CloneJobConfigOut:
     job = (
         db.query(ModelTrainingJob)
-        .filter(ModelTrainingJob.id == job_id, ModelTrainingJob.user_id == user_id)
+        .filter(
+            ModelTrainingJob.id == job_id,
+            ModelTrainingJob.user_id == user_id,
+            ModelTrainingJob.market_type != "forex",
+        )
         .first()
     )
     if not job:
         raise HTTPException(status_code=404, detail="Training job not found")
+    if _is_collector_job(job):
+        raise HTTPException(status_code=400, detail="Data collector jobs cannot be cloned as ML training configs")
+
+    cleaned_cfg = (
+        {k: v for k, v in job.config.items() if k not in _CLONE_INTERNAL_STRIP_KEYS}
+        if isinstance(job.config, dict)
+        else {}
+    )
     return CloneJobConfigOut(
         job_id=job.id,
         symbol=job.symbol,
         timeframe=job.timeframe,
         algorithm=job.algorithm,
-        config=dict(job.config) if isinstance(job.config, dict) else {},
+        config=cleaned_cfg,
     )

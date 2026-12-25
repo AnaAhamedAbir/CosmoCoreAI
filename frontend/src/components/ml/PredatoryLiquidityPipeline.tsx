@@ -1,8 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Crosshair, Target, Zap, Activity, ShieldAlert, CheckSquare, Square, Search, Loader2 } from 'lucide-react';
+import {
+    Crosshair,
+    Target,
+    Zap,
+    Activity,
+    ShieldAlert,
+    CheckSquare,
+    Square,
+    Search,
+    Clock,
+    CandlestickChart,
+    Sparkles,
+} from 'lucide-react';
 
 import { PLP_MODULES } from '@/constants/mlFeatures';
+
 export const GET_DEFAULT_MANDATORY_PLP_FEATURES = () => {
     const defaultFeatures: string[] = [];
     PLP_MODULES.forEach(mod => {
@@ -12,6 +25,119 @@ export const GET_DEFAULT_MANDATORY_PLP_FEATURES = () => {
     });
     return defaultFeatures;
 };
+
+const PLP_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
+    Target,
+    Zap,
+    Crosshair,
+    Activity,
+    Clock,
+    CandlestickChart,
+    ShieldAlert,
+    Search,
+};
+
+const PLP_COLOR_STYLES: Record<
+    string,
+    {
+        border: string;
+        bg: string;
+        iconBg: string;
+        text: string;
+        checkbox: string;
+        checkboxRetrain: string;
+        mandatoryBg: string;
+    }
+> = {
+    rose: {
+        border: 'border-rose-500/30',
+        bg: 'bg-rose-500/10',
+        iconBg: 'bg-rose-500/20',
+        text: 'text-rose-600 dark:text-rose-400',
+        checkbox: 'bg-rose-500 border-rose-500',
+        checkboxRetrain: 'bg-rose-500 border-rose-400',
+        mandatoryBg: 'bg-rose-500/15 dark:bg-rose-900/50',
+    },
+    orange: {
+        border: 'border-orange-500/30',
+        bg: 'bg-orange-500/10',
+        iconBg: 'bg-orange-500/20',
+        text: 'text-orange-600 dark:text-orange-400',
+        checkbox: 'bg-orange-500 border-orange-500',
+        checkboxRetrain: 'bg-orange-500 border-orange-400',
+        mandatoryBg: 'bg-orange-500/15 dark:bg-orange-900/50',
+    },
+    red: {
+        border: 'border-red-500/30',
+        bg: 'bg-red-500/10',
+        iconBg: 'bg-red-500/20',
+        text: 'text-red-600 dark:text-red-400',
+        checkbox: 'bg-red-500 border-red-500',
+        checkboxRetrain: 'bg-red-500 border-red-400',
+        mandatoryBg: 'bg-red-500/15 dark:bg-red-900/50',
+    },
+    purple: {
+        border: 'border-purple-500/30',
+        bg: 'bg-purple-500/10',
+        iconBg: 'bg-purple-500/20',
+        text: 'text-purple-600 dark:text-purple-400',
+        checkbox: 'bg-purple-500 border-purple-500',
+        checkboxRetrain: 'bg-purple-500 border-purple-400',
+        mandatoryBg: 'bg-purple-500/15 dark:bg-purple-900/50',
+    },
+    emerald: {
+        border: 'border-emerald-500/30',
+        bg: 'bg-emerald-500/10',
+        iconBg: 'bg-emerald-500/20',
+        text: 'text-emerald-600 dark:text-emerald-400',
+        checkbox: 'bg-emerald-500 border-emerald-500',
+        checkboxRetrain: 'bg-emerald-500 border-emerald-400',
+        mandatoryBg: 'bg-emerald-500/15 dark:bg-emerald-900/50',
+    },
+    yellow: {
+        border: 'border-amber-500/30',
+        bg: 'bg-amber-500/10',
+        iconBg: 'bg-amber-500/20',
+        text: 'text-amber-600 dark:text-amber-400',
+        checkbox: 'bg-amber-500 border-amber-500',
+        checkboxRetrain: 'bg-amber-500 border-amber-400',
+        mandatoryBg: 'bg-amber-500/15 dark:bg-amber-900/50',
+    },
+    pink: {
+        border: 'border-pink-500/30',
+        bg: 'bg-pink-500/10',
+        iconBg: 'bg-pink-500/20',
+        text: 'text-pink-600 dark:text-pink-400',
+        checkbox: 'bg-pink-500 border-pink-500',
+        checkboxRetrain: 'bg-pink-500 border-pink-400',
+        mandatoryBg: 'bg-pink-500/15 dark:bg-pink-900/50',
+    },
+    cyan: {
+        border: 'border-cyan-500/30',
+        bg: 'bg-cyan-500/10',
+        iconBg: 'bg-cyan-500/20',
+        text: 'text-cyan-600 dark:text-cyan-400',
+        checkbox: 'bg-cyan-500 border-cyan-500',
+        checkboxRetrain: 'bg-cyan-500 border-cyan-400',
+        mandatoryBg: 'bg-cyan-500/15 dark:bg-cyan-900/50',
+    },
+};
+
+// Curated deterministic Top-17 PLP signal pack (5 mandatory + 12 high-signal cross-module features)
+const CURATED_TOP_17_OPTIONAL_IDS = [
+    'liquidation_density_z_score',
+    'high_leverage_cluster_proximity',
+    'liquidation_cascade_multiplier',
+    'long_squeeze_probability',
+    'short_squeeze_probability',
+    'stop_hunt_probability',
+    'liquidity_sweep_velocity',
+    'institutional_order_flow_imbalance',
+    'smart_money_accumulation_dist',
+    'london_killzone_momentum',
+    'lower_wick_absorption_ratio',
+    'spoofing_flag',
+];
 
 interface PredatoryLiquidityPipelineProps {
     selectedFeatures: string[];
@@ -31,7 +157,17 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
     initialLoadedFeatures = []
 }) => {
     const [expandedModule, setExpandedModule] = useState<string | null>('liquidity_cluster');
-    const [isSuggesting, setIsSuggesting] = useState(false);
+    const [justAppliedPreset, setJustAppliedPreset] = useState(false);
+    const presetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (presetTimerRef.current) {
+                clearTimeout(presetTimerRef.current);
+                presetTimerRef.current = null;
+            }
+        };
+    }, []);
 
     const handleSelectAll = (moduleId: string, features: {id: string}[], isAllSelected: boolean) => {
         if (isTraining) return;
@@ -52,23 +188,18 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
         onSetMultipleFeatures(newSelection);
     };
 
-    const handleAutoSuggest = async () => {
+    const handleSelectTop17Preset = () => {
         if (isTraining) return;
-        setIsSuggesting(true);
-        
-        // Mocking the auto-suggestion logic
-        setTimeout(() => {
-            // Pick 17 features: The 5 mandatory ones + 12 randomly selected high-impact ones
-            const mandatoryIds = GET_DEFAULT_MANDATORY_PLP_FEATURES();
-            const allOtherIds = PLP_MODULES.flatMap(m => m.features).filter(f => !f.mandatory).map(f => f.id);
-            
-            // Randomly shuffle and take 12
-            const shuffled = allOtherIds.sort(() => 0.5 - Math.random());
-            const selected12 = shuffled.slice(0, 12);
-            
-            onSetMultipleFeatures([...mandatoryIds, ...selected12]);
-            setIsSuggesting(false);
-        }, 1500);
+        const mandatoryIds = GET_DEFAULT_MANDATORY_PLP_FEATURES();
+        const availableIds = new Set(PLP_MODULES.flatMap(m => m.features).map(f => f.id));
+        const validOptional = CURATED_TOP_17_OPTIONAL_IDS.filter(id => availableIds.has(id) && !mandatoryIds.includes(id));
+        const merged = Array.from(new Set([...mandatoryIds, ...validOptional])).slice(0, 17);
+        onSetMultipleFeatures(merged);
+        setJustAppliedPreset(true);
+        if (presetTimerRef.current) clearTimeout(presetTimerRef.current);
+        presetTimerRef.current = setTimeout(() => {
+            setJustAppliedPreset(false);
+        }, 1200);
     };
 
     return (
@@ -90,15 +221,17 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                     </div>
                     
                     <button
-                        onClick={handleAutoSuggest}
-                        disabled={isTraining || isSuggesting}
-                        className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-all shadow-lg ${isSuggesting ? 'bg-rose-500/15 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 cursor-wait' : 'bg-gradient-to-r from-rose-600 to-orange-600 text-white hover:shadow-[0_0_20px_rgba(225,29,72,0.4)] border border-rose-400/50 hover:scale-105'}`}
+                        type="button"
+                        onClick={handleSelectTop17Preset}
+                        disabled={isTraining}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-all shadow-lg ${
+                            justAppliedPreset
+                                ? 'bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                                : 'bg-gradient-to-r from-rose-600 to-orange-600 text-white hover:shadow-[0_0_20px_rgba(225,29,72,0.4)] border border-rose-400/50 hover:scale-105'
+                        }`}
                     >
-                        {isSuggesting ? (
-                            <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing Live Market...</>
-                        ) : (
-                            <><Search className="w-4 h-4" /> Auto-Suggest Top 17</>
-                        )}
+                        <Sparkles className="w-4 h-4" />
+                        {justAppliedPreset ? 'Top 17 Applied' : 'Select Top 17 Preset'}
                     </button>
                 </div>
 
@@ -114,24 +247,20 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                 <div className="space-y-3">
                     {PLP_MODULES.map((module) => {
                         const isExpanded = expandedModule === module.id;
-                        const Icon = module.icon as React.ElementType;
+                        const Icon = PLP_ICON_MAP[module.icon] || Activity;
+                        const palette = PLP_COLOR_STYLES[module.color] || PLP_COLOR_STYLES.rose;
                         const moduleFeatureIds = module.features.map(f => f.id);
                         const selectedInModule = moduleFeatureIds.filter(id => selectedFeatures.includes(id));
                         const isAllSelected = selectedInModule.length === moduleFeatureIds.length;
 
-                        // Dynamic color classes based on module.color
-                        const borderColors: Record<string, string> = { rose: 'border-rose-500/30', orange: 'border-orange-500/30', red: 'border-red-500/30', purple: 'border-purple-500/30', pink: 'border-pink-500/30', cyan: 'border-cyan-500/30' };
-                        const bgColors: Record<string, string> = { rose: 'bg-rose-500/10', orange: 'bg-orange-500/10', red: 'bg-red-500/10', purple: 'bg-purple-500/10', pink: 'bg-pink-500/10', cyan: 'bg-cyan-500/10' };
-                        const textColors: Record<string, string> = { rose: 'text-rose-600 dark:text-rose-400', orange: 'text-orange-600 dark:text-orange-400', red: 'text-red-600 dark:text-red-400', purple: 'text-purple-600 dark:text-purple-400', pink: 'text-pink-600 dark:text-pink-400', cyan: 'text-cyan-600 dark:text-cyan-400' };
-
                         return (
-                            <div key={module.id} className={`rounded-2xl border transition-all duration-300 overflow-hidden ${isExpanded ? `${borderColors[module.color]} ${bgColors[module.color]}` : 'border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-black/40 hover:border-slate-300 dark:hover:border-white/10'}`}>
+                            <div key={module.id} className={`rounded-2xl border transition-all duration-300 overflow-hidden ${isExpanded ? `${palette.border} ${palette.bg}` : 'border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-black/40 hover:border-slate-300 dark:hover:border-white/10'}`}>
                                 <div 
                                     className="flex items-center justify-between p-4 cursor-pointer"
                                     onClick={() => setExpandedModule(isExpanded ? null : module.id)}
                                 >
                                     <div className="flex items-center gap-3">
-                                        <div className={`p-2 rounded-xl ${isExpanded ? `bg-${module.color}-500/20 ${textColors[module.color]}` : 'bg-slate-200/70 dark:bg-white/5 text-slate-500 dark:text-slate-400'}`}>
+                                        <div className={`p-2 rounded-xl ${isExpanded ? `${palette.iconBg} ${palette.text}` : 'bg-slate-200/70 dark:bg-white/5 text-slate-500 dark:text-slate-400'}`}>
                                             <Icon className="w-5 h-5" />
                                         </div>
                                         <div>
@@ -158,9 +287,10 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                                             <div className="p-4 pt-0 border-t border-slate-200 dark:border-white/5 mt-2">
                                                 <div className="flex justify-end mb-3">
                                                     <button 
+                                                        type="button"
                                                         onClick={(e) => { e.stopPropagation(); handleSelectAll(module.id, module.features, isAllSelected); }}
                                                         disabled={isTraining}
-                                                        className={`text-[10px] font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg border transition-all flex items-center gap-1.5 ${isAllSelected ? 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white border-slate-300 dark:border-white/20' : `${textColors[module.color]} ${bgColors[module.color]} ${borderColors[module.color]}`}`}
+                                                        className={`text-[10px] font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg border transition-all flex items-center gap-1.5 ${isAllSelected ? 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white border-slate-300 dark:border-white/20' : `${palette.text} ${palette.bg} ${palette.border}`}`}
                                                     >
                                                         {isAllSelected ? <Square className="w-3 h-3" /> : <CheckSquare className="w-3 h-3" />}
                                                         {isAllSelected ? 'Deselect All' : 'Select All'}
@@ -171,11 +301,11 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                                                         const isSelected = selectedFeatures.includes(feat.id);
                                                         return (
                                                             <button
+                                                                type="button"
                                                                 key={feat.id}
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
                                                                     if (feat.mandatory && isSelected) {
-                                                                        // Cannot unselect mandatory features
                                                                         return;
                                                                     }
                                                                     onToggleFeature(feat.id);
@@ -183,12 +313,12 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                                                                 disabled={isTraining}
                                                                 className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all duration-200 ${
                                                                     isSelected 
-                                                                        ? `${bgColors[module.color]} ${borderColors[module.color]}` 
+                                                                        ? `${palette.bg} ${palette.border}` 
                                                                         : 'bg-white dark:bg-[#0A0A0A] border-slate-200 dark:border-white/5 hover:border-slate-300 dark:hover:border-white/20'
                                                                 } ${feat.mandatory && isSelected ? 'cursor-not-allowed opacity-90' : ''}`}
                                                             >
                                                                 <div className={`w-4 h-4 mt-0.5 rounded flex-shrink-0 border flex items-center justify-center transition-colors relative ${
-                                                                    isSelected ? (isRetrainMode && initialLoadedFeatures.includes(feat.id) ? `bg-${module.color}-500 border-${module.color}-400` : `bg-${module.color}-500 border-${module.color}-500`) : 'border-slate-300 dark:border-slate-600'
+                                                                    isSelected ? (isRetrainMode && initialLoadedFeatures.includes(feat.id) ? palette.checkboxRetrain : palette.checkbox) : 'border-slate-300 dark:border-slate-600'
                                                                 }`}>
                                                                     {isSelected && <svg className="w-3 h-3 text-white relative z-10" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}
                                                                     {isRetrainMode && initialLoadedFeatures.includes(feat.id) && isSelected && (
@@ -200,7 +330,7 @@ const PredatoryLiquidityPipeline: React.FC<PredatoryLiquidityPipelineProps> = ({
                                                                         {feat.name}
                                                                     </span>
                                                                     {feat.mandatory && (
-                                                                        <span className={`text-[9px] font-black uppercase mt-1 inline-block px-1.5 py-0.5 rounded bg-${module.color}-500/15 dark:bg-${module.color}-900/50 ${textColors[module.color]}`}>
+                                                                        <span className={`text-[9px] font-black uppercase mt-1 inline-block px-1.5 py-0.5 rounded ${palette.mandatoryBg} ${palette.text}`}>
                                                                             Mandatory
                                                                         </span>
                                                                     )}

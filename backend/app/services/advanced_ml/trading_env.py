@@ -83,6 +83,10 @@ class AdvancedTradingEnv(gym.Env):
         self.position = 0  # 0: Neutral, 1: Long, -1: Short
         self.entry_price = 0.0
         self.entry_net_worth = self.initial_balance
+        self.active_sl_level = None
+        self.active_tp_level = None
+        self.current_sl_dist = 0.0
+        self.current_tp_dist = 0.0
         
         self.equity_history = [self.initial_balance]
         self.trade_history = []
@@ -115,15 +119,15 @@ class AdvancedTradingEnv(gym.Env):
         prev_net_worth = self.net_worth
         
         # 2. Execute Action Logic (Trade)
-        self.current_sl_dist = 0.0
-        self.current_tp_dist = 0.0
+        pending_sl_dist = 0.0
+        pending_tp_dist = 0.0
         
         if self.is_continuous:
             action_val = action[0] if isinstance(action, (np.ndarray, list)) else action
             if self.prediction_target == "advanced_setup" and isinstance(action, (np.ndarray, list)) and len(action) >= 3:
                 # Map from [-1, 1] to positive distances (e.g. up to 10% price movement)
-                self.current_sl_dist = max(0.001, (action[1] + 1.0) / 2.0 * 0.1 * current_price)
-                self.current_tp_dist = max(0.001, (action[2] + 1.0) / 2.0 * 0.1 * current_price)
+                pending_sl_dist = max(0.001, (float(action[1]) + 1.0) / 2.0 * 0.1 * current_price)
+                pending_tp_dist = max(0.001, (float(action[2]) + 1.0) / 2.0 * 0.1 * current_price)
                 
             if action_val < -0.33:
                 target_position = -1
@@ -136,25 +140,25 @@ class AdvancedTradingEnv(gym.Env):
             target_position = 0
             if action == 1: target_position = 1
             elif action == 2: target_position = -1
+            if self.prediction_target == "advanced_setup":
+                # Fixed 2% SL / 4% TP brackets for discrete advanced_setup RL agents
+                pending_sl_dist = 0.02 * current_price
+                pending_tp_dist = 0.04 * current_price
         
-        # 2.5. Enforce Stop Loss and Take Profit (if position is already open)
-        if self.position != 0 and self.prediction_target == "advanced_setup" and self.current_sl_dist > 0:
+        # 2.5. Enforce Latched Stop Loss and Take Profit (fixed at entry, never shifted mid-trade)
+        if self.position != 0 and self.prediction_target == "advanced_setup" and self.active_sl_level is not None and self.active_tp_level is not None:
             if self.position == 1:
-                sl_level = self.entry_price - self.current_sl_dist
-                tp_level = self.entry_price + self.current_tp_dist
-                if current_price <= sl_level or current_price >= tp_level:
+                if current_price <= self.active_sl_level or current_price >= self.active_tp_level:
                     target_position = 0 # Force close
             elif self.position == -1:
-                sl_level = self.entry_price + self.current_sl_dist
-                tp_level = self.entry_price - self.current_tp_dist
-                if current_price >= sl_level or current_price <= tp_level:
+                if current_price >= self.active_sl_level or current_price <= self.active_tp_level:
                     target_position = 0 # Force close
 
         # 3. Update Net Worth based on current price BEFORE closing/opening positions
         self._update_net_worth(current_price)
         
         if target_position != self.position:
-            self._handle_position_change(target_position, current_price)
+            self._handle_position_change(target_position, current_price, sl_dist=pending_sl_dist, tp_dist=pending_tp_dist)
         
         # 4. Calculate Reward
         reward = self._calculate_reward(prev_net_worth)
@@ -172,7 +176,7 @@ class AdvancedTradingEnv(gym.Env):
         
         return obs, reward, terminated, truncated, info
 
-    def _handle_position_change(self, target_position, price):
+    def _handle_position_change(self, target_position, price, sl_dist: float = 0.0, tp_dist: float = 0.0):
         """Logic to close existing position and open a new one with fees/slippage."""
         # 1. Close existing position if any
         if self.position != 0:
@@ -180,14 +184,17 @@ class AdvancedTradingEnv(gym.Env):
             exit_price = price * (1 - self.slippage * self.position)
             
             # Apply exit slippage to net_worth
-            # net_worth was calculated using 'price', but we actually exit at 'exit_price'.
-            # Slippage on exit roughly costs us `slippage` percentage of the position value.
             self.net_worth *= (1 - self.slippage)
             
             fee = self.net_worth * self.commission
             
             # Unrealized PnL is already in net_worth, we just deduct fee
             self.net_worth -= fee
+            self.balance = self.net_worth  # Realized cash balance updated on close
+            self.active_sl_level = None
+            self.active_tp_level = None
+            self.current_sl_dist = 0.0
+            self.current_tp_dist = 0.0
             self.trade_history.append({
                 "step": self.current_step,
                 "type": "close",
@@ -204,14 +211,26 @@ class AdvancedTradingEnv(gym.Env):
             # Entry fee
             fee = self.net_worth * self.commission
             self.net_worth -= fee
+            self.balance = 0.0  # All cash deployed into open position
             
             self.entry_net_worth = self.net_worth
+            if self.prediction_target == "advanced_setup" and sl_dist > 0 and tp_dist > 0:
+                self.current_sl_dist = sl_dist
+                self.current_tp_dist = tp_dist
+                if target_position == 1:
+                    self.active_sl_level = self.entry_price - sl_dist
+                    self.active_tp_level = self.entry_price + tp_dist
+                else:
+                    self.active_sl_level = self.entry_price + sl_dist
+                    self.active_tp_level = self.entry_price - tp_dist
             
             self.trade_history.append({
                 "step": self.current_step,
                 "type": "open_" + ("long" if target_position == 1 else "short"),
                 "price": self.entry_price
             })
+        else:
+            self.balance = self.net_worth
             
         self.position = target_position
 

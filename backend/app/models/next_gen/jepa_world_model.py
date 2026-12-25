@@ -64,31 +64,43 @@ class JEPAWorldModel:
         output_dim = y_train.shape[1] if len(y_train.shape) > 1 else 1
         
         self.model = JEPACore(input_dim, self.embed_dim, output_dim).to(self.device)
-        optimizer = optim.AdamW(self.model.parameters(), lr=0.001)
-        criterion = nn.MSELoss()
+        optimizer = optim.AdamW(self.model.parameters(), lr=float(self.config.get("learning_rate", 0.001)))
+        is_clf = self.config.get("prediction_target") == "classification" and output_dim == 1
+        criterion = nn.BCEWithLogitsLoss() if is_clf else nn.MSELoss()
         
-        X_tensor = torch.FloatTensor(X_train).to(self.device)
-        y_tensor = torch.FloatTensor(y_train).to(self.device)
+        X_tensor = torch.FloatTensor(X_train)
+        y_tensor = torch.FloatTensor(y_train)
         if len(y_tensor.shape) == 1:
             y_tensor = y_tensor.unsqueeze(1)
+
+        from torch.utils.data import DataLoader, TensorDataset
+        loader = DataLoader(TensorDataset(X_tensor, y_tensor), batch_size=min(int(self.config.get("batch_size", 64)), max(1, len(X_tensor))), shuffle=True)
             
         self.model.train()
+        last_loss = 0.0
         for epoch in range(epochs):
-            optimizer.zero_grad()
-            outputs = self.model(X_tensor)
-            loss = criterion(outputs, y_tensor)
-            loss.backward()
-            optimizer.step()
+            epoch_loss = 0.0
+            for bx, by in loader:
+                bx, by = bx.to(self.device), by.to(self.device)
+                optimizer.zero_grad()
+                outputs = self.model(bx)
+                loss = criterion(outputs, by)
+                loss.backward()
+                optimizer.step()
+                epoch_loss += float(loss.item())
+            last_loss = epoch_loss / max(1, len(loader))
             
-        logger.info(f"JEPA training completed. Final Loss: {loss.item():.4f}")
-        return {"status": "success", "loss": float(loss.item())}
+        logger.info(f"JEPA training completed. Final Loss: {last_loss:.4f}")
+        return {"status": "success", "loss": float(last_loss)}
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         if self.model is None:
             raise ValueError("JEPA model is not trained yet.")
-        self.model.eval()
+        self.model.to(self.device).eval()
+        X_tensor = torch.FloatTensor(X)
+        preds = []
         with torch.no_grad():
-            X_tensor = torch.FloatTensor(X).to(self.device)
-            preds = self.model(X_tensor)
-        return preds.cpu().numpy()
+            for i in range(0, len(X_tensor), 256):
+                preds.append(self.model(X_tensor[i:i + 256].to(self.device)).cpu().numpy())
+        return np.concatenate(preds, axis=0) if preds else np.empty((0, 1))
 

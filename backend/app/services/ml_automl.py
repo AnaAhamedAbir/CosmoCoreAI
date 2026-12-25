@@ -11,6 +11,12 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
     if add_log:
         add_log(f"🔍 Starting AutoML (Optuna) for {algorithm} with {n_trials} trials...")
 
+    y_tr_arr = np.asarray(y_train)
+    y_val_arr = np.asarray(y_val)
+    is_multi_out = y_tr_arr.ndim > 1 and y_tr_arr.shape[1] > 1
+    y_tr_1d = y_tr_arr[:, 0] if is_multi_out else y_tr_arr.ravel()
+    y_val_1d = y_val_arr[:, 0] if is_multi_out else y_val_arr.ravel()
+
     def objective(trial):
         if algorithm == "Random Forest":
             if is_classification:
@@ -36,7 +42,7 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
                     random_state=42
                 )
                 
-            model.fit(X_train, y_train)
+            model.fit(X_train, y_tr_1d)
             preds = model.predict(X_val)
             
         elif algorithm == "XGBoost":
@@ -64,7 +70,7 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
                 )
             
             # Using eval_set to prevent overfitting
-            model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
+            model.fit(X_train, y_tr_1d, eval_set=[(X_val, y_val_1d)], verbose=False)
             preds = model.predict(X_val)
             
         elif algorithm == "LightGBM":
@@ -97,7 +103,7 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
                     verbose=-1
                 )
                 
-            model.fit(X_train, y_train, eval_set=[(X_val, y_val)])
+            model.fit(X_train, y_tr_1d, eval_set=[(X_val, y_val_1d)])
             preds = model.predict(X_val)
             
         elif algorithm == "CatBoost":
@@ -126,16 +132,16 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
                     verbose=False
                 )
                 
-            model.fit(X_train, y_train, eval_set=(X_val, y_val))
+            model.fit(X_train, y_tr_1d, eval_set=(X_val, y_val_1d))
             preds = model.predict(X_val)
         else:
             raise ValueError(f"AutoML is not yet supported for {algorithm}")
 
         # Metric computation
         if is_classification:
-            return accuracy_score(y_val, np.round(preds))
+            return accuracy_score(y_val_1d, np.round(preds))
         else:
-            return mean_squared_error(y_val, preds)
+            return mean_squared_error(y_val_1d, preds)
 
     direction = 'maximize' if is_classification else 'minimize'
     study = optuna.create_study(direction=direction)

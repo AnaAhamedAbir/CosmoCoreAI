@@ -158,8 +158,8 @@ export const CustomIndicatorBuilder: React.FC<CustomIndicatorBuilderProps> = ({
                                 <code className="text-[10px] font-mono text-teal-700 dark:text-teal-500 break-all">{ind.code}</code>
                             </div>
                         </div>
-                        <div className="flex flex-col items-end gap-2">
-                            <label className="relative inline-flex items-center cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="flex flex-col items-end gap-2 shrink-0 ml-2">
+                            <label className="relative inline-flex items-center cursor-pointer opacity-100 sm:opacity-75 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                 <input 
                                     type="checkbox" 
                                     className="sr-only peer" 
@@ -172,9 +172,10 @@ export const CustomIndicatorBuilder: React.FC<CustomIndicatorBuilderProps> = ({
 
                             {!ind.isPreset && (
                                 <button
+                                    type="button"
                                     onClick={() => handleDelete(ind.id)}
                                     disabled={disabled}
-                                    className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+                                    className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors opacity-100 sm:opacity-75 sm:group-hover:opacity-100 focus-visible:opacity-100"
                                     title="Delete custom indicator"
                                 >
                                     <Trash2 className="w-3.5 h-3.5" />

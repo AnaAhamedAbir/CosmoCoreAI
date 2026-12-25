@@ -13,6 +13,26 @@ interface DatasetVisualizerModalProps {
     symbol: string;
 }
 
+const normalizeSymbolKey = (sym?: string | null): string => {
+    if (!sym) return '';
+    return String(sym).split(':')[0].replace(/[/\-_\s]/g, '').toUpperCase();
+};
+
+const parseEpochSeconds = (rawTs: unknown): number | null => {
+    if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
+        return rawTs > 1e12 ? rawTs / 1000 : rawTs;
+    }
+    if (typeof rawTs === 'string' && rawTs.trim()) {
+        const asNum = Number(rawTs);
+        if (Number.isFinite(asNum)) {
+            return asNum > 1e12 ? asNum / 1000 : asNum;
+        }
+        const parsed = Date.parse(rawTs);
+        if (Number.isFinite(parsed)) return parsed / 1000;
+    }
+    return null;
+};
+
 export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
     isOpen,
     onClose,
@@ -24,6 +44,7 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
     const histogramSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
     const tpSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const slSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const lastTickTimeRef = useRef<number>(0);
     
     const [isExpanded, setIsExpanded] = useState(false);
     const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
@@ -136,11 +157,18 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
         window.addEventListener('resize', handleResize);
         
         // Let it layout first, then resize
-        setTimeout(handleResize, 100);
+        const resizeTimer = window.setTimeout(handleResize, 100);
 
         return () => {
+            window.clearTimeout(resizeTimer);
             window.removeEventListener('resize', handleResize);
             chart.remove();
+            chartRef.current = null;
+            candleSeriesRef.current = null;
+            histogramSeriesRef.current = null;
+            tpSeriesRef.current = null;
+            slSeriesRef.current = null;
+            lastTickTimeRef.current = 0;
         };
     }, [isOpen, isExpanded]);
 
@@ -154,33 +182,58 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
             return;
         }
 
+        let cancelled = false;
+        const targetSymbolKey = normalizeSymbolKey(symbol);
+
         const connectWs = async () => {
             setConnectionStatus('connecting');
             const baseOverride = import.meta.env.VITE_WS_URL
                 ? String(import.meta.env.VITE_WS_URL).replace(/\/api\/v1\/?$/, '')
                 : undefined;
             const wsUrl = await buildAuthenticatedWsUrl('/api/v1/model-training/ws/training-visualizer', baseOverride);
+            if (cancelled) return;
             if (!wsUrl) {
                 setConnectionStatus('disconnected');
                 return;
             }
             const ws = new WebSocket(wsUrl);
+            if (cancelled) {
+                ws.close();
+                return;
+            }
+            wsRef.current = ws;
             
             ws.onopen = () => {
+                if (cancelled) return;
                 setConnectionStatus('connected');
                 setStats(s => ({ ...s, type: 'Listening for Live Ticks...' }));
             };
 
             ws.onmessage = (event) => {
+                if (cancelled) return;
                 try {
-                    const data = JSON.parse(event.data);
+                    let parsed: any = JSON.parse(event.data);
+                    // Defensive unwrap in case a double-JSON-encoded string frame arrives
+                    if (typeof parsed === 'string') {
+                        parsed = JSON.parse(parsed);
+                    }
+                    const data = parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' && !parsed.type
+                        ? parsed.data
+                        : parsed;
+                    if (!data || typeof data !== 'object') return;
+
+                    const matchesSymbol =
+                        !data.symbol || normalizeSymbolKey(data.symbol) === targetSymbolKey;
+                    if (!matchesSymbol) return;
                     
-                    if (data.type === 'live_tick' && data.symbol === symbol) {
-                        const ts = new Date(data.timestamp).getTime() / 1000 as Time;
-                        const price = data.Close;
+                    if (data.type === 'live_tick' || data.type === 'hybrid_deep_tick') {
+                        const rawTs = parseEpochSeconds(data.timestamp) ?? Date.now() / 1000;
+                        const tsSec = Math.max(Math.floor(rawTs), lastTickTimeRef.current);
+                        lastTickTimeRef.current = tsSec;
+                        const ts = tsSec as Time;
+                        const price = Number(data.Close ?? data.close ?? data.price);
+                        if (!Number.isFinite(price)) return;
                         
-                        // Treat ticks as tiny 1ms candles to draw them on lightweight-charts
-                        // Or just update the latest candle if they share the same timestamp (which they won't, 100ms apart)
                         if (candleSeriesRef.current) {
                             candleSeriesRef.current.update({
                                 time: ts,
@@ -191,62 +244,92 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
                             });
                         }
                         
-                        if (histogramSeriesRef.current && data.obi !== undefined) {
-                            histogramSeriesRef.current.update({
-                                time: ts,
-                                value: data.obi,
-                                color: data.obi > 0.5 ? 'rgba(16, 185, 129, 0.5)' : 'rgba(239, 68, 68, 0.5)'
-                            });
+                        if (histogramSeriesRef.current) {
+                            const obiVal = Number(data.obi);
+                            const qtyVal = Number(data.qty);
+                            if (Number.isFinite(obiVal)) {
+                                histogramSeriesRef.current.update({
+                                    time: ts,
+                                    value: obiVal,
+                                    color: obiVal > 0.5 ? 'rgba(16, 185, 129, 0.5)' : 'rgba(239, 68, 68, 0.5)'
+                                });
+                            } else if (Number.isFinite(qtyVal)) {
+                                const isSell = String(data.side || '').toLowerCase() === 'sell';
+                                histogramSeriesRef.current.update({
+                                    time: ts,
+                                    value: qtyVal,
+                                    color: isSell ? 'rgba(239, 68, 68, 0.55)' : 'rgba(16, 185, 129, 0.55)'
+                                });
+                            }
                         }
 
                         setStats(prev => ({
                             rows: prev.rows + 1,
                             lastPrice: price,
-                            type: 'Live Scraping...'
+                            type: data.type === 'hybrid_deep_tick' ? 'Hybrid Deep Streaming...' : 'Live Scraping...'
                         }));
                     }
-                    else if (data.type === 'final_dataset' && data.symbol === symbol) {
+                    else if (data.type === 'final_dataset' && Array.isArray(data.data)) {
                         setStats(s => ({ ...s, type: 'Final Merged Dataset Rendered!' }));
                         
                         if (!candleSeriesRef.current || !histogramSeriesRef.current) return;
                         
-                        // Parse the final historical dataset
-                        const candleData = [];
-                        const histData = [];
-                        const tpData = [];
-                        const slData = [];
+                        // Parse, sort ascending, and deduplicate timestamps before setData()
+                        const candleMap = new Map<number, { time: Time; open: number; high: number; low: number; close: number }>();
+                        const histMap = new Map<number, { time: Time; value: number; color: string }>();
+                        const tpMap = new Map<number, { time: Time; value: number }>();
+                        const slMap = new Map<number, { time: Time; value: number }>();
                         
                         for (const row of data.data) {
-                            const ts = new Date(row.timestamp).getTime() / 1000 as Time;
-                            candleData.push({
+                            const rawTs = parseEpochSeconds(row?.timestamp);
+                            const closeVal = Number(row?.Close ?? row?.close ?? row?.price);
+                            if (rawTs === null || !Number.isFinite(closeVal)) continue;
+                            const tsSec = Math.floor(rawTs);
+                            const ts = tsSec as Time;
+
+                            const openVal = Number(row?.Open ?? row?.open);
+                            const highVal = Number(row?.High ?? row?.high);
+                            const lowVal = Number(row?.Low ?? row?.low);
+                            candleMap.set(tsSec, {
                                 time: ts,
-                                open: row.Open || row.Close, // fallback
-                                high: row.High || row.Close,
-                                low: row.Low || row.Close,
-                                close: row.Close
+                                open: Number.isFinite(openVal) ? openVal : closeVal,
+                                high: Number.isFinite(highVal) ? highVal : closeVal,
+                                low: Number.isFinite(lowVal) ? lowVal : closeVal,
+                                close: closeVal
                             });
                             
-                            // Map RSI or Spread to histogram
-                            const featureVal = row.RSI || row.Spread || row.obi || 0;
-                            histData.push({
+                            const featureRaw = Number(row?.RSI ?? row?.Spread ?? row?.spread ?? row?.obi ?? 0);
+                            const featureVal = Number.isFinite(featureRaw) ? featureRaw : 0;
+                            histMap.set(tsSec, {
                                 time: ts,
                                 value: featureVal,
                                 color: featureVal > 50 ? 'rgba(16, 185, 129, 0.8)' : 'rgba(59, 130, 246, 0.8)'
                             });
 
-                            // If advanced_setup targets exist, plot them as upper/lower bands
-                            if (row.Target_TP !== undefined && row.Target_TP !== null) {
-                                tpData.push({
+                            const targetTp = Number(row?.Target_TP);
+                            if (row?.Target_TP !== undefined && row?.Target_TP !== null && Number.isFinite(targetTp)) {
+                                tpMap.set(tsSec, {
                                     time: ts,
-                                    value: row.Close + row.Target_TP
+                                    value: closeVal + targetTp
                                 });
                             }
-                            if (row.Target_SL !== undefined && row.Target_SL !== null) {
-                                slData.push({
+                            const targetSl = Number(row?.Target_SL);
+                            if (row?.Target_SL !== undefined && row?.Target_SL !== null && Number.isFinite(targetSl)) {
+                                slMap.set(tsSec, {
                                     time: ts,
-                                    value: row.Close - row.Target_SL
+                                    value: closeVal - targetSl
                                 });
                             }
+                        }
+
+                        const sortedKeys = Array.from(candleMap.keys()).sort((a, b) => a - b);
+                        const candleData = sortedKeys.map((k) => candleMap.get(k)!);
+                        const histData = sortedKeys.filter((k) => histMap.has(k)).map((k) => histMap.get(k)!);
+                        const tpData = sortedKeys.filter((k) => tpMap.has(k)).map((k) => tpMap.get(k)!);
+                        const slData = sortedKeys.filter((k) => slMap.has(k)).map((k) => slMap.get(k)!);
+
+                        if (sortedKeys.length > 0) {
+                            lastTickTimeRef.current = sortedKeys[sortedKeys.length - 1];
                         }
                         
                         candleSeriesRef.current.setData(candleData);
@@ -269,17 +352,19 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
             };
 
             ws.onclose = () => {
-                setConnectionStatus('disconnected');
+                if (!cancelled) {
+                    setConnectionStatus('disconnected');
+                }
             };
-
-            wsRef.current = ws;
         };
 
         connectWs();
 
         return () => {
+            cancelled = true;
             if (wsRef.current) {
                 wsRef.current.close();
+                wsRef.current = null;
             }
         };
     }, [isOpen, symbol]);
@@ -337,7 +422,9 @@ export const DatasetVisualizerModal: React.FC<DatasetVisualizerModalProps> = ({
                     </div>
                     <div className="flex flex-col">
                         <span className="text-slate-500 dark:text-gray-500">Last Price</span>
-                        <span className="font-mono text-emerald-600 dark:text-green-400">{stats.lastPrice.toFixed(4)}</span>
+                        <span className="font-mono text-emerald-600 dark:text-green-400">
+                            {Number.isFinite(stats.lastPrice) ? stats.lastPrice.toFixed(4) : '0.0000'}
+                        </span>
                     </div>
                 </div>
 

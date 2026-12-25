@@ -216,10 +216,10 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
       {/* Parameter Form */}
       <form
         onSubmit={handleRunClick}
-        className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 sm:grid-cols-5"
+        className="grid grid-cols-2 items-end gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 sm:grid-cols-5"
       >
-        <label className="block">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <label className="block min-w-0">
+          <span className="block whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Initial Balance
           </span>
           <input
@@ -227,13 +227,16 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
             min={100}
             step={100}
             value={initialBalance}
-            onChange={(e) => setInitialBalance(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v)) setInitialBalance(v);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white outline-none transition-colors focus:border-cyan-500"
           />
         </label>
 
-        <label className="block">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <label className="block min-w-0">
+          <span className="block whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Stop Loss %
           </span>
           <input
@@ -242,13 +245,16 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
             max={100}
             step={0.1}
             value={stopLoss}
-            onChange={(e) => setStopLoss(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v)) setStopLoss(v);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white outline-none transition-colors focus:border-cyan-500"
           />
         </label>
 
-        <label className="block">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <label className="block min-w-0">
+          <span className="block whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Take Profit %
           </span>
           <input
@@ -257,13 +263,16 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
             max={1000}
             step={0.1}
             value={takeProfit}
-            onChange={(e) => setTakeProfit(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v)) setTakeProfit(v);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white outline-none transition-colors focus:border-cyan-500"
           />
         </label>
 
-        <label className="block">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <label className="block min-w-0">
+          <span className="block whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Bars
           </span>
           <input
@@ -272,7 +281,10 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
             max={5000}
             step={10}
             value={bars}
-            onChange={(e) => setBars(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v)) setBars(v);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white outline-none transition-colors focus:border-cyan-500"
           />
         </label>
@@ -281,7 +293,7 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
           <button
             type="submit"
             disabled={loading || !modelId}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-gradient-to-r from-emerald-600 to-cyan-600 dark:from-emerald-600/85 dark:to-cyan-600/85 px-3 py-2 text-xs font-semibold text-white shadow-[0_0_16px_rgba(16,185,129,0.2)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex w-full whitespace-nowrap items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-gradient-to-r from-emerald-600 to-cyan-600 dark:from-emerald-600/85 dark:to-cyan-600/85 px-3 py-1.5 text-xs font-semibold text-white shadow-[0_0_16px_rgba(16,185,129,0.2)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading ? (
               <>
@@ -482,8 +494,8 @@ export const PaperReplayPreview: React.FC<PaperReplayPreviewProps> = ({
             )}
           </div>
 
-          {/* KPI Grid */}
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+          {/* Responsive Auto-Fit KPI Grid (prevents truncation / mid-decimal breaks) */}
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(125px,1fr))] gap-2">
             <KpiTile
               label="Profit %"
               value={`${data.profit_pct >= 0 ? '+' : ''}${data.profit_pct.toFixed(2)}%`}
@@ -545,12 +557,12 @@ interface KpiTileProps {
 }
 
 const KpiTile: React.FC<KpiTileProps> = ({ label, value, accent = 'text-slate-900 dark:text-white', icon }) => (
-  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/65 p-2.5">
+  <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/65 p-2.5">
     <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-      <span className="truncate">{label}</span>
+      <span className="whitespace-nowrap truncate" title={label}>{label}</span>
       {icon}
     </div>
-    <div className={`mt-1 font-mono text-xs font-bold sm:text-sm ${accent}`}>{value}</div>
+    <div className={`mt-1 font-mono text-xs font-bold sm:text-sm whitespace-nowrap ${accent}`}>{value}</div>
   </div>
 );
 

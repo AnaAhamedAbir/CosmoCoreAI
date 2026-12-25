@@ -45,6 +45,14 @@ _beat_schedule = {
         "task": "app.tasks.auto_retrain_models",
         "schedule": crontab(minute=30), # Run every hour at minute 30
     },
+    "evaluate-model-drift-hourly": {
+        "task": "app.tasks.evaluate_model_drift_task",
+        "schedule": crontab(minute=15), # Run every hour at minute 15
+    },
+    "reap-stale-training-jobs-every-5-mins": {
+        "task": "app.tasks.reap_stale_training_jobs",
+        "schedule": 300.0, # Every 5 minutes
+    },
     "run-forex-bots-every-minute": {
         "task": "run_forex_bots_task",
         "schedule": 60.0,
@@ -86,6 +94,7 @@ celery_app.conf.update(
         'app.tasks.sync_fetch_news_heavy': {'queue': 'heavy'},
         'app.tasks.sync_sentiment_analysis_heavy': {'queue': 'heavy'},
         'app.tasks.auto_retrain_models': {'queue': 'heavy'},
+        'app.tasks.reap_stale_training_jobs': {'queue': 'celery'},
         'app.tasks.prune_l2_data': {'queue': 'heavy'},
         'app.tasks.parse_tickstory_csv_task': {'queue': 'heavy'},
         'app.tasks.merge_hybrid_dataset_task': {'queue': 'heavy'},

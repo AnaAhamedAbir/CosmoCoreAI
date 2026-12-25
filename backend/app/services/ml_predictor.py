@@ -51,6 +51,33 @@ _SHARED_CCXT_CLIENTS = {}   # { "binance" | "binanceusdm": ccxt_instance }
 _FEATURE_ROW_CACHE = {}     # { f"{model_id}_{symbol}": {"df_tail": pd.DataFrame, "timestamp": float, "refreshing": bool} }
 _THREAD_LOCAL = threading.local()
 
+
+def invalidate_model_cache(model_id: Optional[str] = None, model_path: Optional[str] = None) -> None:
+    """Clear RAM caches for a deleted or retrained ML model (safe no-op if not cached)."""
+    paths_to_evict = set()
+    if model_path:
+        paths_to_evict.add(model_path)
+
+    if model_id is not None:
+        mid = str(model_id)
+        cached_info = _DB_MODEL_INFO_CACHE.pop(mid, None)
+        if cached_info and len(cached_info) >= 3:
+            if cached_info[0]:
+                paths_to_evict.add(cached_info[0])
+            if cached_info[2]:
+                _META_RAM_CACHE.pop(cached_info[2], None)
+        for key in [k for k in list(_FEATURE_ROW_CACHE.keys()) if k.startswith(f"{mid}_")]:
+            _FEATURE_ROW_CACHE.pop(key, None)
+
+    for p in list(paths_to_evict):
+        _MODEL_RAM_CACHE.pop(p, None)
+        base_no_ext = os.path.splitext(p)[0]
+        model_dir = os.path.dirname(p)
+        for cache in (_MODEL_RAM_CACHE, _SCALER_RAM_CACHE, _PCA_RAM_CACHE, _META_RAM_CACHE):
+            for k in list(cache.keys()):
+                if k == p or k.startswith(base_no_ext) or (model_dir and os.path.dirname(k) == model_dir):
+                    cache.pop(k, None)
+
 ADVANCED_TICK_FEATURES = {
     'trade_size_variance', 'avg_trade_size', 'trade_velocity', 'zero_tick_ratio',
     'whale_trade_freq', 'vpin_proxy', 'up_down_tick_ratio', 'entropy_of_signs',
@@ -650,6 +677,7 @@ def predict(
     ts_suffix = base_name.split('_')[-1] if '_' in base_name else ''
 
     candidate_scalers = [
+        metadata.get("scaler_path"),
         model_path.replace(".pkl", ".scaler").replace(".pt", ".scaler").replace(".zip", ".scaler"),
         os.path.join(model_dir, f"scaler_train_{ts_suffix}.pkl"),
         os.path.join(model_dir, "model.scaler"),
@@ -667,18 +695,18 @@ def predict(
             _SCALER_RAM_CACHE[scaler_path_found] = joblib.load(scaler_path_found)
         scaler_x = _SCALER_RAM_CACHE[scaler_path_found]
 
-    scaler_y_path = model_path.replace(".pkl", ".scaler_y").replace(".pt", ".scaler_y").replace(".zip", ".scaler_y")
+    candidate_scalers_y = [
+        metadata.get("scaler_y_path"),
+        model_path.replace(".pkl", ".scaler_y").replace(".pt", ".scaler_y").replace(".zip", ".scaler_y"),
+        os.path.join(model_dir, f"scaler_y_train_{ts_suffix}.pkl"),
+        os.path.join(model_dir, "model.scaler_y"),
+    ]
+    scaler_y_path_found = next((p for p in candidate_scalers_y if p and os.path.exists(p)), None)
     scaler_y = None
-    if os.path.exists(scaler_y_path):
-        if scaler_y_path not in _SCALER_RAM_CACHE:
-            _SCALER_RAM_CACHE[scaler_y_path] = joblib.load(scaler_y_path)
-        scaler_y = _SCALER_RAM_CACHE[scaler_y_path]
-    else:
-        scaler_y_path_fallback = os.path.join(model_dir, "model.scaler_y")
-        if os.path.exists(scaler_y_path_fallback):
-            if scaler_y_path_fallback not in _SCALER_RAM_CACHE:
-                _SCALER_RAM_CACHE[scaler_y_path_fallback] = joblib.load(scaler_y_path_fallback)
-            scaler_y = _SCALER_RAM_CACHE[scaler_y_path_fallback]
+    if scaler_y_path_found:
+        if scaler_y_path_found not in _SCALER_RAM_CACHE:
+            _SCALER_RAM_CACHE[scaler_y_path_found] = joblib.load(scaler_y_path_found)
+        scaler_y = _SCALER_RAM_CACHE[scaler_y_path_found]
             
     # Handle explicit 'none' string saved by our new pipeline
     if isinstance(scaler_x, str) and scaler_x == "none":
@@ -686,6 +714,7 @@ def predict(
 
     # Load PCA Model (cached in RAM)
     candidate_pcas = [
+        metadata.get("pca_path"),
         model_path.replace(".pkl", ".pca").replace(".pt", ".pca").replace(".zip", ".pca"),
         os.path.join(model_dir, f"pca_train_{ts_suffix}.pkl"),
         os.path.join(model_dir, "model.pca"),
@@ -1551,19 +1580,87 @@ def _run_inference(model_path: str, algorithm: str, X: np.ndarray, prediction_ta
 
 
 def _infer_rl(model_path: str, algorithm: str, X: np.ndarray, prediction_target: str = "", features: list = None, current_price: float = 0.0):
-    """Inference for Stable-Baselines3 Reinforcement Learning agents."""
+    """Inference for Stable-Baselines3, sb3-contrib (QR-DQN), d3rlpy (CQL), and custom PyTorch RL (Liquid-NN, Decision-Transformer)."""
     try:
-        from stable_baselines3 import PPO, SAC, A2C, DDPG, DQN, TD3
+        import torch
         import numpy as np
+
+        # ── Custom PyTorch Extended RL architectures (.pt state_dict) ────────
+        if algorithm == "Liquid-NN":
+            from app.services.advanced_ml.architectures import LiquidNN
+            pt_path = model_path if model_path.endswith(".pt") else model_path.replace(".pkl", ".pt")
+            model = _MODEL_RAM_CACHE.get(pt_path)
+            if model is None:
+                m = LiquidNN(input_dim=X.shape[1], hidden_dim=64, output_dim=1)
+                state = torch.load(pt_path, map_location="cpu", weights_only=True)
+                missing, unexpected = m.load_state_dict(state, strict=False)
+                if missing or unexpected:
+                    raise RuntimeError(f"Liquid-NN state_dict mismatch: missing={missing[:3]}, unexpected={unexpected[:3]}")
+                m.eval()
+                _MODEL_RAM_CACHE[pt_path] = m
+                model = m
+            X_t = torch.FloatTensor(X).unsqueeze(0) if X.ndim == 2 else torch.FloatTensor(X)
+            with torch.no_grad():
+                raw = float(model(X_t).cpu().numpy().ravel()[-1])
+            if prediction_target == "classification":
+                prob = float(1.0 / (1.0 + np.exp(-np.clip(raw, -50, 50))))
+                return ("BUY" if prob >= 0.5 else "SELL"), (prob if prob >= 0.5 else 1.0 - prob)
+            return ("BUY" if raw > 0 else "SELL"), min(0.95, abs(raw))
+
+        if algorithm == "Decision-Transformer":
+            from app.services.advanced_ml.architectures import DecisionTransformer
+            pt_path = model_path if model_path.endswith(".pt") else model_path.replace(".pkl", ".pt")
+            model = _MODEL_RAM_CACHE.get(pt_path)
+            if model is None:
+                m = DecisionTransformer(state_dim=X.shape[1], act_dim=1, max_length=max(1, len(X)))
+                state = torch.load(pt_path, map_location="cpu", weights_only=True)
+                missing, unexpected = m.load_state_dict(state, strict=False)
+                if missing or unexpected:
+                    raise RuntimeError(f"Decision-Transformer state_dict mismatch: missing={missing[:3]}, unexpected={unexpected[:3]}")
+                m.eval()
+                _MODEL_RAM_CACHE[pt_path] = m
+                model = m
+            seq_len = len(X)
+            states_t = torch.FloatTensor(X).unsqueeze(0)
+            actions_t = torch.zeros((1, seq_len, 1), dtype=torch.float32)
+            rtg_t = torch.ones((1, seq_len, 1), dtype=torch.float32) * 0.05
+            ts_t = torch.arange(seq_len, dtype=torch.long).unsqueeze(0)
+            with torch.no_grad():
+                act = float(model(states_t, actions_t, rtg_t, ts_t)[0, -1, 0].item())
+            if act > 0.33:
+                return "BUY", min(0.99, abs(act))
+            elif act < -0.33:
+                return "SELL", min(0.99, abs(act))
+            return "HOLD", 0.5
+
+        if algorithm == "CQL":
+            import d3rlpy
+            pt_path = model_path if model_path.endswith(".pt") else model_path.replace(".pkl", ".pt")
+            model = _MODEL_RAM_CACHE.get(pt_path)
+            if model is None:
+                model = d3rlpy.load_learnable(pt_path, device="cpu")
+                _MODEL_RAM_CACHE[pt_path] = model
+            obs = X[-1:].astype(np.float32)
+            act = float(np.ravel(model.predict(obs))[0])
+            if act > 0.33:
+                return "BUY", min(0.99, abs(act))
+            elif act < -0.33:
+                return "SELL", min(0.99, abs(act))
+            return "HOLD", 0.5
+
+        # ── SB3 & sb3-contrib RL agents (.zip) ───────────────────────────────
+        from stable_baselines3 import PPO, SAC, A2C, DDPG, DQN, TD3
         model_class = None
-        if "PPO" in algorithm: model_class = PPO
+        if algorithm == "QR-DQN":
+            from sb3_contrib import QRDQN
+            model_class = QRDQN
+        elif "PPO" in algorithm: model_class = PPO
         elif "SAC" in algorithm: model_class = SAC
         elif "A2C" in algorithm: model_class = A2C
         elif "DDPG" in algorithm: model_class = DDPG
         elif "DQN" in algorithm: model_class = DQN
         elif "TD3" in algorithm: model_class = TD3
         else:
-            # Fallback to PPO loading mechanism if algo uses same architecture
             model_class = PPO
             
         if not model_class:
@@ -1754,10 +1851,10 @@ def _infer_sklearn(model_path: str, X: np.ndarray, prediction_target: str, featu
 
 
 def _infer_torch(model_path: str, algorithm: str, X: np.ndarray, prediction_target: str, anomaly_threshold: float = None, current_price: float = 0.0, scaler_y=None):
-    """Inference for PyTorch models. Reconstructs same tiny architecture as training."""
+    """Inference for PyTorch models. Reconstructs exact architecture matching training & validates weights."""
     import torch
     import torch.nn as nn
-    from app.services.advanced_ml.architectures import TCNModel, TabNetEncoder, AutoEncoder
+    from app.services.advanced_ml.architectures import TimeSeriesTransformer, TCNModel, TabNetEncoder, AutoEncoder
 
     pt_path = model_path if model_path.endswith(".pt") else model_path.replace(".pkl", ".pt")
     if not os.path.exists(pt_path):
@@ -1766,35 +1863,39 @@ def _infer_torch(model_path: str, algorithm: str, X: np.ndarray, prediction_targ
     input_size = X.shape[1]
     out_size = 3 if prediction_target == "advanced_setup" else 1
 
-    # ── Rebuild Architecture ──────────────────────────────────────────────────
+    # Load weights from RAM cache first so we can inspect dual-head / layer structure accurately
+    state = _MODEL_RAM_CACHE.get(pt_path)
+    if state is None:
+        try:
+            state = torch.load(pt_path, map_location='cpu', weights_only=True)
+        except Exception:
+            state = torch.load(pt_path, map_location='cpu', weights_only=False)
+        _MODEL_RAM_CACHE[pt_path] = state
+
+    is_dual_head = prediction_target == "multi_task" or (isinstance(state, dict) and any(k.startswith("base_model.") for k in state.keys()))
+
+    # ── Rebuild Exact Architecture ────────────────────────────────────────────
     from app.models.classic_dl_models import SimpleLSTM, SimpleGRU, CNN1D, DeepLOB
     if algorithm == "LSTM":
-        if prediction_target == "multi_task":
+        if is_dual_head:
             from app.services.mtl.wrapper import DualHeadModel
             base_model = SimpleLSTM(input_size=input_size, hidden_size=64, num_layers=2, output_size=64)
             model = DualHeadModel(base_model=base_model, hidden_dim=64)
         else:
             model = SimpleLSTM(input_size=input_size, hidden_size=64, num_layers=2, output_size=out_size)
-        
-        if len(X.shape) == 2:
-            X_t = torch.FloatTensor(X).unsqueeze(0)
-        else:
-            X_t = torch.FloatTensor(X).unsqueeze(1)
+        X_t = torch.FloatTensor(X).unsqueeze(0) if len(X.shape) == 2 else torch.FloatTensor(X)
 
     elif algorithm == "GRU":
-        if prediction_target == "multi_task":
+        if is_dual_head:
             from app.services.mtl.wrapper import DualHeadModel
             base_model = SimpleGRU(input_size=input_size, hidden_size=64, num_layers=2, output_size=64)
             model = DualHeadModel(base_model=base_model, hidden_dim=64)
         else:
             model = SimpleGRU(input_size=input_size, hidden_size=64, num_layers=2, output_size=out_size)
-        if len(X.shape) == 2:
-            X_t = torch.FloatTensor(X).unsqueeze(0)
-        else:
-            X_t = torch.FloatTensor(X).unsqueeze(1)
+        X_t = torch.FloatTensor(X).unsqueeze(0) if len(X.shape) == 2 else torch.FloatTensor(X)
 
     elif algorithm in ("1D-CNN",):
-        if prediction_target == "multi_task":
+        if is_dual_head:
             from app.services.mtl.wrapper import DualHeadModel
             base_model = CNN1D(input_size=input_size, output_size=64)
             model = DualHeadModel(base_model=base_model, hidden_dim=64)
@@ -1803,7 +1904,7 @@ def _infer_torch(model_path: str, algorithm: str, X: np.ndarray, prediction_targ
         X_t = torch.FloatTensor(X[-1:]) if len(X.shape) == 2 else torch.FloatTensor(X)
 
     elif algorithm == "DeepLOB":
-        if prediction_target == "multi_task":
+        if is_dual_head:
             from app.services.mtl.wrapper import DualHeadModel
             base_model = DeepLOB(input_size=input_size, output_size=64)
             model = DualHeadModel(base_model=base_model, hidden_dim=64)
@@ -1811,12 +1912,23 @@ def _infer_torch(model_path: str, algorithm: str, X: np.ndarray, prediction_targ
             model = DeepLOB(input_size=input_size, output_size=out_size)
         X_t = torch.FloatTensor(X[-1:]) if len(X.shape) == 2 else torch.FloatTensor(X)
 
-    elif algorithm == "TCN":
-        model = TCNModel(input_size=input_size, num_channels=[32, 64, 128], output_size=out_size)
-        if len(X.shape) == 2:
-            X_t = torch.FloatTensor(X).unsqueeze(0)
+    elif algorithm == "Transformer":
+        if is_dual_head:
+            from app.services.mtl.wrapper import DualHeadModel
+            base_model = TimeSeriesTransformer(input_dim=input_size, d_model=64, nhead=4, num_layers=3, output_dim=64)
+            model = DualHeadModel(base_model=base_model, hidden_dim=64)
         else:
-            X_t = torch.FloatTensor(X).unsqueeze(1)
+            model = TimeSeriesTransformer(input_dim=input_size, d_model=64, nhead=4, num_layers=3, output_dim=out_size)
+        X_t = torch.FloatTensor(X).unsqueeze(0) if len(X.shape) == 2 else torch.FloatTensor(X)
+
+    elif algorithm == "TCN":
+        if is_dual_head:
+            from app.services.mtl.wrapper import DualHeadModel
+            base_model = TCNModel(input_size=input_size, num_channels=[32, 64, 128], output_size=64)
+            model = DualHeadModel(base_model=base_model, hidden_dim=64)
+        else:
+            model = TCNModel(input_size=input_size, num_channels=[32, 64, 128], output_size=out_size)
+        X_t = torch.FloatTensor(X).unsqueeze(0) if len(X.shape) == 2 else torch.FloatTensor(X)
 
     elif algorithm == "TabNet":
         model = TabNetEncoder(input_dim=input_size, output_dim=out_size)
@@ -1827,25 +1939,15 @@ def _infer_torch(model_path: str, algorithm: str, X: np.ndarray, prediction_targ
         X_t = torch.FloatTensor(X[-1:])
 
     else:
-        class MLPFallback(nn.Module):
-            def __init__(self, input_size):
-                super().__init__()
-                self.net = nn.Sequential(
-                    nn.Linear(input_size, 64), nn.ReLU(),
-                    nn.Linear(64, 32), nn.ReLU(),
-                    nn.Linear(32, out_size)
-                )
-            def forward(self, x):
-                return self.net(x)
-        model = MLPFallback(input_size)
-        X_t = torch.FloatTensor(X[-1:])
+        raise ValueError(f"Unsupported PyTorch architecture for inference: '{algorithm}'")
 
-    # Load weights from RAM cache if available
-    state = _MODEL_RAM_CACHE.get(pt_path)
-    if state is None:
-        state = torch.load(pt_path, map_location='cpu')
-        _MODEL_RAM_CACHE[pt_path] = state
-    model.load_state_dict(state, strict=False)
+    if isinstance(state, dict):
+        # Validate exact key match so mismatched weights are never silently discarded into random init
+        model.load_state_dict(state, strict=True)
+    elif isinstance(state, nn.Module):
+        model = state
+    else:
+        raise ValueError(f"Unexpected checkpoint object type for {pt_path}: {type(state).__name__}")
     model.eval()
 
     with torch.no_grad():
@@ -1953,10 +2055,14 @@ def _infer_nextgen(model_path: str, algorithm: str, X: np.ndarray, prediction_ta
         return "HOLD", 0.5
         
     try:
+        import dill
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         model = _MODEL_RAM_CACHE.get(model_path)
         if model is None:
-            model = torch.load(model_path, map_location=device, weights_only=False)
+            try:
+                model = torch.load(model_path, map_location=device, weights_only=False, pickle_module=dill)
+            except Exception:
+                model = torch.load(model_path, map_location=device, weights_only=False)
             _MODEL_RAM_CACHE[model_path] = model
         
         if hasattr(model, 'device'):

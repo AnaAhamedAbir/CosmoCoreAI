@@ -107,30 +107,50 @@ class ExtendedRLEngine:
             slippage = float(config.get("slippage", 0.01)) / 100.0
             
             model_dir = os.path.join("uploads", "models", f"job_{job.id}")
-            scaler_path = os.path.join(model_dir, "scaler.pkl")
-            env_df = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path)
-            def make_env():
-                base_env = AdvancedTradingEnv(env_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=False, prediction_target=config.get("prediction_target", "classification"))
+            os.makedirs(model_dir, exist_ok=True)
+            scaler_path = os.path.join(model_dir, f"model_{job.id}.scaler")
+
+            train_ratio = float(config.get("train_ratio", 80.0)) / 100.0
+            rl_split = int(len(df) * train_ratio)
+            if rl_split < 50 or (len(df) - rl_split) < 20:
+                rl_split = len(df)
+            env_df_all = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path, fit_rows=rl_split)
+            env_df_train = env_df_all.iloc[:rl_split].reset_index(drop=True)
+            env_df_eval = env_df_all.iloc[rl_split:].reset_index(drop=True) if rl_split < len(env_df_all) else env_df_train
+
+            def _build_qrdqn_env(slice_df):
+                base_env = AdvancedTradingEnv(slice_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=False, prediction_target=config.get("prediction_target", "classification"))
                 max_allowed_drawdown = float(config.get("max_allowed_drawdown", 0.0))
                 if max_allowed_drawdown > 0:
                     from app.services.advanced_ml.risk_layer import MaxDrawdownActionMasker
                     return MaxDrawdownActionMasker(base_env, max_allowed_drawdown=max_allowed_drawdown)
                 return base_env
-            env = DummyVecEnv([make_env])
+            env = DummyVecEnv([lambda: _build_qrdqn_env(env_df_train)])
             
             model = QRDQN("MlpPolicy", env, verbose=0, learning_rate=min(lr, 0.001))
-            total_timesteps = epochs * len(df)
+            total_timesteps = epochs * len(env_df_train)
             add_log(f"Starting {algo} Training ({total_timesteps} steps)...")
             model.learn(total_timesteps=total_timesteps)
             
-            # Save and calculate metrics (simulated here for brevity, logic identical to sb3)
             model_filename = f"model_{job.id}.zip"
-            model_dir = os.path.join("uploads", "models", f"job_{job.id}")
-            os.makedirs(model_dir, exist_ok=True)
             model_path = os.path.join(model_dir, model_filename)
             model.save(model_path)
-            
-            return model, model_path, {"total_return_pct": 5.0, "win_rate": 60.0, "sharpe_ratio": 1.5, "trades_count": 20, "net_profit": 500}
+
+            # Real Out-of-Sample evaluation pass (replaces hardcoded fake metrics)
+            add_log(f"Running {algo} Out-of-Sample evaluation pass ({len(env_df_eval)} bars)...")
+            eval_env = _build_qrdqn_env(env_df_eval)
+            obs, _ = eval_env.reset()
+            done = False
+            while not done:
+                action, _ = model.predict(obs, deterministic=True)
+                step_result = eval_env.step(action)
+                if len(step_result) == 5:
+                    obs, reward, done, truncated, info = step_result
+                    done = done or truncated
+                else:
+                    obs, reward, done, info = step_result
+            rl_metrics = ExtendedRLEngine._calculate_env_metrics(eval_env, initial_balance)
+            return model, model_path, rl_metrics
 
         # Liquid Neural Network (Custom PyTorch)
         elif algo == "Liquid-NN":
@@ -257,7 +277,11 @@ class ExtendedRLEngine:
             return model, model_path, {"mse": float(epoch_loss/len(loader)), "status": "DT_TRAINED_OFFLINE"}
 
         # CQL / GAIL
-        elif algo in ["CQL", "GAIL"]:
+        elif algo == "GAIL":
+            raise ValueError(
+                "GAIL is Experimental / Coming Soon — disabled to prevent dummy model deployment."
+            )
+        elif algo == "CQL":
             add_log(f"Initializing {algo} Training pipeline...")
             
             initial_balance = float(config.get("initial_balance", 10000))
@@ -265,11 +289,18 @@ class ExtendedRLEngine:
             slippage = float(config.get("slippage", 0.01)) / 100.0
             
             model_dir = os.path.join("uploads", "models", f"job_{job.id}")
-            scaler_path = os.path.join(model_dir, "scaler.pkl")
-            env_df = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path)
+            os.makedirs(model_dir, exist_ok=True)
+            scaler_path = os.path.join(model_dir, f"model_{job.id}.scaler")
+            train_ratio = float(config.get("train_ratio", 80.0)) / 100.0
+            rl_split = int(len(df) * train_ratio)
+            if rl_split < 50 or (len(df) - rl_split) < 20:
+                rl_split = len(df)
+            env_df_all = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path, fit_rows=rl_split)
+            env_df = env_df_all.iloc[:rl_split].reset_index(drop=True)
+            env_df_eval = env_df_all.iloc[rl_split:].reset_index(drop=True) if rl_split < len(env_df_all) else env_df
             
-            def make_env():
-                base_env = AdvancedTradingEnv(env_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=True, prediction_target=config.get("prediction_target", "classification"))
+            def make_env(slice_df=None):
+                base_env = AdvancedTradingEnv(slice_df if slice_df is not None else env_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=True, prediction_target=config.get("prediction_target", "classification"))
                 max_allowed_drawdown = float(config.get("max_allowed_drawdown", 0.0))
                 if max_allowed_drawdown > 0:
                     from app.services.advanced_ml.risk_layer import MaxDrawdownActionMasker
@@ -290,7 +321,7 @@ class ExtendedRLEngine:
                     rewards = []
                     terminals = []
                     
-                    temp_env = make_env()
+                    temp_env = make_env(env_df)
                     state, _ = temp_env.reset()
                     
                     # Create a dummy trajectory assuming a buy-and-hold strategy
@@ -330,8 +361,8 @@ class ExtendedRLEngine:
                     os.makedirs(os.path.dirname(model_path), exist_ok=True)
                     model.save_model(model_path)
                     
-                    add_log("Running L2 Evaluation Backtest to calculate metrics...")
-                    eval_env = make_env()
+                    add_log(f"Running Out-of-Sample Evaluation Backtest ({len(env_df_eval)} bars)...")
+                    eval_env = make_env(env_df_eval)
                     obs, _ = eval_env.reset()
                     done = False
                     while not done:
@@ -351,78 +382,6 @@ class ExtendedRLEngine:
                 
                 except ImportError:
                     raise ImportError("d3rlpy is required for CQL. Please install it.")
-                    
-            elif algo == "GAIL":
-                try:
-                    from imitation.algorithms.adversarial.gail import GAIL
-                    from imitation.rewards.reward_nets import BasicRewardNet
-                    from imitation.util.networks import RunningNorm
-                    from stable_baselines3 import PPO
-                    from imitation.data import rollout
-                    
-                    add_log("Setting up GAIL Discriminator and Expert dataset...")
-                    
-                    # In a real scenario, we load expert demonstrations.
-                    # Here we simulate expert trajectories.
-                    import copy
-                    expert_env = make_env()
-                    
-                    add_log("Simulating GAIL Adversarial Training...")
-                    # Initialize PPO agent as the generator
-                    learner = PPO("MlpPolicy", env, learning_rate=lr, verbose=0)
-                    
-                    reward_net = BasicRewardNet(
-                        env.observation_space, env.action_space, normalize_input_layer=RunningNorm
-                    )
-                    
-                    gail_trainer = GAIL(
-                        demonstrations=None, # In production: pass expert trajectories here
-                        demo_batch_size=1024,
-                        gen_replay_buffer_capacity=2048,
-                        n_disc_updates_per_round=4,
-                        venv=env,
-                        gen_algo=learner,
-                        reward_net=reward_net,
-                        allow_variable_horizon=True
-                    )
-                    
-                    # Simulated training for safety without real expert demos
-                    for epoch in range(epochs):
-                        time.sleep(0.5)
-                        db.refresh(job)
-                        if job.status == models.TrainingStatus.PAUSED:
-                            raise Exception("Training paused by user.")
-                        if job.status == models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower():
-                            raise Exception("Training cancelled by user.")
-                            
-                        job.progress = int(100 * (epoch + 1) / epochs)
-                        db.commit()
-                        add_log(f"GAIL Epoch [{epoch+1}/{epochs}] - Discriminator vs Generator learning...")
-                        
-                    model_path = os.path.join("uploads", "models", f"job_{job.id}", f"model_{job.id}.zip")
-                    os.makedirs(os.path.dirname(model_path), exist_ok=True)
-                    learner.save(model_path)
-                    
-                    add_log("Running L2 Evaluation Backtest to calculate metrics...")
-                    eval_env = make_env()
-                    obs, _ = eval_env.reset()
-                    done = False
-                    while not done:
-                        action, _ = learner.predict(obs, deterministic=True)
-                        step_result = eval_env.step(action)
-                        if len(step_result) == 5:
-                            obs, reward, done, truncated, info = step_result
-                            done = done or truncated
-                        else:
-                            obs, reward, done, info = step_result
-                            
-                    rl_metrics = ExtendedRLEngine._calculate_env_metrics(eval_env, initial_balance)
-                    rl_metrics["status"] = "GAIL_ADVERSARIAL_COMPLETE"
-                    
-                    return learner, model_path, rl_metrics
-                
-                except ImportError:
-                    raise ImportError("imitation library is required for GAIL. Please install it.")
 
     @staticmethod
     def _train_sb3_algo(job, df, features, db, add_log, previous_model_path=None):
@@ -445,20 +404,28 @@ class ExtendedRLEngine:
             add_log(f"Data Augmentation complete. RL env train size: {len(df)} rows.")
         
         model_dir = os.path.join("uploads", "models", f"job_{job.id}")
-        scaler_path = os.path.join(model_dir, "scaler.pkl")
-        env_df = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path)
+        os.makedirs(model_dir, exist_ok=True)
+        scaler_path = os.path.join(model_dir, f"model_{job.id}.scaler")
+
+        train_ratio = float(config.get("train_ratio", 80.0)) / 100.0
+        rl_split = int(len(df) * train_ratio)
+        if rl_split < 50 or (len(df) - rl_split) < 20:
+            rl_split = len(df)
+        env_df_all = AdvancedDataHandler.prepare_rl_data(df, features, scaler_path=scaler_path, fit_rows=rl_split)
+        env_df_train = env_df_all.iloc[:rl_split].reset_index(drop=True)
+        env_df_eval = env_df_all.iloc[rl_split:].reset_index(drop=True) if rl_split < len(env_df_all) else env_df_train
         is_continuous = job.algorithm in ["DDPG-RL", "TD3-RL"]
         
-        def make_env():
-            base_env = AdvancedTradingEnv(env_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=is_continuous, prediction_target=config.get("prediction_target", "classification"))
+        def _build_sb3_env(slice_df):
+            base_env = AdvancedTradingEnv(slice_df, features=features, initial_balance=initial_balance, commission=commission, slippage=slippage, is_continuous=is_continuous, prediction_target=config.get("prediction_target", "classification"))
             max_allowed_drawdown = float(config.get("max_allowed_drawdown", 0.0))
             if max_allowed_drawdown > 0:
                 from app.services.advanced_ml.risk_layer import MaxDrawdownActionMasker
                 return MaxDrawdownActionMasker(base_env, max_allowed_drawdown=max_allowed_drawdown)
             return base_env
             
-        env = DummyVecEnv([make_env])
-        total_timesteps = epochs * len(df)
+        env = DummyVecEnv([lambda: _build_sb3_env(env_df_train)])
+        total_timesteps = epochs * len(env_df_train)
         # Cap LR at 0.001 to prevent exploding gradients
         safe_lr = min(lr, 0.001)
 
@@ -604,6 +571,7 @@ class ExtendedRLEngine:
                         message = {
                             "task_type": "RL_TRAINING_STEP",
                             "task_id": job.id,
+                            "user_id": job.user_id,
                             "status": "processing",
                             "progress": int(capped_progress),
                             "data": payload,
@@ -616,10 +584,12 @@ class ExtendedRLEngine:
                         except Exception:
                             pass
                 
-                # 3. Save Checkpoint
+                # 3. Save Checkpoint (atomic .tmp.zip write)
                 current_job_timestep = self.n_calls + start_timestep
                 if current_job_timestep > 0 and current_job_timestep % self.checkpoint_interval == 0:
-                    self.model.save(self.checkpoint_path)
+                    tmp_path = self.checkpoint_path[:-4] + ".tmp.zip" if self.checkpoint_path.endswith(".zip") else self.checkpoint_path + ".tmp.zip"
+                    self.model.save(tmp_path)
+                    os.replace(tmp_path, self.checkpoint_path)
                     with open(self.state_path, "w") as f:
                         json.dump({"timestep": current_job_timestep}, f)
                 
@@ -638,49 +608,19 @@ class ExtendedRLEngine:
         model_path = os.path.join(model_dir, model_filename)
         model.save(model_path)
         
-        # Run a clean evaluation pass to calculate accurate metrics
-        obs, _ = env.envs[0].reset()
+        # Run a clean Out-of-Sample evaluation pass on held-out 20% slice
+        eval_env = _build_sb3_env(env_df_eval)
+        obs, _ = eval_env.reset()
         done = False
         while not done:
             action, _ = model.predict(obs, deterministic=True)
-            step_result = env.envs[0].step(action)
+            step_result = eval_env.step(action)
             if len(step_result) == 5:
                 obs, reward, done, truncated, info = step_result
                 done = done or truncated
             else:
                 obs, reward, done, info = step_result
                 
-        rl_metrics = {
-            "total_return_pct": 0.0,
-            "win_rate": 0.0,
-            "sharpe_ratio": 0.0,
-            "trades_count": 0,
-            "net_profit": 0.0
-        }
-        unwrapped_env = getattr(env.envs[0], 'unwrapped', env.envs[0])
-        if hasattr(unwrapped_env, 'equity_history') and len(unwrapped_env.equity_history) > 1:
-            equity = np.array(unwrapped_env.equity_history)
-            returns = np.diff(equity) / equity[:-1]
-            total_return = (equity[-1] - initial_balance) / initial_balance * 100
-            sharpe = (np.mean(returns) / (np.std(returns) + 1e-9)) * np.sqrt(252 * 24 * 60)
-            
-            trades = unwrapped_env.trade_history
-            pnl_trades = [t['pnl'] for t in trades if 'pnl' in t]
-            
-            if getattr(unwrapped_env, 'position', 0) != 0:
-                unrealized_pnl = unwrapped_env.net_worth - getattr(unwrapped_env, 'entry_net_worth', initial_balance)
-                pnl_trades.append(unrealized_pnl)
-                
-            win_rate = (len([p for p in pnl_trades if p > 0]) / len(pnl_trades)) * 100 if pnl_trades else 0
-            open_trades = len([t for t in trades if t['type'].startswith('open')])
-            trades_count = open_trades if open_trades > 0 else len(pnl_trades)
-            
-            rl_metrics = {
-                "total_return_pct": float(total_return),
-                "win_rate": float(win_rate),
-                "sharpe_ratio": float(sharpe),
-                "trades_count": int(trades_count),
-                "net_profit": float(equity[-1] - initial_balance)
-            }
+        rl_metrics = ExtendedRLEngine._calculate_env_metrics(eval_env, initial_balance)
             
         return model, model_path, rl_metrics

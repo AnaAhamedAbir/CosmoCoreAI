@@ -28,10 +28,10 @@ def generate_advanced_setup_targets(df: pd.DataFrame, horizon: int, fee_threshol
     high_col = 'High' if 'High' in df.columns else 'high' if 'high' in df.columns else close_col
     low_col = 'Low' if 'Low' in df.columns else 'low' if 'low' in df.columns else close_col
 
-    # Calculate rolling maximum and minimum over the future horizon window
-    # We reverse the dataframe, apply rolling window, then reverse back to simulate "looking forward"
-    future_highs = df[high_col].iloc[::-1].rolling(window=horizon, min_periods=1).max().iloc[::-1]
-    future_lows = df[low_col].iloc[::-1].rolling(window=horizon, min_periods=1).min().iloc[::-1]
+    # Calculate rolling maximum and minimum strictly over the FUTURE horizon window [t+1 .. t+horizon]
+    # Shift by -1 first so bar t's own High/Low never leaks into the future excursion target.
+    future_highs = df[high_col].shift(-1).iloc[::-1].rolling(window=horizon, min_periods=1).max().iloc[::-1]
+    future_lows = df[low_col].shift(-1).iloc[::-1].rolling(window=horizon, min_periods=1).min().iloc[::-1]
 
     # Calculate exact future close for Direction
     future_close = df[close_col].shift(-horizon)

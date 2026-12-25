@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Network, AlertTriangle, Loader2 } from 'lucide-react';
 import apiClient from '@/services/client';
@@ -7,37 +8,84 @@ interface FeatureCorrelationModalProps {
     isOpen: boolean;
     onClose: () => void;
     selectedFeatures: string[];
+    symbol?: string;
+    timeframe?: string;
+    exchange?: string;
+    dataSource?: string;
 }
 
 export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = ({
     isOpen,
     onClose,
-    selectedFeatures
+    selectedFeatures,
+    symbol = 'BTC/USDT',
+    timeframe = '1h',
+    exchange = 'binance',
+    dataSource = 'ohlcv',
 }) => {
     const [isLoading, setIsLoading] = useState(true);
-    const [mockMatrix, setMockMatrix] = useState<number[][]>([]);
+    const [matrix, setMatrix] = useState<number[][]>([]);
+    const [matrixFeatures, setMatrixFeatures] = useState<string[]>([]);
+
+    const uniqueFeatures = useMemo(
+        () => Array.from(new Set((selectedFeatures || []).filter((f): f is string => typeof f === 'string' && f.trim().length > 0))),
+        [selectedFeatures]
+    );
+    const featuresKey = useMemo(() => uniqueFeatures.join('|'), [uniqueFeatures]);
 
     useEffect(() => {
-        if (isOpen && selectedFeatures.length >= 2) {
-            setIsLoading(true);
-            apiClient.post('/model-training/correlation-matrix', { features: selectedFeatures })
-                .then(res => {
-                    if (res.data && res.data.matrix) {
-                        setMockMatrix(res.data.matrix);
-                    }
-                })
-                .catch(err => {
-                    console.error("Failed to fetch correlation matrix", err);
-                    // Fallback to empty if error
-                    setMockMatrix(selectedFeatures.map(() => selectedFeatures.map(() => 0)));
-                })
-                .finally(() => {
-                    setIsLoading(false);
-                });
+        if (!isOpen || uniqueFeatures.length < 2) {
+            setIsLoading(false);
+            return;
         }
-    }, [isOpen, selectedFeatures]);
 
-    if (!isOpen) return null;
+        const controller = new AbortController();
+        setIsLoading(true);
+        apiClient
+            .post(
+                '/model-training/correlation-matrix',
+                {
+                    features: uniqueFeatures.slice(0, 60),
+                    symbol,
+                    timeframe,
+                    exchange,
+                    data_source: dataSource,
+                },
+                { signal: controller.signal }
+            )
+            .then((res) => {
+                if (controller.signal.aborted) return;
+                const respFeatures: string[] = Array.isArray(res.data?.features)
+                    ? res.data.features.map((f: unknown) => String(f ?? ''))
+                    : uniqueFeatures;
+                const rawMatrix = Array.isArray(res.data?.matrix) ? res.data.matrix : [];
+                setMatrixFeatures(respFeatures);
+                setMatrix(rawMatrix);
+            })
+            .catch((err) => {
+                if (controller.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+                    return;
+                }
+                console.error("Failed to fetch correlation matrix", err);
+                setMatrixFeatures(uniqueFeatures);
+                setMatrix(
+                    uniqueFeatures.map((_, i) =>
+                        uniqueFeatures.map((__, j) => (i === j ? 1 : 0))
+                    )
+                );
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) {
+                    setIsLoading(false);
+                }
+            });
+
+        return () => {
+            controller.abort();
+        };
+    }, [isOpen, featuresKey, symbol, timeframe, exchange, dataSource]);
+
+    if (!isOpen || typeof document === 'undefined') return null;
 
     const getColorForCorrelation = (val: number) => {
         // -1 to 1 mapping to color. Red = high positive, Blue = high negative
@@ -50,9 +98,11 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
         return 'bg-blue-500/80 text-white';
     };
 
-    return (
+    const displayFeatures = matrixFeatures.length > 0 ? matrixFeatures : uniqueFeatures;
+
+    return createPortal(
         <AnimatePresence>
-            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[99995] flex items-center justify-center p-4">
                 <motion.div 
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
@@ -88,7 +138,7 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
 
                     {/* Content */}
                     <div className="p-6 overflow-auto flex-1 custom-scrollbar">
-                        {selectedFeatures.length < 2 ? (
+                        {uniqueFeatures.length < 2 ? (
                             <div className="h-full flex flex-col items-center justify-center text-center p-12">
                                 <AlertTriangle className="w-12 h-12 text-amber-500 mb-4 opacity-50" />
                                 <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Not Enough Features</h3>
@@ -98,34 +148,46 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
                             <div className="h-full flex flex-col items-center justify-center text-center p-12">
                                 <Loader2 className="w-12 h-12 text-purple-500 animate-spin mb-4" />
                                 <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Calculating Matrix</h3>
-                                <p className="text-slate-500 dark:text-slate-400 text-sm">Computing Pearson correlation coefficients for {selectedFeatures.length} features...</p>
+                                <p className="text-slate-500 dark:text-slate-400 text-sm">Computing Pearson correlation coefficients for {uniqueFeatures.length} features...</p>
                             </div>
                         ) : (
-                            <div className="w-full overflow-x-auto overflow-y-auto">
+                            <div className="w-full overflow-x-auto overflow-y-auto pt-4 pr-10">
                                 <table className="w-max border-collapse border-spacing-0">
                                     <thead>
                                         <tr>
                                             <th className="sticky left-0 top-0 z-20 bg-white dark:bg-[#0A0A0A] p-2 border-b border-r border-slate-200 dark:border-white/10"></th>
-                                            {selectedFeatures.map((f, i) => (
-                                                <th key={i} className="sticky top-0 z-10 bg-white dark:bg-[#0A0A0A] p-2 border-b border-r border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap overflow-hidden text-ellipsis max-w-[100px] hover:max-w-none hover:bg-slate-50 dark:hover:bg-white/5" title={f}>
-                                                    <div className="-rotate-45 transform origin-bottom-left ml-4 w-24 overflow-hidden text-ellipsis">{f.split('_').join(' ')}</div>
+                                            {displayFeatures.map((f, i) => (
+                                                <th key={i} className="sticky top-0 z-10 bg-white dark:bg-[#0A0A0A] h-28 align-bottom px-1 pb-2 pt-6 border-b border-r border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-600 dark:text-slate-400 overflow-visible" title={f}>
+                                                    <div className="relative w-12 h-20 overflow-visible">
+                                                        <span className="absolute bottom-0 left-3 -rotate-45 origin-bottom-left whitespace-nowrap max-w-[120px] truncate block">
+                                                            {String(f || '').split('_').join(' ')}
+                                                        </span>
+                                                    </div>
                                                 </th>
                                             ))}
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {mockMatrix.map((row, i) => (
-                                            <tr key={i}>
-                                                <th className="sticky left-0 z-10 bg-white dark:bg-[#0A0A0A] p-2 border-b border-r border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap text-right pr-4" title={selectedFeatures[i]}>
-                                                    {selectedFeatures[i].split('_').join(' ')}
-                                                </th>
-                                                {row.map((val, j) => (
-                                                    <td key={j} className={`p-2 border-b border-r border-white dark:border-[#0A0A0A] text-[10px] text-center w-12 h-12 transition-colors ${getColorForCorrelation(val)}`} title={`${selectedFeatures[i]} vs ${selectedFeatures[j]}: ${val.toFixed(2)}`}>
-                                                        {val.toFixed(2)}
-                                                    </td>
-                                                ))}
-                                            </tr>
-                                        ))}
+                                        {matrix.map((row, i) => {
+                                            const rowLabel = displayFeatures[i] ?? `Feature ${i + 1}`;
+                                            const safeRow = Array.isArray(row) ? row : [];
+                                            return (
+                                                <tr key={i}>
+                                                    <th className="sticky left-0 z-10 bg-white dark:bg-[#0A0A0A] p-2 border-b border-r border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap text-right pr-4" title={rowLabel}>
+                                                        {String(rowLabel).split('_').join(' ')}
+                                                    </th>
+                                                    {safeRow.map((val, j) => {
+                                                        const colLabel = displayFeatures[j] ?? `Feature ${j + 1}`;
+                                                        const num = typeof val === 'number' && Number.isFinite(val) ? val : 0;
+                                                        return (
+                                                            <td key={j} className={`p-2 border-b border-r border-white dark:border-[#0A0A0A] text-[10px] text-center w-12 h-12 transition-colors ${getColorForCorrelation(num)}`} title={`${rowLabel} vs ${colLabel}: ${num.toFixed(2)}`}>
+                                                                {num.toFixed(2)}
+                                                            </td>
+                                                        );
+                                                    })}
+                                                </tr>
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                             </div>
@@ -148,6 +210,7 @@ export const FeatureCorrelationModal: React.FC<FeatureCorrelationModalProps> = (
                     </div>
                 </motion.div>
             </div>
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
     );
 };

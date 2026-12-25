@@ -10,6 +10,7 @@ import {
     Database,
     GitCompare,
     Globe,
+    Pause,
     Play,
     Rocket,
     Settings,
@@ -148,10 +149,13 @@ interface MobileStudioBottomDockProps {
     featureCount: number;
     dataLabel: string;
     isTraining: boolean;
+    isPaused?: boolean;
     isRetrainMode?: boolean;
     isLaunchDisabled?: boolean;
     onLaunch: () => void;
     onOpenConsole: () => void;
+    onPauseJob?: () => void;
+    onResumeJob?: () => void;
     onStopJob: () => void;
     onOpenTools: () => void;
 }
@@ -163,10 +167,13 @@ export const MobileStudioBottomDock: React.FC<MobileStudioBottomDockProps> = ({
     featureCount,
     dataLabel,
     isTraining,
+    isPaused = false,
     isRetrainMode = false,
     isLaunchDisabled = false,
     onLaunch,
     onOpenConsole,
+    onPauseJob,
+    onResumeJob,
     onStopJob,
     onOpenTools,
 }) => {
@@ -189,7 +196,7 @@ export const MobileStudioBottomDock: React.FC<MobileStudioBottomDockProps> = ({
         <div className="cosmo-mobile-bottom-dock shrink-0 z-30 bg-white dark:bg-[#080C15] border-t border-slate-200 dark:border-white/[0.1] px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] space-y-1.5">
             {/* Smart Step-by-Step Action Strip: Next on Stages 1-2, Launch ONLY on Final Stage 3 (or Live Console + Stop while training) */}
             <div className="flex items-center gap-1.5">
-                {!isTraining ? (
+                {!isTraining && !isPaused ? (
                     <>
                         {prevStage && (
                             <button
@@ -241,22 +248,41 @@ export const MobileStudioBottomDock: React.FC<MobileStudioBottomDockProps> = ({
                         <button
                             type="button"
                             onClick={onOpenConsole}
-                            className={`flex-1 h-9 px-3 rounded-xl text-[10.5px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 border cursor-pointer active:scale-95 ${
+                            className={`flex-1 h-9 px-2.5 rounded-xl text-[10px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1 border cursor-pointer active:scale-95 ${
                                 isCrypto
                                     ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/35'
                                     : 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/35'
                             }`}
                         >
                             <Activity className="w-3.5 h-3.5 shrink-0" />
-                            <span>Live Console</span>
+                            <span>Console</span>
                         </button>
+                        {isPaused && onResumeJob ? (
+                            <button
+                                type="button"
+                                onClick={onResumeJob}
+                                className="flex-1 h-9 px-2.5 rounded-xl text-[10px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 cursor-pointer active:scale-95"
+                            >
+                                <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                                <span>Resume</span>
+                            </button>
+                        ) : !isPaused && onPauseJob ? (
+                            <button
+                                type="button"
+                                onClick={onPauseJob}
+                                className="flex-1 h-9 px-2.5 rounded-xl text-[10px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 cursor-pointer active:scale-95"
+                            >
+                                <Pause className="w-3.5 h-3.5 shrink-0" />
+                                <span>Pause</span>
+                            </button>
+                        ) : null}
                         <button
                             type="button"
                             onClick={onStopJob}
-                            className="flex-1 h-9 px-3 rounded-xl text-[10.5px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/35 cursor-pointer active:scale-95"
+                            className="flex-1 h-9 px-2.5 rounded-xl text-[10px] font-mono font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1 bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/35 cursor-pointer active:scale-95"
                         >
                             <XCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span>Stop Job</span>
+                            <span>Stop</span>
                         </button>
                     </>
                 )}

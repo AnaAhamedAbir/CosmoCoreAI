@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
 import {
   ArrowDown,
@@ -116,7 +117,7 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
     } else {
       setSortKey(key);
       // Lower latency & lower max_drawdown default to asc; others desc
-      setSortDir(key === 'latency' ? 'asc' : 'desc');
+      setSortDir(key === 'latency' || key === 'max_drawdown' ? 'asc' : 'desc');
     }
   };
 
@@ -125,8 +126,9 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
     setRetrainingIds((prev) => ({ ...prev, [model.model_id]: true }));
     try {
       const res = await trainingStudioToolsService.triggerOneClickRetrain(model.model_id);
+      const shortJobId = res.job_id.length > 10 ? `...${res.job_id.slice(-8)}` : res.job_id;
       toast.success(
-        `Retrain queued for ${model.name} (${res.symbol} ${res.timeframe}) • Job ${res.job_id.slice(0, 8)}`,
+        `Retrain queued for ${model.name} (${res.symbol} ${res.timeframe}) • Job ${shortJobId}`,
       );
       onRetrainSuccess?.(res.job_id);
     } catch (err: any) {
@@ -171,11 +173,11 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
     });
   }, [models, searchQuery, sortDir, sortKey]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="cosmo-phone-glass-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-black/60 dark:bg-black/80 p-3 sm:p-6 backdrop-blur-md"
+      className="cosmo-phone-glass-backdrop fixed inset-0 z-[99995] flex items-center justify-center bg-black/60 dark:bg-black/80 p-3 sm:p-6 backdrop-blur-md"
       onClick={onClose}
     >
       <div
@@ -310,9 +312,11 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-slate-900 dark:text-white">{m.name}</span>
-                            <span className="rounded-md border border-purple-500/35 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
-                              {m.algorithm}
-                            </span>
+                            {!m.name.toLowerCase().includes(`(${m.algorithm.toLowerCase()})`) && (
+                              <span className="rounded-md border border-purple-500/35 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+                                {m.algorithm}
+                              </span>
+                            )}
                             {m.optuna_trials_count > 0 && (
                               <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                 <Sparkles className="h-2.5 w-2.5" />
@@ -449,9 +453,14 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     Deep Inspection: {selectedModel.name}
                   </h3>
-                  <span className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
-                    {selectedModel.algorithm}
-                  </span>
+                  {selectedModel.algorithm &&
+                    !selectedModel.name
+                      .toLowerCase()
+                      .includes(`(${selectedModel.algorithm.toLowerCase()})`) && (
+                      <span className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+                        {selectedModel.algorithm}
+                      </span>
+                    )}
                   {selectedModel.symbol && (
                     <span className="font-mono text-xs text-cyan-700 dark:text-cyan-300">
                       {selectedModel.symbol}
@@ -477,7 +486,8 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

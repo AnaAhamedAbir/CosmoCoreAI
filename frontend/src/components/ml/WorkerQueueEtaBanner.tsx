@@ -246,12 +246,13 @@ export const WorkerQueueEtaBanner: React.FC<WorkerQueueEtaBannerProps> = ({
         </button>
 
         {isOpen && typeof document !== 'undefined' && createPortal(
-          <div className="fixed inset-0 z-[99990]" onClick={() => setIsOpen(false)}>
-            <div className="cosmo-phone-glass-backdrop absolute inset-0 bg-slate-950/45" />
+          <div className="fixed inset-0 z-[99990] flex flex-col justify-end" onClick={() => setIsOpen(false)}>
+            <div className="cosmo-phone-glass-backdrop absolute inset-0 bg-slate-950/55" />
             <div
               onClick={(e) => e.stopPropagation()}
-              className="cosmo-phone-glass-sheet fixed left-2.5 right-2.5 top-[108px] rounded-2xl border border-slate-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#0B1121]/95 p-3.5 shadow-2xl"
+              className="cosmo-phone-glass-sheet relative w-full max-h-[75dvh] rounded-t-3xl border-t border-slate-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#0B1121]/95 px-4 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl overflow-y-auto"
             >
+              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/25 mx-auto mb-2.5" />
               {popoverContent}
             </div>
           </div>,

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Check,
@@ -57,6 +57,16 @@ export const OptunaTrialsChart: React.FC<OptunaTrialsChartProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [applied, setApplied] = useState<boolean>(false);
+  const applyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (applyTimerRef.current) {
+        clearTimeout(applyTimerRef.current);
+        applyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!modelId) return;
@@ -114,11 +124,22 @@ export const OptunaTrialsChart: React.FC<OptunaTrialsChartProps> = ({
     const rawMin = Math.min(...values);
     const rawMax = Math.max(...values);
 
-    // Infer optimization direction from best_value when available (default maximize)
+    // Honor explicit backend direction when present; otherwise infer from COMPLETE trials only
+    const explicitDir = typeof data.direction === 'string' ? data.direction.toLowerCase() : null;
+    const completedValues = valid
+      .filter((t) => String(t.state || '').toUpperCase() === 'COMPLETE')
+      .map((t) => t.value);
+    const refValues = completedValues.length > 0 ? completedValues : values;
+    const refMin = Math.min(...refValues);
+    const refMax = Math.max(...refValues);
     const isMinimize =
-      typeof data.best_value === 'number' &&
-      rawMax !== rawMin &&
-      Math.abs(data.best_value - rawMin) < Math.abs(data.best_value - rawMax);
+      explicitDir === 'minimize'
+        ? true
+        : explicitDir === 'maximize'
+          ? false
+          : typeof data.best_value === 'number' &&
+            refMax !== refMin &&
+            Math.abs(data.best_value - refMin) < Math.abs(data.best_value - refMax);
 
     const span = rawMax - rawMin || Math.abs(rawMax) * 0.1 || 1;
     const yMin = rawMin - span * 0.12;
@@ -185,7 +206,8 @@ export const OptunaTrialsChart: React.FC<OptunaTrialsChartProps> = ({
     if (!data?.best_params || !onApplyBestParams) return;
     onApplyBestParams(data.best_params);
     setApplied(true);
-    setTimeout(() => setApplied(false), 2000);
+    if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+    applyTimerRef.current = setTimeout(() => setApplied(false), 2000);
   };
 
   if (loading) {

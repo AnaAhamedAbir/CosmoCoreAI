@@ -80,8 +80,14 @@ _FORBIDDEN_NAMES = {
 
 
 def _safe_pow(base: Any, exp: Any) -> Any:
-    if isinstance(exp, (int, float)) and abs(exp) > 100:
-        raise ValueError("Exponent magnitude exceeds safe limit (100)")
+    if isinstance(exp, (int, float, np.number)):
+        if not np.isfinite(float(exp)) or abs(float(exp)) > 100:
+            raise ValueError("Exponent magnitude exceeds safe limit (100)")
+    elif isinstance(exp, (pd.Series, np.ndarray)):
+        arr = np.asarray(exp, dtype=float)
+        if arr.size > 0:
+            if not np.all(np.isfinite(arr)) or float(np.nanmax(np.abs(arr))) > 100.0:
+                raise ValueError("Exponent magnitude exceeds safe limit (100)")
     return operator.pow(base, exp)
 
 

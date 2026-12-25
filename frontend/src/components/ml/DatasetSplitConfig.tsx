@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import { Layers } from 'lucide-react';
 
 export interface DatasetSplitConfigProps {
@@ -35,11 +35,40 @@ const DatasetSplitConfig: React.FC<DatasetSplitConfigProps> = ({
   setWfoWindows
 }) => {
   useEffect(() => {
-    // Ensure ratios sum to 100
-    if (trainRatio + valRatio + testRatio !== 100) {
-      setTestRatio(Math.max(0, 100 - trainRatio - valRatio));
+    // Clamp ratios so trainRatio + valRatio <= 100 and train + val + test === 100
+    const safeTrain = Math.max(50, Math.min(90, Math.round(Number.isFinite(trainRatio) ? trainRatio : 70)));
+    const maxAllowedVal = Math.min(30, 100 - safeTrain);
+    const safeVal = Math.max(5, Math.min(maxAllowedVal, Math.round(Number.isFinite(valRatio) ? valRatio : 15)));
+    const safeTest = Math.max(0, 100 - safeTrain - safeVal);
+
+    if (safeTrain !== trainRatio) {
+      setTrainRatio(safeTrain);
     }
-  }, [trainRatio, valRatio, testRatio, setTestRatio]);
+    if (safeVal !== valRatio) {
+      setValRatio(safeVal);
+    }
+    if (safeTest !== testRatio) {
+      setTestRatio(safeTest);
+    }
+  }, [trainRatio, valRatio, testRatio, setTrainRatio, setValRatio, setTestRatio]);
+
+  const handleTrainChange = (nextTrainRaw: number) => {
+    const nextTrain = Math.max(50, Math.min(90, nextTrainRaw));
+    const maxVal = Math.min(30, 100 - nextTrain);
+    const nextVal = Math.min(valRatio, maxVal);
+    setTrainRatio(nextTrain);
+    if (nextVal !== valRatio) {
+      setValRatio(nextVal);
+    }
+    setTestRatio(Math.max(0, 100 - nextTrain - nextVal));
+  };
+
+  const handleValChange = (nextValRaw: number) => {
+    const maxVal = Math.min(30, 100 - trainRatio);
+    const nextVal = Math.max(5, Math.min(maxVal, nextValRaw));
+    setValRatio(nextVal);
+    setTestRatio(Math.max(0, 100 - trainRatio - nextVal));
+  };
 
   return (
     <div className="bg-white dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-xl p-4 mb-6 shadow-sm dark:shadow-none">
@@ -130,7 +159,7 @@ const DatasetSplitConfig: React.FC<DatasetSplitConfigProps> = ({
               min="50"
               max="90"
               value={trainRatio}
-              onChange={(e) => setTrainRatio(Number(e.target.value))}
+              onChange={(e) => handleTrainChange(Number(e.target.value))}
               className="w-full accent-cyan-500"
             />
           </div>
@@ -142,16 +171,18 @@ const DatasetSplitConfig: React.FC<DatasetSplitConfigProps> = ({
             <input
               type="range"
               min="5"
-              max="30"
-              value={valRatio}
-              onChange={(e) => setValRatio(Number(e.target.value))}
+              max={Math.min(30, 100 - trainRatio)}
+              value={Math.min(valRatio, 100 - trainRatio)}
+              onChange={(e) => handleValChange(Number(e.target.value))}
               className="w-full accent-purple-500"
             />
           </div>
           <div>
             <div className="flex justify-between text-sm mb-1">
               <span className="text-slate-600 dark:text-slate-400">Test Ratio</span>
-              <span className="text-emerald-600 dark:text-emerald-400 font-medium">{Math.max(0, 100 - trainRatio - valRatio)}%</span>
+              <span className={`font-medium ${Math.max(0, 100 - trainRatio - valRatio) < 5 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                {Math.max(0, 100 - trainRatio - valRatio)}%
+              </span>
             </div>
             <div className="w-full bg-slate-200 dark:bg-slate-900 h-2.5 rounded-full overflow-hidden flex">
               <div style={{ width: `${trainRatio}%` }} className="bg-cyan-500 h-full transition-all duration-300"></div>

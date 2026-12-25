@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Loader2, Plus, Search, X } from 'lucide-react';
 import CoinLogo from '@/components/common/CoinLogo';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
   extractApiError,
   formatCompactVolume,
@@ -22,6 +24,7 @@ const SymbolSearchModal: React.FC<SymbolSearchModalProps> = ({
   onAdd,
   onClose,
 }) => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const [market, setMarket] = useState<SentinelMarket>('spot');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SymbolCatalogItem[]>([]);
@@ -63,13 +66,21 @@ const SymbolSearchModal: React.FC<SymbolSearchModalProps> = ({
     }
   };
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in"
+      className={
+        isPhoneMobileUI
+          ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+          : 'fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in'
+      }
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden flex flex-col max-h-[82vh]"
+        className={
+          isPhoneMobileUI
+            ? 'w-full max-w-md bg-white/95 dark:bg-[#070b14]/95 cosmo-phone-glass-sheet rounded-t-3xl shadow-2xl border-t border-x border-slate-200/80 dark:border-white/15 overflow-hidden flex flex-col max-h-[86dvh] pb-[env(safe-area-inset-bottom)]'
+            : 'w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden flex flex-col max-h-[82vh]'
+        }
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-5 border-b border-gray-100 dark:border-[#1A1A1A] flex items-center justify-between">
@@ -121,7 +132,7 @@ const SymbolSearchModal: React.FC<SymbolSearchModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-gray-100 dark:divide-[#161616]">
+        <div className="flex-1 overflow-y-auto touch-pan-y divide-y divide-gray-100 dark:divide-[#161616]">
           {loading ? (
             <div className="py-12 flex flex-col items-center justify-center text-gray-400 gap-2">
               <Loader2 className="w-6 h-6 animate-spin text-brand-primary" />
@@ -143,26 +154,26 @@ const SymbolSearchModal: React.FC<SymbolSearchModalProps> = ({
               return (
                 <div
                   key={key}
-                  className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-gray-50 dark:hover:bg-white/[0.02] transition-colors"
+                  className={`${isPhoneMobileUI ? 'px-3 py-2.5 gap-2' : 'px-4 py-3 gap-3'} flex items-center justify-between hover:bg-gray-50 dark:hover:bg-white/[0.02] transition-colors`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className={`flex items-center ${isPhoneMobileUI ? 'gap-2' : 'gap-3'} min-w-0`}>
                     <CoinLogo symbol={item.display_symbol} className="w-8 h-8 shrink-0" />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
                           {item.display_symbol}
                         </span>
-                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400">
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400 shrink-0">
                           {item.market === 'futures' ? 'PERP' : 'SPOT'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-gray-500 font-mono">
+                      <p className="text-[11px] text-gray-500 font-mono truncate">
                         24h Vol: {formatCompactVolume(item.quote_volume_24h)}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 shrink-0">
+                  <div className={`flex items-center ${isPhoneMobileUI ? 'gap-2' : 'gap-4'} shrink-0`}>
                     <div className="text-right">
                       <p className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
                         {formatLivePrice(item.price)}
@@ -212,6 +223,11 @@ const SymbolSearchModal: React.FC<SymbolSearchModalProps> = ({
       </div>
     </div>
   );
+
+  if (isPhoneMobileUI && typeof document !== 'undefined') {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };
 
 export default SymbolSearchModal;

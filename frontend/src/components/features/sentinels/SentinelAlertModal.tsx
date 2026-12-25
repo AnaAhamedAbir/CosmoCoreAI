@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Bell,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import Button from '@/components/common/Button';
 import CoinLogo from '@/components/common/CoinLogo';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
   extractApiError,
   formatLivePrice,
@@ -86,6 +88,7 @@ const SentinelAlertModal: React.FC<SentinelAlertModalProps> = ({
   onOpenTelegramSettings,
   onClose,
 }) => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const isEdit = mode === 'edit' && Boolean(editingAlert);
 
   const [market, setMarket] = useState<SentinelMarket>(
@@ -305,16 +308,24 @@ const SentinelAlertModal: React.FC<SentinelAlertModalProps> = ({
   const inputCls =
     'w-full bg-gray-50 dark:bg-[#111111] border border-gray-200 dark:border-[#242424] rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-primary outline-none transition-all';
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in"
+      className={
+        isPhoneMobileUI
+          ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+          : 'fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in'
+      }
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden max-h-[90vh] flex flex-col"
+        className={
+          isPhoneMobileUI
+            ? 'w-full max-w-md bg-white/95 dark:bg-[#070b14]/95 cosmo-phone-glass-sheet rounded-t-3xl shadow-2xl border-t border-x border-slate-200/80 dark:border-white/15 overflow-hidden max-h-[88dvh] flex flex-col pb-[env(safe-area-inset-bottom)]'
+            : 'w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden max-h-[90vh] flex flex-col'
+        }
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-[#1A1A1A] flex items-center justify-between shrink-0">
+        <div className={`${isPhoneMobileUI ? 'px-4 py-3.5' : 'px-6 py-4'} border-b border-gray-100 dark:border-[#1A1A1A] flex items-center justify-between shrink-0`}>
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
               {isEdit ? 'Edit Sentinel Rule' : 'Arm New 24/7 Sentinel'}
@@ -332,7 +343,7 @@ const SentinelAlertModal: React.FC<SentinelAlertModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto">
+        <form onSubmit={handleSubmit} className={`${isPhoneMobileUI ? 'p-4 space-y-4' : 'p-6 space-y-5'} overflow-y-auto touch-pan-y`}>
           {formError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 text-xs font-medium flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -513,7 +524,7 @@ const SentinelAlertModal: React.FC<SentinelAlertModalProps> = ({
           <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#111111] border border-gray-200 dark:border-[#202020] space-y-3">
             {(triggerType === 'price_above' || triggerType === 'price_below') && (
               <>
-                <div className="flex items-center justify-between">
+                <div className={`flex items-center justify-between ${isPhoneMobileUI ? 'flex-wrap gap-2' : ''}`}>
                   <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">
                     Target Price (USD)
                   </label>
@@ -874,6 +885,11 @@ const SentinelAlertModal: React.FC<SentinelAlertModalProps> = ({
       </div>
     </div>
   );
+
+  if (isPhoneMobileUI && typeof document !== 'undefined') {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };
 
 export default SentinelAlertModal;

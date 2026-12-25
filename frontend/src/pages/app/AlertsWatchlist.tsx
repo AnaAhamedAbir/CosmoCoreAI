@@ -54,6 +54,8 @@ import type {
 } from '@/types/sentinel';
 import SymbolSearchModal from '@/components/features/sentinels/SymbolSearchModal';
 import SentinelAlertModal from '@/components/features/sentinels/SentinelAlertModal';
+import { MobileSentinelsShell } from '@/components/features/sentinels/MobileSentinelsShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 type AlertTab = 'all' | 'active' | 'paused' | 'triggered' | 'history';
 
@@ -141,6 +143,7 @@ const AlertsWatchlist: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const { setGlobalSymbol } = useMarketStore();
+  const { isPhoneMobileUI } = useDeviceProfile();
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -581,11 +584,9 @@ const AlertsWatchlist: React.FC = () => {
 
   const feedIsLive = wsConnected && (engine.spot_connected || engine.futures_connected);
 
-  // ── Render ──────────────────────────────────────────────────────────────────
-
-  return (
-    <div className="h-full flex flex-col gap-5">
-      {/* Modals */}
+  // ── Shared Modals ───────────────────────────────────────────────────────────
+  const sharedModals = (
+    <>
       {isSymbolModalOpen && selectedWatchlist && (
         <SymbolSearchModal
           watchlistName={selectedWatchlist.name}
@@ -613,6 +614,78 @@ const AlertsWatchlist: React.FC = () => {
           onClose={() => setAlertModalState({ open: false, mode: 'create' })}
         />
       )}
+    </>
+  );
+
+  // ── Dedicated 9:16 Portrait Smartphone UI ───────────────────────────────────
+  if (isPhoneMobileUI) {
+    return (
+      <>
+        {sharedModals}
+        <MobileSentinelsShell
+          loading={loading}
+          loadError={loadError}
+          wsConnected={wsConnected}
+          feedIsLive={feedIsLive}
+          watchlists={watchlists}
+          selectedWatchlist={selectedWatchlist}
+          selectedWatchlistId={selectedWatchlistId}
+          setSelectedWatchlistId={setSelectedWatchlistId}
+          alerts={alerts}
+          events={events}
+          channels={channels}
+          quota={quota}
+          engine={engine}
+          liveTickers={liveTickers}
+          tickFlash={tickFlash}
+          sparklines={sparklines}
+          alertCounts={alertCounts}
+          busyAction={busyAction}
+          creatingWatchlist={creatingWatchlist}
+          setCreatingWatchlist={setCreatingWatchlist}
+          newWatchlistName={newWatchlistName}
+          setNewWatchlistName={setNewWatchlistName}
+          renamingWatchlistId={renamingWatchlistId}
+          setRenamingWatchlistId={setRenamingWatchlistId}
+          renameValue={renameValue}
+          setRenameValue={setRenameValue}
+          onRefresh={() => void hydrateOverview(false)}
+          onCreateWatchlist={(e) => void handleCreateWatchlist(e)}
+          onRenameWatchlist={(id) => void handleRenameWatchlist(id)}
+          onDeleteWatchlist={(wl) => void handleDeleteWatchlist(wl)}
+          onRemoveWatchlistItem={(wlId, item) => void handleRemoveWatchlistItem(wlId, item)}
+          onOpenSymbolModal={() => setIsSymbolModalOpen(true)}
+          onOpenCreateAlert={(initialSymbol, initialMarket) =>
+            setAlertModalState({
+              open: true,
+              mode: 'create',
+              initialSymbol,
+              initialMarket,
+            })
+          }
+          onOpenEditAlert={(editingAlert) =>
+            setAlertModalState({
+              open: true,
+              mode: 'edit',
+              editingAlert,
+            })
+          }
+          onTogglePause={(alert) => void handleTogglePause(alert)}
+          onRearmAlert={(alert) => void handleRearmAlert(alert)}
+          onDeleteAlert={(alert) => void handleDeleteAlert(alert)}
+          onClearHistory={() => void handleClearHistory()}
+          onOpenChart={openChartForSymbol}
+          onOpenTelegramSettings={openTelegramSettings}
+        />
+      </>
+    );
+  }
+
+  // ── Render (Desktop & Tablet Untouched) ─────────────────────────────────────
+
+  return (
+    <div className="h-full flex flex-col gap-5">
+      {sharedModals}
 
       {/* Header & Live Engine Telemetry Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

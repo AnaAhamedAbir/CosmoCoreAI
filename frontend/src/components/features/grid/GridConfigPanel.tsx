@@ -52,6 +52,7 @@ interface GridConfigPanelProps {
     onStart: () => void;
     onStop: () => void;
     onNavigateApiKeys: () => void;
+    compactMobile?: boolean;
 }
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
@@ -91,6 +92,7 @@ const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
     onStart,
     onStop,
     onNavigateApiKeys,
+    compactMobile = false,
 }) => {
     const [pairQuery, setPairQuery] = useState('');
 
@@ -112,8 +114,9 @@ const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         setUpperLimit(Number((currentPrice * (1 + pct)).toFixed(decimals)));
     };
 
-    const inputClasses =
-        'w-full bg-slate-50 dark:bg-[#0B101D] border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-cyan-500/40 focus:border-cyan-500/60 transition-all outline-none placeholder-slate-400 disabled:opacity-60 disabled:cursor-not-allowed [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#0B101D] dark:[&>option]:text-white';
+    const inputClasses = compactMobile
+        ? 'w-full bg-slate-50 dark:bg-[#0B101D] border border-slate-200 dark:border-white/10 rounded-xl px-2.5 py-2 text-[13px] text-slate-900 dark:text-white focus:ring-2 focus:ring-cyan-500/40 focus:border-cyan-500/60 transition-all outline-none placeholder-slate-400 disabled:opacity-60 disabled:cursor-not-allowed [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#0B101D] dark:[&>option]:text-white'
+        : 'w-full bg-slate-50 dark:bg-[#0B101D] border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-cyan-500/40 focus:border-cyan-500/60 transition-all outline-none placeholder-slate-400 disabled:opacity-60 disabled:cursor-not-allowed [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#0B101D] dark:[&>option]:text-white';
     const labelClasses =
         'block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5';
 
@@ -122,7 +125,11 @@ const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
     const stepPct = lowerLimit > 0 && stepPrice > 0 ? (stepPrice / lowerLimit) * 100 : 0;
 
     return (
-        <section className="rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-white/10 p-5 shadow-sm space-y-5">
+        <section
+            className={`rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-white/10 shadow-sm ${
+                compactMobile ? 'p-3.5 space-y-3.5' : 'p-5 space-y-5'
+            }`}
+        >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
                 <div className="flex items-center gap-2">
                     <SettingsIcon className="w-4 h-4 text-cyan-500" />
@@ -217,7 +224,11 @@ const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                                     <ChevronsUpDown className="h-4 w-4 text-slate-400" />
                                 </ComboboxButton>
                             </div>
-                            <ComboboxOptions className="absolute mt-1 max-h-60 w-full overflow-auto rounded-xl bg-white dark:bg-[#0A0F1C] py-1 text-sm shadow-2xl border border-slate-200 dark:border-white/15 z-50">
+                            <ComboboxOptions
+                                className={`absolute mt-1 ${
+                                    compactMobile ? 'max-h-52' : 'max-h-60'
+                                } w-full overflow-auto rounded-xl bg-white dark:bg-[#0A0F1C] py-1 text-sm shadow-2xl border border-slate-200 dark:border-white/15 z-50`}
+                            >
                                 {filteredPairs.length === 0 ? (
                                     <div className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400">
                                         {isLoadingPairs
@@ -440,7 +451,7 @@ const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             </div>
 
             {/* Action Footer */}
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-slate-200 dark:border-white/10">
+            <div className={`flex ${compactMobile ? 'flex-row gap-2' : 'flex-col sm:flex-row gap-2.5'} pt-2 border-t border-slate-200 dark:border-white/10`}>
                 {!isRunning ? (
                     <>
                         {selectedBotId && (

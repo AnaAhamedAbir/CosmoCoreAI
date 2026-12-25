@@ -15,6 +15,8 @@ import GridHeader from '@/components/features/grid/GridHeader';
 import GridConfigPanel from '@/components/features/grid/GridConfigPanel';
 import GridChartAndTerminal from '@/components/features/grid/GridChartAndTerminal';
 import GridConfirmModal from '@/components/features/grid/GridConfirmModal';
+import MobileGridBotShell from '@/components/features/grid/MobileGridBotShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import type {
     GridApiKey,
     GridBotRecord,
@@ -29,6 +31,7 @@ const GridBot: React.FC = () => {
     const navigate = useNavigate();
     const { theme } = useTheme();
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { globalExchange, globalSymbol, globalInterval } = useMarketStore();
 
     // Bots & Selection State
@@ -297,8 +300,8 @@ const GridBot: React.FC = () => {
                 vertLines: { color: isDark ? 'rgba(148,163,184,0.1)' : '#E2E8F0' },
                 horzLines: { color: isDark ? 'rgba(148,163,184,0.1)' : '#E2E8F0' },
             },
-            width: container.clientWidth,
-            height: 440,
+            width: container.clientWidth || 320,
+            height: isPhoneMobileUI ? (container.clientHeight || 285) : 440,
             timeScale: {
                 timeVisible: true,
                 secondsVisible: false,
@@ -322,8 +325,14 @@ const GridBot: React.FC = () => {
 
         const observer = new ResizeObserver((entries) => {
             for (const entry of entries) {
-                if (entry.contentRect.width > 0) {
-                    chart.applyOptions({ width: entry.contentRect.width });
+                const w = Math.floor(entry.contentRect.width);
+                const h = Math.floor(entry.contentRect.height);
+                if (w > 0) {
+                    if (isPhoneMobileUI && h > 0) {
+                        chart.applyOptions({ width: w, height: h });
+                    } else {
+                        chart.applyOptions({ width: w });
+                    }
                 }
             }
         });
@@ -331,11 +340,12 @@ const GridBot: React.FC = () => {
 
         return () => {
             observer.disconnect();
+            gridLinesRef.current = [];
             chart.remove();
             chartRef.current = null;
             seriesRef.current = null;
         };
-    }, []);
+    }, [isPhoneMobileUI]);
 
     // Dynamic chart theme sync
     useEffect(() => {
@@ -445,7 +455,7 @@ const GridBot: React.FC = () => {
             aborted = true;
             if (ws) ws.close();
         };
-    }, [debouncedPair, exchange, availableExchanges, timeframe, selectedBotId, hasUserEditedBounds]);
+    }, [debouncedPair, exchange, availableExchanges, timeframe, selectedBotId, hasUserEditedBounds, isPhoneMobileUI]);
 
     // 5. Render Real Active Order Lines OR Preview Grid Lines on Chart
     useEffect(() => {
@@ -482,7 +492,7 @@ const GridBot: React.FC = () => {
                 if (line) gridLinesRef.current.push(line);
             }
         }
-    }, [lowerLimit, upperLimit, gridCount, activeOrders, isRunning, theme]);
+    }, [lowerLimit, upperLimit, gridCount, activeOrders, isRunning, theme, isPhoneMobileUI]);
 
     // 6. Authenticated WebSocket Logs for Selected Bot
     useEffect(() => {
@@ -726,11 +736,149 @@ const GridBot: React.FC = () => {
         }
     };
 
+    const handleFitChart = useCallback(() => {
+        const container = chartContainerRef.current;
+        if (chartRef.current && container) {
+            const w = Math.floor(container.clientWidth);
+            const h = Math.floor(container.clientHeight);
+            if (w > 0) {
+                if (isPhoneMobileUI && h > 0) {
+                    chartRef.current.applyOptions({ width: w, height: h });
+                } else {
+                    chartRef.current.applyOptions({ width: w });
+                }
+            }
+        }
+        chartRef.current?.timeScale().fitContent();
+    }, [isPhoneMobileUI]);
+
     const syncedKeyBalance = useMemo(() => {
         if (!apiKeyId) return null;
         const match = exchangeBalances.find((b) => b.id === apiKeyId);
         return match && !match.error ? match.total_usdt : null;
     }, [apiKeyId, exchangeBalances]);
+
+    const confirmModals = (
+        <>
+            {/* Glassmorphic Confirmation Modals */}
+            <GridConfirmModal
+                isOpen={confirmAction === 'panic'}
+                title="Emergency Panic Exit"
+                description="This immediately stops the Grid Bot, cancels all open grid orders, and market-sells the net tracked position."
+                confirmLabel="Execute Panic Sell"
+                variant="danger"
+                isBusy={isBusy}
+                details={[
+                    { label: 'Bot', value: `#${selectedBotId} (${pair})` },
+                    { label: 'Exchange', value: exchange.toUpperCase() },
+                ]}
+                onConfirm={() => void executePanicSell()}
+                onCancel={() => setConfirmAction(null)}
+            />
+
+            <GridConfirmModal
+                isOpen={confirmAction === 'reset-paper'}
+                title="Reset Paper Wallet"
+                description={`Reset your virtual simulation fund to $${paperBalanceInit.toLocaleString()} and cancel open paper orders for this bot?`}
+                confirmLabel="Reset Simulation"
+                variant="warning"
+                isBusy={isBusy}
+                onConfirm={() => void executeResetPaper()}
+                onCancel={() => setConfirmAction(null)}
+            />
+
+            <GridConfirmModal
+                isOpen={confirmAction === 'live-start'}
+                title="Confirm Live Capital Deployment"
+                description="You are about to deploy this Grid Bot using real exchange funds and place live limit orders."
+                confirmLabel="Confirm & Launch Live"
+                variant="warning"
+                isBusy={isBusy}
+                details={[
+                    { label: 'Pair', value: `${pair} (${exchange.toUpperCase()})` },
+                    { label: 'Price Band', value: `$${lowerLimit} – $${upperLimit}` },
+                    { label: 'Grid Allocation', value: `${gridCount} × $${amountPerGrid} ($${(gridCount * amountPerGrid).toLocaleString()})` },
+                ]}
+                onConfirm={() => void executeStart()}
+                onCancel={() => setConfirmAction(null)}
+            />
+        </>
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <>
+                <MobileGridBotShell
+                    bots={bots}
+                    selectedBotId={selectedBotId}
+                    isRunning={isRunning}
+                    isBusy={isBusy}
+                    isPaperTrading={isPaperTrading}
+                    setIsPaperTrading={setIsPaperTrading}
+                    exchange={exchange}
+                    setExchange={(val) => {
+                        setExchange(val);
+                        setHasUserEditedBounds(false);
+                    }}
+                    pair={pair}
+                    setPair={(val) => {
+                        setPair(val);
+                        setHasUserEditedBounds(false);
+                    }}
+                    timeframe={timeframe}
+                    setTimeframe={setTimeframe}
+                    lowerLimit={lowerLimit}
+                    setLowerLimit={(v) => {
+                        setLowerLimit(v);
+                        setHasUserEditedBounds(true);
+                    }}
+                    upperLimit={upperLimit}
+                    setUpperLimit={(v) => {
+                        setUpperLimit(v);
+                        setHasUserEditedBounds(true);
+                    }}
+                    gridCount={gridCount}
+                    setGridCount={setGridCount}
+                    amountPerGrid={amountPerGrid}
+                    setAmountPerGrid={setAmountPerGrid}
+                    paperBalance={paperBalance}
+                    paperBalanceInit={paperBalanceInit}
+                    setPaperBalanceInit={setPaperBalanceInit}
+                    apiKeyId={apiKeyId}
+                    setApiKeyId={setApiKeyId}
+                    currentPrice={currentPrice}
+                    totalProfit={totalProfit}
+                    roi={roi}
+                    syncedKeyBalance={syncedKeyBalance}
+                    wsStatus={wsStatus}
+                    quota={quota}
+                    availableExchanges={availableExchanges}
+                    availablePairs={availablePairs}
+                    isLoadingPairs={isLoadingPairs}
+                    pairsError={pairsError}
+                    userApiKeys={userApiKeys}
+                    activeOrders={activeOrders}
+                    logs={logs}
+                    chartContainerRef={chartContainerRef}
+                    isLoadingChart={isLoadingChart}
+                    chartError={chartError}
+                    onSelectBot={(id) => void handleSelectBot(id)}
+                    onCreateNew={handleCreateNew}
+                    onRefreshPairs={() => void loadPairsForExchange(exchange)}
+                    onSaveOnly={() => void handleSaveConfig()}
+                    onStart={handleStartClick}
+                    onStop={() => void handleStop()}
+                    onPanicSell={() => setConfirmAction('panic')}
+                    onResetPaper={() => setConfirmAction('reset-paper')}
+                    onClearLogs={() => setLogs([])}
+                    onFitChart={handleFitChart}
+                    onNavigateBilling={() => navigate(`${getPathFromView(AppView.SETTINGS)}/billing`)}
+                    onNavigateApiKeys={() => navigate(`${getPathFromView(AppView.SETTINGS)}/api-keys`)}
+                />
+                {confirmModals}
+            </>
+        );
+    }
 
     return (
         <div className="space-y-6 pb-10 relative min-h-full">
@@ -835,55 +983,14 @@ const GridBot: React.FC = () => {
                         activeOrders={activeOrders}
                         logs={logs}
                         onClearLogs={() => setLogs([])}
-                        onFitChart={() => chartRef.current?.timeScale().fitContent()}
+                        onFitChart={handleFitChart}
                         isLoadingChart={isLoadingChart}
                         chartError={chartError}
                     />
                 </div>
             </div>
 
-            {/* Glassmorphic Confirmation Modals */}
-            <GridConfirmModal
-                isOpen={confirmAction === 'panic'}
-                title="Emergency Panic Exit"
-                description="This immediately stops the Grid Bot, cancels all open grid orders, and market-sells the net tracked position."
-                confirmLabel="Execute Panic Sell"
-                variant="danger"
-                isBusy={isBusy}
-                details={[
-                    { label: 'Bot', value: `#${selectedBotId} (${pair})` },
-                    { label: 'Exchange', value: exchange.toUpperCase() },
-                ]}
-                onConfirm={() => void executePanicSell()}
-                onCancel={() => setConfirmAction(null)}
-            />
-
-            <GridConfirmModal
-                isOpen={confirmAction === 'reset-paper'}
-                title="Reset Paper Wallet"
-                description={`Reset your virtual simulation fund to $${paperBalanceInit.toLocaleString()} and cancel open paper orders for this bot?`}
-                confirmLabel="Reset Simulation"
-                variant="warning"
-                isBusy={isBusy}
-                onConfirm={() => void executeResetPaper()}
-                onCancel={() => setConfirmAction(null)}
-            />
-
-            <GridConfirmModal
-                isOpen={confirmAction === 'live-start'}
-                title="Confirm Live Capital Deployment"
-                description="You are about to deploy this Grid Bot using real exchange funds and place live limit orders."
-                confirmLabel="Confirm & Launch Live"
-                variant="warning"
-                isBusy={isBusy}
-                details={[
-                    { label: 'Pair', value: `${pair} (${exchange.toUpperCase()})` },
-                    { label: 'Price Band', value: `$${lowerLimit} – $${upperLimit}` },
-                    { label: 'Grid Allocation', value: `${gridCount} × $${amountPerGrid} ($${(gridCount * amountPerGrid).toLocaleString()})` },
-                ]}
-                onConfirm={() => void executeStart()}
-                onCancel={() => setConfirmAction(null)}
-            />
+            {confirmModals}
         </div>
     );
 };

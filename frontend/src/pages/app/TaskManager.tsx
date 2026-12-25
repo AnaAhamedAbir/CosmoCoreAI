@@ -48,6 +48,8 @@ import type {
   TraderTaskUpdatePayload,
 } from '@/types/taskCommand';
 import MissionModal, { MODULE_OPTIONS } from '@/components/features/taskCommand/MissionModal';
+import { MobileTaskCommandShell } from '@/components/features/taskCommand/MobileTaskCommandShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 type MissionStatusFilter = 'all' | 'pending' | 'in_progress' | 'completed';
 type OpsFilter = 'all' | 'live' | 'ml_training' | 'backtest' | 'bots_guards';
@@ -117,6 +119,7 @@ const TaskManager: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const { setGlobalSymbol } = useMarketStore();
+  const { isPhoneMobileUI } = useDeviceProfile();
   const { isConnected: wsConnected, lastMessage } = useBacktestSocket();
 
   const [loading, setLoading] = useState(true);
@@ -490,19 +493,72 @@ const TaskManager: React.FC = () => {
     [stats.completed, stats.activeMissions]
   );
 
-  // ── Render ──────────────────────────────────────────────────────────────────
+  const handleOpenLiveJob = useCallback(
+    (job: LiveSystemJob) => {
+      if (job.symbol && job.market_type !== 'forex') {
+        setGlobalSymbol(normalizeChartSymbol(job.symbol));
+      }
+      navigate(job.target_path);
+    },
+    [navigate, setGlobalSymbol]
+  );
+
+  const sharedModal = modalState.open ? (
+    <MissionModal
+      mode={modalState.mode}
+      editingTask={modalState.editingTask}
+      onCreate={handleCreateMission}
+      onUpdate={handleUpdateMission}
+      onClose={() => setModalState({ open: false, mode: 'create' })}
+    />
+  ) : null;
+
+  if (isPhoneMobileUI) {
+    return (
+      <>
+        {sharedModal}
+        <MobileTaskCommandShell
+          loading={loading}
+          loadError={loadError}
+          wsConnected={wsConnected}
+          missions={missions}
+          filteredMissions={filteredMissions}
+          liveJobs={liveJobs}
+          filteredLiveJobs={filteredLiveJobs}
+          quota={quota}
+          stats={stats}
+          missionFilter={missionFilter}
+          setMissionFilter={setMissionFilter}
+          categoryFilter={categoryFilter}
+          setCategoryFilter={setCategoryFilter}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          opsFilter={opsFilter}
+          setOpsFilter={setOpsFilter}
+          busyKey={busyKey}
+          onRefresh={() => void hydrateOverview(false)}
+          onOpenCreateMission={() => setModalState({ open: true, mode: 'create' })}
+          onOpenEditMission={(editingTask) =>
+            setModalState({ open: true, mode: 'edit', editingTask })
+          }
+          onToggleComplete={(task) => void handleToggleComplete(task)}
+          onCycleStatus={(task) => void handleCycleStatus(task)}
+          onDeleteMission={(task) => void handleDeleteMission(task)}
+          onClearCompleted={() => void handleClearCompleted()}
+          onOpenLinkedModule={handleOpenLinkedModule}
+          onJobAction={(job, action) => void handleJobAction(job, action)}
+          onOpenLiveJob={handleOpenLiveJob}
+          onNavigatePath={(path) => navigate(path)}
+        />
+      </>
+    );
+  }
+
+  // ── Render (Desktop & Tablet Untouched) ─────────────────────────────────────
 
   return (
     <div className="h-full flex flex-col gap-5">
-      {modalState.open && (
-        <MissionModal
-          mode={modalState.mode}
-          editingTask={modalState.editingTask}
-          onCreate={handleCreateMission}
-          onUpdate={handleUpdateMission}
-          onClose={() => setModalState({ open: false, mode: 'create' })}
-        />
-      )}
+      {sharedModal}
 
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

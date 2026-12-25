@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, Calendar, Link2, Loader2, X } from 'lucide-react';
 import Button from '@/components/common/Button';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { extractTaskApiError } from '@/services/taskCommandService';
 import type {
   LinkedModuleKey,
@@ -55,6 +57,7 @@ const MissionModal: React.FC<MissionModalProps> = ({
   onUpdate,
   onClose,
 }) => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const isEdit = mode === 'edit' && Boolean(editingTask);
 
   const [title, setTitle] = useState(editingTask?.title || '');
@@ -119,16 +122,24 @@ const MissionModal: React.FC<MissionModalProps> = ({
   const inputCls =
     'w-full bg-gray-50 dark:bg-[#111111] border border-gray-200 dark:border-[#242424] rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-primary outline-none transition-all';
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in"
+      className={
+        isPhoneMobileUI
+          ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+          : 'fixed inset-0 bg-[#050505]/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4 animate-modal-fade-in'
+      }
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden max-h-[90vh] flex flex-col"
+        className={
+          isPhoneMobileUI
+            ? 'w-full max-w-md bg-white/95 dark:bg-[#070b14]/95 cosmo-phone-glass-sheet rounded-t-3xl shadow-2xl border-t border-x border-slate-200/80 dark:border-white/15 overflow-hidden max-h-[88dvh] flex flex-col pb-[env(safe-area-inset-bottom)]'
+            : 'w-full max-w-xl bg-white dark:bg-[#0A0A0A] rounded-2xl shadow-2xl border border-gray-200 dark:border-[#1E1E1E] overflow-hidden max-h-[90vh] flex flex-col'
+        }
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-[#1A1A1A] flex items-center justify-between">
+        <div className={`${isPhoneMobileUI ? 'px-4 py-3.5' : 'px-6 py-4'} border-b border-gray-100 dark:border-[#1A1A1A] flex items-center justify-between shrink-0`}>
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
               {isEdit ? 'Edit Mission' : 'New Trader Mission'}
@@ -147,7 +158,7 @@ const MissionModal: React.FC<MissionModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
+        <form onSubmit={handleSubmit} className={`${isPhoneMobileUI ? 'p-4 space-y-3.5' : 'p-6 space-y-4'} overflow-y-auto touch-pan-y`}>
           {error && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 text-xs font-medium flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -165,7 +176,7 @@ const MissionModal: React.FC<MissionModalProps> = ({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g., Audit BTC/USDT 4h absorption & update stop"
-              autoFocus
+              autoFocus={!isPhoneMobileUI}
               required
               className={inputCls}
             />
@@ -311,6 +322,11 @@ const MissionModal: React.FC<MissionModalProps> = ({
       </div>
     </div>
   );
+
+  if (isPhoneMobileUI && typeof document !== 'undefined') {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };
 
 export default MissionModal;

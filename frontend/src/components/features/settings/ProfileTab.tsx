@@ -3,6 +3,7 @@ import { Camera, CheckCircle2, Clock, Globe, Mail, RotateCcw, Save, User, AlertC
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { updateMyProfile, uploadUserAvatar } from '@/services/auth';
 import { SETTINGS_INPUT_CLASS, SettingsSectionCard } from './SettingsPrimitives';
 
@@ -27,6 +28,7 @@ const CURRENCY_OPTIONS = [
 const ProfileTab: React.FC = () => {
     const { showToast } = useToast();
     const { userProfile, updateUserProfile } = useSettings();
+    const { isPhoneMobileUI } = useDeviceProfile();
 
     const [fullName, setFullName] = useState(userProfile.fullName);
     const [timezone, setTimezone] = useState(userProfile.timezone);
@@ -128,12 +130,18 @@ const ProfileTab: React.FC = () => {
             >
                 <form onSubmit={handleSaveChanges} className="space-y-6">
                     {/* Avatar Banner */}
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-5 p-4 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                    <div
+                        className={`flex ${
+                            isPhoneMobileUI ? 'flex-row items-center gap-3.5 p-3' : 'flex-col sm:flex-row sm:items-center gap-5 p-4'
+                        } rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10`}
+                    >
                         <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
                             disabled={isUploadingAvatar}
-                            className="group relative w-20 h-20 rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 text-white flex items-center justify-center font-black text-2xl shrink-0 overflow-hidden shadow-md cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                            className={`group relative ${
+                                isPhoneMobileUI ? 'w-16 h-16 text-xl' : 'w-20 h-20 text-2xl'
+                            } rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 text-white flex items-center justify-center font-black shrink-0 overflow-hidden shadow-md cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-500`}
                             title="Upload new avatar"
                         >
                             {userProfile.avatar_url ? (

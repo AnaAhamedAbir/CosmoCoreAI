@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { notificationService, NotificationSettings } from '@/services/notification';
 import { Bot, Link as LinkIcon, Settings as SettingsIcon, Unlink, ExternalLink, CheckCircle2, BellRing } from 'lucide-react';
 import { SettingsConfirmModal } from './SettingsPrimitives';
@@ -13,6 +14,7 @@ interface Props {
 
 const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBaseClasses }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [mode, setMode] = useState<'quick' | 'advanced'>(
         settings.use_master_bot === false && settings.telegram_bot_token ? 'advanced' : 'quick'
     );
@@ -98,14 +100,14 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                         setMode('quick');
                         onChange({ use_master_bot: true });
                     }}
-                    className={`flex-1 py-3 px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    className={`flex-1 ${isPhoneMobileUI ? 'py-2.5 px-2 text-[11px]' : 'py-3 px-4 text-xs sm:text-sm'} font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
                         mode === 'quick'
                             ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-b-2 border-cyan-500'
                             : 'text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/5'
                     }`}
                 >
-                    <LinkIcon className="w-4 h-4" />
-                    Quick Connect (Recommended)
+                    <LinkIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span className="truncate">{isPhoneMobileUI ? 'Quick Connect' : 'Quick Connect (Recommended)'}</span>
                 </button>
                 <button
                     type="button"
@@ -113,31 +115,31 @@ const TelegramConnectionPanel: React.FC<Props> = ({ settings, onChange, inputBas
                         setMode('advanced');
                         onChange({ use_master_bot: false });
                     }}
-                    className={`flex-1 py-3 px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    className={`flex-1 ${isPhoneMobileUI ? 'py-2.5 px-2 text-[11px]' : 'py-3 px-4 text-xs sm:text-sm'} font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
                         mode === 'advanced'
                             ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-b-2 border-cyan-500'
                             : 'text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/5'
                     }`}
                 >
-                    <SettingsIcon className="w-4 h-4" />
-                    Custom Bot (Advanced)
+                    <SettingsIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span className="truncate">{isPhoneMobileUI ? 'Custom Bot' : 'Custom Bot (Advanced)'}</span>
                 </button>
             </div>
 
-            <div className="p-6">
+            <div className={isPhoneMobileUI ? 'p-3.5' : 'p-6'}>
                 {mode === 'quick' ? (
-                    <div className="flex flex-col items-center justify-center text-center space-y-4 py-4">
-                        <div className="w-16 h-16 bg-blue-100 dark:bg-blue-900/30 rounded-full flex items-center justify-center text-blue-500 mb-2">
-                            <Bot className="w-8 h-8" />
+                    <div className={`flex flex-col items-center justify-center text-center ${isPhoneMobileUI ? 'space-y-3 py-2' : 'space-y-4 py-4'}`}>
+                        <div className={`${isPhoneMobileUI ? 'w-12 h-12' : 'w-16 h-16 mb-2'} bg-blue-100 dark:bg-blue-900/30 rounded-full flex items-center justify-center text-blue-500`}>
+                            <Bot className={isPhoneMobileUI ? 'w-6 h-6' : 'w-8 h-8'} />
                         </div>
-                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">Connect with Telegram</h3>
-                        <p className="text-sm text-gray-500 max-w-md mx-auto">
+                        <h3 className={`${isPhoneMobileUI ? 'text-base' : 'text-lg'} font-bold text-slate-900 dark:text-white`}>Connect with Telegram</h3>
+                        <p className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} text-gray-500 max-w-md mx-auto`}>
                             Receive real-time alerts directly in your Telegram. Click the button below, then press "Start" in the Telegram app to automatically connect your account.
                         </p>
                         
                         {settings.telegram_chat_id ? (
-                            <div className="w-full max-w-md mx-auto bg-green-500/10 border border-green-500/20 rounded-2xl p-4 text-left shadow-sm">
-                                <div className="flex items-center justify-between gap-3">
+                            <div className="w-full max-w-md mx-auto bg-green-500/10 border border-green-500/20 rounded-2xl p-3.5 text-left shadow-sm">
+                                <div className={`flex ${isPhoneMobileUI ? 'flex-col gap-2.5' : 'items-center justify-between gap-3'}`}>
                                     <div className="flex items-center gap-3 min-w-0">
                                         <div className="w-9 h-9 rounded-xl bg-green-500/20 text-green-400 flex items-center justify-center shrink-0">
                                             <CheckCircle2 className="w-5 h-5" />

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fetchMyPlanUsage } from '@/services/auth';
 import { billingService, type PlatformNoCodeConfig } from '@/services/adminService';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import Button from '@/components/common/Button';
 import {
     Crown,
@@ -133,6 +135,7 @@ const QuotaCard: React.FC<{
 const PlanUsagePanel: React.FC = () => {
     const { showToast } = useToast();
     const { loadUserData } = useSettings();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [data, setData] = useState<PlanUsageResponse | null>(null);
     const [billing, setBilling] = useState<BillingInfo | null>(null);
     const [loading, setLoading] = useState(true);
@@ -516,79 +519,139 @@ const PlanUsagePanel: React.FC = () => {
                     subtitle="Download or review verified transaction receipts."
                     icon={<FileText className="w-5 h-5" />}
                 >
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                            <thead className="bg-slate-50 dark:bg-white/[0.03] text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                <tr>
-                                    <th className="px-4 py-3 rounded-l-lg">Date</th>
-                                    <th className="px-4 py-3">Plan & Cycle</th>
-                                    <th className="px-4 py-3">Method</th>
-                                    <th className="px-4 py-3">Reference / TrxID</th>
-                                    <th className="px-4 py-3">Amount</th>
-                                    <th className="px-4 py-3">Status</th>
-                                    <th className="px-4 py-3 text-right rounded-r-lg">Receipt</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200 dark:divide-white/10">
-                                {billing.transactions.map((t) => (
-                                    <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
-                                        <td className="px-4 py-3 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                            {t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'}
-                                        </td>
-                                        <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                                            {t.plan_tier.toUpperCase()} ({t.billing_cycle})
-                                        </td>
-                                        <td className="px-4 py-3 uppercase font-mono text-slate-500 dark:text-slate-400">
-                                            {t.provider}
-                                        </td>
-                                        <td className="px-4 py-3 font-mono text-cyan-600 dark:text-cyan-400">
+                    {isPhoneMobileUI ? (
+                        <div className="space-y-2.5">
+                            {billing.transactions.map((t) => (
+                                <div
+                                    key={t.id}
+                                    className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                                {t.plan_tier.toUpperCase()} ({t.billing_cycle})
+                                            </div>
+                                            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                                {t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'} •{' '}
+                                                {t.provider.toUpperCase()}
+                                            </div>
+                                        </div>
+                                        <span
+                                            className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold uppercase shrink-0 ${
+                                                t.status === 'paid'
+                                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                    : t.status === 'pending_approval'
+                                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                    : t.status === 'rejected'
+                                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                    : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                                            }`}
+                                        >
+                                            {t.status.replace('_', ' ')}
+                                        </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-white/10 text-[11px] font-mono">
+                                        <span className="text-cyan-600 dark:text-cyan-400 truncate">
                                             {t.trx_id || `#INV-${t.id}`}
-                                        </td>
-                                        <td className="px-4 py-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                                            {t.amount_bdt ? `৳${t.amount_bdt.toLocaleString()} / ` : ''}${t.amount_usd}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <span
-                                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                                    t.status === 'paid'
-                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                                        : t.status === 'pending_approval'
-                                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                                        : t.status === 'rejected'
-                                                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                                                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
-                                                }`}
-                                            >
-                                                {t.status.replace('_', ' ')}
+                                        </span>
+                                        <div className="flex items-center gap-2.5 shrink-0">
+                                            <span className="font-black text-slate-900 dark:text-white">
+                                                {t.amount_bdt ? `৳${t.amount_bdt.toLocaleString()} / ` : ''}${t.amount_usd}
                                             </span>
-                                        </td>
-                                        <td className="px-4 py-3 text-right">
                                             <button
                                                 type="button"
                                                 onClick={() => setReceiptTx(t)}
-                                                className="text-cyan-600 dark:text-cyan-400 hover:underline font-semibold cursor-pointer"
+                                                className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-sans font-bold text-[10.5px] cursor-pointer"
                                             >
-                                                View
+                                                Receipt
                                             </button>
-                                        </td>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-50 dark:bg-white/[0.03] text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    <tr>
+                                        <th className="px-4 py-3 rounded-l-lg">Date</th>
+                                        <th className="px-4 py-3">Plan & Cycle</th>
+                                        <th className="px-4 py-3">Method</th>
+                                        <th className="px-4 py-3">Reference / TrxID</th>
+                                        <th className="px-4 py-3">Amount</th>
+                                        <th className="px-4 py-3">Status</th>
+                                        <th className="px-4 py-3 text-right rounded-r-lg">Receipt</th>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200 dark:divide-white/10">
+                                    {billing.transactions.map((t) => (
+                                        <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
+                                            <td className="px-4 py-3 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                                {t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'}
+                                            </td>
+                                            <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                                {t.plan_tier.toUpperCase()} ({t.billing_cycle})
+                                            </td>
+                                            <td className="px-4 py-3 uppercase font-mono text-slate-500 dark:text-slate-400">
+                                                {t.provider}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono text-cyan-600 dark:text-cyan-400">
+                                                {t.trx_id || `#INV-${t.id}`}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                                {t.amount_bdt ? `৳${t.amount_bdt.toLocaleString()} / ` : ''}${t.amount_usd}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <span
+                                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                                        t.status === 'paid'
+                                                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                            : t.status === 'pending_approval'
+                                                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                            : t.status === 'rejected'
+                                                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                            : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                                                    }`}
+                                                >
+                                                    {t.status.replace('_', ' ')}
+                                                </span>
+                                            </td>
+                                            <td className="px-4 py-3 text-right">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setReceiptTx(t)}
+                                                    className="text-cyan-600 dark:text-cyan-400 hover:underline font-semibold cursor-pointer"
+                                                >
+                                                    View
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
                 </SettingsSectionCard>
             )}
 
             {/* 5. Checkout Modal */}
-            {isCheckoutOpen && !data.is_unlimited && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
-                    onClick={() => setIsCheckoutOpen(false)}
-                >
+            {isCheckoutOpen && !data.is_unlimited && (() => {
+                const checkoutContent = (
                     <div
-                        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#0A0F1C] border border-slate-200 dark:border-white/15 p-6 shadow-2xl space-y-5"
+                        className={
+                            isPhoneMobileUI
+                                ? 'w-full max-h-[88dvh] overflow-y-auto touch-pan-y overscroll-y-contain rounded-t-3xl cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 p-4 pb-[max(20px,env(safe-area-inset-bottom))] shadow-2xl space-y-4'
+                                : 'w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#0A0F1C] border border-slate-200 dark:border-white/15 p-6 shadow-2xl space-y-5'
+                        }
                         onClick={(e) => e.stopPropagation()}
                     >
+                        {isPhoneMobileUI && (
+                            <div className="flex justify-center -mt-1 pb-0.5">
+                                <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
+                            </div>
+                        )}
                         <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-4">
                             <div>
                                 <div className="flex items-center gap-2">
@@ -784,19 +847,46 @@ const PlanUsagePanel: React.FC = () => {
                             </div>
                         )}
                     </div>
-                </div>
-            )}
+                );
+
+                if (isPhoneMobileUI) {
+                    return createPortal(
+                        <div
+                            className="fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop animate-fade-in"
+                            onClick={() => setIsCheckoutOpen(false)}
+                        >
+                            {checkoutContent}
+                        </div>,
+                        document.body
+                    );
+                }
+
+                return (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
+                        onClick={() => setIsCheckoutOpen(false)}
+                    >
+                        {checkoutContent}
+                    </div>
+                );
+            })()}
 
             {/* 6. Receipt Modal */}
-            {receiptTx && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
-                    onClick={() => setReceiptTx(null)}
-                >
+            {receiptTx && (() => {
+                const receiptContent = (
                     <div
-                        className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0A0F1C] border border-slate-200 dark:border-white/15 p-6 shadow-2xl space-y-4"
+                        className={
+                            isPhoneMobileUI
+                                ? 'w-full max-h-[85dvh] overflow-y-auto touch-pan-y overscroll-y-contain rounded-t-3xl cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 p-5 pb-[max(20px,env(safe-area-inset-bottom))] shadow-2xl space-y-4'
+                                : 'w-full max-w-md rounded-2xl bg-white dark:bg-[#0A0F1C] border border-slate-200 dark:border-white/15 p-6 shadow-2xl space-y-4'
+                        }
                         onClick={(e) => e.stopPropagation()}
                     >
+                        {isPhoneMobileUI && (
+                            <div className="flex justify-center -mt-1.5 pb-0.5">
+                                <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
+                            </div>
+                        )}
                         <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-3">
                             <div>
                                 <div className="text-xs font-mono uppercase text-cyan-500 font-bold">
@@ -861,17 +951,46 @@ const PlanUsagePanel: React.FC = () => {
                             </div>
                         </div>
 
-                        <div className="flex justify-end gap-2 pt-2">
-                            <Button variant="secondary" onClick={() => window.print()}>
+                        <div className={isPhoneMobileUI ? 'grid grid-cols-2 gap-2 pt-2' : 'flex justify-end gap-2 pt-2'}>
+                            <Button
+                                variant="secondary"
+                                onClick={() => window.print()}
+                                className={isPhoneMobileUI ? 'w-full justify-center' : ''}
+                            >
                                 Print Receipt
                             </Button>
-                            <Button variant="primary" onClick={() => setReceiptTx(null)}>
+                            <Button
+                                variant="primary"
+                                onClick={() => setReceiptTx(null)}
+                                className={isPhoneMobileUI ? 'w-full justify-center' : ''}
+                            >
                                 Close
                             </Button>
                         </div>
                     </div>
-                </div>
-            )}
+                );
+
+                if (isPhoneMobileUI) {
+                    return createPortal(
+                        <div
+                            className="fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop animate-fade-in"
+                            onClick={() => setReceiptTx(null)}
+                        >
+                            {receiptContent}
+                        </div>,
+                        document.body
+                    );
+                }
+
+                return (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
+                        onClick={() => setReceiptTx(null)}
+                    >
+                        {receiptContent}
+                    </div>
+                );
+            })()}
         </div>
     );
 };

@@ -18,10 +18,12 @@ import ApiKeysTab from '@/components/features/settings/ApiKeysTab';
 import NotificationsTab from '@/components/features/settings/NotificationsTab';
 import AppearanceTab from '@/components/features/settings/AppearanceTab';
 import DataManagementTab from '@/components/features/settings/DataManagementTab';
+import MobileSettingsShell from '@/components/features/settings/MobileSettingsShell';
 
 interface TabItem {
     id: string;
     label: string;
+    shortLabel?: string;
     hint: string;
     icon: React.ReactNode;
 }
@@ -64,42 +66,49 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
         {
             id: 'profile',
             label: 'Profile',
+            shortLabel: 'Profile',
             hint: 'Identity & timezone',
             icon: <User className="w-4 h-4" />,
         },
         {
             id: 'billing',
             label: 'Billing & Plan',
+            shortLabel: 'Billing',
             hint: 'Quotas & invoices',
             icon: <CreditCard className="w-4 h-4" />,
         },
         {
             id: 'security',
             label: 'Security',
+            shortLabel: 'Security',
             hint: '2FA & IP firewall',
             icon: <Shield className="w-4 h-4" />,
         },
         {
             id: 'risk-guard',
             label: 'Risk Guard',
+            shortLabel: 'Risk Guard',
             hint: 'Daily max-loss kill-switch',
             icon: <ShieldAlert className="w-4 h-4" />,
         },
         {
             id: 'api-keys',
             label: 'API Keys',
+            shortLabel: 'API Keys',
             hint: 'Exchange vault',
             icon: <Key className="w-4 h-4" />,
         },
         {
             id: 'notifications',
             label: 'Notifications',
+            shortLabel: 'Alerts',
             hint: 'Telegram & alerts',
             icon: <Bell className="w-4 h-4" />,
         },
         {
             id: 'appearance',
             label: 'Appearance',
+            shortLabel: 'Theme',
             hint: 'Theme & display fit',
             icon: <Palette className="w-4 h-4" />,
         },
@@ -108,6 +117,7 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
                   {
                       id: 'data',
                       label: 'Data Management',
+                      shortLabel: 'Data',
                       hint: 'Parquet archival',
                       icon: <Database className="w-4 h-4" />,
                   },
@@ -180,6 +190,47 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
     const telegramConnected = notificationSettings.use_master_bot
         ? Boolean(notificationSettings.telegram_chat_id)
         : Boolean(notificationSettings.telegram_bot_token && notificationSettings.telegram_chat_id);
+
+    const activeSectionContent = (
+        <>
+            {activeTab === 'profile' && <ProfileTab />}
+            {activeTab === 'billing' && <PlanUsagePanel />}
+            {activeTab === 'security' && <SecurityTab />}
+            {activeTab === 'risk-guard' && <AccountRiskGuardPanel mode="full" />}
+            {activeTab === 'api-keys' && (
+                <ApiKeysTab
+                    exchangeBalances={exchangeBalances}
+                    isFetchingBalances={isFetchingBalances}
+                    onRefreshBalances={loadExchangeBalances}
+                />
+            )}
+            {activeTab === 'notifications' && (
+                <NotificationsTab
+                    notificationSettings={notificationSettings}
+                    setNotificationSettings={setNotificationSettings}
+                />
+            )}
+            {activeTab === 'appearance' && <AppearanceTab />}
+            {activeTab === 'data' && userProfile.is_superuser && <DataManagementTab />}
+        </>
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileSettingsShell
+                tabs={TABS}
+                activeTab={activeTab}
+                onSelectTab={handleTabSelect}
+                userProfile={userProfile}
+                is2faEnabled={is2faEnabled}
+                connectedKeysCount={apiKeys.length}
+                exchangeBalances={exchangeBalances}
+                telegramConnected={telegramConnected}
+            >
+                {activeSectionContent}
+            </MobileSettingsShell>
+        );
+    }
 
     return (
         <div className="w-full max-w-6xl mx-auto space-y-6 pb-8 animate-fade-in-slide-up">
@@ -266,25 +317,7 @@ const Settings: React.FC<{ initialSection?: string | null }> = ({ initialSection
                             exit={{ opacity: 0, y: -4 }}
                             transition={{ duration: 0.16, ease: 'easeOut' }}
                         >
-                            {activeTab === 'profile' && <ProfileTab />}
-                            {activeTab === 'billing' && <PlanUsagePanel />}
-                            {activeTab === 'security' && <SecurityTab />}
-                            {activeTab === 'risk-guard' && <AccountRiskGuardPanel mode="full" />}
-                            {activeTab === 'api-keys' && (
-                                <ApiKeysTab
-                                    exchangeBalances={exchangeBalances}
-                                    isFetchingBalances={isFetchingBalances}
-                                    onRefreshBalances={loadExchangeBalances}
-                                />
-                            )}
-                            {activeTab === 'notifications' && (
-                                <NotificationsTab
-                                    notificationSettings={notificationSettings}
-                                    setNotificationSettings={setNotificationSettings}
-                                />
-                            )}
-                            {activeTab === 'appearance' && <AppearanceTab />}
-                            {activeTab === 'data' && userProfile.is_superuser && <DataManagementTab />}
+                            {activeSectionContent}
                         </motion.div>
                     </AnimatePresence>
                 </main>

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import {
     fetchAccountRiskGuard,
     updateAccountRiskGuard,
@@ -33,6 +34,7 @@ const AccountRiskGuardPanel: React.FC<AccountRiskGuardPanelProps> = ({
     onStatusChange,
 }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [status, setStatus] = useState<AccountRiskGuardStatus | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -288,13 +290,13 @@ const AccountRiskGuardPanel: React.FC<AccountRiskGuardPanelProps> = ({
                                 </p>
                             )}
 
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                                <div className="rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 p-3">
-                                    <div className="text-[10px] uppercase font-sans font-bold text-slate-400">
-                                        Daily Realized PnL
+                            <div className={`grid ${isPhoneMobileUI ? 'grid-cols-3 gap-1.5' : 'grid-cols-1 sm:grid-cols-3 gap-3'} text-xs font-mono`}>
+                                <div className={`min-w-0 rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 ${isPhoneMobileUI ? 'p-2' : 'p-3'}`}>
+                                    <div className={`${isPhoneMobileUI ? 'text-[8.5px]' : 'text-[10px]'} uppercase font-sans font-bold text-slate-400 truncate`}>
+                                        {isPhoneMobileUI ? 'Today PnL' : 'Daily Realized PnL'}
                                     </div>
                                     <div
-                                        className={`text-base font-black mt-0.5 ${
+                                        className={`${isPhoneMobileUI ? 'text-xs' : 'text-base'} font-black mt-0.5 truncate ${
                                             status.daily_realized_pnl_usd < 0 ? 'text-rose-500' : 'text-emerald-500'
                                         }`}
                                     >
@@ -302,21 +304,21 @@ const AccountRiskGuardPanel: React.FC<AccountRiskGuardPanelProps> = ({
                                         {Math.abs(status.daily_realized_pnl_usd).toFixed(2)}
                                     </div>
                                 </div>
-                                <div className="rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 p-3">
-                                    <div className="text-[10px] uppercase font-sans font-bold text-slate-400">
-                                        Loss Budget Used
+                                <div className={`min-w-0 rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 ${isPhoneMobileUI ? 'p-2' : 'p-3'}`}>
+                                    <div className={`${isPhoneMobileUI ? 'text-[8.5px]' : 'text-[10px]'} uppercase font-sans font-bold text-slate-400 truncate`}>
+                                        {isPhoneMobileUI ? 'Used' : 'Loss Budget Used'}
                                     </div>
-                                    <div className="text-base font-black text-slate-900 dark:text-white mt-0.5">
-                                        ${status.daily_loss_used_usd.toFixed(2)}{' '}
-                                        <span className="text-xs text-slate-400">({pct.toFixed(0)}%)</span>
+                                    <div className={`${isPhoneMobileUI ? 'text-xs' : 'text-base'} font-black text-slate-900 dark:text-white mt-0.5 truncate`}>
+                                        ${status.daily_loss_used_usd.toFixed(isPhoneMobileUI ? 0 : 2)}{' '}
+                                        <span className="text-[10px] text-slate-400">({pct.toFixed(0)}%)</span>
                                     </div>
                                 </div>
-                                <div className="rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 p-3">
-                                    <div className="text-[10px] uppercase font-sans font-bold text-slate-400">
-                                        Remaining Buffer
+                                <div className={`min-w-0 rounded-lg bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 ${isPhoneMobileUI ? 'p-2' : 'p-3'}`}>
+                                    <div className={`${isPhoneMobileUI ? 'text-[8.5px]' : 'text-[10px]'} uppercase font-sans font-bold text-slate-400 truncate`}>
+                                        {isPhoneMobileUI ? 'Buffer' : 'Remaining Buffer'}
                                     </div>
-                                    <div className="text-base font-black text-cyan-600 dark:text-cyan-400 mt-0.5">
-                                        ${status.remaining_loss_budget_usd.toFixed(2)}
+                                    <div className={`${isPhoneMobileUI ? 'text-xs' : 'text-base'} font-black text-cyan-600 dark:text-cyan-400 mt-0.5 truncate`}>
+                                        ${status.remaining_loss_budget_usd.toFixed(isPhoneMobileUI ? 0 : 2)}
                                     </div>
                                 </div>
                             </div>
@@ -367,7 +369,7 @@ const AccountRiskGuardPanel: React.FC<AccountRiskGuardPanelProps> = ({
                             Daily Max Realized Loss Limit (USD)
                         </label>
                         <div className="flex flex-wrap items-center gap-2">
-                            <div className="relative w-44">
+                            <div className={isPhoneMobileUI ? 'relative w-full' : 'relative w-44'}>
                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-sm">
                                     -$
                                 </span>

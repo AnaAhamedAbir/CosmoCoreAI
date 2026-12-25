@@ -16,7 +16,7 @@ const PermBadge: React.FC<{ label: string; enabled: boolean | null | undefined; 
 
     const isGood = invertDanger ? !enabled : enabled;
     const tone = isGood
-        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300 border-emerald-500/25'
+        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/25'
         : invertDanger
             ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35 font-extrabold'
             : 'bg-slate-200/70 dark:bg-white/5 text-slate-500 dark:text-slate-400 border-slate-300/60 dark:border-white/10';

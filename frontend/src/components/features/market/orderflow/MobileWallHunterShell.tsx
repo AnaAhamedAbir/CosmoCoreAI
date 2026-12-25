@@ -20,6 +20,8 @@ import {
     PanelBottomOpen,
     Plus,
     Radar,
+    Rocket,
+    ShieldAlert,
     SlidersHorizontal,
     Sparkles,
     Terminal,
@@ -92,11 +94,13 @@ interface MobileWallHunterHeaderProps {
     showFootprint: boolean;
     showCVD: boolean;
     showBidAsk: boolean;
+    showTradingZone?: boolean;
     onToggleHeatmap: () => void;
     onToggleVPVR: () => void;
     onToggleFootprint: () => void;
     onToggleCVD: () => void;
     onToggleBidAsk: () => void;
+    onToggleTradingZone?: () => void;
     l2Radar: MobileL2RadarTelemetry;
     showRadarRibbon: boolean;
     onToggleRadarRibbon: () => void;
@@ -128,11 +132,13 @@ export const MobileWallHunterHeader: React.FC<MobileWallHunterHeaderProps> = ({
     showFootprint,
     showCVD,
     showBidAsk,
+    showTradingZone = false,
     onToggleHeatmap,
     onToggleVPVR,
     onToggleFootprint,
     onToggleCVD,
     onToggleBidAsk,
+    onToggleTradingZone,
     l2Radar,
     showRadarRibbon,
     onToggleRadarRibbon,
@@ -284,6 +290,9 @@ export const MobileWallHunterHeader: React.FC<MobileWallHunterHeaderProps> = ({
                 {/* Quick Overlay Toggles */}
                 <div className="flex items-center gap-1 shrink-0">
                     {[
+                        ...(onToggleTradingZone
+                            ? [{ label: 'Zone', active: showTradingZone, dot: 'bg-rose-500', onClick: onToggleTradingZone }]
+                            : []),
                         { label: 'Heatmap', active: showHeatmap, dot: 'bg-amber-500', onClick: onToggleHeatmap },
                         { label: 'VPVR', active: showVPVR, dot: 'bg-sky-500', onClick: onToggleVPVR },
                         { label: 'Footprint', active: showFootprint, dot: 'bg-amber-400', onClick: onToggleFootprint },
@@ -1066,6 +1075,7 @@ interface MobileToolsBottomSheetProps {
     symbol: string;
     workspacePreset: HeatmapWorkspacePreset;
     onApplyWorkspacePreset: (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => void;
+    onOpenQuickStart?: () => void;
     hidePriceScale: boolean;
     onToggleHidePriceScale: () => void;
     advancedMetrics: AdvancedMetricsSettings;
@@ -1111,6 +1121,7 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
     symbol,
     workspacePreset,
     onApplyWorkspacePreset,
+    onOpenQuickStart,
     hidePriceScale,
     onToggleHidePriceScale,
     advancedMetrics,
@@ -1193,27 +1204,49 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                 <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4 custom-scrollbar touch-pan-y pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                     {/* Section 1: Workspace Presets + Price Scale Column Toggle */}
                     <div className="space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1.5">
                             <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400">
                                 Workspace Modes &amp; Axis
                             </span>
-                            <button
-                                type="button"
-                                onClick={onToggleHidePriceScale}
-                                className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                                    hidePriceScale
-                                        ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-300'
-                                        : 'bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-200'
-                                }`}
-                            >
-                                {hidePriceScale ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                                <span>Price Column: {hidePriceScale ? 'Hidden' : 'Visible'}</span>
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                                {onOpenQuickStart && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            onClose();
+                                            onOpenQuickStart();
+                                        }}
+                                        className="px-2 py-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer active:scale-95"
+                                    >
+                                        <Rocket className="w-3 h-3" />
+                                        <span>Guide</span>
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={onToggleHidePriceScale}
+                                    className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                        hidePriceScale
+                                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-300'
+                                            : 'bg-slate-100 dark:bg-white/[0.05] border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-200'
+                                    }`}
+                                >
+                                    {hidePriceScale ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                    <span>Axis: {hidePriceScale ? 'Off' : 'On'}</span>
+                                </button>
+                            </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 gap-2">
                             {(
                                 [
+                                    {
+                                        id: 'breakout_pro',
+                                        label: 'Safe BRK',
+                                        desc: 'Zone + Spike Shield',
+                                        icon: ShieldAlert,
+                                        activeCls: 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300',
+                                    },
                                     {
                                         id: 'scalping',
                                         label: 'Scalp',
@@ -1243,7 +1276,10 @@ export const MobileToolsBottomSheet: React.FC<MobileToolsBottomSheetProps> = ({
                                     <button
                                         key={p.id}
                                         type="button"
-                                        onClick={() => onApplyWorkspacePreset(p.id)}
+                                        onClick={() => {
+                                            onApplyWorkspacePreset(p.id);
+                                            onClose();
+                                        }}
                                         className={`p-2.5 rounded-xl border text-left transition-colors active:scale-95 cursor-pointer ${
                                             active
                                                 ? p.activeCls

@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Crosshair, PanelRightClose, PanelRightOpen, Plus, Sparkles, Zap } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Crosshair, PanelRightClose, PanelRightOpen, Plus, Rocket, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
 import { AdvancedMetricsSettings } from '../../../hooks/useAdvancedMetricsSettings';
 
-export type HeatmapWorkspacePreset = 'scalping' | 'wallhunter' | 'clean' | 'custom';
+export type HeatmapWorkspacePreset = 'scalping' | 'wallhunter' | 'breakout_pro' | 'clean' | 'custom';
 
 interface HeatmapSubNavProps {
     activeTab: 'heatmap' | 'bot_settings' | 'bot_logs';
@@ -40,6 +40,7 @@ interface HeatmapSubNavProps {
     onToggleCrosshairDelta?: () => void;
     workspacePreset?: HeatmapWorkspacePreset;
     onApplyWorkspacePreset?: (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => void;
+    onOpenQuickStart?: () => void;
     isDockedDomOpen?: boolean;
     onToggleDockedDom?: () => void;
     isPhoneMobileUI?: boolean;
@@ -76,6 +77,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     onToggleCrosshairDelta,
     workspacePreset = 'custom',
     onApplyWorkspacePreset,
+    onOpenQuickStart,
     isDockedDomOpen = false,
     onToggleDockedDom,
     isPhoneMobileUI = false,
@@ -204,6 +206,19 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
             </button>
             <button
                 type="button"
+                onClick={() => onApplyWorkspacePreset('breakout_pro')}
+                className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    workspacePreset === 'breakout_pro'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                        : overlayIdleClass
+                }`}
+                title="Safe Breakout Pro: Auto Trading Zone + Spike Hazard Shield + News Signals + CVD"
+            >
+                <ShieldAlert className="w-3 h-3 shrink-0" />
+                <span>Safe BRK</span>
+            </button>
+            <button
+                type="button"
                 onClick={() => onApplyWorkspacePreset('clean')}
                 className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                     workspacePreset === 'clean'
@@ -215,6 +230,17 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
                 <Sparkles className="w-3 h-3 shrink-0" />
                 <span>Clean</span>
             </button>
+            {onOpenQuickStart && (
+                <button
+                    type="button"
+                    onClick={onOpenQuickStart}
+                    className="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                    title="Open Quick-Start Guided Setup & 1-Click Presets"
+                >
+                    <Rocket className="w-3 h-3 shrink-0" />
+                    <span>Guide</span>
+                </button>
+            )}
         </div>
     ) : null;
 

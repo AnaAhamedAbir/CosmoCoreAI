@@ -290,7 +290,7 @@ export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
                             return (
                                 <>
                                     <div className={`w-full h-px my-1.5 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
-                                    <div className="max-w-[235px] flex flex-col gap-1 font-sans">
+                                    <div className="max-w-[min(235px,calc(100vw-88px))] flex flex-col gap-1 font-sans">
                                         <div className="flex items-center justify-between gap-1.5">
                                             <span className="text-[10px] font-bold uppercase tracking-wide text-sky-500">
                                                 {mk.category === 'MACRO' ? '📅 Macro Event' : mk.category === 'NEWS' ? '📰 News Catalyst' : '⚡ Orderflow Shock'}
@@ -307,7 +307,7 @@ export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
                                                 {isPos ? '🟢 POSITIVE' : isNeg ? '🔴 NEGATIVE' : '⚪ NEUTRAL'}
                                             </span>
                                         </div>
-                                        <div className={`text-[11px] font-semibold leading-snug whitespace-normal ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                                        <div className={`text-[11px] font-semibold leading-snug whitespace-normal line-clamp-3 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
                                             {mk.title}
                                         </div>
                                         <div className="flex items-center justify-between text-[9.5px] text-slate-400">

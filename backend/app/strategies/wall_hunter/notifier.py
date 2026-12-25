@@ -68,11 +68,39 @@ class WallHunterNotifierMixin:
         try:
             db = SessionLocal()
             try:
-                await NotificationService.send_message(db, self.owner_id, msg, in_app_category="wallhunter")
+                await NotificationService.send_message(
+                    db,
+                    self.owner_id,
+                    msg,
+                    alert_type="alert_wallhunter",
+                    in_app_category="wallhunter",
+                )
             finally:
                 db.close()
         except Exception as e:
             self.logger.error(f"Failed to send Telegram in WallHunterBot: {e}")
+
+    async def _send_spike_veto_alert(self, side: str, price: float, reason: str):
+        """Throttled Telegram + In-App alert when Spike Hazard Shield blocks a risky entry."""
+        if not getattr(self, "owner_id", None):
+            return
+        now_ts = time.time()
+        last_ts = float(getattr(self, "_last_spike_veto_tg_ts", 0.0) or 0.0)
+        if (now_ts - last_ts) < 300.0:
+            return
+        self._last_spike_veto_tg_ts = now_ts
+
+        bot_name = getattr(self, "bot_name", f"Bot {getattr(self, 'bot_id', '')}")
+        direction_lbl = "LONG" if str(side).lower() in ("buy", "long") else "SHORT"
+        msg = (
+            f"⛔ *Spike Hazard Shield Veto*\n"
+            f"Bot: {bot_name} (ID {getattr(self, 'bot_id', '')})\n"
+            f"Pair: {getattr(self, 'symbol', '')}\n"
+            f"Blocked Entry: *{direction_lbl}* @ `${price:,.6g}`\n"
+            f"Reason: {reason}\n"
+            f"_Capital protected — waiting for volatility/liquidity to stabilize._"
+        )
+        await self._send_telegram(msg)
 
     async def _send_telegram_photo(self, photo_bytes: bytes, caption: str):
         if not getattr(self, 'owner_id', None):

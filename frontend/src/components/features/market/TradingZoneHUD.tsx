@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, GripVertical, Lock, RotateCcw, Zap } from 'lucide-react';
+import { BarChart3, Bell, GripVertical, Lock, RotateCcw, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
-import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import type { TradingZoneCandle, TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import { computeTradingZoneReplayStats } from '@/utils/tradingZonePerformance';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
 import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
 import type { FootprintBreakoutVerdict } from '@/utils/footprintBreakoutEngine';
@@ -37,6 +38,8 @@ interface TradingZoneHUDProps {
     footprintVerdict?: FootprintBreakoutVerdict | null;
     showSpikeShield?: boolean;
     showSpikeNewsMarkers?: boolean;
+    candlesRef?: React.MutableRefObject<TradingZoneCandle[]>;
+    atrMultiplier?: number;
     trendFinderHudActive?: boolean;
     isProUser?: boolean;
     alertsEnabled: boolean;
@@ -78,6 +81,8 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     footprintVerdict = null,
     showSpikeShield = true,
     showSpikeNewsMarkers = true,
+    candlesRef,
+    atrMultiplier = 0.45,
     trendFinderHudActive = false,
     isProUser = true,
     alertsEnabled,
@@ -92,6 +97,16 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     onSyncToBot,
 }) => {
     const [collapsed, setCollapsed] = useState(() => isCompactPhone);
+    const [showReplayProof, setShowReplayProof] = useState(false);
+
+    const replayStats = useMemo(() => {
+        if (!showReplayProof || !candlesRef?.current) return null;
+        return computeTradingZoneReplayStats(
+            candlesRef.current,
+            atrMultiplier,
+            data?.spikeHazard?.newsSpikeMarkers
+        );
+    }, [showReplayProof, candlesRef, atrMultiplier, data?.calculatedAtBar, data?.spikeHazard?.newsSpikeMarkers?.length]);
 
     // Auto-collapse when switching into mobile portrait mode so the HUD never obscures candles
     useEffect(() => {
@@ -722,8 +737,72 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                         </div>
                     )}
 
-                    {/* Action Buttons: One-Click Alerts & Bot Sync */}
-                    <div className="grid grid-cols-3 gap-1 pt-0.5">
+                    {/* Collapsible Historical Signal Replay & Spike Shield Proof */}
+                    {showReplayProof && replayStats && (
+                        <div className={`rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] ${isCompactPhone ? 'p-1.5 text-[7.5px]' : 'p-2 text-[8.5px]'} space-y-1.5`}>
+                            <div className="flex items-center justify-between font-bold text-indigo-600 dark:text-indigo-300">
+                                <span>📊 Signal Replay ({replayStats.barsEvaluated} bars)</span>
+                                <span className="font-mono">{replayStats.totalSignals} setups</span>
+                            </div>
+                            <div className={`grid ${isCompactPhone ? 'grid-cols-2' : 'grid-cols-4'} gap-1 font-mono text-center bg-white/60 dark:bg-black/25 rounded p-1`}>
+                                <div>
+                                    <div className="text-[6.5px] text-slate-400 uppercase">Win%</div>
+                                    <div className={`font-bold ${replayStats.winRatePct >= 50 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                                        {replayStats.winRatePct}%
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="text-[6.5px] text-slate-400 uppercase">Net R</div>
+                                    <div className={`font-bold ${replayStats.netR >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                        {replayStats.netR >= 0 ? '+' : ''}{replayStats.netR}R
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="text-[6.5px] text-slate-400 uppercase">PF</div>
+                                    <div className="font-bold text-slate-700 dark:text-slate-200">{replayStats.profitFactor.toFixed(2)}</div>
+                                </div>
+                                <div>
+                                    <div className="text-[6.5px] text-slate-400 uppercase">MaxDD</div>
+                                    <div className="font-bold text-rose-600 dark:text-rose-400">-{replayStats.maxDrawdownR}R</div>
+                                </div>
+                            </div>
+                            {replayStats.equityCurve.length >= 2 && (() => {
+                                const pts = replayStats.equityCurve;
+                                const minV = Math.min(...pts, 0);
+                                const maxV = Math.max(...pts, 1);
+                                const span = Math.max(0.5, maxV - minV);
+                                const w = 220;
+                                const h = 28;
+                                const poly = pts
+                                    .map((v, idx) => {
+                                        const x = (idx / Math.max(1, pts.length - 1)) * w;
+                                        const y = h - ((v - minV) / span) * (h - 4) - 2;
+                                        return `${x.toFixed(1)},${y.toFixed(1)}`;
+                                    })
+                                    .join(' ');
+                                const isPositive = pts[pts.length - 1] >= 0;
+                                return (
+                                    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-7 overflow-visible">
+                                        <polyline
+                                            fill="none"
+                                            stroke={isPositive ? '#10b981' : '#f43f5e'}
+                                            strokeWidth="1.8"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            points={poly}
+                                        />
+                                    </svg>
+                                );
+                            })()}
+                            <div className="flex items-center justify-between text-[7.5px] text-slate-600 dark:text-slate-300 border-t border-indigo-500/20 pt-1">
+                                <span>🛡️ Vetoed {replayStats.spikeVetoCount} shocks (saved {replayStats.spikeVetoSavedLosses} SL)</span>
+                                <span>📰 {replayStats.newsCatalystCount} news</span>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Action Buttons: One-Click Alerts, Replay Proof & Bot Sync */}
+                    <div className={`grid ${isCompactPhone ? 'grid-cols-2' : 'grid-cols-4'} gap-1 pt-0.5`}>
                         {onCreatePriceAlert && (
                             <button
                                 type="button"
@@ -731,10 +810,10 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     e.stopPropagation();
                                     onCreatePriceAlert(data.breakoutZone.triggerPrice, 'Trading Zone Breakout');
                                 }}
-                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer`}
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.2px]' : 'px-1 py-1 text-[8px]'} rounded-md font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer`}
                             >
                                 <Bell className="w-2.5 h-2.5 shrink-0" />
-                                {isCompactPhone ? 'BRK' : 'Alert BRK'}
+                                BRK
                             </button>
                         )}
                         {onCreatePriceAlert && (
@@ -744,12 +823,28 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     e.stopPropagation();
                                     onCreatePriceAlert(data.breakdownZone.triggerPrice, 'Trading Zone Breakdown');
                                 }}
-                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors cursor-pointer`}
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.2px]' : 'px-1 py-1 text-[8px]'} rounded-md font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors cursor-pointer`}
                             >
                                 <Bell className="w-2.5 h-2.5 shrink-0" />
-                                {isCompactPhone ? 'BKD' : 'Alert BKD'}
+                                BKD
                             </button>
                         )}
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                setShowReplayProof((v) => !v);
+                            }}
+                            title="Toggle historical Signal Replay Win Rate, Net R, Equity Curve & Spike Shield saved count"
+                            className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.2px]' : 'px-1 py-1 text-[8px]'} rounded-md font-bold border transition-colors cursor-pointer ${
+                                showReplayProof
+                                    ? 'bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 border-indigo-400/50'
+                                    : 'bg-slate-200/70 dark:bg-white/5 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-white/10 hover:bg-indigo-500/15'
+                            }`}
+                        >
+                            <BarChart3 className="w-2.5 h-2.5 shrink-0" />
+                            Proof
+                        </button>
                         {onSyncToBot && (
                             <button
                                 type="button"
@@ -758,14 +853,14 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                     handleBotSync();
                                 }}
                                 title={isProUser ? 'Sync Breakout/Breakdown trigger to WallHunter Bot' : 'Pro plan required for Bot Sync'}
-                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.5px]' : 'px-1.5 py-1 text-[8.5px]'} rounded-md font-bold shadow-sm transition-colors cursor-pointer ${
+                                className={`flex items-center justify-center gap-0.5 ${isCompactPhone ? 'px-1 py-0.5 text-[7.2px]' : 'px-1 py-1 text-[8px]'} rounded-md font-bold shadow-sm transition-colors cursor-pointer ${
                                     isProUser
                                         ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
                                         : 'bg-slate-200 dark:bg-white/10 text-slate-600 dark:text-gray-300 hover:bg-slate-300 dark:hover:bg-white/15'
                                 }`}
                             >
                                 {isProUser ? <Zap className="w-2.5 h-2.5 shrink-0" /> : <Lock className="w-2.5 h-2.5 shrink-0" />}
-                                {isCompactPhone ? 'Sync' : 'Sync Bot'}
+                                Sync
                             </button>
                         )}
                     </div>

@@ -18,6 +18,7 @@ import { toast } from 'react-hot-toast';
 import { useMarketStore } from '@/store/marketStore';
 import { useBotStore, CLEAN_INDICATOR_SETTINGS } from '@/store/botStore';
 import { useUIStore } from '@/store/uiStore';
+import { useSettings } from '@/context/SettingsContext';
 import { useOpenOrders } from '@/hooks/useOpenOrders';
 import { useActivePosition } from '@/hooks/useActivePosition';
 import { useAdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
@@ -76,6 +77,9 @@ const OrderBookFloatingModal = lazy(() =>
     import('@/components/features/market/OrderBookFloatingModal').then(m => ({ default: m.OrderBookFloatingModal }))
 );
 const SmartStopBotModal = lazy(() => import('@/components/features/bots/SmartStopBotModal'));
+const WallHunterQuickStartModal = lazy(() =>
+    import('@/components/features/market/WallHunterQuickStartModal').then(m => ({ default: m.WallHunterQuickStartModal }))
+);
 
 // Main Page Component
 const OrderFlowHeatmap: React.FC = () => {
@@ -92,9 +96,23 @@ const OrderFlowHeatmap: React.FC = () => {
         removeBotForChart,
     } = useBotStore();
     const { orderFlowActiveTab: activeTab, setOrderFlowActiveTab: setActiveTab, setOrderFlowShowFootprint: setShowFootprint } = useUIStore();
+    const { userProfile } = useSettings();
+    const isProUser = Boolean(
+        userProfile?.is_superuser ||
+            userProfile?.is_pro ||
+            userProfile?.plan_tier === 'pro' ||
+            userProfile?.plan_tier === 'enterprise'
+    );
     const { settings: advancedMetrics, updateSettings: onAdvancedMetricsChange } = useAdvancedMetricsSettings();
 
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
+    const [isQuickStartOpen, setIsQuickStartOpen] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('cosmo_wallhunter_quickstart_done_v1') !== '1';
+        } catch {
+            return false;
+        }
+    });
     const [isEmergencySelling, setIsEmergencySelling] = useState(false); // NEW STATE
     const [isStoppingHudBot, setIsStoppingHudBot] = useState(false);
     const [isFloatingToolbarOpen, setIsFloatingToolbarOpen] = useState(false);
@@ -533,7 +551,7 @@ const OrderFlowHeatmap: React.FC = () => {
     const [workspacePreset, setWorkspacePreset] = useState<HeatmapWorkspacePreset>(() => {
         try {
             const saved = localStorage.getItem('cosmo_orderflow_workspace_preset_v1');
-            if (saved === 'scalping' || saved === 'wallhunter' || saved === 'clean') return saved;
+            if (saved === 'scalping' || saved === 'wallhunter' || saved === 'breakout_pro' || saved === 'clean') return saved;
         } catch {}
         return 'custom';
     });
@@ -927,6 +945,42 @@ const OrderFlowHeatmap: React.FC = () => {
                     localStorage.setItem('cosmo_orderflow_docked_dom_v1', 'false');
                 } catch {}
                 toast.success('WallHunter Mode: L2 Heatmap + VPVR + Trade Bubbles + Spoofing Radar');
+            } else if (preset === 'breakout_pro') {
+                handleActiveChartSettingsChange({
+                    ...activeChartSettings,
+                    showHeatmap: false,
+                    showVPVR: false,
+                    showFootprint: false,
+                    showCVD: true,
+                    showTradingZone: true,
+                    tradingZoneConfirmOnClose: true,
+                    tradingZoneL2Confluence: true,
+                    tradingZoneCvdFusion: true,
+                    tradingZoneLiqFusion: true,
+                    tradingZoneLiveForceArrow: true,
+                    tradingZoneShowPreBreakout: true,
+                    tradingZoneShowSlClusters: true,
+                    tradingZoneFootprintConfirm: true,
+                    tradingZoneSpikeShield: true,
+                    tradingZoneSpikeNewsMarkers: true,
+                    tradingZoneShowMtf: true,
+                    tradingZoneShowHud: true,
+                    tradingZoneEnableAlerts: true,
+                    tradingZoneVisualStyle: 'pro',
+                });
+                onAdvancedMetricsChange({
+                    showTradeBubbles: false,
+                    showSpoofingDetection: false,
+                });
+                setShowLastPriceLine(true);
+                setShowCrosshairDelta(true);
+                setIsDockedDomOpen(false);
+                try {
+                    localStorage.setItem('orderflow_show_last_price_line', 'true');
+                    localStorage.setItem('orderflow_show_crosshair_delta', 'true');
+                    localStorage.setItem('cosmo_orderflow_docked_dom_v1', 'false');
+                } catch {}
+                toast.success('🛡️ Safe Breakout Pro: Auto Trading Zone + Spike Hazard Shield + News Signals');
             } else {
                 handleActiveChartSettingsChange({
                     ...activeChartSettings,
@@ -1630,6 +1684,15 @@ const OrderFlowHeatmap: React.FC = () => {
                     onToggleSplit={handleToggleMobileSplit}
                     onRequestFullscreen={() => setMobileFullscreenReq((n) => n + 1)}
                     isTradingViewMode={mobileTradingViewMode}
+                    showTradingZone={Boolean(activeChartSettings.showTradingZone)}
+                    onToggleTradingZone={() => {
+                        setWorkspacePreset('custom');
+                        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+                        handleActiveChartSettingsChange({
+                            ...activeChartSettings,
+                            showTradingZone: !activeChartSettings.showTradingZone,
+                        });
+                    }}
                     onToggleTradingViewMode={setMobileTradingViewMode}
                     showHeatmap={Boolean(activeChartSettings.showHeatmap)}
                     showVPVR={Boolean(activeChartSettings.showVPVR)}
@@ -2238,6 +2301,7 @@ const OrderFlowHeatmap: React.FC = () => {
                     onToggleCrosshairDelta={handleToggleCrosshairDelta}
                     workspacePreset={workspacePreset}
                     onApplyWorkspacePreset={handleApplyWorkspacePreset}
+                    onOpenQuickStart={() => setIsQuickStartOpen(true)}
                     isDockedDomOpen={isDockedDomOpen}
                     onToggleDockedDom={handleToggleDockedDom}
                 />
@@ -2782,6 +2846,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         symbol={activeChart?.symbol || symbol}
                         workspacePreset={workspacePreset}
                         onApplyWorkspacePreset={handleApplyWorkspacePreset}
+                        onOpenQuickStart={() => setIsQuickStartOpen(true)}
                         hidePriceScale={hidePriceScale}
                         onToggleHidePriceScale={handleToggleHidePriceScale}
                         advancedMetrics={advancedMetrics}
@@ -3004,6 +3069,21 @@ const OrderFlowHeatmap: React.FC = () => {
                             updateChart(activeChartId, { symbol: nextSym });
                             toast.success(`Loaded ${nextSym} on ${activeChartLabel} chart`);
                         }}
+                    />
+                </Suspense>
+            )}
+
+            {/* Guided Quick-Start & 1-Click Workspace Presets */}
+            {isQuickStartOpen && (
+                <Suspense fallback={null}>
+                    <WallHunterQuickStartModal
+                        isOpen={isQuickStartOpen}
+                        symbol={activeChart?.symbol || symbol}
+                        activePreset={workspacePreset}
+                        isProUser={isProUser}
+                        onClose={() => setIsQuickStartOpen(false)}
+                        onApplyPreset={handleApplyWorkspacePreset}
+                        onLaunchWallHunterBot={() => setIsWallHunterOpen(true)}
                     />
                 </Suspense>
             )}

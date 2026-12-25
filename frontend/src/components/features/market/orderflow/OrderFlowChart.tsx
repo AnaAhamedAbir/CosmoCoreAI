@@ -3536,6 +3536,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             footprintVerdict={footprintVerdict}
                             showSpikeShield={isProUser && indicatorSettings.tradingZoneSpikeShield !== false}
                             showSpikeNewsMarkers={isProUser && indicatorSettings.tradingZoneSpikeNewsMarkers !== false}
+                            candlesRef={allCandlesRef}
+                            atrMultiplier={indicatorSettings.tradingZoneAtrMult ?? 0.45}
                             trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}
                             alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}

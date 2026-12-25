@@ -1773,6 +1773,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 if vetoed:
                     self._set_decision_status("blocked", f"Spike Hazard Veto: {veto_reason[:68]}")
                     self.logger.info(f"⛔ [Spike Hazard Veto] Blocked Futures {side.upper()} entry @ {current_mid_price:.6g}: {veto_reason}")
+                    if hasattr(self, "_send_spike_veto_alert"):
+                        asyncio.create_task(self._send_spike_veto_alert(side, current_mid_price, veto_reason))
                     return
             await self._execute_snipe_locked(
                 wall_price=wall_price,

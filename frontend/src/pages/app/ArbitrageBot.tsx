@@ -19,6 +19,8 @@ import ArbitrageConfigPanel from '@/components/features/arbitrage/ArbitrageConfi
 import SpreadTelemetryPanel from '@/components/features/arbitrage/SpreadTelemetryPanel';
 import ArbitrageTerminalAndRadar from '@/components/features/arbitrage/ArbitrageTerminalAndRadar';
 import LiveTradingConfirmModal from '@/components/features/arbitrage/LiveTradingConfirmModal';
+import { MobileArbitrageBotShell } from '@/components/features/arbitrage/MobileArbitrageBotShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import type {
     ApiKeyItem,
     ArbitrageOpportunityItem,
@@ -30,6 +32,7 @@ import type {
 const ArbitrageBot: React.FC = () => {
     const navigate = useNavigate();
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { globalExchange, globalSymbol } = useMarketStore();
 
     // Engine & Session State
@@ -527,18 +530,118 @@ const ArbitrageBot: React.FC = () => {
         setExchangeB(prevA);
     };
 
-    const handleApplyOpportunityPair = (symbol: string) => {
+    const handleApplyOpportunityPair = (symbol: string): boolean => {
         if (isRunning) {
             showToast('Stop the running engine before switching pairs.', 'warning');
-            return;
+            return false;
         }
         if (availablePairs.length > 0 && !availablePairs.includes(symbol)) {
             showToast(`${symbol} is not available on both ${exchangeA.toUpperCase()} and ${exchangeB.toUpperCase()}.`, 'warning');
-            return;
+            return false;
         }
         setPair(symbol);
         showToast(`Loaded ${symbol} into Arbitrage Config`, 'success');
+        return true;
     };
+
+    const confirmModal = (
+        <LiveTradingConfirmModal
+            isOpen={isLiveConfirmOpen}
+            pair={pair}
+            exchangeA={exchangeA}
+            exchangeB={exchangeB}
+            tradeSize={tradeSize}
+            minSpread={minSpread}
+            mode={mode}
+            isBusy={isStarting}
+            onConfirm={() => void executeStart()}
+            onCancel={() => setIsLiveConfirmOpen(false)}
+        />
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <>
+                <MobileArbitrageBotShell
+                    isRunning={isRunning}
+                    isStarting={isStarting}
+                    isStopping={isStopping}
+                    isPaperTrading={isPaperTrading}
+                    setIsPaperTrading={setIsPaperTrading}
+                    wsStatus={wsStatus}
+                    quota={quota}
+                    autoBalance={autoBalance}
+                    setAutoBalance={setAutoBalance}
+                    strategy={strategy}
+                    setStrategy={setStrategy}
+                    mode={mode}
+                    setMode={setMode}
+                    minSpread={minSpread}
+                    setMinSpread={setMinSpread}
+                    tradeSize={tradeSize}
+                    setTradeSize={setTradeSize}
+                    feeExA={feeExA}
+                    setFeeExA={setFeeExA}
+                    feeExB={feeExB}
+                    setFeeExB={setFeeExB}
+                    isTrailingStopEnabled={isTrailingStopEnabled}
+                    setIsTrailingStopEnabled={setIsTrailingStopEnabled}
+                    trailingStop={trailingStop}
+                    setTrailingStop={setTrailingStop}
+                    isSorEnabled={isSorEnabled}
+                    setIsSorEnabled={setIsSorEnabled}
+                    sorThreshold={sorThreshold}
+                    setSorThreshold={setSorThreshold}
+                    exchangeA={exchangeA}
+                    setExchangeA={setExchangeA}
+                    exchangeB={exchangeB}
+                    setExchangeB={setExchangeB}
+                    apiKeyA={apiKeyA}
+                    setApiKeyA={setApiKeyA}
+                    apiKeyB={apiKeyB}
+                    setApiKeyB={setApiKeyB}
+                    pair={pair}
+                    setPair={setPair}
+                    availableExchanges={availableExchanges}
+                    apiProfiles={apiProfiles}
+                    availablePairs={availablePairs}
+                    isLoadingPairs={isLoadingPairs}
+                    pairsError={pairsError}
+                    spread={spread}
+                    estProfit={estProfit}
+                    estNetSpread={estNetSpread}
+                    isProfitable={isProfitable}
+                    livePriceA={livePriceA}
+                    livePriceB={livePriceB}
+                    spreadHistory={spreadHistory}
+                    balanceA={balanceA}
+                    balanceB={balanceB}
+                    sessionTradesCount={sessionTradesCount}
+                    sessionRealizedPnl={sessionRealizedPnl}
+                    virtualBalance={virtualBalance}
+                    syncedTotalEquity={syncedTotalEquity}
+                    logs={logs}
+                    onClearLogs={() => setLogs([])}
+                    opportunities={opportunities}
+                    isLoadingOpportunities={isLoadingOpportunities}
+                    opportunitiesError={opportunitiesError}
+                    onRefreshPairs={() => void loadCommonPairs()}
+                    onSwapExchanges={handleSwapExchanges}
+                    onRefreshOpportunities={() => void loadOpportunities()}
+                    onApplyOpportunityPair={handleApplyOpportunityPair}
+                    onStartClick={handleStartClick}
+                    onStopClick={handleStopClick}
+                    onNavigateBilling={() =>
+                        navigate(`${getPathFromView(AppView.SETTINGS)}/billing`)
+                    }
+                    onNavigateApiKeys={() =>
+                        navigate(`${getPathFromView(AppView.SETTINGS)}/api-keys`)
+                    }
+                />
+                {confirmModal}
+            </>
+        );
+    }
 
     return (
         <div className="space-y-6 pb-10 relative min-h-full">
@@ -657,18 +760,7 @@ const ArbitrageBot: React.FC = () => {
                 </div>
             </div>
 
-            <LiveTradingConfirmModal
-                isOpen={isLiveConfirmOpen}
-                pair={pair}
-                exchangeA={exchangeA}
-                exchangeB={exchangeB}
-                tradeSize={tradeSize}
-                minSpread={minSpread}
-                mode={mode}
-                isBusy={isStarting}
-                onConfirm={() => void executeStart()}
-                onCancel={() => setIsLiveConfirmOpen(false)}
-            />
+            {confirmModal}
         </div>
     );
 };

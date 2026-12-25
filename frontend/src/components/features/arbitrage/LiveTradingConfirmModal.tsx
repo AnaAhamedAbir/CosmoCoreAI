@@ -1,6 +1,8 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import Button from '@/components/common/Button';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface LiveTradingConfirmModalProps {
     isOpen: boolean;
@@ -27,15 +29,24 @@ const LiveTradingConfirmModal: React.FC<LiveTradingConfirmModalProps> = ({
     onConfirm,
     onCancel,
 }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     if (!isOpen) return null;
 
-    return (
+    const modalNode = (
         <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+                    : 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in'
+            }
             onClick={onCancel}
         >
             <div
-                className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0A0F1C] border border-amber-500/40 p-6 shadow-2xl space-y-4"
+                className={
+                    isPhoneMobileUI
+                        ? 'w-full max-w-md rounded-t-3xl bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-amber-500/40 p-5 pb-[max(20px,env(safe-area-inset-bottom))] shadow-2xl space-y-4'
+                        : 'w-full max-w-md rounded-2xl bg-white dark:bg-[#0A0F1C] border border-amber-500/40 p-6 shadow-2xl space-y-4'
+                }
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="flex items-start justify-between gap-3">
@@ -100,6 +111,11 @@ const LiveTradingConfirmModal: React.FC<LiveTradingConfirmModalProps> = ({
             </div>
         </div>
     );
+
+    if (isPhoneMobileUI && typeof document !== 'undefined') {
+        return createPortal(modalNode, document.body);
+    }
+    return modalNode;
 };
 
 export default LiveTradingConfirmModal;

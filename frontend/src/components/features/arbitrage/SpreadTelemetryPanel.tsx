@@ -10,6 +10,7 @@ import {
     YAxis,
 } from 'recharts';
 import { Activity, ArrowRight, RefreshCw } from 'lucide-react';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import type { ExchangeBalanceResult } from '@/services/settings';
 import type { SpreadSample } from './types';
 
@@ -46,11 +47,12 @@ const SpreadTelemetryPanel: React.FC<SpreadTelemetryPanelProps> = ({
     balanceA,
     balanceB,
 }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isHit = spread >= minSpread && spread > 0;
     const progressPct = Math.max(0, Math.min(100, minSpread > 0 ? (spread / (minSpread * 1.5)) * 100 : 0));
 
     return (
-        <section className="rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-white/10 p-5 sm:p-6 shadow-sm space-y-6">
+        <section className={`rounded-2xl bg-white dark:bg-[#070B14] border border-slate-200 dark:border-white/10 ${isPhoneMobileUI ? 'p-3.5 space-y-3.5' : 'p-5 sm:p-6 space-y-6'} shadow-sm`}>
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-white/10">
                 <div className="flex items-center gap-2.5">
@@ -187,7 +189,7 @@ const SpreadTelemetryPanel: React.FC<SpreadTelemetryPanelProps> = ({
                 ) : (
                     <div className="h-44 w-full">
                         <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={spreadHistory} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                            <AreaChart data={spreadHistory} margin={{ top: 8, right: 8, left: isPhoneMobileUI ? -4 : -16, bottom: 0 }}>
                                 <defs>
                                     <linearGradient id="arbSpreadGrad" x1="0" y1="0" x2="0" y2="1">
                                         <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.35} />
@@ -202,6 +204,7 @@ const SpreadTelemetryPanel: React.FC<SpreadTelemetryPanelProps> = ({
                                     axisLine={false}
                                 />
                                 <YAxis
+                                    width={isPhoneMobileUI ? 48 : 60}
                                     tick={{ fontSize: 10, fill: '#94a3b8' }}
                                     tickLine={false}
                                     axisLine={false}

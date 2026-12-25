@@ -29,13 +29,30 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import html as html_lib
 import json
 import logging
 import math
+import re
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_summary(raw: Any, max_len: int = 420) -> Optional[str]:
+    if not raw:
+        return None
+    txt = _HTML_TAG_RE.sub(" ", str(raw))
+    txt = html_lib.unescape(txt)
+    txt = " ".join(txt.split()).strip()
+    if not txt:
+        return None
+    if len(txt) > max_len:
+        return txt[: max_len - 1].rstrip() + "…"
+    return txt
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -457,6 +474,10 @@ def _correlate_spike_news_candles(
                     "reaction_bias": r_bias,
                     "actual": ev.get("actual"),
                     "forecast": ev.get("forecast"),
+                    "summary": _clean_summary(
+                        f"Scheduled {ev.get('impact') or 'High'}-impact macroeconomic release ({ev.get('event') or 'Macro Event'}). "
+                        f"Actual: {ev.get('actual') or 'Pending'} | Forecast: {ev.get('forecast') or '--'} | Previous: {ev.get('previous') or '--'}."
+                    ),
                     "url": None,
                     "event_time": ev_ts,
                 }
@@ -513,6 +534,7 @@ def _correlate_spike_news_candles(
                     "reaction_bias": r_bias,
                     "actual": None,
                     "forecast": None,
+                    "summary": _clean_summary(item.get("summary") or item.get("body") or item.get("description")),
                     "url": item.get("url"),
                     "event_time": n_ts,
                 }
@@ -536,6 +558,7 @@ def _correlate_spike_news_candles(
                     "reaction_bias": "NEUTRAL",
                     "actual": None,
                     "forecast": None,
+                    "summary": f"Unscheduled rapid {'upward' if direction == 'PUMP' else 'downward'} orderflow shock ({move_atr_ratio:.1f}× ATR, {move_pct:+.2f}%) with no matching RSS/Macro headline in window — typically driven by liquidity sweep, cascade liquidation, or whale market order.",
                     "url": None,
                     "event_time": t_sec,
                 }
@@ -821,6 +844,7 @@ class SpikeHazardService:
                         {
                             "id": f"ccpub_{entry.get('id') or pub_ts}",
                             "title": title,
+                            "summary": _clean_summary(entry.get("body")),
                             "source": str(src_info.get("name") or entry.get("source") or "CryptoCompare"),
                             "url": entry.get("url") or entry.get("guid"),
                             "sentiment": v["label"],
@@ -858,6 +882,7 @@ class SpikeHazardService:
                             {
                                 "id": f"db_{r.id}",
                                 "title": r.title.strip(),
+                                "summary": _clean_summary(r.description),
                                 "source": r.source or "News Archive",
                                 "url": r.link,
                                 "sentiment": v["label"],
@@ -933,6 +958,7 @@ class SpikeHazardService:
                     {
                         "id": item.get("id"),
                         "title": title,
+                        "summary": _clean_summary(item.get("summary") or item.get("body") or item.get("description")),
                         "source": item.get("source") or "Live Wire",
                         "url": item.get("url"),
                         "sentiment": str(raw_sent),

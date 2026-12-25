@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { BarChart3, Bell, GripVertical, Lock, RotateCcw, Zap } from 'lucide-react';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import type { TradingZoneCandle, TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import type { SpikeNewsMarker } from '@/utils/spikeHazardEngine';
 import { computeTradingZoneReplayStats } from '@/utils/tradingZonePerformance';
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
 import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
@@ -52,6 +53,7 @@ interface TradingZoneHUDProps {
     onCreatePriceAlert?: (price: number, label: string) => void;
     onSnapPrice?: (price: number, label: string) => void;
     onSyncToBot?: (payload: TradingZoneBotSyncPayload) => void;
+    onOpenNewsMarker?: (marker: SpikeNewsMarker) => void;
 }
 
 const formatCompactUsd = (val: number): string => {
@@ -95,6 +97,7 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     onCreatePriceAlert,
     onSnapPrice,
     onSyncToBot,
+    onOpenNewsMarker,
 }) => {
     const [collapsed, setCollapsed] = useState(() => isCompactPhone);
     const [showReplayProof, setShowReplayProof] = useState(false);
@@ -527,20 +530,27 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                                 const sentLow = String(latestMk.sentiment || 'Neutral').toLowerCase();
                                 const sentTag = sentLow.includes('pos') ? '🟢+' : sentLow.includes('neg') ? '🔴-' : '⚪';
                                 return (
-                                    <div
-                                        className={`flex flex-col gap-0.5 text-[7.5px] text-sky-700 dark:text-sky-300 ${showSpikeShield ? 'border-t border-current/15 pt-0.5' : ''}`}
-                                        title={`${latestMk.source} · ${latestMk.sentiment} · ${latestMk.reactionLabel}: ${latestMk.title}`}
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            onOpenNewsMarker?.(latestMk);
+                                        }}
+                                        className={`w-full text-left flex flex-col gap-0.5 text-[7.5px] text-sky-700 dark:text-sky-300 rounded hover:bg-sky-500/15 px-1 py-0.5 transition-colors cursor-pointer ${showSpikeShield ? 'border-t border-current/15 pt-1' : ''}`}
+                                        title={`Click to read details · ${latestMk.source} · ${latestMk.sentiment} · ${latestMk.reactionLabel}: ${latestMk.title}`}
                                     >
                                         <div className="flex items-center justify-between gap-1 font-bold">
                                             <span className="truncate">
                                                 {sentTag} {latestMk.reactionLabel} ({latestMk.movePct >= 0 ? '+' : ''}{latestMk.movePct}%)
                                             </span>
-                                            <span className="font-mono opacity-80 shrink-0">{data.spikeHazard!.newsSpikeMarkers.length} marked</span>
+                                            <span className="font-mono opacity-90 shrink-0 underline decoration-dotted">
+                                                {data.spikeHazard!.newsSpikeMarkers.length} · Read ›
+                                            </span>
                                         </div>
                                         <div className="truncate opacity-90">
                                             {latestMk.title}
                                         </div>
-                                    </div>
+                                    </button>
                                 );
                             })()}
                         </div>

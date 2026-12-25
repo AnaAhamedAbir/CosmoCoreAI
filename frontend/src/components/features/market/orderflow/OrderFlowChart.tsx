@@ -45,8 +45,10 @@ import { calculateBollingerBands, BollingerBandsDataPoint, calculateRSI, TrendFi
 import { TrendFinderRenderer } from '@/components/features/market/TrendFinderRenderer';
 import { TrendFinderHUD } from '@/components/features/market/TrendFinderHUD';
 import { TrendMtfConfluence } from '@/utils/adaptiveTrendPro';
-import { TradingZoneRenderer } from '@/components/features/market/TradingZoneRenderer';
+import { TradingZoneRenderer, type SpikeNewsHitBox } from '@/components/features/market/TradingZoneRenderer';
 import { TradingZoneHUD, TradingZoneBotSyncPayload } from '@/components/features/market/TradingZoneHUD';
+import { SpikeNewsDetailModal } from '@/components/features/market/SpikeNewsDetailModal';
+import type { SpikeNewsMarker } from '@/utils/spikeHazardEngine';
 import { LiveOrderFlowForceRenderer } from '@/components/features/market/LiveOrderFlowForceRenderer';
 import { StopLossClusterRenderer } from '@/components/features/market/StopLossClusterRenderer';
 import { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
@@ -508,6 +510,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         rects: [],
         updatedAtMs: 0,
     });
+    const newsMarkerHitBoxesRef = useRef<SpikeNewsHitBox[]>([]);
+    const [selectedSpikeNews, setSelectedSpikeNews] = useState<SpikeNewsMarker | null>(null);
+    useEffect(() => {
+        setSelectedSpikeNews(null);
+    }, [symbol, interval]);
     const handleSlClustersCanvasUpdate = useCallback(() => {
         slClustersRedrawRef.current?.();
     }, []);
@@ -998,8 +1005,52 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 crosshairBtnRef.current.style.display = 'none';
                 crosshairPriceRef.current = null;
             }
+            // Pointer cursor feedback when hovering over a clickable News/Macro marker on canvas
+            if (chartContainerRef.current) {
+                const pt = param?.point;
+                const hitBoxes = newsMarkerHitBoxesRef.current;
+                const hoveringNews = Boolean(
+                    pt &&
+                        hitBoxes.length > 0 &&
+                        hitBoxes.some((b) => pt.x >= b.x1 && pt.x <= b.x2 && pt.y >= b.y1 && pt.y <= b.y2)
+                );
+                chartContainerRef.current.style.cursor = hoveringNews ? 'pointer' : '';
+            }
         });
         chart.subscribeClick((param: any) => {
+            // 1. Check clickable News/Macro Spike Markers (canvas dot or badge pill) FIRST — works on both Desktop & Mobile tap!
+            const pt = param?.point;
+            const hitBoxes = newsMarkerHitBoxesRef.current;
+            if (pt && hitBoxes.length > 0) {
+                const directHit = hitBoxes.find(
+                    (b) => pt.x >= b.x1 && pt.x <= b.x2 && pt.y >= b.y1 && pt.y <= b.y2
+                );
+                if (directHit) {
+                    setSelectedSpikeNews(directHit.marker);
+                    return;
+                }
+            }
+            // Fallback: tapping directly on a candle that has a News/Macro marker when Spike News Markers are enabled
+            if (
+                indicatorSettingsRef.current.showTradingZone &&
+                indicatorSettingsRef.current.tradingZoneSpikeNewsMarkers !== false
+            ) {
+                const tzMarkers = latestTradingZoneResultRef.current?.spikeHazard?.newsSpikeMarkers;
+                if (Array.isArray(tzMarkers) && tzMarkers.length > 0 && param?.time !== undefined && param?.time !== null) {
+                    const clickedT = Number(param.time);
+                    const normClicked = clickedT > 10_000_000_000 ? Math.floor(clickedT / 1000) : Math.floor(clickedT);
+                    const barMatch = tzMarkers.find((m) => {
+                        const mt = Number(m.candleTime);
+                        const normMt = mt > 10_000_000_000 ? Math.floor(mt / 1000) : Math.floor(mt);
+                        return normMt === normClicked;
+                    });
+                    if (barMatch && !showFootprintRef.current) {
+                        setSelectedSpikeNews(barMatch);
+                        return;
+                    }
+                }
+            }
+
             if (!showFootprintRef.current || !orderFlowConfigRef.current.showInspectorCard) return;
             let targetTime: number | null = param?.time !== undefined && param?.time !== null ? Number(param.time) : null;
             if ((targetTime === null || !Number.isFinite(targetTime)) && param?.point?.x !== undefined) {
@@ -3157,6 +3208,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             formatPrice={formatDisplayPrice}
                             tradePillBoxesRef={tradePillBoxesRef}
                             sharedIndicatorRectsRef={tzSharedIndicatorRectsRef}
+                            newsMarkerHitBoxesRef={newsMarkerHitBoxesRef}
                             registerRedrawRef={tradingZoneRedrawRef}
                         />
                     )}
@@ -3550,6 +3602,18 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             onCreatePriceAlert={onCreateDeltaPriceAlert}
                             onSnapPrice={handleTradingZoneSnapPrice}
                             onSyncToBot={handleTradingZoneSyncToBot}
+                            onOpenNewsMarker={setSelectedSpikeNews}
+                        />
+                    )}
+                    {selectedSpikeNews && (
+                        <SpikeNewsDetailModal
+                            marker={selectedSpikeNews}
+                            allMarkers={tradingZoneData?.spikeHazard?.newsSpikeMarkers || []}
+                            symbol={symbol}
+                            formatPrice={formatDisplayPrice}
+                            onClose={() => setSelectedSpikeNews(null)}
+                            onSelectMarker={setSelectedSpikeNews}
+                            onSnapPrice={handleTradingZoneSnapPrice}
                         />
                     )}
                     {indicatorSettings.showEMA && isActiveChart && indicatorSettings.emaShowHud !== false && emaCloudData?.telemetry && (

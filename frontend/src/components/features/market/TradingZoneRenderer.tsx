@@ -11,6 +11,7 @@ import { CanvasRenderingTarget2D } from 'fancy-canvas';
 import { useTheme } from '@/context/ThemeContext';
 import { isChartDisposed, safeDetachPrimitive } from '@/utils/chartLifecycle';
 import type { TradingZoneMtfConfluence, TradingZoneResult } from '@/utils/tradingZonePro';
+import type { SpikeNewsMarker } from '@/utils/spikeHazardEngine';
 import {
     resolveIndicatorPillPlacement,
     type OccupiedTradePillBox,
@@ -18,6 +19,14 @@ import {
 } from '@/utils/chartPillCollision';
 
 export type TradingZoneVisualStyle = 'minimal' | 'clean' | 'pro';
+
+export interface SpikeNewsHitBox {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    marker: SpikeNewsMarker;
+}
 
 interface TradingZoneRendererProps {
     chart: IChartApi | null;
@@ -38,6 +47,7 @@ interface TradingZoneRendererProps {
     formatPrice?: (price: number) => string;
     tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
     sharedIndicatorRectsRef?: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }>;
+    newsMarkerHitBoxesRef?: React.MutableRefObject<SpikeNewsHitBox[]>;
     registerRedrawRef?: React.MutableRefObject<(() => void) | null>;
 }
 
@@ -297,11 +307,15 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             isDark,
             formatPrice,
             sharedIndicatorRectsRef,
+            newsMarkerHitBoxesRef,
         } = this._primitive;
 
         if (!chart || !series || !visible || !data) {
             if (sharedIndicatorRectsRef) {
                 sharedIndicatorRectsRef.current = { rects: [], updatedAtMs: Date.now() };
+            }
+            if (newsMarkerHitBoxesRef) {
+                newsMarkerHitBoxesRef.current = [];
             }
             return;
         }
@@ -1173,6 +1187,10 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         }
 
         // 6D. Exness-style Historical & Live News/Macro Candle Attribution Markers (with Sentiment & Reaction Signal)
+        const hitBoxesRef = this._primitive.newsMarkerHitBoxesRef;
+        if (hitBoxesRef) {
+            hitBoxesRef.current = [];
+        }
         if (this._primitive.showSpikeNewsMarkers && spikeHazard && spikeHazard.newsSpikeMarkers.length > 0 && !isMinimal) {
             const newsFont = isMobileCompact
                 ? '700 6.6px Inter, system-ui, sans-serif'
@@ -1236,6 +1254,18 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.stroke();
                 ctx.restore();
 
+                // Record generous click/tap hit box around anchor dot
+                if (hitBoxesRef) {
+                    const dotPad = isMobileCompact ? 14 : 11;
+                    hitBoxesRef.current.push({
+                        x1: mx - dotPad,
+                        y1: dotY - dotPad,
+                        x2: mx + dotPad,
+                        y2: dotY + dotPad,
+                        marker: mk,
+                    });
+                }
+
                 const sentIcon = isPosSent ? '🟢' : isNegSent ? '🔴' : '⚪';
                 const catIcon = mk.category === 'MACRO' ? '📅' : mk.category === 'NEWS' ? '📰' : '⚡';
                 const signPct = `${mk.movePct >= 0 ? '+' : ''}${mk.movePct.toFixed(1)}%`;
@@ -1286,6 +1316,17 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 );
                 if (!overlaps) {
                     placedZoneRects.push(candidateRect);
+                    // Record generous click/tap hit box around drawn badge pill
+                    if (hitBoxesRef) {
+                        const pad = isMobileCompact ? 8 : 5;
+                        hitBoxesRef.current.push({
+                            x1: candidateRect.x1 - pad,
+                            y1: candidateRect.y1 - pad,
+                            x2: candidateRect.x2 + pad,
+                            y2: candidateRect.y2 + pad,
+                            marker: mk,
+                        });
+                    }
                     // Crisp vertical connector stem from candle dot to badge
                     ctx.save();
                     ctx.setLineDash([2, 2]);
@@ -1747,6 +1788,7 @@ class TradingZonePrimitive implements ISeriesPrimitive {
     formatPrice: (price: number) => string = defaultFormatPrice;
     tradePillBoxesRef: React.MutableRefObject<OccupiedTradePillBox[]> | null = null;
     sharedIndicatorRectsRef: React.MutableRefObject<{ rects: PillScreenRect[]; updatedAtMs: number }> | null = null;
+    newsMarkerHitBoxesRef: React.MutableRefObject<SpikeNewsHitBox[]> | null = null;
 
     private _requestUpdate?: () => void;
     private _paneView: TradingZonePaneView;
@@ -1795,6 +1837,7 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
     formatPrice = defaultFormatPrice,
     tradePillBoxesRef,
     sharedIndicatorRectsRef,
+    newsMarkerHitBoxesRef,
     registerRedrawRef,
 }) => {
     const { theme } = useTheme();
@@ -1822,6 +1865,9 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         return () => {
             if (sharedIndicatorRectsRef) {
                 sharedIndicatorRectsRef.current = { rects: [], updatedAtMs: Date.now() };
+            }
+            if (newsMarkerHitBoxesRef) {
+                newsMarkerHitBoxesRef.current = [];
             }
             if (registerRedrawRef) {
                 registerRedrawRef.current = null;
@@ -1854,6 +1900,7 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         primitive.formatPrice = formatPrice;
         primitive.tradePillBoxesRef = tradePillBoxesRef ?? null;
         primitive.sharedIndicatorRectsRef = sharedIndicatorRectsRef ?? null;
+        primitive.newsMarkerHitBoxesRef = newsMarkerHitBoxesRef ?? null;
         primitive.updateAllViews();
     }, [
         chart,
@@ -1875,6 +1922,7 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         formatPrice,
         tradePillBoxesRef,
         sharedIndicatorRectsRef,
+        newsMarkerHitBoxesRef,
     ]);
 
     return null;

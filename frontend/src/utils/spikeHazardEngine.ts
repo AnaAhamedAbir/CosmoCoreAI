@@ -52,6 +52,7 @@ export interface SpikeNewsMarker {
     reactionBias: 'LONG' | 'SHORT' | 'NEUTRAL';
     actual?: string | null;
     forecast?: string | null;
+    summary?: string | null;
     url?: string | null;
     eventTime: number;
 }
@@ -98,6 +99,9 @@ export interface SpikeNewsItemInput {
     id?: string;
     title?: string;
     content?: string;
+    summary?: string | null;
+    body?: string | null;
+    description?: string | null;
     source?: string;
     url?: string | null;
     sentiment?: string;
@@ -509,6 +513,7 @@ function correlateSpikeNewsCandles(
                 ...rx,
                 actual: matchedMacro.ev.actual ?? null,
                 forecast: matchedMacro.ev.forecast ?? null,
+                summary: `Scheduled ${matchedMacro.ev.impact || 'High'}-impact macroeconomic release (${matchedMacro.ev.event || 'Macro Event'}). Actual: ${matchedMacro.ev.actual ?? 'Pending'} | Forecast: ${matchedMacro.ev.forecast ?? '--'} | Previous: ${matchedMacro.ev.previous ?? '--'}.`,
                 url: null,
                 eventTime: matchedMacro.ts,
             });
@@ -565,6 +570,7 @@ function correlateSpikeNewsCandles(
                 ...rx,
                 actual: null,
                 forecast: null,
+                summary: matchedNews.item.summary ?? matchedNews.item.body ?? matchedNews.item.description ?? null,
                 url: matchedNews.item.url ?? null,
                 eventTime: matchedNews.ts,
             });
@@ -586,6 +592,7 @@ function correlateSpikeNewsCandles(
                 reactionBias: 'NEUTRAL',
                 actual: null,
                 forecast: null,
+                summary: `Unscheduled rapid ${direction === 'PUMP' ? 'upward' : 'downward'} orderflow shock (${moveAtrRatio.toFixed(1)}× ATR, ${movePct >= 0 ? '+' : ''}${movePct.toFixed(2)}%) — typically triggered by liquidity vacuum sweep, cascade liquidation, or large whale market order.`,
                 url: null,
                 eventTime: tSec,
             });

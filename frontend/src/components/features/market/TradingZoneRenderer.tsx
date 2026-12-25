@@ -143,22 +143,24 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
         ctx.save();
         ctx.font = font;
         const tw = ctx.measureText(text).width;
-        const accentW = compact ? 2 : 2.5;
-        const accentGap = compact ? 3 : 4.5;
-        const padRight = compact ? 2 : 3;
-        const h = compact ? 11 : 14;
-        const w = Math.ceil(accentW + accentGap + tw + padRight);
+        const padX = compact ? 4.5 : 7;
+        const h = compact ? 13 : 17;
+        const radius = compact ? 4 : 5.5;
+        const w = Math.ceil(tw + padX * 2);
+        const top = y - h / 2;
 
-        // Minimalist left color tick (no background box or border)
-        ctx.fillStyle = borderColor;
-        ctx.fillRect(x, y - h * 0.36, accentW, h * 0.72);
+        // Transparent interior (zero background fill) + crisp rounded border
+        this._drawRoundedRect(ctx, x, top, w, h, radius);
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = compact ? 0.8 : 1;
+        ctx.stroke();
 
         // Crisp theme-aware text (White in Dark mode, Black in Light mode)
         ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.95)';
         ctx.shadowBlur = compact ? 2.5 : 3.5;
         ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, x + accentW + accentGap, y + 0.3);
+        ctx.fillText(text, x + padX, y + 0.3);
         ctx.restore();
         return w;
     }
@@ -220,15 +222,24 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
     ) {
         ctx.save();
         if (alpha < 1) ctx.globalAlpha = alpha;
-        const accentW = compact ? 2 : 2.5;
-        const padLeft = accentW + (compact ? 3 : 5);
-        const padRight = compact ? 2 : 4;
-        const h = compact ? 12 : 16;
+        const padLeft = compact ? 5.5 : 8.5;
+        const padRight = compact ? 4.5 : 7;
+        const h = compact ? 13 : 18;
         const top = y - h / 2;
+        const r = compact ? 4 : 6;
 
-        // Clean borderless left color tick only (zero background capsule / border clutter)
+        // Left accent stripe clipped to capsule + crisp hairline rim border (zero background fill)
+        ctx.save();
+        this._drawRoundedRect(ctx, x, top, w, h, r);
+        ctx.clip();
         ctx.fillStyle = borderColor;
-        ctx.fillRect(x, y - h * 0.36, accentW, h * 0.72);
+        ctx.fillRect(x, top, compact ? 2 : 2.5, h);
+        ctx.restore();
+
+        this._drawRoundedRect(ctx, x, top, w, h, r);
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = compact ? 0.8 : 1;
+        ctx.stroke();
 
         // Crisp halo shadow keeps title & price razor-sharp over candles in both Dark & Light themes
         ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.94)' : 'rgba(255, 255, 255, 0.96)';
@@ -1243,12 +1254,13 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
                 ctx.save();
                 ctx.font = newsFont;
-                const estW = Math.ceil(ctx.measureText(labelText).width + 4);
+                const newsPadX = isMobileCompact ? 4.5 : 6.5;
+                const estW = Math.ceil(ctx.measureText(labelText).width + newsPadX * 2);
                 ctx.restore();
 
                 const pillX = clampY(Math.round(mx - estW / 2), 6, Math.max(6, width - estW - 6));
                 const pillY = clampY(
-                    isPump ? dotY - (isMobileCompact ? 13 : 16) : dotY + (isMobileCompact ? 13 : 16),
+                    isPump ? dotY - (isMobileCompact ? 14 : 18) : dotY + (isMobileCompact ? 14 : 18),
                     12,
                     height - 12
                 );
@@ -1267,7 +1279,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 );
                 if (!overlaps) {
                     placedZoneRects.push(candidateRect);
-                    // Record generous click/tap hit box around clean text label
+                    // Record generous click/tap hit box around outlined text pill
                     if (hitBoxesRef) {
                         const pad = isMobileCompact ? 8 : 5;
                         hitBoxesRef.current.push({
@@ -1278,25 +1290,31 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                             marker: mk,
                         });
                     }
-                    // Subtle vertical connector stem from candle dot to text
+                    // Subtle vertical connector stem from candle dot to border
                     ctx.save();
                     ctx.setLineDash([2, 2]);
-                    ctx.strokeStyle = isDark ? 'rgba(248, 250, 252, 0.35)' : 'rgba(15, 23, 42, 0.30)';
+                    ctx.strokeStyle = dotColor;
+                    ctx.globalAlpha = 0.72;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(mx, dotY);
-                    ctx.lineTo(mx, isPump ? pillY + newsPillH / 2 - 1 : pillY - newsPillH / 2 + 1);
+                    ctx.lineTo(mx, isPump ? pillY + newsPillH / 2 : pillY - newsPillH / 2);
                     ctx.stroke();
                     ctx.restore();
 
-                    // Minimalist theme-aware text only (White in Dark mode, Black in Light mode)
+                    // Transparent pill interior + crisp colored border + theme-aware text (White in Dark, Black in Light)
                     ctx.save();
+                    this._drawRoundedRect(ctx, pillX, pillY - newsPillH / 2, estW, newsPillH, isMobileCompact ? 4 : 5);
+                    ctx.strokeStyle = dotColor;
+                    ctx.lineWidth = isMobileCompact ? 0.8 : 1;
+                    ctx.stroke();
+
                     ctx.font = newsFont;
                     ctx.textBaseline = 'middle';
                     ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.95)';
                     ctx.shadowBlur = isMobileCompact ? 2.5 : 3.5;
                     ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
-                    ctx.fillText(labelText, pillX + 2, pillY + 0.4);
+                    ctx.fillText(labelText, pillX + newsPadX, pillY + 0.4);
                     ctx.restore();
                 }
             }

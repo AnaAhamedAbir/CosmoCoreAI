@@ -349,6 +349,8 @@ export interface IndicatorSettings {
     tradingZoneShowPreBreakout?: boolean;
     tradingZoneShowSlClusters?: boolean;
     tradingZoneFootprintConfirm?: boolean;
+    tradingZoneSpikeShield?: boolean;
+    tradingZoneSpikeNewsMarkers?: boolean;
     tradingZoneShowHud?: boolean;
     tradingZoneEnableAlerts?: boolean;
     tradingZoneVisualStyle?: 'minimal' | 'clean' | 'pro';

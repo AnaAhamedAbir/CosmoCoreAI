@@ -881,6 +881,14 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
         self.trading_zone_footprint_confirm = bool(new_config.get("trading_zone_footprint_confirm", True))
         updates.append(f"Trading Zone Footprint X-Ray Confirm: {'ON' if self.trading_zone_footprint_confirm else 'OFF'}")
 
+    if "trading_zone_spike_veto" in new_config and bool(new_config["trading_zone_spike_veto"]) != getattr(self, "trading_zone_spike_veto", True):
+        self.trading_zone_spike_veto = bool(new_config.get("trading_zone_spike_veto", True))
+        updates.append(f"Trading Zone Spike Hazard Veto: {'ON' if self.trading_zone_spike_veto else 'OFF'}")
+
+    if "trading_zone_spike_veto_threshold" in new_config and new_config["trading_zone_spike_veto_threshold"] != getattr(self, "trading_zone_spike_veto_threshold", 72):
+        self.trading_zone_spike_veto_threshold = max(45, min(95, int(new_config.get("trading_zone_spike_veto_threshold") or 72)))
+        updates.append(f"Trading Zone Spike Veto Threshold: {self.trading_zone_spike_veto_threshold}%")
+
     def _start_tz_listener_serialized(bot_obj, prev_task):
         listener = getattr(bot_obj, "trading_zone_listener", None)
         if not listener:
@@ -919,6 +927,8 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
                     anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
                     use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
+                    enable_spike_veto=getattr(self, "trading_zone_spike_veto", True),
+                    spike_veto_threshold=getattr(self, "trading_zone_spike_veto_threshold", 72),
                 )
             else:
                 self.trading_zone_tracker.update_config(
@@ -934,6 +944,8 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
                     use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
                     anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
                     use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
+                    enable_spike_veto=getattr(self, "trading_zone_spike_veto", True),
+                    spike_veto_threshold=getattr(self, "trading_zone_spike_veto_threshold", 72),
                     reset=True,
                 )
             old_task = getattr(self, "_trading_zone_task", None)
@@ -963,6 +975,8 @@ def apply_common_config_updates(self, new_config: dict, updates: List[str]):
             use_sl_clusters=getattr(self, "trading_zone_use_sl_clusters", True),
             anti_stop_hunt_sl=getattr(self, "trading_zone_anti_stop_hunt_sl", True),
             use_footprint_confirm=getattr(self, "trading_zone_footprint_confirm", True),
+            enable_spike_veto=getattr(self, "trading_zone_spike_veto", True),
+            spike_veto_threshold=getattr(self, "trading_zone_spike_veto_threshold", 72),
             reset=tz_reset_needed,
         )
         if getattr(self, "enable_trading_zone", False):

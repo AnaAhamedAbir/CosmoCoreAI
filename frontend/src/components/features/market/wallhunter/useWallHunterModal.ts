@@ -329,6 +329,8 @@ export function useWallHunterModal({
         tradingZoneUseSlClusters: true,
         tradingZoneAntiStopHuntSl: true,
         tradingZoneFootprintConfirm: true,
+        tradingZoneSpikeVeto: true,
+        tradingZoneSpikeVetoThreshold: 72 as number | '',
 
         // --- NEW: Auto Fibo TP ---
         enableAutoFiboTp: true,
@@ -625,6 +627,8 @@ export function useWallHunterModal({
                             tradingZoneUseSlClusters: c.trading_zone_use_sl_clusters !== undefined ? Boolean(c.trading_zone_use_sl_clusters) : true,
                             tradingZoneAntiStopHuntSl: c.trading_zone_anti_stop_hunt_sl !== undefined ? Boolean(c.trading_zone_anti_stop_hunt_sl) : true,
                             tradingZoneFootprintConfirm: c.trading_zone_footprint_confirm !== undefined ? Boolean(c.trading_zone_footprint_confirm) : true,
+                            tradingZoneSpikeVeto: c.trading_zone_spike_veto !== undefined ? Boolean(c.trading_zone_spike_veto) : true,
+                            tradingZoneSpikeVetoThreshold: c.trading_zone_spike_veto_threshold !== undefined ? c.trading_zone_spike_veto_threshold : 72,
 
                             // Auto Fibo TP
                             enableAutoFiboTp: c.enable_auto_fibo_tp !== undefined ? c.enable_auto_fibo_tp : true,
@@ -893,6 +897,7 @@ export function useWallHunterModal({
                         const chartLiveForce = indSnap?.tradingZoneLiveForceArrow !== false;
                         const chartSlClusters = indSnap?.tradingZoneShowSlClusters !== false;
                         const chartFpConfirm = indSnap?.tradingZoneFootprintConfirm !== false;
+                        const chartSpikeShield = indSnap?.tradingZoneSpikeShield !== false;
                         setForm(prev => ({
                             ...prev,
                             enableTradingZone: true,
@@ -907,6 +912,7 @@ export function useWallHunterModal({
                             tradingZoneUseSlClusters: chartSlClusters,
                             tradingZoneAntiStopHuntSl: chartSlClusters,
                             tradingZoneFootprintConfirm: chartFpConfirm,
+                            tradingZoneSpikeVeto: chartSpikeShield,
                             positionDirection: symbol.includes(':') ? pendingTzSync.bias : prev.positionDirection,
                         }));
                         if (symbol.includes(':')) {
@@ -1098,6 +1104,7 @@ export function useWallHunterModal({
         const chartLiveForce = indSnapLive?.tradingZoneLiveForceArrow !== false;
         const chartSlClusters = indSnapLive?.tradingZoneShowSlClusters !== false;
         const chartFpConfirm = indSnapLive?.tradingZoneFootprintConfirm !== false;
+        const chartSpikeShield = indSnapLive?.tradingZoneSpikeShield !== false;
         setForm(prev => ({
             ...prev,
             enableTradingZone: true,
@@ -1112,6 +1119,7 @@ export function useWallHunterModal({
             tradingZoneUseSlClusters: chartSlClusters,
             tradingZoneAntiStopHuntSl: chartSlClusters,
             tradingZoneFootprintConfirm: chartFpConfirm,
+            tradingZoneSpikeVeto: chartSpikeShield,
             positionDirection: symbol.includes(':') ? pendingTzSyncLive.bias : prev.positionDirection,
         }));
         if (symbol.includes(':')) {
@@ -1760,6 +1768,8 @@ export function useWallHunterModal({
                     trading_zone_use_sl_clusters: isProUser ? form.tradingZoneUseSlClusters !== false : false,
                     trading_zone_anti_stop_hunt_sl: isProUser ? form.tradingZoneAntiStopHuntSl !== false : false,
                     trading_zone_footprint_confirm: isProUser ? form.tradingZoneFootprintConfirm !== false : false,
+                    trading_zone_spike_veto: isProUser ? form.tradingZoneSpikeVeto !== false : false,
+                    trading_zone_spike_veto_threshold: Math.max(45, Math.min(95, toSafeInt(form.tradingZoneSpikeVetoThreshold, 72))),
 
                     enable_auto_fibo_tp: form.enableAutoFiboTp,
                     auto_fibo_target_level: form.autoFiboTargetLevel,

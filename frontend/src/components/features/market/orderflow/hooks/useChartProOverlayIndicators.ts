@@ -15,6 +15,7 @@ import { applyTradingZoneOrderFlowFusion } from '@/utils/tradingZoneOrderFlowFus
 import type { LiveOrderFlowForceSnapshot } from '@/utils/liveOrderFlowForce';
 import type { StopLossClusterMap } from '@/utils/stopLossClusterModel';
 import type { FootprintBreakoutVerdict } from '@/utils/footprintBreakoutEngine';
+import { computeSpikeHazard, type SpikeNewsContextData } from '@/utils/spikeHazardEngine';
 import { intervalToSec, sanitizeAndSortCandles } from '@/utils/candleTime';
 import { formatDisplayPrice, startStaggeredInterval } from '../orderFlowHelpers';
 
@@ -63,6 +64,7 @@ export interface UseChartProOverlayIndicatorsParams {
     liveForceRef?: React.MutableRefObject<LiveOrderFlowForceSnapshot | null>;
     slClustersRef?: React.MutableRefObject<StopLossClusterMap | null>;
     footprintVerdictRef?: React.MutableRefObject<FootprintBreakoutVerdict | null>;
+    spikeNewsRef?: React.MutableRefObject<SpikeNewsContextData | null>;
     setFiboData: React.Dispatch<React.SetStateAction<FibonacciData | null>>;
     setIchimokuData: React.Dispatch<React.SetStateAction<IchimokuProResult | null>>;
     setTrendFinderData: React.Dispatch<React.SetStateAction<TrendFinderResult | null>>;
@@ -116,6 +118,7 @@ export function useChartProOverlayIndicators({
     liveForceRef,
     slClustersRef,
     footprintVerdictRef,
+    spikeNewsRef,
     setFiboData,
     setIchimokuData,
     setTrendFinderData,
@@ -709,6 +712,8 @@ export function useChartProOverlayIndicators({
         const tzUseLiveForce = isProUser && indicatorSettings.tradingZoneLiveForceArrow !== false;
         const tzUseSlClusters = isProUser && indicatorSettings.tradingZoneShowSlClusters !== false;
         const tzUseFpConfirm = isProUser && indicatorSettings.tradingZoneFootprintConfirm !== false;
+        const tzUseSpikeShield = isProUser && indicatorSettings.tradingZoneSpikeShield !== false;
+        const tzUseSpikeNews = isProUser && indicatorSettings.tradingZoneSpikeNewsMarkers !== false;
 
         const ctxKey = `${exchange}:${symbol.toUpperCase()}:${interval}`;
         const coreParamKey = `${tzLookback}:${tzSensitivity}:${tzAtrMult}:${tzConfirmOnClose ? 1 : 0}`;
@@ -943,8 +948,12 @@ export function useChartProOverlayIndicators({
             const fpSig = fpVerdictSnap && fpVerdictSnap.isRealCluster
                 ? `${fpVerdictSnap.verdict}:${fpVerdictSnap.scoreAdj}:${fpVerdictSnap.pocPosition}:${Math.round(fpVerdictSnap.deltaFinishPct / 5)}`
                 : '0';
+            const spikeNewsSnap = (tzUseSpikeShield || tzUseSpikeNews) ? (spikeNewsRef?.current ?? null) : null;
+            const spikeNewsSig = spikeNewsSnap
+                ? `${spikeNewsSnap.fetchedAt}:${spikeNewsSnap.macroEvents.length}:${spikeNewsSnap.newsItems.length}`
+                : '0';
             const ofSig = isProUser
-                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdPrev.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmDiv}:${gmBias}:${gmPhase}|${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${Math.round(gmPoolsUsdSum / 1000)}:${gmShortPx.toPrecision(5)}:${gmLongPx.toPrecision(5)}:${gmShortTot}:${gmLongTot}|${tzUseLiveForce ? 1 : 0}:${lfSig}|${tzUseSlClusters ? 1 : 0}:${slSig}|${tzUseFpConfirm ? 1 : 0}:${fpSig}`
+                ? `${tzUseCvd ? 1 : 0}:${cvdLen}:${cvdLast.toFixed(2)}:${cvdPrev.toFixed(2)}:${cvdMetaRef.current?.divergence || ''}:${gmDiv}:${gmBias}:${gmPhase}|${tzUseLiq ? 1 : 0}:${gmPoolsLen}:${Math.round(gmPoolsUsdSum / 1000)}:${gmShortPx.toPrecision(5)}:${gmLongPx.toPrecision(5)}:${gmShortTot}:${gmLongTot}|${tzUseLiveForce ? 1 : 0}:${lfSig}|${tzUseSlClusters ? 1 : 0}:${slSig}|${tzUseFpConfirm ? 1 : 0}:${fpSig}|${tzUseSpikeShield ? 1 : 0}:${tzUseSpikeNews ? 1 : 0}:${spikeNewsSig}`
                 : '';
             // Refresh on candle version change, opportunistic Order-Flow change, or throttled L2 interval
             if (
@@ -967,7 +976,7 @@ export function useChartProOverlayIndicators({
                 confirmOnClose: tzConfirmOnClose,
                 orderbook: tzUseL2 ? liveOrderbookRef.current : null,
             });
-            const result = isProUser && (tzUseCvd || tzUseLiq || tzUseLiveForce || tzUseSlClusters || tzUseFpConfirm)
+            let result = isProUser && (tzUseCvd || tzUseLiq || tzUseLiveForce || tzUseSlClusters || tzUseFpConfirm)
                 ? applyTradingZoneOrderFlowFusion(baseResult, {
                     cvdData: tzUseCvd ? cvdDataRef.current : null,
                     cvdMeta: tzUseCvd ? cvdMetaRef.current : null,
@@ -984,6 +993,24 @@ export function useChartProOverlayIndicators({
                     timeframe: interval,
                 })
                 : baseResult;
+
+            if (result && isProUser && (tzUseSpikeShield || tzUseSpikeNews)) {
+                const spikeHazard = computeSpikeHazard({
+                    candles,
+                    currentPrice: result.currentPrice,
+                    atr: result.atr,
+                    squeezeScore: result.squeezeScore,
+                    isSqueezing: result.isSqueezing,
+                    orderbook: tzUseL2 ? liveOrderbookRef.current : null,
+                    liveForce: liveForceSnap,
+                    slClusterMap: slClusterSnap,
+                    godModeData: tzUseLiq ? autoFiboLiveRef.current.godModeData : null,
+                    macroEvents: spikeNewsSnap?.macroEvents,
+                    newsItems: spikeNewsSnap?.newsItems,
+                    enableNewsMarkers: tzUseSpikeNews,
+                });
+                result = { ...result, spikeHazard };
+            }
             latestTradingZoneResultRef.current = result;
 
             if (result) {
@@ -1018,6 +1045,7 @@ export function useChartProOverlayIndicators({
                     result.events.length,
                     result.latestEvent ? `${result.latestEvent.time}:${result.latestEvent.kind}:${result.latestEvent.confidence}` : '',
                     result.historicalZones.length,
+                    result.spikeHazard ? `${result.spikeHazard.hazardLevel}:${result.spikeHazard.hazardScore}:${result.spikeHazard.flashShockActive ? 1 : 0}:${result.spikeHazard.macroBlackoutActive ? 1 : 0}:${result.spikeHazard.dangerZones.length}:${result.spikeHazard.newsSpikeMarkers.length}` : '0',
                 ].join('|');
 
                 if (tzSig !== lastTradingZoneSigRef.current) {
@@ -1077,6 +1105,19 @@ export function useChartProOverlayIndicators({
                             }
                         }
                     }
+
+                    // Sudden Spike / Flash-Shock / Macro Blackout NO-TRADE warning toast (throttled per zone/bar)
+                    const sh = result.spikeHazard;
+                    if (tzUseSpikeShield && sh && sh.shouldVeto) {
+                        const shKey = `${symbol.toUpperCase()}:${interval}:SPIKE_VETO:${sh.flashShockActive ? 'FLASH' : sh.macroBlackoutActive ? 'MACRO' : 'HAZARD'}:${result.evaluatedBarTime ?? result.activeZone.startTime}`;
+                        if (tradingZoneInitedRef.current && lastAlertedTradingZoneRef.current !== shKey) {
+                            lastAlertedTradingZoneRef.current = shKey;
+                            const topReason = sh.reasons[0] ? ` · ${sh.reasons[0]}` : '';
+                            toast.error(`${symbol.toUpperCase()} (${interval}) · ${sh.headline}${topReason}`, {
+                                duration: 5000,
+                            });
+                        }
+                    }
                 }
                 tradingZoneInitedRef.current = true;
             } else {
@@ -1115,6 +1156,8 @@ export function useChartProOverlayIndicators({
         indicatorSettings.tradingZoneLiveForceArrow,
         indicatorSettings.tradingZoneShowSlClusters,
         indicatorSettings.tradingZoneFootprintConfirm,
+        indicatorSettings.tradingZoneSpikeShield,
+        indicatorSettings.tradingZoneSpikeNewsMarkers,
         candlesReadyTick,
         symbol,
         exchange,

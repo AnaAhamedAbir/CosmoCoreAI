@@ -466,8 +466,9 @@ class BotManager:
                     tz_atr = config.get('trading_zone_atr_multiplier', 0.45)
                     tz_conf = config.get('trading_zone_min_confidence', 62)
                     tz_fake = "ON" if config.get('trading_zone_enable_fakeout', True) else "OFF"
+                    tz_veto = f"ON({config.get('trading_zone_spike_veto_threshold', 72)}%)" if config.get('trading_zone_spike_veto', True) else "OFF"
                     dynamic_logs.append(
-                        f"🎯 Auto Trading Zone: TF:{tz_tf} | LB:{tz_lb} | Sens:{tz_sens} | ATRx:{tz_atr} | MinConf:{tz_conf}% | Fakeout:{tz_fake}"
+                        f"🎯 Auto Trading Zone: TF:{tz_tf} | LB:{tz_lb} | Sens:{tz_sens} | ATRx:{tz_atr} | MinConf:{tz_conf}% | Fakeout:{tz_fake} | SpikeVeto:{tz_veto}"
                     )
                 
                 # Risk Pct | TSL

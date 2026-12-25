@@ -158,6 +158,15 @@ class TradingZoneStandaloneListener:
                         except Exception as fp_err:
                             logger.debug(f"[TradingZone] Footprint X-Ray fetch skipped for {active_symbol}: {fp_err}")
 
+                    macro_events = None
+                    if getattr(self.tracker, "enable_spike_veto", True):
+                        try:
+                            from app.services.spike_hazard_service import spike_hazard_service
+                            ctx = await spike_hazard_service.fetch_news_macro_context(active_symbol)
+                            macro_events = ctx.get("macro_events")
+                        except Exception as sh_err:
+                            logger.debug(f"[TradingZone] Spike hazard macro context skipped for {active_symbol}: {sh_err}")
+
                     await asyncio.to_thread(
                         self.tracker.update,
                         klines,
@@ -166,6 +175,7 @@ class TradingZoneStandaloneListener:
                         sl_cluster_map,
                         None,
                         fp_candles,
+                        macro_events,
                     )
                     self.last_candle_time = latest_time
 

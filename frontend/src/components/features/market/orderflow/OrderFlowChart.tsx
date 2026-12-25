@@ -101,6 +101,7 @@ import { useChartProOverlayIndicators } from './hooks/useChartProOverlayIndicato
 import { useLiveOrderFlowForce } from './hooks/useLiveOrderFlowForce';
 import { useStopLossClusters } from './hooks/useStopLossClusters';
 import { useFootprintBreakoutConfirm } from './hooks/useFootprintBreakoutConfirm';
+import { useSpikeNewsContext } from '@/hooks/useSpikeNewsContext';
 import type { OccupiedTradePillBox, PillScreenRect } from '@/utils/chartPillCollision';
 import { useWallAndBotLines } from './hooks/useWallAndBotLines';
 import { useChartOrderDrag } from './hooks/useChartOrderDrag';
@@ -351,7 +352,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             isProUser &&
             symbol.includes(':') &&
             indicatorSettings.showTradingZone &&
-            (indicatorSettings.tradingZoneShowSlClusters !== false || indicatorSettings.tradingZoneLiqFusion !== false)
+            (indicatorSettings.tradingZoneShowSlClusters !== false ||
+                indicatorSettings.tradingZoneLiqFusion !== false ||
+                indicatorSettings.tradingZoneSpikeShield !== false)
         );
     const godModeData = useGodModeData(
         symbol,
@@ -469,6 +472,12 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
     const tzFootprintConfirmEnabled = Boolean(
         isProUser && indicatorSettings.showTradingZone && indicatorSettings.tradingZoneFootprintConfirm !== false
     );
+    const tzSpikeNewsEnabled = Boolean(
+        isProUser &&
+            indicatorSettings.showTradingZone &&
+            (indicatorSettings.tradingZoneSpikeShield !== false || indicatorSettings.tradingZoneSpikeNewsMarkers !== false)
+    );
+    const { spikeNewsRef } = useSpikeNewsContext(symbol, tzSpikeNewsEnabled, isProUser);
     const { liveForceRef, liveForceSnapshot } = useLiveOrderFlowForce({
         enabled: tzLiveForceEnabled,
         symbol,
@@ -2580,6 +2589,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         liveForceRef,
         slClustersRef,
         footprintVerdictRef,
+        spikeNewsRef,
         setFiboData,
         setIchimokuData,
         setTrendFinderData,
@@ -3117,6 +3127,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             showFakeouts={indicatorSettings.tradingZoneShowFakeouts !== false}
                             showHistorical={Boolean(indicatorSettings.tradingZoneShowHistorical)}
                             showHud={isActiveChart && indicatorSettings.tradingZoneShowHud !== false}
+                            showSpikeShield={isProUser && indicatorSettings.tradingZoneSpikeShield !== false}
+                            showSpikeNewsMarkers={isProUser && indicatorSettings.tradingZoneSpikeNewsMarkers !== false}
                             visualStyle={indicatorSettings.tradingZoneVisualStyle || 'pro'}
                             isThermalGuard={isThermalGuard}
                             isCompactPhone={deviceProfile.isPhoneMobileUI}
@@ -3505,6 +3517,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             slClusterMap={slClusterMap}
                             showFootprintConfirm={tzFootprintConfirmEnabled}
                             footprintVerdict={footprintVerdict}
+                            showSpikeShield={isProUser && indicatorSettings.tradingZoneSpikeShield !== false}
+                            showSpikeNewsMarkers={isProUser && indicatorSettings.tradingZoneSpikeNewsMarkers !== false}
                             trendFinderHudActive={Boolean(indicatorSettings.showTrendFinder && indicatorSettings.trendFinderShowHud !== false && trendFinderData)}
                             isProUser={isProUser}
                             alertsEnabled={indicatorSettings.tradingZoneEnableAlerts !== false}

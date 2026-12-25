@@ -594,6 +594,48 @@ export const TrendAndZoneProSection = React.memo<TrendAndZoneProSectionProps>(({
                                                 {!isProUser && <Lock className="w-2 h-2" />}PRO
                                             </span>
                                         </label>
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                isProUser
+                                                    ? 'Pro plan: Detects thin L2 Air-Pockets, Liq/SL Cascade Magnets, Wall Pulling & Live Flash-Shocks to mark No-Trade Spike Risk Zones'
+                                                    : 'Upgrade to Pro to unlock Spike Hazard Shield'
+                                            }
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneSpikeShield !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneSpikeShield: settings.tradingZoneSpikeShield === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">Spike Hazard Shield</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-rose-500/15 text-rose-600 dark:text-rose-300">SHIELD</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
+                                        <label
+                                            className={`flex items-center group col-span-2 ${!isProUser ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            title={
+                                                isProUser
+                                                    ? 'Pro plan: Exness-style News & Macro Event markers on abnormal spike/dump candles + pre-news blackout shield'
+                                                    : 'Upgrade to Pro to unlock News Spike Candle Markers'
+                                            }
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={!isProUser}
+                                                checked={isProUser && settings.tradingZoneSpikeNewsMarkers !== false}
+                                                onChange={() => onSettingsChange({ ...settings, tradingZoneSpikeNewsMarkers: settings.tradingZoneSpikeNewsMarkers === false })}
+                                                className="w-3.5 h-3.5 text-brand-primary bg-white border-gray-300 rounded focus:ring-brand-primary cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span className="ml-1.5 text-[10px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-brand-primary">News Spike Markers</span>
+                                            <span className="ml-1 text-[8px] px-1 rounded font-bold bg-sky-500/15 text-sky-600 dark:text-sky-300">NEWS</span>
+                                            <span className="ml-1 inline-flex items-center gap-0.5 text-[8px] px-1 rounded font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                                {!isProUser && <Lock className="w-2 h-2" />}PRO
+                                            </span>
+                                        </label>
                                     </div>
 
                                     {isProUser && settings.tradingZoneLiqFusion !== false && !settings.showLiquidationHeatmap && (

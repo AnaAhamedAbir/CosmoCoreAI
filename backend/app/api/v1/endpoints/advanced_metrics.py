@@ -747,6 +747,7 @@ async def get_auto_trading_zone(
     enable_live_force: bool = Query(True, description="Include Real-Time Limit + Aggressive Flow Force boost (Pro)"),
     enable_sl_clusters: bool = Query(True, description="Include Hybrid Estimated Stop-Loss Clusters (Pro)"),
     enable_footprint_confirm: bool = Query(True, description="Include Footprint X-Ray Breakout Confirmation & Trap Veto (Pro)"),
+    enable_spike_hazard: bool = Query(True, description="Include Spike Hazard & News/Macro No-Trade Shield (Pro)"),
     current_user: Optional[models.User] = Depends(get_optional_current_user),
 ):
     """Get Auto Trading Zone, Volatility Squeeze, Breakout/Breakdown Corridors & Fakeout Trap intelligence."""
@@ -765,6 +766,7 @@ async def get_auto_trading_zone(
         eff_live_force = bool(enable_live_force) if pro_unlocked else False
         eff_sl_clusters = bool(enable_sl_clusters) if pro_unlocked else False
         eff_fp_confirm = bool(enable_footprint_confirm) if pro_unlocked else False
+        eff_spike_hazard = bool(enable_spike_hazard) if pro_unlocked else False
         raw_mtf = str(mtf_timeframe).strip() if (pro_unlocked and mtf_timeframe) else None
         eff_mtf = (raw_mtf if raw_mtf == "1M" else raw_mtf.lower()) if raw_mtf else None
 
@@ -779,7 +781,7 @@ async def get_auto_trading_zone(
         cache_key = (
             f"adv_trading_zone:{internal_ex}:{norm_sym}:{clean_tf}:{eff_lookback}:"
             f"{clean_sens}:{atr_multiplier:.4f}:{eff_mtf or 'none'}:"
-            f"{int(eff_ob)}:{int(include_historical)}:{int(confirm_on_close)}:{int(eff_live_force)}:{int(eff_sl_clusters)}:{int(eff_fp_confirm)}:{int(pro_unlocked)}"
+            f"{int(eff_ob)}:{int(include_historical)}:{int(confirm_on_close)}:{int(eff_live_force)}:{int(eff_sl_clusters)}:{int(eff_fp_confirm)}:{int(eff_spike_hazard)}:{int(pro_unlocked)}"
         )
         redis = redis_manager.get_redis()
         if redis:
@@ -805,6 +807,7 @@ async def get_auto_trading_zone(
             enable_live_force=eff_live_force,
             enable_sl_clusters=eff_sl_clusters,
             enable_footprint_confirm=eff_fp_confirm,
+            enable_spike_hazard=eff_spike_hazard,
         )
         meta = dict(result.get("meta") or {})
         meta["plan_tier"] = plan_tier
@@ -827,4 +830,46 @@ async def get_auto_trading_zone(
         return payload
     except Exception as e:
         logger.error(f"Failed to calculate Trading Zone for {symbol}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get(
+    "/spike-news-context",
+    response_model=Dict[str, Any],
+    dependencies=[Depends(rate_limit_by_ip("advanced_metrics_spike_news", max_requests=60, window_seconds=60))],
+)
+async def get_spike_news_context(
+    symbol: str = Query("BTC/USDT", description="Trading pair"),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
+):
+    """Get cached Macroeconomic Calendar + timestamped Crypto News for Spike Candle Attribution (Pro)."""
+    try:
+        plan_tier = resolve_user_plan_tier(current_user) if current_user is not None else "free"
+        plan_limits = PLAN_CATALOG.get(plan_tier, PLAN_CATALOG["free"])
+        pro_unlocked = bool(getattr(plan_limits, "smart_sr_pro_enabled", False)) or bool(
+            getattr(current_user, "is_superuser", False) if current_user is not None else False
+        )
+        if not pro_unlocked:
+            return {
+                "status": "success",
+                "pro_unlocked": False,
+                "data": {"symbol": symbol, "macro_events": [], "news_items": [], "fetched_at": 0},
+                "meta": {
+                    "plan_tier": plan_tier,
+                    "pro_unlocked": False,
+                    "entitlement_notice": "Pro plan required for Spike Hazard Shield & News Candle Attribution.",
+                },
+            }
+
+        from app.services.spike_hazard_service import spike_hazard_service
+
+        ctx = await spike_hazard_service.fetch_news_macro_context(symbol)
+        return {
+            "status": "success",
+            "pro_unlocked": True,
+            "data": ctx,
+            "meta": {"plan_tier": plan_tier, "pro_unlocked": True},
+        }
+    except Exception as e:
+        logger.warning(f"Failed to fetch spike news context for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

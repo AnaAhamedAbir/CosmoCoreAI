@@ -499,6 +499,12 @@ export const sanitizeIndicatorSettings = (settings: IndicatorSettings): Indicato
         tradingZoneFootprintConfirm: typeof settings.tradingZoneFootprintConfirm === 'boolean'
             ? settings.tradingZoneFootprintConfirm
             : true,
+        tradingZoneSpikeShield: typeof settings.tradingZoneSpikeShield === 'boolean'
+            ? settings.tradingZoneSpikeShield
+            : true,
+        tradingZoneSpikeNewsMarkers: typeof settings.tradingZoneSpikeNewsMarkers === 'boolean'
+            ? settings.tradingZoneSpikeNewsMarkers
+            : true,
         tradingZoneShowHud: settings.tradingZoneShowHud !== false,
         tradingZoneEnableAlerts: settings.tradingZoneEnableAlerts !== false,
         tradingZoneVisualStyle: (['minimal', 'clean', 'pro'].includes(String(settings.tradingZoneVisualStyle))
@@ -839,6 +845,8 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
         tradingZoneShowPreBreakout: true,
         tradingZoneShowSlClusters: true,
         tradingZoneFootprintConfirm: true,
+        tradingZoneSpikeShield: true,
+        tradingZoneSpikeNewsMarkers: true,
         tradingZoneShowHud: true,
         tradingZoneEnableAlerts: true,
         tradingZoneVisualStyle: 'pro',
@@ -886,6 +894,8 @@ export const CLEAN_INDICATOR_SETTINGS: IndicatorSettings = sanitizeIndicatorSett
     tradingZoneShowPreBreakout: true,
     tradingZoneShowSlClusters: true,
     tradingZoneFootprintConfirm: true,
+    tradingZoneSpikeShield: true,
+    tradingZoneSpikeNewsMarkers: true,
 });
 
 export const useBotStore = create<BotState>()(

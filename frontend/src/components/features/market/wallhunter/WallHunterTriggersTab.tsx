@@ -1288,6 +1288,52 @@ export const WallHunterTriggersTab: React.FC<WallHunterTriggersTabProps> = ({
                                                 <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneFootprintConfirm !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
                                             </div>
                                         </div>
+                                        <div
+                                            className={`col-span-2 flex flex-col gap-1.5 p-1.5 rounded-lg transition-colors ${
+                                                !isProUser
+                                                    ? 'bg-white/[0.03] border border-amber-500/25 opacity-70 cursor-not-allowed'
+                                                    : form.tradingZoneSpikeVeto !== false
+                                                        ? 'bg-rose-500/15 border border-rose-500/40 cursor-pointer'
+                                                        : 'bg-white/5 border border-white/10 cursor-pointer'
+                                            }`}
+                                            onClick={() => {
+                                                if (!isProUser) {
+                                                    toast.error('Spike Hazard & News-Shock Veto requires a Pro or Enterprise plan.');
+                                                    return;
+                                                }
+                                                handleFormChange('tradingZoneSpikeVeto', !(form.tradingZoneSpikeVeto !== false));
+                                            }}
+                                        >
+                                            <div className="flex items-center justify-between">
+                                                <div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-[9.5px] font-black text-rose-300 uppercase">⛔ Spike Hazard &amp; Macro Veto Shield</span>
+                                                        <span className={`inline-flex items-center gap-0.5 text-[8px] px-1 py-0.25 rounded font-bold border ${isProUser ? 'bg-rose-500/15 text-rose-300 border-rose-500/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                                                            {!isProUser && <Lock className="w-2 h-2" />}
+                                                            PRO
+                                                        </span>
+                                                    </div>
+                                                    <span className="text-[8.5px] text-gray-400 block">Blocks bot entries in Air-Pockets, Cascade Magnets, Flash-Shocks &amp; High-Impact Macro Windows</span>
+                                                </div>
+                                                <div className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${isProUser && form.tradingZoneSpikeVeto !== false ? 'bg-rose-500' : 'bg-gray-700'}`}>
+                                                    <div className={`w-3 h-3 bg-white rounded-full transform transition-transform ${isProUser && form.tradingZoneSpikeVeto !== false ? 'translate-x-3' : 'translate-x-0'}`}></div>
+                                                </div>
+                                            </div>
+                                            {isProUser && form.tradingZoneSpikeVeto !== false && (
+                                                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10" onClick={(e) => e.stopPropagation()}>
+                                                    <span className="text-[8.5px] text-rose-200 font-bold uppercase">Veto Risk Threshold % (45-95)</span>
+                                                    <input
+                                                        type="number"
+                                                        min={45}
+                                                        max={95}
+                                                        className="w-16 bg-[#000000] border border-rose-500/35 rounded px-1.5 py-0.5 text-white text-[10px] font-mono font-bold outline-none text-right focus:border-rose-400"
+                                                        value={form.tradingZoneSpikeVetoThreshold ?? 72}
+                                                        onChange={(e) => handleFormChange('tradingZoneSpikeVetoThreshold', parseIntInput(e.target.value))}
+                                                        onBlur={() => handleFormChange('tradingZoneSpikeVetoThreshold', Math.max(45, Math.min(95, toSafeInt(form.tradingZoneSpikeVetoThreshold, 72))))}
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
                                 )}
                             </div>

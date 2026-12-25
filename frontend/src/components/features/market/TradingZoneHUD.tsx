@@ -35,6 +35,8 @@ interface TradingZoneHUDProps {
     slClusterMap?: StopLossClusterMap | null;
     showFootprintConfirm?: boolean;
     footprintVerdict?: FootprintBreakoutVerdict | null;
+    showSpikeShield?: boolean;
+    showSpikeNewsMarkers?: boolean;
     trendFinderHudActive?: boolean;
     isProUser?: boolean;
     alertsEnabled: boolean;
@@ -74,6 +76,8 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
     slClusterMap = null,
     showFootprintConfirm = false,
     footprintVerdict = null,
+    showSpikeShield = true,
+    showSpikeNewsMarkers = true,
     trendFinderHudActive = false,
     isProUser = true,
     alertsEnabled,
@@ -472,6 +476,49 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             formatPrice={formatPrice}
                             onSnapPrice={onSnapPrice}
                         />
+                    )}
+
+                    {/* Spike Hazard Shield & Exness-Style News Attribution Strip */}
+                    {isProUser && data.spikeHazard && data.spikeHazard.active && (showSpikeShield || (showSpikeNewsMarkers && data.spikeHazard.newsSpikeMarkers.length > 0)) && (
+                        <div
+                            className={`flex flex-col gap-1 rounded-lg border ${isCompactPhone ? 'p-1 text-[7.5px]' : 'p-1.5 text-[8.5px]'} ${
+                                showSpikeShield && data.spikeHazard.hazardLevel === 'NO_TRADE'
+                                    ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-200'
+                                    : showSpikeShield && data.spikeHazard.hazardLevel === 'CAUTION'
+                                        ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-200'
+                                        : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                        >
+                            {showSpikeShield && (
+                                <>
+                                    <div className="flex items-center justify-between gap-1 font-bold">
+                                        <span className="truncate">{data.spikeHazard.headline}</span>
+                                        <span className="font-mono shrink-0">{data.spikeHazard.hazardScore}%</span>
+                                    </div>
+                                    {data.spikeHazard.reasons.length > 0 && (
+                                        <div className="text-[7.5px] opacity-90 leading-tight truncate" title={data.spikeHazard.reasons.join(' · ')}>
+                                            {data.spikeHazard.reasons[0]}
+                                        </div>
+                                    )}
+                                    {data.spikeHazard.upcomingMacro && (
+                                        <div className="text-[7.5px] font-semibold text-purple-600 dark:text-purple-300 truncate">
+                                            📅 {data.spikeHazard.upcomingMacro.title} ({data.spikeHazard.upcomingMacro.minutesAway >= 0 ? `in ${Math.round(data.spikeHazard.upcomingMacro.minutesAway)}m` : `${Math.round(data.spikeHazard.upcomingMacro.minutesAway)}m ago`})
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                            {showSpikeNewsMarkers && data.spikeHazard.newsSpikeMarkers.length > 0 && (() => {
+                                const latestMk = data.spikeHazard!.newsSpikeMarkers[data.spikeHazard!.newsSpikeMarkers.length - 1];
+                                return (
+                                    <div
+                                        className={`text-[7.5px] text-sky-700 dark:text-sky-300 truncate ${showSpikeShield ? 'border-t border-current/15 pt-0.5' : ''}`}
+                                        title={`${latestMk.source}: ${latestMk.title}`}
+                                    >
+                                        {latestMk.category === 'MACRO' ? '📅' : latestMk.category === 'NEWS' ? '📰' : '⚡'} Last Spike ({latestMk.movePct >= 0 ? '+' : ''}{latestMk.movePct}%): {latestMk.title}
+                                    </div>
+                                );
+                            })()}
+                        </div>
                     )}
 
                     {/* Key Zone & Trigger Levels with R:R & SL (click any row to snap price into Manual Trade) */}

@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services.trading_zone_service import compute_trading_zone
 
@@ -71,6 +71,8 @@ class TradingZoneTracker:
         use_sl_clusters: bool = True,
         anti_stop_hunt_sl: bool = True,
         use_footprint_confirm: bool = True,
+        enable_spike_veto: bool = True,
+        spike_veto_threshold: int = 72,
         cooldown_seconds: int = 120,
     ):
         self.timeframe = timeframe
@@ -85,6 +87,8 @@ class TradingZoneTracker:
         self.use_sl_clusters = bool(use_sl_clusters)
         self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
         self.use_footprint_confirm = bool(use_footprint_confirm)
+        self.enable_spike_veto = bool(enable_spike_veto)
+        self.spike_veto_threshold = max(45, min(95, int(spike_veto_threshold or 72)))
         self.cooldown_seconds = max(0, int(cooldown_seconds or 0))
 
         self._lock = threading.RLock()
@@ -121,6 +125,8 @@ class TradingZoneTracker:
         use_sl_clusters: Optional[bool] = None,
         anti_stop_hunt_sl: Optional[bool] = None,
         use_footprint_confirm: Optional[bool] = None,
+        enable_spike_veto: Optional[bool] = None,
+        spike_veto_threshold: Optional[int] = None,
         reset: bool = False,
     ) -> None:
         """Thread-safe hot-reload of tracker parameters with epoch guard against in-flight updates."""
@@ -149,6 +155,10 @@ class TradingZoneTracker:
                 self.anti_stop_hunt_sl = bool(anti_stop_hunt_sl)
             if use_footprint_confirm is not None:
                 self.use_footprint_confirm = bool(use_footprint_confirm)
+            if enable_spike_veto is not None:
+                self.enable_spike_veto = bool(enable_spike_veto)
+            if spike_veto_threshold is not None:
+                self.spike_veto_threshold = max(45, min(95, int(spike_veto_threshold or 72)))
             if reset:
                 self._config_epoch += 1
                 self.latest_result = None
@@ -179,6 +189,45 @@ class TradingZoneTracker:
             if action:
                 self._last_committed_side = str(action).upper()
 
+    def is_spike_veto_active(
+        self,
+        side: Optional[str] = None,
+        price: Optional[float] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Check whether the Spike Hazard Shield is currently vetoing new entries.
+        Returns `(True, reason)` when Flash-Shock Freeze, Macro Blackout, or Spike
+        Hazard >= `spike_veto_threshold` is active (or price sits inside a NO_TRADE danger zone).
+        """
+        with self._lock:
+            if not self.enable_spike_veto or not self.latest_result:
+                return False, ""
+            sh = self.latest_result.get("spike_hazard")
+            if not isinstance(sh, dict) or not sh.get("active"):
+                return False, ""
+            threshold = self.spike_veto_threshold
+            score = int(sh.get("hazard_score", 0) or 0)
+            flash = bool(sh.get("flash_shock_active", False))
+            macro = bool(sh.get("macro_blackout_active", False))
+            headline = str(sh.get("headline") or f"Spike Hazard {score}%")
+            reasons = [str(r) for r in (sh.get("reasons") or []) if r]
+            detail = f"{headline} ({'; '.join(reasons[:2])})" if reasons else headline
+
+            if flash or macro or score >= threshold:
+                return True, detail
+
+            # Also veto if target price is directly inside a high-severity NO_TRADE danger band
+            if price is not None and price > 0:
+                for dz in (sh.get("danger_zones") or []):
+                    if not isinstance(dz, dict):
+                        continue
+                    if str(dz.get("severity", "")) == "NO_TRADE" or int(dz.get("score", 0) or 0) >= threshold:
+                        p_lo = float(dz.get("price_low", 0.0) or 0.0)
+                        p_hi = float(dz.get("price_high", 0.0) or 0.0)
+                        if p_lo > 0 and p_hi >= p_lo and (p_lo <= price <= p_hi):
+                            return True, f"{dz.get('label', 'Danger Zone')}: {dz.get('reason', headline)}"
+            return False, ""
+
     def update(
         self,
         klines: List[Dict[str, Any]],
@@ -187,6 +236,7 @@ class TradingZoneTracker:
         sl_cluster_map: Optional[Dict[str, Any]] = None,
         fp_verdict: Optional[Dict[str, Any]] = None,
         fp_candles: Optional[List[Dict[str, Any]]] = None,
+        macro_events: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Recompute active Trading Zone, Breakout/Breakdown corridors & state."""
         with self._lock:
@@ -199,6 +249,7 @@ class TradingZoneTracker:
             use_sl = self.use_sl_clusters
             anti_hunt = self.anti_stop_hunt_sl
             use_fp = self.use_footprint_confirm
+            use_spike = self.enable_spike_veto
 
         res = compute_trading_zone(
             klines=klines,
@@ -211,6 +262,8 @@ class TradingZoneTracker:
             live_force=live_force if use_lf else None,
             sl_cluster_map=sl_cluster_map if use_sl else None,
             fp_verdict=fp_verdict if use_fp else None,
+            enable_spike_hazard=use_spike,
+            macro_events=macro_events,
         )
         if res is not None and use_fp and fp_verdict is None and fp_candles:
             try:
@@ -491,6 +544,13 @@ class TradingZoneTracker:
             if signal is not None:
                 if allowed_set is not None and signal["action"] not in allowed_set:
                     return None
+
+                # Spike Hazard & News-Shock Shield Veto
+                if self.enable_spike_veto:
+                    vetoed, veto_reason = self.is_spike_veto_active(side=signal["action"], price=px)
+                    if vetoed:
+                        logger.info(f"[TradingZoneTracker] VETOED {signal['signal_type']} by Spike Hazard Shield: {veto_reason}")
+                        return None
 
                 # Attach Live Flow Force + v2 Psychology telemetry & enforce trap/opposition guard
                 if lf and lf.get("source_status") != "OFFLINE":

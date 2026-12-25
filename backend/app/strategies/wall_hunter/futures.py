@@ -316,6 +316,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
         self.trading_zone_use_sl_clusters = bool(self.config.get("trading_zone_use_sl_clusters", True))
         self.trading_zone_anti_stop_hunt_sl = bool(self.config.get("trading_zone_anti_stop_hunt_sl", True))
         self.trading_zone_footprint_confirm = bool(self.config.get("trading_zone_footprint_confirm", True))
+        self.trading_zone_spike_veto = bool(self.config.get("trading_zone_spike_veto", True))
+        self.trading_zone_spike_veto_threshold = max(45, min(95, int(self.config.get("trading_zone_spike_veto_threshold", 72) or 72)))
         self.trading_zone_tracker = TradingZoneTracker(
             timeframe=self.trading_zone_timeframe,
             lookback=self.trading_zone_lookback,
@@ -329,6 +331,8 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             use_sl_clusters=self.trading_zone_use_sl_clusters,
             anti_stop_hunt_sl=self.trading_zone_anti_stop_hunt_sl,
             use_footprint_confirm=self.trading_zone_footprint_confirm,
+            enable_spike_veto=self.trading_zone_spike_veto,
+            spike_veto_threshold=self.trading_zone_spike_veto_threshold,
         ) if self.enable_trading_zone else None
         self.trading_zone_listener = TradingZoneStandaloneListener(self)
         self._trading_zone_task = None
@@ -897,11 +901,16 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
                 tz_ign_str = "ON" if getattr(self, 'trading_zone_early_ignition', False) else "OFF"
                 tz_slc_str = "ON" if getattr(self, 'trading_zone_anti_stop_hunt_sl', True) else "OFF"
                 tz_fp_str = "ON" if getattr(self, 'trading_zone_footprint_confirm', True) else "OFF"
+                tz_veto_str = (
+                    f"ON({getattr(self, 'trading_zone_spike_veto_threshold', 72)}%)"
+                    if getattr(self, 'trading_zone_spike_veto', True)
+                    else "OFF"
+                )
                 ut_summary_str += (
                     f"Auto Trading Zone: ACTIVE (TF: {getattr(self, 'trading_zone_timeframe', '15m')} | "
                     f"LB: {getattr(self, 'trading_zone_lookback', 80)} | Sens: {getattr(self, 'trading_zone_sensitivity', 'balanced')} | "
                     f"ATRx: {getattr(self, 'trading_zone_atr_multiplier', 0.45)} | MinConf: {getattr(self, 'trading_zone_min_confidence', 62)}% | "
-                    f"Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str} | EarlyIgn: {tz_ign_str} | AntiHuntSL: {tz_slc_str} | FPXRay: {tz_fp_str})\n"
+                    f"Fakeout: {tz_fake_str} | CloseConfirm: {tz_close_str} | LiveForce: {tz_flow_str} | EarlyIgn: {tz_ign_str} | AntiHuntSL: {tz_slc_str} | FPXRay: {tz_fp_str} | SpikeVeto: {tz_veto_str})\n"
                 )
             valid_sessions = [s for s in getattr(self, 'trading_sessions', []) if s and s != "None"]
             session_str = f"\U0001f552 Trading Sessions: {', '.join(valid_sessions)}\n" if valid_sessions else ""
@@ -1759,6 +1768,12 @@ class WallHunterFuturesStrategy(BaseWallHunterBot):
             if self.active_pos:
                 self.logger.debug(f"Skipping execute_snipe ({side}): Futures position already active.")
                 return
+            if getattr(self, "enable_trading_zone", False) and getattr(self, "trading_zone_spike_veto", True) and getattr(self, "trading_zone_tracker", None):
+                vetoed, veto_reason = self.trading_zone_tracker.is_spike_veto_active(side=side, price=current_mid_price)
+                if vetoed:
+                    self._set_decision_status("blocked", f"Spike Hazard Veto: {veto_reason[:68]}")
+                    self.logger.info(f"⛔ [Spike Hazard Veto] Blocked Futures {side.upper()} entry @ {current_mid_price:.6g}: {veto_reason}")
+                    return
             await self._execute_snipe_locked(
                 wall_price=wall_price,
                 side=side,

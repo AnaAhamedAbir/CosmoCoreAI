@@ -29,6 +29,8 @@ interface TradingZoneRendererProps {
     showFakeouts?: boolean;
     showHistorical?: boolean;
     showHud?: boolean;
+    showSpikeShield?: boolean;
+    showSpikeNewsMarkers?: boolean;
     visualStyle?: TradingZoneVisualStyle;
     isThermalGuard?: boolean;
     isCompactPhone?: boolean;
@@ -1092,6 +1094,187 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
+        // 6C. Spike Hazard Danger Zones (Pre-Spike Air Pockets & Cascade Magnets)
+        const spikeHazard = data.spikeHazard;
+        if (this._primitive.showSpikeShield && spikeHazard && spikeHazard.dangerZones.length > 0 && !isMinimal) {
+            for (const dz of spikeHazard.dangerZones) {
+                const yTopDz = series.priceToCoordinate(dz.priceHigh);
+                const yBotDz = series.priceToCoordinate(dz.priceLow);
+                if (yTopDz === null || yBotDz === null) continue;
+                const dzTop = Math.min(yTopDz, yBotDz);
+                const dzBot = Math.max(yTopDz, yBotDz);
+                if (dzBot < 0 || dzTop > height) continue;
+                const dzH = Math.max(6, dzBot - dzTop);
+                const isNoTradeBand = dz.severity === 'NO_TRADE';
+
+                ctx.save();
+                ctx.fillStyle = isNoTradeBand
+                    ? (isDark ? 'rgba(239, 68, 68, 0.14)' : 'rgba(220, 38, 38, 0.10)')
+                    : (isDark ? 'rgba(245, 158, 11, 0.12)' : 'rgba(217, 119, 6, 0.09)');
+                ctx.fillRect(xStart, dzTop, boxW, dzH);
+
+                if (!isThermalGuard) {
+                    this._drawHatchedBand(
+                        ctx,
+                        xStart,
+                        dzTop,
+                        boxW,
+                        dzH,
+                        width,
+                        height,
+                        isNoTradeBand
+                            ? (isDark ? 'rgba(248, 113, 113, 0.24)' : 'rgba(220, 38, 38, 0.20)')
+                            : (isDark ? 'rgba(251, 191, 36, 0.20)' : 'rgba(217, 119, 6, 0.18)'),
+                        10
+                    );
+                }
+
+                ctx.setLineDash([3, 3]);
+                ctx.strokeStyle = isNoTradeBand
+                    ? (isDark ? 'rgba(248, 113, 113, 0.85)' : 'rgba(220, 38, 38, 0.78)')
+                    : (isDark ? 'rgba(251, 191, 36, 0.78)' : 'rgba(217, 119, 6, 0.72)');
+                ctx.lineWidth = 1.1;
+                ctx.strokeRect(xStart, dzTop, boxW, dzH);
+                ctx.restore();
+
+                const pillCenterY = clampY((dzTop + dzBot) * 0.5, 12, height - 12);
+                const pillFont = isMobileCompact
+                    ? '700 6.8px Inter, system-ui, sans-serif'
+                    : '700 8px Inter, system-ui, sans-serif';
+                const dzLabel = isMobileCompact
+                    ? `${isNoTradeBand ? '⛔' : '⚠'} ${dz.label}`
+                    : `${isNoTradeBand ? '⛔ NO-TRADE' : '⚠ RISK'} · ${dz.label} (${dz.score}%)`;
+                const dzPillX = Math.max(6, xStart + 6);
+                const dzW = this._drawPill(
+                    ctx,
+                    dzPillX,
+                    pillCenterY,
+                    dzLabel,
+                    isNoTradeBand
+                        ? (isDark ? 'rgba(69, 10, 10, 0.72)' : 'rgba(254, 226, 226, 0.86)')
+                        : (isDark ? 'rgba(66, 32, 6, 0.68)' : 'rgba(254, 243, 199, 0.84)'),
+                    isNoTradeBand
+                        ? (isDark ? 'rgba(248, 113, 113, 0.88)' : 'rgba(220, 38, 38, 0.75)')
+                        : (isDark ? 'rgba(251, 191, 36, 0.82)' : 'rgba(217, 119, 6, 0.72)'),
+                    isNoTradeBand
+                        ? (isDark ? '#fecaca' : '#991b1b')
+                        : (isDark ? '#fde68a' : '#92400e'),
+                    pillFont,
+                    isDark,
+                    isMobileCompact
+                );
+                placedZoneRects.push({
+                    x1: dzPillX,
+                    x2: dzPillX + dzW,
+                    y1: pillCenterY - 9,
+                    y2: pillCenterY + 9,
+                });
+            }
+        }
+
+        // 6D. Exness-style News & Macro Candle Attribution Markers
+        if (this._primitive.showSpikeNewsMarkers && spikeHazard && spikeHazard.newsSpikeMarkers.length > 0 && !isMinimal) {
+            const newsFont = isMobileCompact
+                ? '700 6.6px Inter, system-ui, sans-serif'
+                : '700 7.8px Inter, system-ui, sans-serif';
+            const newsPillH = isMobileCompact ? 12 : 16;
+
+            for (const mk of spikeHazard.newsSpikeMarkers) {
+                const mx = timeScale.timeToCoordinate(mk.candleTime as any);
+                const my = series.priceToCoordinate(mk.price);
+                if (mx === null || my === null || mx < 8 || mx > width - 8 || my < 8 || my > height - 8) continue;
+
+                const isPump = mk.direction === 'PUMP';
+                const iconGlyph = mk.category === 'MACRO' ? '📅' : mk.category === 'NEWS' ? '📰' : '⚡';
+                const badgeBg = mk.category === 'MACRO'
+                    ? (isDark ? 'rgba(88, 28, 135, 0.78)' : 'rgba(243, 232, 255, 0.90)')
+                    : mk.category === 'NEWS'
+                        ? (isDark ? 'rgba(12, 74, 110, 0.78)' : 'rgba(224, 242, 254, 0.90)')
+                        : (isDark ? 'rgba(124, 45, 18, 0.78)' : 'rgba(255, 237, 213, 0.90)');
+                const badgeBorder = mk.category === 'MACRO'
+                    ? (isDark ? 'rgba(192, 132, 252, 0.85)' : 'rgba(147, 51, 234, 0.75)')
+                    : mk.category === 'NEWS'
+                        ? (isDark ? 'rgba(56, 189, 248, 0.85)' : 'rgba(2, 132, 199, 0.75)')
+                        : (isDark ? 'rgba(251, 146, 60, 0.85)' : 'rgba(234, 88, 12, 0.75)');
+                const badgeFg = mk.category === 'MACRO'
+                    ? (isDark ? '#f3e8ff' : '#6b21a8')
+                    : mk.category === 'NEWS'
+                        ? (isDark ? '#e0f2fe' : '#075985')
+                        : (isDark ? '#ffedd5' : '#9a3412');
+
+                // Anchor circle on spike candle tip
+                const dotY = clampY(isPump ? my - 6 : my + 6, 8, height - 8);
+                ctx.save();
+                ctx.fillStyle = isPump ? '#34d399' : '#fb7185';
+                ctx.strokeStyle = badgeBorder;
+                ctx.lineWidth = 1.4;
+                ctx.beginPath();
+                ctx.arc(mx, dotY, isMobileCompact ? 3 : 3.6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.restore();
+
+                const shortTitle = mk.title.length > (isMobileCompact ? 14 : 26)
+                    ? `${mk.title.slice(0, isMobileCompact ? 14 : 26).trimEnd()}…`
+                    : mk.title;
+                const signPct = `${mk.movePct >= 0 ? '+' : ''}${mk.movePct.toFixed(1)}%`;
+                const pillText = isMobileCompact
+                    ? `${iconGlyph} ${signPct}`
+                    : `${iconGlyph} ${shortTitle} (${signPct})`;
+
+                ctx.save();
+                ctx.font = newsFont;
+                const estW = Math.ceil(ctx.measureText(pillText).width + (isMobileCompact ? 9 : 14));
+                ctx.restore();
+
+                const pillX = clampY(Math.round(mx - estW / 2), 6, Math.max(6, width - estW - 6));
+                const pillY = clampY(isPump ? dotY - (isMobileCompact ? 13 : 16) : dotY + (isMobileCompact ? 13 : 16), 12, height - 12);
+                const candidateRect: PillScreenRect = {
+                    x1: pillX,
+                    x2: pillX + estW,
+                    y1: pillY - newsPillH / 2,
+                    y2: pillY + newsPillH / 2,
+                };
+                const overlaps = placedZoneRects.some(
+                    (r) =>
+                        candidateRect.x1 < r.x2 + 4 &&
+                        candidateRect.x2 + 4 > r.x1 &&
+                        candidateRect.y1 < r.y2 + 3 &&
+                        candidateRect.y2 + 3 > r.y1
+                );
+                if (!overlaps) {
+                    placedZoneRects.push(candidateRect);
+                    this._drawPill(ctx, pillX, pillY, pillText, badgeBg, badgeBorder, badgeFg, newsFont, isDark, isMobileCompact);
+                }
+            }
+        }
+
+        // 6E. Live NO-TRADE / Flash-Shock Warning Pill when Spike Hazard Shield vetoes entry
+        if (this._primitive.showSpikeShield && spikeHazard && spikeHazard.shouldVeto) {
+            const warnFont = isMobileCompact
+                ? '700 7.2px Inter, system-ui, sans-serif'
+                : '700 9.5px Inter, system-ui, sans-serif';
+            const warnText = isMobileCompact ? `⛔ SPIKE RISK ${spikeHazard.hazardScore}%` : spikeHazard.headline;
+            ctx.save();
+            ctx.font = warnFont;
+            const warnW = Math.ceil(ctx.measureText(warnText).width + 16);
+            ctx.restore();
+            const warnX = Math.max(8, Math.round((width - warnW) * 0.5));
+            const warnY = Math.max(16, topOffset + (isMobileCompact ? 22 : 28));
+            this._drawPill(
+                ctx,
+                warnX,
+                warnY,
+                warnText,
+                isDark ? 'rgba(127, 29, 29, 0.88)' : 'rgba(254, 226, 226, 0.96)',
+                isDark ? 'rgba(248, 113, 113, 0.95)' : 'rgba(220, 38, 38, 0.88)',
+                isDark ? '#fecaca' : '#991b1b',
+                warnFont,
+                isDark,
+                isMobileCompact
+            );
+        }
+
         // 7. Smart Auto-Placed Vertically Aligned Label Stack (never overlaps live candles or active Manual Trade pills)
         if (railItems.length > 0) {
             const railFont = isMobileCompact
@@ -1501,6 +1684,8 @@ class TradingZonePrimitive implements ISeriesPrimitive {
     showFakeouts: boolean = true;
     showHistorical: boolean = false;
     showHud: boolean = true;
+    showSpikeShield: boolean = true;
+    showSpikeNewsMarkers: boolean = true;
     visualStyle: TradingZoneVisualStyle = 'pro';
     isThermalGuard: boolean = false;
     isCompactPhone: boolean = false;
@@ -1548,6 +1733,8 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
     showFakeouts = true,
     showHistorical = false,
     showHud = true,
+    showSpikeShield = true,
+    showSpikeNewsMarkers = true,
     visualStyle = 'pro',
     isThermalGuard = false,
     isCompactPhone = false,
@@ -1604,6 +1791,8 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         primitive.showFakeouts = showFakeouts;
         primitive.showHistorical = showHistorical;
         primitive.showHud = showHud;
+        primitive.showSpikeShield = showSpikeShield;
+        primitive.showSpikeNewsMarkers = showSpikeNewsMarkers;
         primitive.visualStyle = visualStyle;
         primitive.isThermalGuard = isThermalGuard;
         primitive.isCompactPhone = isCompactPhone;
@@ -1623,6 +1812,8 @@ export const TradingZoneRenderer: React.FC<TradingZoneRendererProps> = ({
         showFakeouts,
         showHistorical,
         showHud,
+        showSpikeShield,
+        showSpikeNewsMarkers,
         visualStyle,
         isThermalGuard,
         isCompactPhone,

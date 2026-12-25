@@ -14,6 +14,7 @@
  */
 
 import type { OrderFlowFusionSummary } from './tradingZoneOrderFlowFusion';
+import type { SpikeHazardResult } from './spikeHazardEngine';
 
 export type TradingZoneSensitivity = 'tight' | 'balanced' | 'wide';
 
@@ -145,6 +146,7 @@ export interface TradingZoneResult {
     evaluatedBarTime?: number;
     livePreviewState?: TradingZoneState | null;
     orderFlowFusion?: OrderFlowFusionSummary;
+    spikeHazard?: SpikeHazardResult | null;
 }
 
 export type TradingZoneProResult = TradingZoneResult;

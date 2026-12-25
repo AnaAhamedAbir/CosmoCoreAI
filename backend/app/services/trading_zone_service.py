@@ -568,6 +568,11 @@ def compute_trading_zone(
     live_force: Optional[Dict[str, Any]] = None,
     sl_cluster_map: Optional[Dict[str, Any]] = None,
     fp_verdict: Optional[Dict[str, Any]] = None,
+    enable_spike_hazard: bool = False,
+    macro_events: Optional[List[Dict[str, Any]]] = None,
+    news_items: Optional[List[Dict[str, Any]]] = None,
+    liquidation_pools: Optional[List[Dict[str, Any]]] = None,
+    spike_hazard: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Deterministic institutional Auto Trading Zone & Breakout/Breakdown engine.
@@ -1134,6 +1139,28 @@ def compute_trading_zone(
     if fp_verdict and isinstance(fp_verdict, dict) and fp_verdict.get("is_real_cluster"):
         from app.services.footprint_breakout_service import apply_footprint_verdict_to_trading_zone
         result = apply_footprint_verdict_to_trading_zone(result, fp_verdict)
+    if spike_hazard and isinstance(spike_hazard, dict):
+        from app.services.spike_hazard_service import apply_spike_hazard_to_trading_zone
+        result = apply_spike_hazard_to_trading_zone(result, spike_hazard)
+    elif enable_spike_hazard:
+        from app.services.spike_hazard_service import (
+            compute_spike_hazard,
+            apply_spike_hazard_to_trading_zone,
+        )
+        computed_sh = compute_spike_hazard(
+            candles=candles,
+            current_price=current_price,
+            atr=cur_atr,
+            squeeze_score=squeeze_score,
+            is_squeezing=is_squeezing,
+            orderbook=orderbook,
+            live_force=result.get("live_orderflow_force"),
+            sl_cluster_map=result.get("sl_clusters"),
+            liquidation_pools=liquidation_pools,
+            macro_events=macro_events,
+            news_items=news_items,
+        )
+        result = apply_spike_hazard_to_trading_zone(result, computed_sh)
     return result
 
 
@@ -1232,6 +1259,7 @@ async def detect_trading_zone_with_meta(
     enable_live_force: bool = True,
     enable_sl_clusters: bool = True,
     enable_footprint_confirm: bool = True,
+    enable_spike_hazard: bool = True,
 ) -> Dict[str, Any]:
     """
     Async orchestrator fetching OHLCV (+ optional HTF OHLCV & L2 Orderbook) and
@@ -1397,6 +1425,33 @@ async def detect_trading_zone_with_meta(
         except Exception as fp_err:
             logger.warning(f"[TradingZone] Footprint X-Ray confirm failed for {exchange_id}:{norm_sym}: {fp_err}")
 
+    spike_hazard_res = None
+    if enable_spike_hazard and zone_data and primary_klines:
+        try:
+            from app.services.spike_hazard_service import (
+                spike_hazard_service,
+                compute_spike_hazard,
+                apply_spike_hazard_to_trading_zone,
+            )
+
+            ctx = await spike_hazard_service.fetch_news_macro_context(norm_sym)
+            norm_candles = await asyncio.to_thread(_normalize_klines, primary_klines)
+            spike_hazard_res = compute_spike_hazard(
+                candles=norm_candles,
+                current_price=float(zone_data.get("current_price") or 0.0),
+                atr=float(zone_data.get("atr") or 0.0),
+                squeeze_score=int(zone_data.get("squeeze_score") or 0),
+                is_squeezing=bool(zone_data.get("is_squeezing", False)),
+                orderbook=orderbook,
+                live_force=zone_data.get("live_orderflow_force"),
+                sl_cluster_map=zone_data.get("sl_clusters"),
+                macro_events=ctx.get("macro_events"),
+                news_items=ctx.get("news_items"),
+            )
+            zone_data = apply_spike_hazard_to_trading_zone(zone_data, spike_hazard_res)
+        except Exception as sh_err:
+            logger.warning(f"[TradingZone] Spike Hazard Shield failed for {exchange_id}:{norm_sym}: {sh_err}")
+
     return {
         "data": zone_data,
         "mtf": mtf_data,
@@ -1413,5 +1468,6 @@ async def detect_trading_zone_with_meta(
             "live_force_used": bool(live_force and live_force.get("source_status") != "OFFLINE"),
             "sl_clusters_used": bool(sl_cluster_map and (sl_cluster_map.get("above_clusters") or sl_cluster_map.get("below_clusters"))),
             "footprint_confirm_used": bool(fp_verdict and fp_verdict.get("is_real_cluster")),
+            "spike_hazard_used": bool(spike_hazard_res and spike_hazard_res.get("active")),
         },
     }

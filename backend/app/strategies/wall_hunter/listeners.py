@@ -115,6 +115,12 @@ class WallHunterListenersMixin:
                     tz_res = self.trading_zone_tracker.latest_result
                     if tz_res:
                         tz_az = tz_res.get("active_zone") or {}
+                        tz_sh = tz_res.get("spike_hazard") if isinstance(tz_res.get("spike_hazard"), dict) else None
+                        sh_tag = (
+                            f" | {tz_sh.get('headline', 'SpikeRisk')}"
+                            if tz_sh and tz_sh.get("hazard_level") in ("CAUTION", "NO_TRADE")
+                            else ""
+                        )
                         tz_status = (
                             f" | 🎯 TradingZone [{self.trading_zone_tracker.timeframe}]: "
                             f"{tz_res.get('state_label', tz_res.get('state'))} "
@@ -122,7 +128,7 @@ class WallHunterListenersMixin:
                             f"Bias:{tz_res.get('bias_pct', 50)}% | "
                             f"BRK:{tz_res.get('breakout_zone', {}).get('trigger_price', 0):.6g} / "
                             f"BKD:{tz_res.get('breakdown_zone', {}).get('trigger_price', 0):.6g} | "
-                            f"Q{tz_az.get('quality_score', 0)})"
+                            f"Q{tz_az.get('quality_score', 0)}{sh_tag})"
                         )
                     else:
                         tz_status = f" | 🎯 TradingZone [{self.trading_zone_tracker.timeframe}: Initializing...]"

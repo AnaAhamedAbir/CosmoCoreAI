@@ -982,7 +982,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.BLOCK_TRADE_DETECTOR ||
             viewToRender === AppView.MARKET_REGIME_CLASSIFIER ||
             viewToRender === AppView.LEAD_LAG_BOT ||
-            viewToRender === AppView.SETTINGS);
+            viewToRender === AppView.SETTINGS ||
+            viewToRender === AppView.OWNER_ADMIN);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
@@ -1004,7 +1005,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.BLOCK_TRADE_DETECTOR ||
             viewToRender === AppView.MARKET_REGIME_CLASSIFIER ||
             viewToRender === AppView.LEAD_LAG_BOT ||
-            viewToRender === AppView.SETTINGS);
+            viewToRender === AppView.SETTINGS ||
+            viewToRender === AppView.OWNER_ADMIN);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {

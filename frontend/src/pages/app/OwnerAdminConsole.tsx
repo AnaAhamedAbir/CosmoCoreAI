@@ -3,6 +3,8 @@ import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
 import UserLiveLogsDrawer from '@/components/admin/UserLiveLogsDrawer';
 import BackupRestoreModal from '@/components/admin/BackupRestoreModal';
+import MobileOwnerAdminShell from '@/components/admin/MobileOwnerAdminShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useToast } from '@/context/ToastContext';
 import { useSettings } from '@/context/SettingsContext';
 import {
@@ -57,6 +59,7 @@ function formatRelativeLastSeen(iso?: string | null): string {
 }
 
 const OwnerAdminConsole: React.FC = () => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const { userProfile } = useSettings();
   const { showToast } = useToast();
 
@@ -132,12 +135,14 @@ const OwnerAdminConsole: React.FC = () => {
 
   if (!userProfile.is_superuser) {
     return (
-      <div className="max-w-xl mx-auto mt-16 p-8 rounded-2xl border border-rose-500/30 bg-rose-500/5 text-center space-y-3">
-        <Lock className="w-10 h-10 text-rose-500 mx-auto" />
-        <h2 className="text-xl font-bold text-slate-900 dark:text-white">Owner Access Required</h2>
-        <p className="text-sm text-gray-500">
-          This command center is strictly restricted to the Platform Owner.
-        </p>
+      <div className={isPhoneMobileUI ? 'p-4 mt-8' : ''}>
+        <div className="max-w-xl mx-auto mt-16 p-8 rounded-2xl border border-rose-500/30 bg-rose-500/5 text-center space-y-3">
+          <Lock className="w-10 h-10 text-rose-500 mx-auto" />
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Owner Access Required</h2>
+          <p className="text-sm text-gray-500">
+            This command center is strictly restricted to the Platform Owner.
+          </p>
+        </div>
       </div>
     );
   }
@@ -335,6 +340,67 @@ const OwnerAdminConsole: React.FC = () => {
       setBusyId(null);
     }
   };
+
+  if (isPhoneMobileUI) {
+    return (
+      <>
+        <MobileOwnerAdminShell
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          overview={overview}
+          users={users}
+          bots={bots}
+          payments={payments}
+          auditLogs={auditLogs}
+          platformCfg={platformCfg}
+          onPlatformCfgChange={setPlatformCfg}
+          presenceFilter={presenceFilter}
+          onPresenceFilterChange={setPresenceFilter}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          loading={loading}
+          busyId={busyId}
+          showPendingOnly={showPendingOnly}
+          onShowPendingOnlyChange={setShowPendingOnly}
+          tempPasswordBanner={tempPasswordBanner}
+          onDismissTempPassword={() => setTempPasswordBanner(null)}
+          pendingPaymentsCount={pendingPaymentsCount}
+          totalUsersCount={totalUsersCount}
+          onlineUsersCount={onlineUsersCount}
+          offlineUsersCount={offlineUsersCount}
+          formatRelativeLastSeen={formatRelativeLastSeen}
+          onRefresh={() => void loadData()}
+          onDownloadBackup={() => void handleDownloadBackup()}
+          onOpenBackupModal={() => setBackupModalOpen(true)}
+          onRunAutopilotSweep={() => void handleRunAutopilotSweep()}
+          onToggleKillSwitch={() => void handleToggleKillSwitch()}
+          onToggleMaintenance={() => void handleToggleMaintenance()}
+          onApprovePayment={(tx) => void handleApprovePayment(tx)}
+          onRejectPayment={(tx) => void handleRejectPayment(tx)}
+          onToggleUserStatus={(u) => void handleToggleUserStatus(u)}
+          onPlanChange={(u, tier) => void handlePlanChange(u, tier)}
+          onExtend30Days={(u) => void handleExtend30Days(u)}
+          onReset2FA={(u) => void handleReset2FA(u)}
+          onResetPassword={(u) => void handleResetPassword(u)}
+          onOpenUserLiveLogs={(u) => setLiveLogsUser(u)}
+          onSavePlatformConfig={(e) => void handleSavePlatformConfig(e)}
+          onForceStopBot={(id) => void handleForceStopBot(id)}
+        />
+        {liveLogsUser && (
+          <UserLiveLogsDrawer
+            user={users.find((u) => u.id === liveLogsUser.id) ?? liveLogsUser}
+            onClose={() => setLiveLogsUser(null)}
+          />
+        )}
+        <BackupRestoreModal
+          open={backupModalOpen}
+          onClose={() => setBackupModalOpen(false)}
+          onRestored={loadData}
+          showToast={showToast}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">

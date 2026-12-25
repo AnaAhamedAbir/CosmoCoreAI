@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Terminal,
   X,
@@ -13,7 +14,9 @@ import {
   Layers,
   Check,
   ArrowDownToLine,
+  SlidersHorizontal,
 } from 'lucide-react';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { type AdminUserItem } from '@/services/adminService';
 import {
   userLogsService,
@@ -90,6 +93,7 @@ function formatLogTime(iso: string): string {
 }
 
 const UserLiveLogsDrawer: React.FC<UserLiveLogsDrawerProps> = ({ user, onClose }) => {
+  const { isPhoneMobileUI } = useDeviceProfile();
   const [logs, setLogs] = useState<UserLogEntry[]>([]);
   const [streamState, setStreamState] = useState<UserLogStreamState>('connecting');
   const [linkedBots, setLinkedBots] = useState<number>(user.bot_count || 0);
@@ -99,6 +103,7 @@ const UserLiveLogsDrawer: React.FC<UserLiveLogsDrawerProps> = ({ user, onClose }
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
 
   const isPausedRef = useRef<boolean>(false);
   const pausedBufferRef = useRef<UserLogEntry[]>([]);
@@ -339,6 +344,290 @@ const UserLiveLogsDrawer: React.FC<UserLiveLogsDrawerProps> = ({ user, onClose }
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  if (isPhoneMobileUI && typeof document !== 'undefined') {
+    return createPortal(
+      <div
+        className="cosmo-phone-glass-backdrop fixed inset-0 z-[99996] flex items-end justify-center bg-slate-950/65"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cosmo-phone-glass-sheet w-full h-[92dvh] flex flex-col rounded-t-[24px] border-t border-x border-cyan-500/30 bg-[#090d16]/95 text-slate-100 shadow-[0_-20px_60px_rgba(0,0,0,0.75)] overflow-hidden"
+        >
+          {/* Top Accent + Drag Handle */}
+          <div className="h-[2px] w-full bg-gradient-to-r from-cyan-500 via-emerald-500 to-indigo-500 flex-shrink-0" />
+          <div className="flex justify-center pt-2 pb-1 flex-shrink-0">
+            <div className="w-10 h-1 rounded-full bg-slate-600/80" />
+          </div>
+
+          {/* Compact Mobile Header */}
+          <div className="px-3.5 pb-2.5 border-b border-white/10 bg-[#0d1322]/85 flex-shrink-0 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <Terminal className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h2 className="text-[13px] font-extrabold text-white truncate max-w-[140px]">
+                      {user.full_name || 'Trader'}
+                    </h2>
+                    {user.is_online ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        On
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-slate-500/20 text-slate-400 border border-slate-500/30">
+                        Off
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase border ${
+                        streamState === 'live'
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      <Radio className={`w-2.5 h-2.5 ${streamState === 'live' ? 'animate-pulse' : ''}`} />
+                      {streamState === 'live' ? 'Live' : streamState === 'connecting' ? 'Conn' : 'Sync'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 truncate mt-0.5">
+                    <span className="truncate">{user.email}</span>
+                    <span>·</span>
+                    <span className="font-mono text-cyan-400 uppercase flex-shrink-0">{user.plan_tier}</span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-0.5 flex-shrink-0">
+                      <Bot className="w-3 h-3 text-emerald-400" />
+                      {linkedBots}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsPaused((p) => !p)}
+                  className={`h-8 px-2 rounded-xl border text-[10px] font-bold inline-flex items-center gap-1 ${
+                    isPaused
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : 'bg-white/5 text-slate-200 border-white/10'
+                  }`}
+                >
+                  {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                  <span>{isPaused ? 'Go' : 'Live'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileToolsOpen((v) => !v)}
+                  className={`w-8 h-8 rounded-xl border flex items-center justify-center ${
+                    mobileToolsOpen
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                      : 'bg-white/5 text-slate-300 border-white/10'
+                  }`}
+                  aria-label="Toggle log tools"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-8 h-8 rounded-xl bg-white/5 text-slate-300 border border-white/10 flex items-center justify-center"
+                  aria-label="Close live logs"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {mobileToolsOpen && (
+              <div className="grid grid-cols-4 gap-1.5 pt-1.5 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setAutoScroll((a) => !a)}
+                  className={`h-8 rounded-xl border text-[10px] font-bold inline-flex items-center justify-center gap-1 ${
+                    autoScroll
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                      : 'bg-white/5 text-slate-400 border-white/10'
+                  }`}
+                >
+                  <ArrowDownToLine className="w-3 h-3" />
+                  <span>Auto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="h-8 rounded-xl bg-white/5 text-slate-200 border border-white/10 text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? 'Done' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="h-8 rounded-xl bg-white/5 text-slate-200 border border-white/10 text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>.log</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogs([]);
+                    setSelectedService('ALL');
+                  }}
+                  className="h-8 rounded-xl bg-rose-500/10 text-rose-300 border border-rose-500/30 text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Scrollable Active Services + Level Filter + Search */}
+          <div className="px-3 py-2 border-b border-white/10 bg-[#0b101d] space-y-2 flex-shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedService('ALL')}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border flex-shrink-0 ${
+                  selectedService === 'ALL'
+                    ? 'bg-cyan-500 text-black border-cyan-400'
+                    : 'bg-white/5 text-slate-300 border-white/10'
+                }`}
+              >
+                All ({logs.length})
+              </button>
+              {activeServices.map(([svc, count]) => (
+                <button
+                  key={svc}
+                  type="button"
+                  onClick={() => setSelectedService(svc)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border flex-shrink-0 ${
+                    selectedService === svc
+                      ? 'bg-white text-black border-white'
+                      : getServiceBadgeClass(svc)
+                  }`}
+                >
+                  {svc} ({count})
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 rounded-xl p-0.5 bg-black/40 border border-white/10 text-[10px] font-bold">
+              {(['ALL', 'INFO', 'WARNING', 'ERROR'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setLevelFilter(lvl)}
+                  className={`py-1 rounded-lg transition-colors ${
+                    levelFilter === lvl
+                      ? lvl === 'ERROR'
+                        ? 'bg-rose-500 text-white'
+                        : lvl === 'WARNING'
+                          ? 'bg-amber-500 text-black'
+                          : 'bg-cyan-500 text-black'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {lvl === 'WARNING' ? 'WARN' : lvl}
+                  {lvl === 'ERROR' && errorCount > 0 ? ` (${errorCount})` : ''}
+                  {lvl === 'WARNING' && warningCount > 0 ? ` (${warningCount})` : ''}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search service, endpoint, error..."
+                className="w-full h-8 pl-8 pr-7 text-[11px] rounded-xl bg-black/40 border border-white/10 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50"
+              />
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => setSearchText('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile Log Stream Body */}
+          <div
+            ref={logContainerRef}
+            className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain px-3 py-2.5 font-mono text-[10.5px] space-y-1.5 bg-[#060911]"
+          >
+            {filteredLogs.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 py-10 px-3 space-y-2">
+                <Terminal className="w-7 h-7 text-slate-600" />
+                <p className="text-xs font-semibold text-slate-400">
+                  {logs.length === 0
+                    ? 'Listening for live service activity...'
+                    : 'No logs match the selected filter.'}
+                </p>
+              </div>
+            ) : (
+              filteredLogs.map((entry, idx) => (
+                <div
+                  key={`${entry.ts}_${idx}`}
+                  className={`rounded-xl border px-2.5 py-2 space-y-1 ${
+                    entry.level === 'ERROR' || entry.level === 'CRITICAL'
+                      ? 'bg-rose-500/10 border-rose-500/25'
+                      : entry.level === 'WARNING'
+                        ? 'bg-amber-500/5 border-amber-500/20'
+                        : 'bg-white/[0.02] border-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[9.5px] text-slate-500">{formatLogTime(entry.ts)}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${getServiceBadgeClass(
+                        entry.service
+                      )}`}
+                    >
+                      {entry.service}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-white/5 text-slate-400 border border-white/10">
+                      {getSourceLabel(entry.source)}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${getLevelBadgeClass(
+                        entry.level
+                      )}`}
+                    >
+                      {entry.level}
+                    </span>
+                  </div>
+                  <p className="text-slate-200 break-all leading-relaxed">{entry.message}</p>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Mobile Footer */}
+          <div className="px-3.5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#0b101d] flex items-center justify-between text-[10px] text-slate-400 flex-shrink-0">
+            <span>
+              <strong className="text-white">{filteredLogs.length}</strong> / {logs.length} events
+            </span>
+            <span className="text-emerald-400 font-mono">Zero-Trust · 0B Disk</span>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-[1000] flex justify-end">

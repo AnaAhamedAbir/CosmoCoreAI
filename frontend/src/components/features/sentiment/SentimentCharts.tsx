@@ -7,6 +7,7 @@ import ChartTooltip from './components/ChartTooltip';
 import { formatToLocalTime } from '@/utils/dateUtils';
 import { useTheme } from '@/context/ThemeContext';
 import Card from '@/components/common/Card';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface SentimentChartsProps {
     historyData: any[];
@@ -29,21 +30,22 @@ export const SentimentPriceChart: React.FC<SentimentChartsProps> = React.memo(({
     setTimeframe,
 }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
 
     return (
-        <Card className="flex flex-col h-[350px] sm:h-[500px]">
-            <div className="flex justify-between items-center mb-6">
+        <Card className={`flex flex-col ${isPhoneMobileUI ? 'h-[320px] !p-3' : 'h-[350px] sm:h-[500px]'}`}>
+            <div className={`flex justify-between items-center ${isPhoneMobileUI ? 'flex-wrap gap-2 mb-3' : 'mb-6'}`}>
                 <div>
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">Sentiment vs Price Correlation</h3>
-                    <p className="text-xs text-gray-500">Dual-axis analysis of market sentiment and price action.</p>
+                    <h3 className={`${isPhoneMobileUI ? 'text-sm' : 'text-lg'} font-bold text-slate-900 dark:text-white`}>Sentiment vs Price Correlation</h3>
+                    <p className={`${isPhoneMobileUI ? 'text-[10.5px]' : 'text-xs'} text-gray-500`}>Dual-axis analysis of market sentiment and price action.</p>
                 </div>
                 <div className="flex gap-4 text-xs font-mono">
-                    <div className="flex bg-slate-100 dark:bg-[#141414] border border-slate-200 dark:border-white/5 rounded-lg p-1 mr-4">
+                    <div className={`flex bg-slate-100 dark:bg-[#141414] border border-slate-200 dark:border-white/5 rounded-lg p-1 ${isPhoneMobileUI ? '' : 'mr-4'}`}>
                         {timeframes.map((tf) => (
                             <button
                                 key={tf.value}
                                 onClick={() => setTimeframe(tf.value)}
-                                className={`px-3 py-1 rounded-md transition-all ${timeframe === tf.value
+                                className={`${isPhoneMobileUI ? 'px-2 py-0.5 text-[10.5px]' : 'px-3 py-1'} rounded-md transition-all ${timeframe === tf.value
                                     ? 'bg-white dark:bg-[#0A0A0A] text-brand-primary shadow-sm font-bold'
                                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                                     }`}
@@ -54,7 +56,7 @@ export const SentimentPriceChart: React.FC<SentimentChartsProps> = React.memo(({
                     </div>
                 </div>
             </div>
-            <div className="flex-grow w-full h-full min-h-[240px] sm:min-h-[300px] flex items-center justify-center relative">
+            <div className={`flex-grow w-full h-full ${isPhoneMobileUI ? 'min-h-[210px]' : 'min-h-[240px] sm:min-h-[300px]'} flex items-center justify-center relative`}>
                 {historyData && historyData.length > 0 ? (
                     <ResponsiveContainer width="100%" height="100%" debounce={220}>
                         <ComposedChart data={historyData} margin={{ top: 10, right: 0, left: 0, bottom: 30 }} syncId="sentiment-sync">
@@ -82,7 +84,7 @@ export const SentimentPriceChart: React.FC<SentimentChartsProps> = React.memo(({
                                 dy={10}
                             />
                             <YAxis yAxisId="left" orientation="left" domain={[-1.5, 1.5]} hide />
-                            <YAxis yAxisId="right" orientation="right" domain={['auto', 'auto']} tickFormatter={val => `$${val.toLocaleString()}`} tick={{ fontSize: 11, fontWeight: 600, fill: '#10b981' }} axisLine={false} tickLine={false} width={60} />
+                            <YAxis yAxisId="right" orientation="right" domain={['auto', 'auto']} tickFormatter={val => `$${val.toLocaleString()}`} tick={{ fontSize: isPhoneMobileUI ? 9.5 : 11, fontWeight: 600, fill: '#10b981' }} axisLine={false} tickLine={false} width={isPhoneMobileUI ? 48 : 60} />
                             <YAxis yAxisId="vol" orientation="right" domain={[0, 'dataMax * 4']} hide />
 
                             <Tooltip
@@ -111,19 +113,22 @@ export const SentimentPriceChart: React.FC<SentimentChartsProps> = React.memo(({
 
 export const SentimentDivergenceChart: React.FC<{ data: any[], correlation: number }> = React.memo(({ data, correlation }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const gridColor = theme === 'dark' ? '#334155' : '#E2E8F0';
 
     return (
-        <Card className="flex flex-col h-[290px] sm:h-[350px]">
-            <div className="flex justify-between items-center mb-6">
+        <Card className={`flex flex-col ${isPhoneMobileUI ? 'h-[265px] !p-3' : 'h-[290px] sm:h-[350px]'}`}>
+            <div className={`flex justify-between items-center ${isPhoneMobileUI ? 'flex-wrap gap-2 mb-3' : 'mb-6'}`}>
                 <div>
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">Smart Money vs Retail Divergence</h3>
-                    <p className="text-xs text-gray-500">Deep Dive Analytics</p>
+                    <h3 className={`${isPhoneMobileUI ? 'text-sm' : 'text-lg'} font-bold text-slate-900 dark:text-white`}>Smart Money vs Retail Divergence</h3>
+                    <p className={`${isPhoneMobileUI ? 'text-[10.5px]' : 'text-xs'} text-gray-500`}>Deep Dive Analytics</p>
                 </div>
 
-                <div className={`px-3 py-1 rounded-lg border flex items-center gap-2 ${correlation > 0.5 ? 'bg-green-500/10 border-green-500/20 text-green-500' : 'bg-yellow-500/10 border-yellow-500/20 text-yellow-500'}`}>
-                    <span className="text-xs font-bold uppercase">Price-Sentiment Correlation:</span>
-                    <span className="text-lg font-mono font-bold">{correlation.toFixed(2)}</span>
+                <div className={`${isPhoneMobileUI ? 'px-2 py-0.5' : 'px-3 py-1'} rounded-lg border flex items-center gap-1.5 ${correlation > 0.5 ? 'bg-green-500/10 border-green-500/20 text-green-500' : 'bg-yellow-500/10 border-yellow-500/20 text-yellow-500'}`}>
+                    <span className={`${isPhoneMobileUI ? 'text-[9.5px]' : 'text-xs'} font-bold uppercase`}>
+                        {isPhoneMobileUI ? 'Corr r:' : 'Price-Sentiment Correlation:'}
+                    </span>
+                    <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-lg'} font-mono font-bold`}>{correlation.toFixed(2)}</span>
                 </div>
             </div>
 

@@ -4,6 +4,7 @@ import Button from '@/components/common/Button';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
 import { SentimentLabel, SentimentSource } from '@/types';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 const PIE_COLORS = { 'Positive': '#10B981', 'Negative': '#F43F5E', 'Neutral': '#64748B' };
 
@@ -27,14 +28,15 @@ export const SentimentSignalAnalysis: React.FC<SentimentSignalAnalysisProps> = R
     onGenerateSummary
 }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const getSentimentColor = (sentiment: SentimentLabel) => PIE_COLORS[sentiment] || '#64748B';
 
     return (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="flex flex-col">
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Signal Sources</h3>
+        <div className={`grid grid-cols-1 lg:grid-cols-2 ${isPhoneMobileUI ? 'gap-3' : 'gap-6'}`}>
+            <Card className={`flex flex-col ${isPhoneMobileUI ? '!p-3.5' : ''}`}>
+                <h3 className={`${isPhoneMobileUI ? 'text-sm mb-2.5' : 'text-lg mb-4'} font-bold text-slate-900 dark:text-white`}>Signal Sources</h3>
                 <div className="flex items-center justify-between h-full">
-                    <div className="h-48 w-48 relative">
+                    <div className={`${isPhoneMobileUI ? 'h-32 w-32 shrink-0' : 'h-48 w-48'} relative`}>
                         <ResponsiveContainer width="100%" height="100%" debounce={220}>
                             <PieChart>
                                 <Pie
@@ -43,8 +45,8 @@ export const SentimentSignalAnalysis: React.FC<SentimentSignalAnalysisProps> = R
                                     nameKey="name"
                                     cx="50%"
                                     cy="50%"
-                                    innerRadius={60}
-                                    outerRadius={80}
+                                    innerRadius={isPhoneMobileUI ? 42 : 60}
+                                    outerRadius={isPhoneMobileUI ? 56 : 80}
                                     paddingAngle={5}
                                     stroke="none"
                                 >
@@ -63,29 +65,29 @@ export const SentimentSignalAnalysis: React.FC<SentimentSignalAnalysisProps> = R
                         </ResponsiveContainer>
                         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                             <div className="text-center">
-                                <p className="text-2xl font-bold text-slate-900 dark:text-white">{sentimentSources.length}</p>
+                                <p className={`${isPhoneMobileUI ? 'text-lg' : 'text-2xl'} font-bold text-slate-900 dark:text-white`}>{sentimentSources.length}</p>
                                 <p className="text-[10px] text-gray-500 uppercase">Signals</p>
                             </div>
                         </div>
                     </div>
-                    <div className="flex-1 ml-8 space-y-3">
+                    <div className={`flex-1 ${isPhoneMobileUI ? 'ml-4 space-y-2' : 'ml-8 space-y-3'}`}>
                         {sourceBreakdownData.map(entry => (
                             <div key={entry.name} className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
                                     <div className="w-3 h-3 rounded-full" style={{ backgroundColor: getSentimentColor(entry.name as SentimentLabel) }}></div>
-                                    <span className="text-sm font-medium text-gray-600 dark:text-gray-300">{entry.name}</span>
+                                    <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} font-medium text-gray-600 dark:text-gray-300`}>{entry.name}</span>
                                 </div>
-                                <span className="text-sm font-bold text-slate-900 dark:text-white">{entry.value}</span>
+                                <span className={`${isPhoneMobileUI ? 'text-xs' : 'text-sm'} font-bold text-slate-900 dark:text-white`}>{entry.value}</span>
                             </div>
                         ))}
                     </div>
                 </div>
             </Card>
 
-            <Card className="flex flex-col bg-slate-50 dark:bg-[#050505] border-slate-200 dark:border-[#141414] relative overflow-hidden">
+            <Card className={`flex flex-col bg-slate-50 dark:bg-[#050505] border-slate-200 dark:border-[#141414] relative overflow-hidden ${isPhoneMobileUI ? '!p-3.5' : ''}`}>
                 <div className="relative z-10 flex flex-col h-full">
-                    <div className="flex justify-between items-center mb-4">
-                        <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <div className={`flex justify-between items-center ${isPhoneMobileUI ? 'flex-wrap gap-2 mb-3' : 'mb-4'}`}>
+                        <h3 className={`${isPhoneMobileUI ? 'text-sm' : 'text-lg'} font-bold text-slate-900 dark:text-white flex items-center gap-2`}>
                             <span className="w-2 h-2 bg-blue-500 rounded-full cosmo-live-dot"></span>
                             AI Intelligence Stream
                         </h3>

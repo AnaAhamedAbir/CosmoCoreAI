@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Button from '@/components/common/Button';
 import { Loader2, RefreshCw, TrendingUp, Newspaper, Activity, Fish, FileText, Smartphone, X, BrainCircuit, GripVertical } from 'lucide-react';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface SentimentCommandCenterProps {
     report: {
@@ -13,14 +14,30 @@ interface SentimentCommandCenterProps {
     } | null;
     isLoading: boolean;
     onGenerate: (language: 'en' | 'bn') => void;
+    hideFloatingButton?: boolean;
+    externalOpen?: boolean;
+    onExternalOpenChange?: (open: boolean) => void;
 }
 
 export const SentimentCommandCenter: React.FC<SentimentCommandCenterProps> = React.memo(({
     report,
     isLoading,
-    onGenerate
+    onGenerate,
+    hideFloatingButton = false,
+    externalOpen,
+    onExternalOpenChange,
 }) => {
-    const [isOpen, setIsOpen] = useState(false);
+    const { isPhoneMobileUI } = useDeviceProfile();
+    const [internalOpen, setInternalOpen] = useState(false);
+    const isControlled = typeof externalOpen === 'boolean';
+    const isOpen = isControlled ? externalOpen : internalOpen;
+    const setIsOpen = useCallback(
+        (next: boolean) => {
+            if (!isControlled) setInternalOpen(next);
+            onExternalOpenChange?.(next);
+        },
+        [isControlled, onExternalOpenChange]
+    );
     const [language, setLanguage] = useState<'en' | 'bn'>('en');
 
     // Clamp floating button coordinates within active viewport (Galaxy A34, Redmi Pad 2 Pro, Desktop)
@@ -238,11 +255,19 @@ export const SentimentCommandCenter: React.FC<SentimentCommandCenterProps> = Rea
     // Modal Component
     const Modal = (
         <div
-            className="fixed inset-0 bg-[#050505]/70 sm:bg-[#050505]/60 sm:backdrop-blur-sm z-[110] flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200"
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 bg-[#050505]/70 cosmo-phone-glass-backdrop z-[99990] flex items-end justify-center'
+                    : 'fixed inset-0 bg-[#050505]/70 sm:bg-[#050505]/60 sm:backdrop-blur-sm z-[110] flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200'
+            }
             onClick={() => setIsOpen(false)}
         >
             <div
-                className="bg-white dark:bg-[#050505] w-full max-w-5xl max-h-[92dvh] rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-200"
+                className={
+                    isPhoneMobileUI
+                        ? 'bg-white/95 dark:bg-[#070b14]/95 cosmo-phone-glass-sheet w-full max-w-md max-h-[88dvh] rounded-t-3xl shadow-2xl border-t border-x border-slate-200/80 dark:border-white/15 overflow-hidden flex flex-col relative pb-[env(safe-area-inset-bottom)]'
+                        : 'bg-white dark:bg-[#050505] w-full max-w-5xl max-h-[92dvh] rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-200'
+                }
                 onClick={e => e.stopPropagation()}
             >
                 {/* Modal Header */}
@@ -381,7 +406,7 @@ export const SentimentCommandCenter: React.FC<SentimentCommandCenterProps> = Rea
     // Return both via portal
     return (
         <>
-            {createPortal(FloatingButton, document.body)}
+            {!hideFloatingButton && createPortal(FloatingButton, document.body)}
             {isOpen && createPortal(Modal, document.body)}
         </>
     );

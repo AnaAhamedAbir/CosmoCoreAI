@@ -23,9 +23,11 @@ import {
     Zap,
 } from 'lucide-react';
 import { useSentimentEngine } from '@/hooks/useSentimentEngine';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import AssetSearchControl from '@/components/common/AssetSearchControl';
 import { DigitalClock } from '@/components/common/DigitalClock';
 import { EntityAnalysisWidget } from '@/components/features/sentiment/EntityAnalysisWidget';
+import { MobileSentimentShell } from '@/components/features/sentiment/MobileSentimentShell';
 
 // Domain Widgets
 import { SentimentScoreCards } from '@/components/features/sentiment/SentimentScoreCards';
@@ -118,6 +120,7 @@ const DeferredSection: React.FC<{
 
 const SentimentEngine: React.FC = () => {
     const navigate = useNavigate();
+    const { isPhoneMobileUI } = useDeviceProfile();
 
     const {
         activePair,
@@ -299,6 +302,76 @@ const SentimentEngine: React.FC = () => {
         fearGreedIndex,
         fearGreedLabel,
     }), [currentMetrics, fearGreedIndex, fearGreedLabel]);
+
+    const handleNavigateWallHunter = useCallback(() => {
+        navigate('/level2-wallhunter-bot');
+    }, [navigate]);
+
+    const handleNavigateLiveMarket = useCallback(() => {
+        navigate('/market');
+    }, [navigate]);
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileSentimentShell
+                activePair={activePair}
+                setActivePair={setActivePair}
+                activeExchange={activeExchange}
+                setActiveExchange={setActiveExchange}
+                baseSymbol={baseSymbol}
+                latestReferencePrice={latestReferencePrice}
+                syncData={syncData}
+                isHeatmapLoading={isHeatmapLoading}
+                isNerEnabled={isNerEnabled}
+                setIsNerEnabled={setIsNerEnabled}
+                nerData={nerData}
+                isNerLoading={isNerLoading}
+                currentMetrics={currentMetrics}
+                scoreCardData={scoreCardData}
+                fearGreedIndex={fearGreedIndex}
+                fearGreedLabel={fearGreedLabel}
+                chartData={chartData}
+                timeframe={timeframe}
+                setTimeframe={setTimeframe}
+                correlation={correlation}
+                heatmapData={heatmapData}
+                pollStats={pollStats}
+                handleVote={handleVote}
+                influencers={influencers}
+                socialDominance={socialDominance}
+                sentimentSources={sentimentSources}
+                filteredSources={filteredSources}
+                activeFilter={activeFilter}
+                setActiveFilter={setActiveFilter}
+                narratives={narratives}
+                wordCloud={wordCloud}
+                isNarrativeLoading={isNarrativeLoading}
+                hasNarrativesLoaded={hasNarrativesLoaded}
+                handleGenerateNarratives={handleGenerateNarratives}
+                sourceBreakdownData={sourceBreakdownData}
+                aiSummary={aiSummary}
+                isSummaryLoading={isSummaryLoading}
+                selectedProvider={selectedProvider}
+                setSelectedProvider={setSelectedProvider}
+                handleGenerateSummary={handleGenerateSummary}
+                aiModel={aiModel}
+                setAiModel={setAiModel}
+                selectedTopic={selectedTopic}
+                activeSourceFilter={activeSourceFilter}
+                setActiveSourceFilter={setActiveSourceFilter}
+                availableSources={availableSources}
+                handleTopicClick={handleTopicClick}
+                marketReport={marketReport}
+                isReportLoading={isReportLoading}
+                generateMarketReport={generateMarketReport}
+                alphaTelemetry={alphaTelemetry}
+                onExportCSV={handleExportCSV}
+                onSelectScannerOpportunity={handleSelectScannerOpportunity}
+                onNavigateWallHunter={handleNavigateWallHunter}
+                onNavigateLiveMarket={handleNavigateLiveMarket}
+            />
+        );
+    }
 
     return (
         <div className="space-y-4 pb-8">

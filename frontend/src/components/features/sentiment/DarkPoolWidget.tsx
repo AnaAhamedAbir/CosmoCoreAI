@@ -4,6 +4,7 @@ import { Shield, TrendingUp, TrendingDown, Activity, Zap, Layers } from 'lucide-
 import apiClient from '@/services/client';
 import { ResponsiveContainer, BarChart, Bar, Cell, Tooltip } from 'recharts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface BlockTrade {
     timestamp: string;
@@ -28,6 +29,7 @@ interface DarkPoolWidgetProps {
 
 export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbol = 'BTC' }) => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const isDark = theme === 'dark';
     const [data, setData] = useState<InstitutionalData | null>(null);
     const [loading, setLoading] = useState(true);
@@ -81,9 +83,9 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
     };
 
     return (
-        <Card className="w-full h-[380px] !p-0 border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070b14] shadow-sm overflow-hidden relative group">
+        <Card className={`w-full ${isPhoneMobileUI ? 'h-auto' : 'h-[380px]'} !p-0 border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070b14] shadow-sm overflow-hidden relative group`}>
             {/* Header */}
-            <div className="relative px-5 py-4 border-b border-slate-200 dark:border-white/5 flex justify-between items-center bg-slate-50 dark:bg-white/[0.02]">
+            <div className={`relative ${isPhoneMobileUI ? 'px-3.5 py-3' : 'px-5 py-4'} border-b border-slate-200 dark:border-white/5 flex justify-between items-center bg-slate-50 dark:bg-white/[0.02]`}>
                 <div className="flex items-center gap-3">
                     <div className="p-1.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 shadow-[0_0_15px_rgba(99,102,241,0.15)]">
                         <Shield className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
@@ -106,7 +108,7 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
                 </div>
             </div>
 
-            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-6 h-[calc(100%-65px)]">
+            <div className={`${isPhoneMobileUI ? 'p-3.5 gap-3.5 h-auto' : 'p-5 gap-6 h-[calc(100%-65px)]'} grid grid-cols-1 md:grid-cols-2`}>
 
                 {/* Visual Sentiment Column */}
                 <div className="flex flex-col justify-between h-full space-y-2">
@@ -168,7 +170,7 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
                 </div>
 
                 {/* Trade Feed Column */}
-                <div className="flex flex-col h-full overflow-hidden">
+                <div className={`flex flex-col ${isPhoneMobileUI ? 'h-auto' : 'h-full'} overflow-hidden`}>
                     <div className="flex items-center justify-between mb-3 border-b border-dashed border-slate-200 dark:border-[#141414] pb-2">
                         <h4 className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase flex items-center gap-2">
                             <Layers className="h-3 w-3" /> Recent Blocks
@@ -178,7 +180,7 @@ export const DarkPoolWidget: React.FC<DarkPoolWidgetProps> = React.memo(({ symbo
                         </span>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto space-y-2 pr-1 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700 scrollbar-track-transparent">
+                    <div className={`${isPhoneMobileUI ? 'max-h-[240px]' : 'flex-1'} overflow-y-auto space-y-2 pr-1 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700 scrollbar-track-transparent`}>
                         {loading ? (
                             [1, 2, 3, 4].map(i => <div key={i} className="h-12 bg-slate-100 dark:bg-[#0A0A0A]/30 rounded animate-pulse" />)
                         ) : (

@@ -2,7 +2,7 @@
 import React from 'react';
 import CoinLogo from '@/components/common/CoinLogo';
 // FIX: Added all missing type imports to resolve 'Cannot find name' errors.
-import type { Asset, ActiveBot, BacktestResult, PricingTier, Candle, SentimentData, SentimentSource, SentimentLabel, InsiderFiling, OnChainMetric, MarketRegime, TokenUnlockEvent, RegimeDataPoint, CointegratedPair, CustomMLModel, ModelVersion, MarketplaceModel, FinancialStatementData, FinancialStatementRow, EconomicEvent, NewsArticle, ScreenerResult, SectorPerformance, AnalystRating, ResearchReport, BlockTrade, DarkPoolPrint, UnusualVolumeSpike, UnusualOptionTrade, StrategyTemplate, SampleJob, Holding, Trade, Exchange, BlogPost, StrategyOfTheWeek, PortfolioProject, ClientTestimonial, EducationResource, CmcArticle, CmcTrendingCoin, CmcGlossaryTerm, CmcLearnCampaign } from './types';
+import type { Asset, ActiveBot, BacktestResult, PricingTier, Candle, SentimentData, SentimentSource, SentimentLabel, InsiderFiling, OnChainMetric, MarketRegime, TokenUnlockEvent, RegimeDataPoint, CointegratedPair, CustomMLModel, ModelVersion, FinancialStatementData, FinancialStatementRow, EconomicEvent, NewsArticle, ScreenerResult, SectorPerformance, AnalystRating, ResearchReport, BlockTrade, DarkPoolPrint, UnusualVolumeSpike, UnusualOptionTrade, StrategyTemplate, SampleJob, Holding, Trade, Exchange, BlogPost, StrategyOfTheWeek, PortfolioProject, ClientTestimonial, EducationResource, CmcArticle, CmcTrendingCoin, CmcGlossaryTerm, CmcLearnCampaign } from './types';
 
 // Official Coin Logo Components (delegating to modular CoinLogo)
 export const BtcLogo = ({ className = "h-8 w-8" }: { className?: string }) => (
@@ -827,87 +827,6 @@ export const EDUCATION_CONTENT: EducationResource[] = [
     { id: 'res4', title: 'DeFi Llama', description: 'The largest TVL aggregator for DeFi, tracking total value locked across chains and protocols.', category: 'DeFi', type: 'Tool', link: 'https://defillama.com/', source: 'DeFiLlama' }
 ];
 
-// Mock Data for ML Model Marketplace
-const generateMonthlyPerformance = (): { month: string, profit: number }[] => {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const data = [];
-    for (let i = 0; i < 12; i++) {
-        data.push({ month: months[i], profit: (Math.random() * 20) - 5 }); // Profit between -5% and +15%
-    }
-    return data;
-};
-
-export const MOCK_MARKETPLACE_MODELS: MarketplaceModel[] = [
-    {
-        id: 'm1',
-        name: 'ETH Momentum Master',
-        author: 'Quant Galore',
-        description: 'A sophisticated model that identifies strong upward momentum in ETH/USDT on the 4-hour timeframe. It uses a combination of custom volatility and volume indicators to enter trades and a dynamic trailing stop for exits. Ideal for swing traders.',
-        tags: ['Momentum', 'Swing Trading', 'Volatility'],
-        asset: 'ETH/USDT',
-        timeframe: '4h',
-        performance: {
-            winRate: 68.5,
-            avgReturn: 3.2,
-            sharpeRatio: 2.1,
-            maxDrawdown: 14.8,
-            last12Months: generateMonthlyPerformance(),
-        },
-        price: 99,
-        subscriptionType: 'Monthly',
-        reviews: [
-            { id: 'r1', username: 'CryptoKing', rating: 5, comment: 'Incredibly reliable. Has been the core of my ETH strategy for 3 months.', date: '2023-10-15' },
-            { id: 'r2', username: 'TraderJane', rating: 4, comment: 'Works well in trending markets, but be careful during choppy periods.', date: '2023-09-28' },
-        ],
-        avgRating: 4.5,
-    },
-    {
-        id: 'm2',
-        name: 'BTC Mean Reversion',
-        author: 'Dr. Algo',
-        description: 'This model specializes in identifying over-extended price moves for BTC/USDT on the 1-hour chart. It uses Bollinger Bands and a custom RSI to find statistically likely reversal points. Best suited for ranging markets.',
-        tags: ['Mean Reversion', 'Scalping', 'Ranging Market'],
-        asset: 'BTC/USDT',
-        timeframe: '1h',
-        performance: {
-            winRate: 75.2,
-            avgReturn: 0.8,
-            sharpeRatio: 1.8,
-            maxDrawdown: 8.5,
-            last12Months: generateMonthlyPerformance(),
-        },
-        price: 75,
-        subscriptionType: 'Monthly',
-        reviews: [
-            { id: 'r3', username: 'ScalpMaster', rating: 5, comment: 'Perfect for my short-term trading style. The high win rate is great for consistent gains.', date: '2023-11-01' },
-            { id: 'r4', username: 'Hodler', rating: 3, comment: 'Not great for long-term holds, but does what it says.', date: '2023-10-22' },
-        ],
-        avgRating: 4.0,
-    },
-    {
-        id: 'm3',
-        name: 'SOL Breakout Hunter',
-        author: 'Quant Galore',
-        description: 'A high-risk, high-reward model designed to capture explosive breakout moves on SOL/USDT. It analyzes volume profiles and price action consolidation patterns to predict breakouts. Only for experienced traders.',
-        tags: ['Breakout', 'High-Risk', 'Volatility'],
-        asset: 'SOL/USDT',
-        timeframe: '1h',
-        performance: {
-            winRate: 45.1,
-            avgReturn: 8.5,
-            sharpeRatio: 1.5,
-            maxDrawdown: 25.2,
-            last12Months: generateMonthlyPerformance(),
-        },
-        price: 499,
-        subscriptionType: 'One-Time',
-        reviews: [
-            { id: 'r5', username: 'RiskTaker', rating: 5, comment: 'The wins are huge when they happen! Made back the cost in one trade.', date: '2023-10-05' },
-        ],
-        avgRating: 5.0,
-    },
-];
-
 // MOCK DATA FOR REAL-TIME & FUNDAMENTAL TOOLS
 const formatCurrency = (val: number) => `${(val / 1_000_000).toFixed(2)}M`;
 export const MOCK_FINANCIALS: Record<string, FinancialStatementData> = {
@@ -1467,11 +1386,6 @@ export const SettingsIcon = () => (
 export const LogoutIcon = () => (
     <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
 );
-export const MLModelMarketplaceIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-    </svg>
-);
 export const RealTimeDataIcon = () => (
     <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -1493,11 +1407,6 @@ export const AlertsWatchlistIcon = () => (
 export const AnalystResearchIcon = () => (
     <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M9 17v-2m3 2v-4m3 4v-6M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" />
-    </svg>
-);
-export const PineScriptIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
     </svg>
 );
 export const AssistantIcon = ({ className = "h-6 w-6" }: { className?: string }) => (

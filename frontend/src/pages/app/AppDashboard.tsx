@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { useState, useCallback, useMemo, useRef, useEffect, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { Logo, DashboardIcon, PortfolioIcon, BacktesterIcon, BotLabIcon, MarketIcon, SentimentIcon, FilingsIcon, LogoutIcon, OnChainIcon, RegimeIcon, CorrelationIcon, MLModelIcon, IndicatorStudioIcon, EducationIcon, AIFoundryIcon, AlternativeDataIcon, MLModelMarketplaceIcon, QuantScreenerIcon, AlertsWatchlistIcon, AnalystResearchIcon, InstitutionalHoldingsIcon, BlockTradeDetectorIcon, UnusualOptionsActivityIcon, LiquidationMapIcon, PineScriptIcon, TokenUnlockIcon, ChevronDownIcon, UserCircleIcon, CreditCardIcon, KeyIcon, TaskManagerIcon } from '@/constants';
+import { Logo, DashboardIcon, PortfolioIcon, BacktesterIcon, BotLabIcon, MarketIcon, SentimentIcon, FilingsIcon, LogoutIcon, OnChainIcon, RegimeIcon, CorrelationIcon, MLModelIcon, IndicatorStudioIcon, EducationIcon, AIFoundryIcon, AlternativeDataIcon, QuantScreenerIcon, AlertsWatchlistIcon, AnalystResearchIcon, InstitutionalHoldingsIcon, BlockTradeDetectorIcon, UnusualOptionsActivityIcon, LiquidationMapIcon, TokenUnlockIcon, ChevronDownIcon, UserCircleIcon, CreditCardIcon, KeyIcon, TaskManagerIcon } from '@/constants';
 // FIX: Updated AppView import to break circular dependency.
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getPathFromView, getViewFromPath } from '@/utils/routeUtils';
 import { AppView, TradingBot, IndicatorData } from '@/types';
-import { Cpu, Database, Activity, LineChart, Bot, Layers, Shield, Bell, Palette, Menu, X, Monitor, Smartphone, Search, Sparkles, Wallet, ArrowUpRight } from 'lucide-react';
+import { Database, Activity, LineChart, Bot, Layers, Shield, Bell, Palette, Menu, X, Monitor, Smartphone, Search, Sparkles, Wallet, ArrowUpRight } from 'lucide-react';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useViewportProfile } from '@/hooks/useViewportProfile';
 import { setPhoneViewMode } from '@/utils/deviceProfile';
@@ -39,7 +39,6 @@ const ModelTrainingStudio = React.lazy(() => import('./ModelTrainingStudio'));
 const EducationHub = React.lazy(() => import('./EducationHub'));
 const AIFoundry = React.lazy(() => import('./AIFoundry'));
 const AlternativeData = React.lazy(() => import('./AlternativeData'));
-const MLModelMarketplace = React.lazy(() => import('./MLModelMarketplace'));
 const RealTimeData = React.lazy(() => import('./RealTimeData'));
 const QuantScreener = React.lazy(() => import('./QuantScreener'));
 const AlertsWatchlist = React.lazy(() => import('./AlertsWatchlist'));
@@ -48,10 +47,8 @@ const InstitutionalHoldingsTracker = React.lazy(() => import('./InstitutionalHol
 const BlockTradeDetector = React.lazy(() => import('./BlockTradeDetector'));
 const UnusualOptionsActivity = React.lazy(() => import('./UnusualOptionsActivity'));
 const LiquidationMap = React.lazy(() => import('./LiquidationMap'));
-const PineScriptStudio = React.lazy(() => import('./PineScriptStudio'));
 const TokenUnlockCalendar = React.lazy(() => import('./TokenUnlockCalendar'));
 const TaskManager = React.lazy(() => import('./TaskManager'));
-const NeuralArchitecture = React.lazy(() => import('./NeuralArchitecture'));
 const Backtester = React.lazy(() => import('./Backtester'));
 const BotLab = React.lazy(() => import('./BotLab'));
 const OrderFlowHeatmap = React.lazy(() => import('./OrderFlowHeatmap'));
@@ -292,10 +289,7 @@ const Sidebar: React.FC<{
             {
                 title: 'Developer Studio',
                 items: [
-                    { view: AppView.NURAL_CORE, icon: <Cpu size={18} />, label: 'Neural Core' },
-                    { view: AppView.ML_MODEL_MARKETPLACE, icon: <MLModelMarketplaceIcon />, label: 'Algo Marketplace' },
                     { view: AppView.CUSTOM_INDICATOR_STUDIO, icon: <IndicatorStudioIcon />, label: 'Indicator Studio' },
-                    { view: AppView.PINE_SCRIPT_STUDIO, icon: <PineScriptIcon />, label: 'Pine Editor' },
                 ]
             },
             {
@@ -800,11 +794,8 @@ const DashboardContentRouter: React.FC<DashboardContentRouterProps> = React.memo
         case AppView.ANALYST_RESEARCH: return <AnalystResearch />;
         case AppView.CUSTOM_ML_MODELS: return <CustomMLModels onNavigate={onNavigate} />;
         case AppView.MODEL_TRAINING_STUDIO: return <ModelTrainingStudio retrainModelId={retrainModelIdParam} />;
-        case AppView.ML_MODEL_MARKETPLACE: return <MLModelMarketplace />;
         case AppView.CUSTOM_INDICATOR_STUDIO: return <CustomIndicatorStudio />;
-        case AppView.PINE_SCRIPT_STUDIO: return <PineScriptStudio />;
         case AppView.EDUCATION_HUB: return <EducationHub />;
-        case AppView.NURAL_CORE: return <NeuralArchitecture />;
         case AppView.TASK_MANAGER: return <TaskManager />;
         case AppView.MARKET_DEPTH: return <MarketDepthWidget />;
         case AppView.SETTINGS: return <Settings initialSection={activeSettingsSection} />;

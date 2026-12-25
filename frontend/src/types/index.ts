@@ -412,35 +412,6 @@ export interface CustomMLModel {
   versions: ModelVersion[];
 }
 
-export interface MarketplaceModelReview {
-  id: string;
-  username: string;
-  rating: number;
-  comment: string;
-  date: string;
-}
-
-export interface MarketplaceModel {
-  id: string;
-  name: string;
-  author: string;
-  description: string;
-  tags: string[];
-  asset: string;
-  timeframe: string;
-  performance: {
-    winRate: number;
-    avgReturn: number;
-    sharpeRatio: number;
-    maxDrawdown: number;
-    last12Months: { month: string, profit: number }[];
-  };
-  price: number;
-  subscriptionType: 'Monthly' | 'One-Time';
-  reviews: MarketplaceModelReview[];
-  avgRating: number;
-}
-
 export interface FinancialStatementRow {
   metric: string;
   [year: string]: string | number;
@@ -755,14 +726,11 @@ export enum AppView {
   ALTERNATIVE_DATA = 'Alternative Data',
   CUSTOM_ML_MODELS = 'Custom ML Models',
   MODEL_TRAINING_STUDIO = 'Model Training Studio',
-  ML_MODEL_MARKETPLACE = 'ML Model Marketplace',
   REAL_TIME_DATA = 'Real-time & Fundamental Data Tools',
   QUANT_SCREENER = 'Quant Screener',
   ALERTS_WATCHLIST = 'Alerts & Watchlist',
   ANALYST_RESEARCH = 'Analyst Research',
   CUSTOM_INDICATOR_STUDIO = 'Indicator Studio',
-  PINE_SCRIPT_STUDIO = 'Pine Script Studio',
-  NURAL_CORE = 'Neural Architecture',
   EDUCATION_HUB = 'Education Hub',
   TASK_MANAGER = 'Task Manager',
   EVENT_DRIVEN = 'Event Driven Simulator',

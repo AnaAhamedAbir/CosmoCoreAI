@@ -301,27 +301,27 @@ const VisualStrategyBuilderModal: React.FC<VisualStrategyBuilderModalProps> = ({
     };
 
     return createPortal(
-        <div className="fixed inset-0 bg-black/90 backdrop-blur-xl z-[60] flex items-center justify-center p-4 animate-in fade-in duration-300">
+        <div className="fixed inset-0 bg-black/90 backdrop-blur-xl z-[99990] flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-300">
             <div className="bg-[#050505] border border-white/10 w-full h-full max-w-7xl rounded-2xl shadow-2xl flex flex-col overflow-hidden">
 
                 {/* Header */}
-                <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 bg-black/40">
-                    <div className="flex items-center gap-4">
-                        <div className="bg-violet-500/20 p-2 rounded-lg text-violet-400">
-                            <Hammer size={20} />
+                <div className="min-h-16 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 bg-black/40">
+                    <div className="flex items-center gap-2.5 sm:gap-4">
+                        <div className="bg-violet-500/20 p-2 rounded-lg text-violet-400 shrink-0">
+                            <Hammer size={18} />
                         </div>
                         <div>
-                            <h2 className="text-xl font-bold text-white tracking-wide">Visual Logic Architect</h2>
+                            <h2 className="text-base sm:text-xl font-bold text-white tracking-wide">Visual Logic Architect</h2>
                             <p className="text-[10px] text-gray-500 font-mono">REACTFLOW ENGINE v11.0</p>
                         </div>
                     </div>
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-4 w-full sm:w-auto">
                         <input
                             type="text"
                             placeholder="Strategy Name"
                             value={name}
                             onChange={(e) => setName(e.target.value)}
-                            className="bg-black/40 border border-white/10 rounded-lg px-4 py-2 text-white text-sm focus:border-violet-500 outline-none w-64"
+                            className="bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2 text-white text-xs sm:text-sm focus:border-violet-500 outline-none flex-1 sm:flex-none sm:w-64 min-w-[120px]"
                         />
                         <Button variant="secondary" onClick={onClose} className="border-white/10 hover:bg-white/10 text-gray-400 hover:text-white">Cancel</Button>
                         <Button onClick={handleCompile} className="bg-violet-600 hover:bg-violet-500 text-white border-0 flex items-center gap-2">

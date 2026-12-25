@@ -5,6 +5,7 @@ import { Sparkles, X, BrainCircuit, TrendingUp, ShieldCheck, Clock, Zap } from '
 import { strategyService, AIStrategyConfig } from '@/services/strategyService';
 import Button from '@/components/common/Button';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 interface AIGeneratorModalProps {
     isOpen: boolean;
@@ -13,6 +14,7 @@ interface AIGeneratorModalProps {
 }
 
 const AIGeneratorModal: React.FC<AIGeneratorModalProps> = ({ isOpen, onClose, onApply }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [prompt, setPrompt] = useState('');
     const [loading, setLoading] = useState(false);
     const [config, setConfig] = useState<AIStrategyConfig | null>(null);
@@ -42,21 +44,34 @@ const AIGeneratorModal: React.FC<AIGeneratorModalProps> = ({ isOpen, onClose, on
     };
 
     return (
-        <Dialog open={isOpen} onClose={onClose} className="relative z-[70]">
-            <div className="fixed inset-0 bg-[#050505]/90 backdrop-blur-md" aria-hidden="true" />
+        <Dialog open={isOpen} onClose={onClose} className={`relative ${isPhoneMobileUI ? 'z-[99995]' : 'z-[70]'}`}>
+            <div
+                className={
+                    isPhoneMobileUI
+                        ? 'fixed inset-0 bg-slate-950/70 cosmo-phone-glass-backdrop'
+                        : 'fixed inset-0 bg-[#050505]/90 backdrop-blur-md'
+                }
+                aria-hidden="true"
+            />
 
-            <div className="fixed inset-0 flex items-center justify-center p-4">
-                <Dialog.Panel className="w-full max-w-2xl rounded-3xl bg-[#050505] border border-violet-500/20 shadow-2xl overflow-hidden relative animate-in fade-in zoom-in-95 duration-300">
+            <div className={`fixed inset-0 flex ${isPhoneMobileUI ? 'items-end justify-center' : 'items-center justify-center p-4'}`}>
+                <Dialog.Panel
+                    className={
+                        isPhoneMobileUI
+                            ? 'w-full max-w-md rounded-t-3xl bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-violet-500/30 shadow-2xl overflow-hidden relative max-h-[88dvh] flex flex-col pb-[env(safe-area-inset-bottom)]'
+                            : 'w-full max-w-2xl rounded-3xl bg-[#050505] border border-violet-500/20 shadow-2xl overflow-hidden relative animate-in fade-in zoom-in-95 duration-300'
+                    }
+                >
 
                     {/* Header with Magic Gradient */}
-                    <div className="p-6 border-b border-white/5 bg-gradient-to-r from-violet-900/20 to-fuchsia-900/20 backdrop-blur-xl flex justify-between items-center">
-                        <Dialog.Title className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-violet-400 to-fuchsia-400 flex items-center gap-3">
-                            <Sparkles className="animate-pulse text-fuchsia-400" /> AI Strategy Architect
+                    <div className={`${isPhoneMobileUI ? 'p-4' : 'p-6'} border-b border-white/5 bg-gradient-to-r from-violet-900/20 to-fuchsia-900/20 backdrop-blur-xl flex justify-between items-center shrink-0`}>
+                        <Dialog.Title className={`${isPhoneMobileUI ? 'text-base' : 'text-2xl'} font-black text-transparent bg-clip-text bg-gradient-to-r from-violet-400 to-fuchsia-400 flex items-center gap-2`}>
+                            <Sparkles className="animate-pulse text-fuchsia-400 w-5 h-5" /> AI Strategy Architect
                         </Dialog.Title>
                         <button onClick={onClose} className="p-2 rounded-full hover:bg-white/10 text-gray-400 hover:text-white transition-colors"><X /></button>
                     </div>
 
-                    <div className="p-8 space-y-6">
+                    <div className={`${isPhoneMobileUI ? 'p-4 space-y-4 overflow-y-auto touch-pan-y' : 'p-8 space-y-6'}`}>
                         {/* Input Section */}
                         <div className="space-y-3">
                             <label className="text-sm font-bold text-gray-300 uppercase tracking-wider block">Describe Your Goal</label>

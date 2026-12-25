@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Cpu, X, Copy, Download, ShieldAlert } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { useBotStatus } from '@/hooks/useBotStatus';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import BotLogViewer from '@/components/features/bots/BotLogViewer';
 import { botService } from '@/services/botService';
 import { useToast } from '@/context/ToastContext';
@@ -16,6 +17,7 @@ interface BotDetailsModalProps {
 
 const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onClose, onEmergencySell }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { liveBot: bot, decision } = useBotStatus(initialBot);
     const [activeTab, setActiveTab] = useState<'overview' | 'trades' | 'config' | 'logs'>('overview');
     const [trades, setTrades] = useState<BotTradeRecord[]>([]);
@@ -73,20 +75,31 @@ const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onCl
     };
 
     return createPortal(
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-md z-[70] flex items-center justify-center p-4" onClick={onClose}>
+        <div
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+                    : 'fixed inset-0 bg-black/75 backdrop-blur-md z-[70] flex items-center justify-center p-4'
+            }
+            onClick={onClose}
+        >
             <div
-                className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] w-full max-w-5xl rounded-2xl shadow-2xl h-[84vh] flex flex-col overflow-hidden relative"
+                className={
+                    isPhoneMobileUI
+                        ? 'bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 w-full max-w-md rounded-t-3xl shadow-2xl h-[88dvh] flex flex-col overflow-hidden relative pb-[env(safe-area-inset-bottom)]'
+                        : 'bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] w-full max-w-5xl rounded-2xl shadow-2xl h-[84vh] flex flex-col overflow-hidden relative'
+                }
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Header */}
-                <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1F1F1F] flex flex-wrap justify-between items-center gap-3 bg-slate-50 dark:bg-[#111]">
+                <div className={`${isPhoneMobileUI ? 'px-4 py-3' : 'px-6 py-4'} border-b border-slate-200 dark:border-[#1F1F1F] flex flex-wrap justify-between items-center gap-3 bg-slate-50 dark:bg-[#111]`}>
                     <div className="flex items-center gap-3">
                         <div className={`p-2.5 rounded-xl ${bot.status === 'active' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#1A1A1A] text-slate-400'}`}>
                             <Cpu size={20} />
                         </div>
                         <div>
-                            <div className="flex items-center gap-2">
-                                <h2 className="text-lg font-bold text-slate-900 dark:text-white">{bot.name}</h2>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h2 className={`${isPhoneMobileUI ? 'text-base' : 'text-lg'} font-bold text-slate-900 dark:text-white`}>{bot.name}</h2>
                                 <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${isPaper ? 'bg-amber-500/15 text-amber-400' : 'bg-emerald-500/15 text-emerald-400'}`}>
                                     {isPaper ? 'PAPER' : 'LIVE'}
                                 </span>
@@ -133,12 +146,12 @@ const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onCl
                 </div>
 
                 {/* Tabs */}
-                <div className="flex border-b border-slate-200 dark:border-[#1F1F1F] px-5 bg-slate-50/70 dark:bg-[#0D0D0D]">
+                <div className={`flex border-b border-slate-200 dark:border-[#1F1F1F] ${isPhoneMobileUI ? 'px-2 overflow-x-auto no-scrollbar' : 'px-5'} bg-slate-50/70 dark:bg-[#0D0D0D]`}>
                     {(['overview', 'trades', 'config', 'logs'] as const).map((tab) => (
                         <button
                             key={tab}
                             onClick={() => setActiveTab(tab)}
-                            className={`px-5 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-all ${
+                            className={`shrink-0 ${isPhoneMobileUI ? 'px-3.5 py-2.5 text-[11px]' : 'px-5 py-3 text-xs'} font-bold uppercase tracking-wider border-b-2 transition-all ${
                                 activeTab === tab
                                     ? 'border-brand-primary text-brand-primary'
                                     : 'border-transparent text-slate-500 hover:text-slate-300'
@@ -152,7 +165,7 @@ const BotDetailsModal: React.FC<BotDetailsModalProps> = ({ bot: initialBot, onCl
                 {/* Content */}
                 <div className="flex-1 overflow-hidden flex flex-col">
                     {activeTab === 'overview' && (
-                        <div className="p-6 space-y-5 overflow-y-auto custom-scrollbar">
+                        <div className={`${isPhoneMobileUI ? 'p-4 space-y-4' : 'p-6 space-y-5'} overflow-y-auto touch-pan-y custom-scrollbar`}>
                             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
                                 <div className="bg-slate-50 dark:bg-[#111] p-4 rounded-xl border border-slate-200 dark:border-[#1F1F1F]">
                                     <p className="text-[10px] text-slate-500 uppercase font-bold mb-1">Net / Live PnL</p>

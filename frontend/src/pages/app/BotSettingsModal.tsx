@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { ActiveBot as Bot } from '../../types';
 import { botService } from '../../services/botService';
 import { toast } from 'react-hot-toast';
 import { useMarketStore } from '@/store/marketStore';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { X, Sliders, ShieldAlert, Cpu } from 'lucide-react';
 
 interface BotSettingsModalProps {
@@ -28,6 +30,7 @@ const IGNORED_KEYS = new Set([
 
 const BotSettingsModal: React.FC<BotSettingsModalProps> = ({ isOpen, onClose, bot, onUpdate }) => {
     const { activeMarket } = useMarketStore();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [saving, setSaving] = useState(false);
 
     const [generalConfig, setGeneralConfig] = useState({
@@ -160,13 +163,24 @@ const BotSettingsModal: React.FC<BotSettingsModalProps> = ({ isOpen, onClose, bo
     const inputClass = 'w-full bg-white dark:bg-[#111] border border-slate-200 dark:border-[#1F1F1F] rounded-lg px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-white focus:border-brand-primary outline-none';
     const strategyOptions = Array.from(new Set([...Object.keys(DEFAULT_STRATEGY_PARAMS), generalConfig.strategy_name]));
 
-    return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4" onClick={onClose}>
+    const modalNode = (
+        <div
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+                    : 'fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4'
+            }
+            onClick={onClose}
+        >
             <div
-                className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+                className={
+                    isPhoneMobileUI
+                        ? 'bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 rounded-t-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col max-h-[88dvh] pb-[env(safe-area-inset-bottom)]'
+                        : 'bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]'
+                }
                 onClick={(e) => e.stopPropagation()}
             >
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1F1F1F] flex justify-between items-center bg-slate-50 dark:bg-[#111]">
+                <div className={`${isPhoneMobileUI ? 'px-4 py-3.5' : 'px-5 py-4'} border-b border-slate-200 dark:border-[#1F1F1F] flex justify-between items-center bg-slate-50 dark:bg-[#111]`}>
                     <div>
                         <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                             <Sliders size={16} className="text-brand-primary" /> Configure {bot.name}
@@ -180,7 +194,7 @@ const BotSettingsModal: React.FC<BotSettingsModalProps> = ({ isOpen, onClose, bo
                     </button>
                 </div>
 
-                <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar">
+                <div className={`${isPhoneMobileUI ? 'p-4' : 'p-5'} space-y-4 overflow-y-auto touch-pan-y custom-scrollbar`}>
                     {/* Execution & Allocation */}
                     <div className="bg-slate-50 dark:bg-[#111] p-4 rounded-xl border border-slate-200 dark:border-[#1F1F1F] space-y-3">
                         <h3 className="text-[11px] font-bold uppercase tracking-wider text-blue-400">Allocation & Execution</h3>
@@ -304,6 +318,11 @@ const BotSettingsModal: React.FC<BotSettingsModalProps> = ({ isOpen, onClose, bo
             </div>
         </div>
     );
+
+    if (isPhoneMobileUI && typeof document !== 'undefined') {
+        return createPortal(modalNode, document.body);
+    }
+    return modalNode;
 };
 
 export default BotSettingsModal;

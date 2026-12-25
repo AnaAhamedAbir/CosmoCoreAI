@@ -11,6 +11,7 @@ import { botService } from '@/services/botService';
 import { marketDataService } from '@/services/marketData';
 import { useSettings } from '@/context/SettingsContext';
 import { useToast } from '@/context/ToastContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useMarketStore } from '@/store/marketStore';
 import AIGeneratorModal from '@/components/features/ai/AIGeneratorModal';
 import { AIStrategyConfig } from '@/services/strategyService';
@@ -48,6 +49,7 @@ interface BotLabModalProps {
 
 const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess }) => {
     const { showToast } = useToast();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { apiKeys } = useSettings();
     const { activeMarket } = useMarketStore();
     const [loading, setLoading] = useState(false);
@@ -259,27 +261,40 @@ const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess })
     const labelClasses = "block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2";
 
     return (
-        <Dialog open={isOpen} onClose={onClose} className="relative z-[60]">
-            <div className="fixed inset-0 bg-black/60 dark:bg-[#050505]/80 backdrop-blur-md" aria-hidden="true" />
+        <Dialog open={isOpen} onClose={onClose} className={`relative ${isPhoneMobileUI ? 'z-[99990]' : 'z-[60]'}`}>
+            <div
+                className={
+                    isPhoneMobileUI
+                        ? 'fixed inset-0 bg-slate-950/65 cosmo-phone-glass-backdrop'
+                        : 'fixed inset-0 bg-black/60 dark:bg-[#050505]/80 backdrop-blur-md'
+                }
+                aria-hidden="true"
+            />
 
-            <div className="fixed inset-0 flex items-center justify-center p-4">
-                <Dialog.Panel className="w-full max-w-3xl rounded-3xl bg-white dark:bg-[#050505] border border-gray-200 dark:border-white/10 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden relative animate-in fade-in zoom-in-95 duration-200">
+            <div className={`fixed inset-0 flex ${isPhoneMobileUI ? 'items-end justify-center' : 'items-center justify-center p-4'}`}>
+                <Dialog.Panel
+                    className={
+                        isPhoneMobileUI
+                            ? 'w-full max-w-md rounded-t-3xl bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-slate-200/80 dark:border-white/15 shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden relative pb-[env(safe-area-inset-bottom)]'
+                            : 'w-full max-w-3xl rounded-3xl bg-white dark:bg-[#050505] border border-gray-200 dark:border-white/10 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden relative animate-in fade-in zoom-in-95 duration-200'
+                    }
+                >
                     {/* Header */}
-                    <div className="p-6 border-b border-gray-200 dark:border-white/10 flex justify-between items-center bg-gray-50 dark:bg-white/5">
-                        <div className="flex items-center gap-4">
-                            <Dialog.Title className="text-xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500 tracking-tight">Deploy New Protocol</Dialog.Title>
+                    <div className={`${isPhoneMobileUI ? 'p-4' : 'p-6'} border-b border-gray-200 dark:border-white/10 flex justify-between items-center bg-gray-50 dark:bg-white/5`}>
+                        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+                            <Dialog.Title className={`${isPhoneMobileUI ? 'text-base' : 'text-xl'} font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500 tracking-tight truncate`}>Deploy New Protocol</Dialog.Title>
                             <button
                                 type="button"
                                 onClick={() => setShowAIModal(true)}
-                                className="flex items-center gap-2 px-3 py-1.5 bg-gradient-to-r from-violet-600/20 to-fuchsia-600/20 border border-violet-500/30 rounded-full text-xs font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-600/30 transition-all hover:scale-105"
+                                className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 bg-gradient-to-r from-violet-600/20 to-fuchsia-600/20 border border-violet-500/30 rounded-full text-xs font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-600/30 transition-all hover:scale-105"
                             >
-                                <Zap size={14} className="fill-current" /> Ask AI
+                                <Zap size={13} className="fill-current" /> Ask AI
                             </button>
                         </div>
-                        <button onClick={onClose} className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors"><X /></button>
+                        <button onClick={onClose} className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors shrink-0"><X /></button>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-8 custom-scrollbar">
+                    <div className={`flex-1 overflow-y-auto touch-pan-y ${isPhoneMobileUI ? 'p-4' : 'p-8'} custom-scrollbar`}>
                         <form onSubmit={handleSubmit} className="space-y-8">
                             {/* ✅ Toggle Paper Trading / Real Trading */}
                             <div className="flex justify-center mb-4">

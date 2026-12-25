@@ -1,7 +1,9 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { BarChart2, TrendingUp, X } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip } from 'recharts';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import Button from '@/components/common/Button';
 import type { ActiveBot, BacktestResult } from '@/types';
 
@@ -12,32 +14,46 @@ interface BacktestResultModalProps {
 }
 
 const BacktestResultModal: React.FC<BacktestResultModalProps> = ({ bot, result, onClose }) => {
-    // const { theme } = useTheme(); // Unused in original code, but imported.
+    const { isPhoneMobileUI } = useDeviceProfile();
 
     // Helper Component
     const StatBox = ({ label, value, isPositive }: any) => (
-        <div className="bg-white/5 border border-white/5 p-5 rounded-2xl text-center hover:bg-white/10 transition-colors">
+        <div className={`bg-white/5 border border-white/5 ${isPhoneMobileUI ? 'p-3' : 'p-5'} rounded-2xl text-center hover:bg-white/10 transition-colors`}>
             <p className="text-[10px] text-gray-400 uppercase tracking-widest mb-1">{label}</p>
-            <p className={`text-2xl font-bold font-mono ${isPositive === true ? 'text-emerald-400' : isPositive === false ? 'text-rose-400' : 'text-white'}`}>
+            <p className={`${isPhoneMobileUI ? 'text-lg' : 'text-2xl'} font-bold font-mono ${isPositive === true ? 'text-emerald-400' : isPositive === false ? 'text-rose-400' : 'text-white'}`}>
                 {value}
             </p>
         </div>
     );
 
-    return (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in duration-300" onClick={onClose}>
-            <div className="bg-[#050505] border border-white/10 w-full max-w-5xl rounded-3xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
-                <div className="flex justify-between items-center p-6 border-b border-white/10 bg-white/5">
+    const modalNode = (
+        <div
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 z-[99990] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+                    : 'fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in duration-300'
+            }
+            onClick={onClose}
+        >
+            <div
+                className={
+                    isPhoneMobileUI
+                        ? 'bg-[#070B14]/95 cosmo-phone-glass-sheet border-t border-x border-white/15 w-full max-w-md rounded-t-3xl shadow-2xl max-h-[88dvh] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]'
+                        : 'bg-[#050505] border border-white/10 w-full max-w-5xl rounded-3xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden'
+                }
+                onClick={e => e.stopPropagation()}
+            >
+                <div className={`flex justify-between items-center ${isPhoneMobileUI ? 'p-4' : 'p-6'} border-b border-white/10 bg-white/5`}>
                     <div>
-                        <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                        <h2 className={`${isPhoneMobileUI ? 'text-base' : 'text-xl'} font-bold text-white flex items-center gap-2`}>
                             <BarChart2 className="text-cyan-400" /> Backtest Simulation Results
                         </h2>
-                        <p className="text-sm text-gray-400 mt-1">{bot.name} • {result.date}</p>
+                        <p className="text-xs text-gray-400 mt-0.5">{bot.name} • {result.date}</p>
                     </div>
                     <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors"><X /></button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-8 space-y-8">
+                <div className={`flex-1 overflow-y-auto touch-pan-y ${isPhoneMobileUI ? 'p-4 space-y-4' : 'p-8 space-y-8'}`}>
                     {/* Stats Grid */}
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                         <StatBox label="Total Profit" value={`${result.profitPercent > 0 ? '+' : ''}${result.profitPercent.toFixed(2)}%`} isPositive={result.profitPercent >= 0} />
@@ -72,12 +88,17 @@ const BacktestResultModal: React.FC<BacktestResultModalProps> = ({ bot, result, 
                     </div>
                 </div>
 
-                <div className="p-6 border-t border-white/10 flex justify-end bg-white/5">
+                <div className={`${isPhoneMobileUI ? 'p-4' : 'p-6'} border-t border-white/10 flex justify-end bg-white/5`}>
                     <Button onClick={onClose} className="bg-white/10 hover:bg-white/20 text-white border-0">Close Report</Button>
                 </div>
             </div>
         </div>
     );
+
+    if (isPhoneMobileUI && typeof document !== 'undefined') {
+        return createPortal(modalNode, document.body);
+    }
+    return modalNode;
 };
 
 export default BacktestResultModal;

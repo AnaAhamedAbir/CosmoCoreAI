@@ -1,5 +1,7 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ShieldCheck, Flame, X, Loader2 } from 'lucide-react';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import type { BotLivePositionSnapshot } from '@/services/botService';
 
 export interface SmartStopModalProps {
@@ -35,18 +37,27 @@ const SmartStopBotModal: React.FC<SmartStopModalProps> = ({
     onConfirmKeepPosition,
     onConfirmClosePosition,
 }) => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     if (!isOpen) return null;
 
     const side = (position?.side || 'LONG').toUpperCase();
     const isShort = side === 'SHORT' || side === 'SELL';
 
-    return (
+    const modalNode = (
         <div
-            className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+            className={
+                isPhoneMobileUI
+                    ? 'fixed inset-0 z-[99995] flex items-end justify-center cosmo-phone-glass-backdrop bg-slate-950/65'
+                    : 'fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4'
+            }
             onClick={() => !isSubmitting && onClose()}
         >
             <div
-                className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0D1117] shadow-2xl overflow-hidden"
+                className={
+                    isPhoneMobileUI
+                        ? 'w-full max-w-md rounded-t-3xl border-t border-x border-slate-200/80 dark:border-white/15 bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)]'
+                        : 'w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0D1117] shadow-2xl overflow-hidden'
+                }
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Header */}
@@ -191,6 +202,11 @@ const SmartStopBotModal: React.FC<SmartStopModalProps> = ({
             </div>
         </div>
     );
+
+    if (isPhoneMobileUI && typeof document !== 'undefined') {
+        return createPortal(modalNode, document.body);
+    }
+    return modalNode;
 };
 
 export default SmartStopBotModal;

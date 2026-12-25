@@ -22,9 +22,12 @@ import {
 } from 'lucide-react';
 import VisualStrategyBuilderModal from './VisualStrategyBuilderModal';
 import DEXExecutionWidget from '@/components/features/bots/DEXExecutionWidget';
+import { MobileBotLabShell } from '@/components/features/bots/MobileBotLabShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
 const BotLab: React.FC = () => {
     const navigate = useNavigate();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [isCreating, setIsCreating] = useState(false);
     const { globalSymbol, setGlobalSymbol, setGlobalExchange } = useMarketStore();
     const { setActiveWallHunterId } = useBotStore();
@@ -338,8 +341,8 @@ const BotLab: React.FC = () => {
         }
     };
 
-    return (
-        <div className="h-full flex flex-col animate-fade-in relative overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#050505]">
+    const sharedModals = (
+        <>
             {isCreating && <BotLabModal isOpen={isCreating} onClose={() => setIsCreating(false)} onSuccess={() => { loadBots(false); setIsCreating(false); }} />}
             {isVisualBuilderOpen && <VisualStrategyBuilderModal onClose={() => setIsVisualBuilderOpen(false)} onSave={handleSaveVisualStrategy} />}
 
@@ -369,6 +372,99 @@ const BotLab: React.FC = () => {
                     onClose={() => setIsBacktestModalOpen(false)}
                 />
             )}
+
+            <BotSettingsModal
+                isOpen={isSettingsModalOpen}
+                onClose={() => setIsSettingsModalOpen(false)}
+                bot={settingsBot}
+                onUpdate={(bot) => {
+                    setBots((prev) => prev.map((b) => (b.id === bot.id ? bot : b)));
+                    if (selectedBot?.id === bot.id) setSelectedBot(bot);
+                }}
+            />
+
+            <SmartStopBotModal
+                isOpen={Boolean(smartStopTarget)}
+                botName={smartStopTarget?.bot.name || 'Trading Bot'}
+                symbol={smartStopTarget?.liveState.symbol || smartStopTarget?.bot.market}
+                isPaperTrading={smartStopTarget?.liveState.is_paper_trading ?? smartStopTarget?.bot.is_paper_trading !== false}
+                tradingMode={smartStopTarget?.liveState.trading_mode}
+                position={smartStopTarget?.liveState.position}
+                isSubmitting={isSmartStopping}
+                onClose={() => !isSmartStopping && setSmartStopTarget(null)}
+                onConfirmKeepPosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeStopBot(smartStopTarget.bot, {
+                            liquidatePositions: false,
+                            cancelExchangeOrders: false,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+                onConfirmClosePosition={async () => {
+                    if (!smartStopTarget) return;
+                    setIsSmartStopping(true);
+                    try {
+                        await executeStopBot(smartStopTarget.bot, {
+                            liquidatePositions: true,
+                            cancelExchangeOrders: true,
+                        });
+                        setSmartStopTarget(null);
+                    } finally {
+                        setIsSmartStopping(false);
+                    }
+                }}
+            />
+        </>
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <>
+                {sharedModals}
+                <MobileBotLabShell
+                    bots={bots}
+                    filteredBots={filteredBots}
+                    stats={stats}
+                    hasMore={hasMore}
+                    backtestingBotId={backtestingBotId}
+                    isLatencyWarning={isLatencyWarning}
+                    isLatencyGuarded={isLatencyGuarded}
+                    latencySeverity={latencySeverity}
+                    latencyReasons={latencyReasons}
+                    searchQuery={searchQuery}
+                    setSearchQuery={setSearchQuery}
+                    statusFilter={statusFilter}
+                    setStatusFilter={setStatusFilter}
+                    sortBy={sortBy}
+                    setSortBy={setSortBy}
+                    viewMode={viewMode}
+                    setViewMode={setViewMode}
+                    onLoadMore={() => loadBots(true)}
+                    onFleetChanged={() => loadBots(false)}
+                    onOpenCreate={() => setIsCreating(true)}
+                    onOpenVisualBuilder={() => setIsVisualBuilderOpen(true)}
+                    onOpenDeFiModal={() => setIsDeFiOpen(true)}
+                    onOpenRiskSettings={() => navigate('/settings/risk-guard')}
+                    onRunBacktest={handleRunBacktest}
+                    onToggleStatus={handleToggleStatus}
+                    onDelete={handleDeleteBot}
+                    onDetails={setSelectedDetailBot}
+                    onSettings={(b) => { setSettingsBot(b); setIsSettingsModalOpen(true); }}
+                    onClone={handleCloneBot}
+                    onEmergencySell={handleEmergencySell}
+                />
+            </>
+        );
+    }
+
+    return (
+        <div className="h-full flex flex-col animate-fade-in relative overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#050505]">
+            {sharedModals}
 
             {/* Top Command Header */}
             <div className="flex-none p-4 md:p-6 pb-3 space-y-4">
@@ -626,52 +722,6 @@ const BotLab: React.FC = () => {
                 )}
             </div>
 
-            <BotSettingsModal
-                isOpen={isSettingsModalOpen}
-                onClose={() => setIsSettingsModalOpen(false)}
-                bot={settingsBot}
-                onUpdate={(bot) => {
-                    setBots((prev) => prev.map((b) => (b.id === bot.id ? bot : b)));
-                    if (selectedBot?.id === bot.id) setSelectedBot(bot);
-                }}
-            />
-
-            <SmartStopBotModal
-                isOpen={Boolean(smartStopTarget)}
-                botName={smartStopTarget?.bot.name || 'Trading Bot'}
-                symbol={smartStopTarget?.liveState.symbol || smartStopTarget?.bot.market}
-                isPaperTrading={smartStopTarget?.liveState.is_paper_trading ?? smartStopTarget?.bot.is_paper_trading !== false}
-                tradingMode={smartStopTarget?.liveState.trading_mode}
-                position={smartStopTarget?.liveState.position}
-                isSubmitting={isSmartStopping}
-                onClose={() => !isSmartStopping && setSmartStopTarget(null)}
-                onConfirmKeepPosition={async () => {
-                    if (!smartStopTarget) return;
-                    setIsSmartStopping(true);
-                    try {
-                        await executeStopBot(smartStopTarget.bot, {
-                            liquidatePositions: false,
-                            cancelExchangeOrders: false,
-                        });
-                        setSmartStopTarget(null);
-                    } finally {
-                        setIsSmartStopping(false);
-                    }
-                }}
-                onConfirmClosePosition={async () => {
-                    if (!smartStopTarget) return;
-                    setIsSmartStopping(true);
-                    try {
-                        await executeStopBot(smartStopTarget.bot, {
-                            liquidatePositions: true,
-                            cancelExchangeOrders: true,
-                        });
-                        setSmartStopTarget(null);
-                    } finally {
-                        setIsSmartStopping(false);
-                    }
-                }}
-            />
         </div>
     );
 };

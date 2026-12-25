@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Play, Square, Settings, Activity, RefreshCw } from 'lucide-react';
 import { createChart, ColorType, IChartApi, ISeriesApi, CandlestickSeries, Time } from 'lightweight-charts';
 import toast from 'react-hot-toast';
@@ -6,6 +6,8 @@ import { leadLagService, LeadLagBot as BotConfig, LeadLagTradeLog } from '../../
 import { useMarketStore } from '@/store/marketStore';
 import { useTheme } from '@/context/ThemeContext';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+import MobileLeadLagBotShell from '@/components/features/bots/MobileLeadLagBotShell';
 
 // Reusable Components
 const GlassCard: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
@@ -16,9 +18,11 @@ const GlassCard: React.FC<{ children: React.ReactNode; className?: string }> = (
 
 const LeadLagBot = () => {
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { confirmIfHighLatency } = useLatencyGuard();
     const [bot, setBot] = useState<BotConfig | null>(null);
     const [isRunning, setIsRunning] = useState(false);
+    const [isToggling, setIsToggling] = useState(false);
 
     // Form States
     const { globalSymbol: targetPair, setGlobalSymbol: setTargetPair, globalInterval: timeframe, setGlobalInterval: setTimeframe } = useMarketStore();
@@ -98,14 +102,16 @@ const LeadLagBot = () => {
 
     // Initialize Chart and fetch real Binance data
     useEffect(() => {
-        if (!chartContainerRef.current) return;
+        const container = chartContainerRef.current;
+        if (!container) return;
 
+        let cancelled = false;
         const isDark = theme === 'dark';
-        const chart = createChart(chartContainerRef.current, {
+        const chart = createChart(container, {
             layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: isDark ? '#DDD' : '#334155' },
             grid: { vertLines: { color: isDark ? '#334155' : '#E2E8F0' }, horzLines: { color: isDark ? '#334155' : '#E2E8F0' } },
-            width: chartContainerRef.current.clientWidth,
-            height: 400,
+            width: container.clientWidth || 320,
+            height: isPhoneMobileUI ? (container.clientHeight || 280) : 400,
             timeScale: {
                 timeVisible: true,
                 secondsVisible: false,
@@ -129,6 +135,7 @@ const LeadLagBot = () => {
                 // Fetch BTC data since it's the leader pair
                 const response = await fetch(`https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${timeframe}&limit=100`);
                 const data = await response.json();
+                if (cancelled || !Array.isArray(data)) return;
 
                 const formattedData = data.map((d: any) => ({
                     time: (d[0] / 1000) as Time,
@@ -139,22 +146,41 @@ const LeadLagBot = () => {
                 }));
 
                 series.setData(formattedData);
+                chart.timeScale().fitContent();
             } catch (error) {
-                console.error("Failed to load chart data:", error);
-                toast.error("Failed to load real-time chart data from Binance.");
+                if (!cancelled) {
+                    console.error("Failed to load chart data:", error);
+                    toast.error("Failed to load real-time chart data from Binance.");
+                }
             }
         };
 
         loadChartData();
 
-        const handleResize = () => chart.applyOptions({ width: chartContainerRef.current?.clientWidth || 0 });
-        window.addEventListener('resize', handleResize);
+        const observer = new ResizeObserver((entries) => {
+            if (cancelled) return;
+            for (const entry of entries) {
+                const w = Math.floor(entry.contentRect.width);
+                const h = Math.floor(entry.contentRect.height);
+                if (w > 0) {
+                    if (isPhoneMobileUI && h > 0) {
+                        chart.applyOptions({ width: w, height: h });
+                    } else {
+                        chart.applyOptions({ width: w });
+                    }
+                }
+            }
+        });
+        observer.observe(container);
 
         return () => {
-            window.removeEventListener('resize', handleResize);
+            cancelled = true;
+            observer.disconnect();
             chart.remove();
+            chartRef.current = null;
+            seriesRef.current = null;
         };
-    }, [timeframe]);
+    }, [timeframe, isPhoneMobileUI]);
 
     // Sync chart theme options dynamically without recreating the chart
     useEffect(() => {
@@ -169,8 +195,9 @@ const LeadLagBot = () => {
     }, [theme]);
 
     const handleToggleBot = async () => {
-        if (!bot) return;
+        if (!bot || isToggling) return;
 
+        setIsToggling(true);
         try {
             if (!isRunning) {
                 const latGate = await confirmIfHighLatency({
@@ -207,8 +234,55 @@ const LeadLagBot = () => {
         } catch (err: any) {
             console.error("Error toggling bot", err);
             toast.error(err.response?.data?.detail || "An error occurred.");
+        } finally {
+            setIsToggling(false);
         }
     };
+
+    const handleFitChart = useCallback(() => {
+        const container = chartContainerRef.current;
+        if (chartRef.current && container) {
+            const w = Math.floor(container.clientWidth);
+            const h = Math.floor(container.clientHeight);
+            if (w > 0) {
+                if (isPhoneMobileUI && h > 0) {
+                    chartRef.current.applyOptions({ width: w, height: h });
+                } else {
+                    chartRef.current.applyOptions({ width: w });
+                }
+            }
+        }
+        chartRef.current?.timeScale().fitContent();
+    }, [isPhoneMobileUI]);
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileLeadLagBotShell
+                bot={bot}
+                isRunning={isRunning}
+                isToggling={isToggling}
+                targetPair={targetPair}
+                setTargetPair={setTargetPair}
+                timeframe={timeframe}
+                setTimeframe={setTimeframe}
+                tradeSize={tradeSize}
+                setTradeSize={setTradeSize}
+                stopLoss={stopLoss}
+                setStopLoss={setStopLoss}
+                takeProfit={takeProfit}
+                setTakeProfit={setTakeProfit}
+                indicators={indicators}
+                setIndicators={setIndicators}
+                logs={logs}
+                chartContainerRef={chartContainerRef}
+                onToggleBot={() => void handleToggleBot()}
+                onRefreshLogs={() => {
+                    if (bot) void fetchLogs(bot.id);
+                }}
+                onFitChart={handleFitChart}
+            />
+        );
+    }
 
     const inputClasses = "w-full bg-slate-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white outline-none transition-colors placeholder-gray-400 dark:placeholder-gray-600 disabled:opacity-60 disabled:cursor-not-allowed";
     const selectClasses = "bg-slate-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none disabled:opacity-50 [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#0A0A0A] dark:[&>option]:text-white";

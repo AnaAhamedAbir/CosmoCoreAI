@@ -24,6 +24,8 @@ import {
 } from '@chakra-ui/react';
 import { SettingsIcon } from '@chakra-ui/icons';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+import MobileBlockTradesShell from '@/components/features/market/MobileBlockTradesShell';
 
 // --- Types ---
 type UnusualVolumeSpikeWithStatus = UnusualVolumeSpike & { isUpdated?: boolean };
@@ -135,6 +137,7 @@ const WhaleMovementRow: React.FC<{ trade: BlockTrade; isNew: boolean }> = ({ tra
 const BlockTradeDetector: React.FC = () => {
     // Hooks
     const { theme } = useTheme();
+    const { isPhoneMobileUI } = useDeviceProfile();
     const { trades: liveTrades, isConnected } = useBlockTradeSocket();
     const { config, updateConfig, isLoading: isConfigLoading } = useBlockTradeConfig();
 
@@ -200,9 +203,11 @@ const BlockTradeDetector: React.FC = () => {
     }, [config]);
 
     const handleUpdateConfig = async () => {
+        const minVal = parseFloat(minBlockValueInput);
+        const whaleVal = parseFloat(whaleValueInput);
         await updateConfig({
-            min_block_value: parseFloat(minBlockValueInput),
-            whale_value: parseFloat(whaleValueInput)
+            min_block_value: Number.isFinite(minVal) ? minVal : (config?.min_block_value ?? 50000),
+            whale_value: Number.isFinite(whaleVal) ? whaleVal : (config?.whale_value ?? 500000),
         });
         onClose();
     };
@@ -222,6 +227,26 @@ const BlockTradeDetector: React.FC = () => {
     const whaleTrades = useMemo(() => liveTrades.filter(t => t.is_whale), [liveTrades]);
     const totalFlow = useMemo(() => liveTrades.reduce((acc, t) => acc + t.value, 0), [liveTrades]);
     const largeTradeCount = whaleTrades.length;
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileBlockTradesShell
+                liveTrades={liveTrades}
+                whaleTrades={whaleTrades}
+                unusualVolume={unusualVolume}
+                isConnected={isConnected}
+                config={config}
+                isConfigLoading={isConfigLoading}
+                totalFlow={totalFlow}
+                maxTradeValue={maxTradeValue}
+                minBlockValueInput={minBlockValueInput}
+                setMinBlockValueInput={setMinBlockValueInput}
+                whaleValueInput={whaleValueInput}
+                setWhaleValueInput={setWhaleValueInput}
+                onSaveConfig={handleUpdateConfig}
+            />
+        );
+    }
 
     return (
         <div className="h-full flex flex-col gap-6 laptop:gap-3 overflow-hidden">

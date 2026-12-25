@@ -6,11 +6,14 @@ import SimulationChart, { SimulationChartHandle } from '@/components/features/si
 import EquityCurve from '@/components/features/simulation/EquityCurve';
 import OrderBookWidget from '@/components/features/simulation/OrderBookWidget';
 import LogConsole, { LogMessage } from '@/components/features/simulation/LogConsole';
+import { MobileLiveSimulationShell } from '@/components/features/simulation/MobileLiveSimulationShell';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { CandlestickData, Time, SeriesMarker } from 'lightweight-charts';
 import { useMarketStore } from '@/store/marketStore';
 import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
 
 const EventDrivenSimulator: React.FC = () => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [isRunning, setIsRunning] = useState(false);
     const { globalSymbol: symbol, setGlobalSymbol: setSymbol } = useMarketStore();
     const [logs, setLogs] = useState<LogMessage[]>([]);
@@ -268,6 +271,49 @@ const EventDrivenSimulator: React.FC = () => {
         { label: '100x', value: 100.0 },
         { label: 'MAX', value: 0 },
     ];
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileLiveSimulationShell
+                isRunning={isRunning}
+                isPaused={isPaused}
+                symbol={symbol}
+                setSymbol={setSymbol}
+                price={price}
+                pnl={pnl}
+                holdings={holdings}
+                marketData={marketData}
+                equityData={equityData}
+                bids={bids}
+                asks={asks}
+                logs={logs}
+                onClearLogs={() => setLogs([])}
+                chartRef={chartRef}
+                playbackSpeed={playbackSpeed}
+                setPlaybackSpeed={setPlaybackSpeed}
+                latency={latency}
+                setLatency={setLatency}
+                slippage={slippage}
+                setSlippage={setSlippage}
+                makerFee={makerFee}
+                setMakerFee={setMakerFee}
+                takerFee={takerFee}
+                setTakerFee={setTakerFee}
+                volumeParticipation={volumeParticipation}
+                setVolumeParticipation={setVolumeParticipation}
+                strategyParams={strategyParams}
+                setStrategyParams={setStrategyParams}
+                activeConfigTab={activeConfigTab}
+                setActiveConfigTab={setActiveConfigTab}
+                onStart={handleStart}
+                onStop={handleStop}
+                onPause={handlePause}
+                onResume={handleResume}
+                onStep={handleStep}
+                onUpdateParams={handleUpdateParams}
+            />
+        );
+    }
 
     return (
         <div className="flex flex-col h-full gap-4 laptop:gap-2 p-2">

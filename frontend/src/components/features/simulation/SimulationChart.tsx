@@ -93,11 +93,13 @@ const SimulationChart = forwardRef<SimulationChartHandle, SimulationChartProps>(
         seriesRef.current = series;
         series.setData(data);
 
-        // ResizeObserver for robust sizing
+        // ResizeObserver for robust sizing (ignore hidden 0x0 transitions)
         const resizeObserver = new ResizeObserver(entries => {
             if (entries.length === 0 || !entries[0].target) return;
             const newRect = entries[0].contentRect;
-            chart.applyOptions({ width: newRect.width, height: newRect.height });
+            if (newRect.width > 0 && newRect.height > 0) {
+                chart.applyOptions({ width: newRect.width, height: newRect.height });
+            }
         });
 
         resizeObserver.observe(chartContainerRef.current);

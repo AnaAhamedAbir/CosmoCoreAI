@@ -952,7 +952,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.SENTIMENT_ENGINE ||
             viewToRender === AppView.AI_FOUNDRY ||
             viewToRender === AppView.ALERTS_WATCHLIST ||
-            viewToRender === AppView.TASK_MANAGER);
+            viewToRender === AppView.TASK_MANAGER ||
+            viewToRender === AppView.EVENT_DRIVEN);
     const isPhoneAppShellFullBleed =
         isPhoneMobileUI &&
         (viewToRender === AppView.ORDER_FLOW_HEATMAP ||
@@ -965,7 +966,8 @@ const AppDashboard: React.FC<AppDashboardProps> = ({ onLogout }) => {
             viewToRender === AppView.SENTIMENT_ENGINE ||
             viewToRender === AppView.AI_FOUNDRY ||
             viewToRender === AppView.ALERTS_WATCHLIST ||
-            viewToRender === AppView.TASK_MANAGER);
+            viewToRender === AppView.TASK_MANAGER ||
+            viewToRender === AppView.EVENT_DRIVEN);
     const [isPhoneUtilityBarOpen, setIsPhoneUtilityBarOpen] = useState(false);
 
     useEffect(() => {

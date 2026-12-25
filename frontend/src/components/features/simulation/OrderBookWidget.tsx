@@ -56,12 +56,12 @@ const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({ bids, asks, currentPr
     return (
         <div className="flex flex-col h-full bg-white dark:bg-[#050505] text-xs font-mono select-none overflow-hidden">
             <div className="flex justify-between px-2 py-1 border-b border-slate-100 dark:border-[#141414] text-slate-500 bg-slate-50 dark:bg-[#0A0A0A]/50">
-                <span>Price ({symbol.split('/')[1]})</span>
+                <span>Price ({symbol.split('/')[1] || 'USD'})</span>
                 <span>Amount</span>
             </div>
 
             {/* Asks (Red) - Top Half */}
-            <div className="flex-1 overflow-hidden flex flex-col justify-end">
+            <div className="flex-1 overflow-y-auto flex flex-col justify-end">
                 {processedAsks.map((level, i) => (
                     <div key={`ask-${level.price}`} className="flex justify-between items-center px-2 py-0.5 relative group hover:bg-slate-50 dark:hover:bg-[#0A0A0A] cursor-pointer transition-colors">
                         <span className="text-red-500 z-10">{level.price.toFixed(2)}</span>
@@ -82,7 +82,7 @@ const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({ bids, asks, currentPr
             </div>
 
             {/* Bids (Green) - Bottom Half */}
-            <div className="flex-1 overflow-hidden">
+            <div className="flex-1 overflow-y-auto">
                 {processedBids.map((level, i) => (
                     <div key={`bid-${level.price}`} className="flex justify-between items-center px-2 py-0.5 relative group hover:bg-slate-50 dark:hover:bg-[#0A0A0A] cursor-pointer transition-colors">
                         <span className="text-green-500 z-10">{level.price.toFixed(2)}</span>

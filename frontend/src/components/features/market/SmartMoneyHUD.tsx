@@ -27,6 +27,7 @@ interface SmartMoneyHUDProps {
     visible: boolean;
     symbol?: string;
     deepRangePct?: 5 | 10;
+    defaultMinimized?: boolean;
 }
 
 const HUD_POS_STORAGE_KEY = 'cosmo_smart_money_hud_pos_v2';
@@ -41,8 +42,9 @@ export const SmartMoneyHUD: React.FC<SmartMoneyHUDProps> = React.memo(({
     visible,
     symbol,
     deepRangePct = 10,
+    defaultMinimized = false,
 }) => {
-    const [isMinimized, setIsMinimized] = useState(false);
+    const [isMinimized, setIsMinimized] = useState(defaultMinimized);
     const [mounted, setMounted] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
     const [isThermalGuard, setIsThermalGuard] = useState<boolean>(() => isThermalGuardActive());

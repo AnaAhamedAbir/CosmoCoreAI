@@ -20,6 +20,7 @@ interface LiquidationBubbleChartProps {
     activeExchange?: string;
     timeframe?: string;
     onSelectPrice?: (price: number) => void;
+    compactMobile?: boolean;
 }
 
 interface CandleData {
@@ -36,6 +37,7 @@ const LiquidationBubbleChart: React.FC<LiquidationBubbleChartProps> = ({
     activeExchange = 'binance',
     timeframe = '15m',
     onSelectPrice,
+    compactMobile = false,
 }) => {
     const { theme } = useTheme();
     const [candles, setCandles] = useState<CandleData[]>([]);
@@ -164,9 +166,17 @@ const LiquidationBubbleChart: React.FC<LiquidationBubbleChartProps> = ({
     };
 
     return (
-        <div className="w-full h-full min-h-[220px] flex flex-col pt-12 pb-16 px-4 animate-fade-in relative">
+        <div
+            className={`w-full h-full min-h-[220px] flex flex-col animate-fade-in relative ${
+                compactMobile ? 'p-2' : 'pt-12 pb-16 px-4'
+            }`}
+        >
             {/* Compact Cluster Summary Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2 px-3 py-1.5 rounded-xl bg-slate-100/80 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 text-[11px] font-mono">
+            <div
+                className={`flex flex-wrap items-center justify-between gap-1.5 mb-2 rounded-xl bg-slate-100/80 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 font-mono ${
+                    compactMobile ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-[11px]'
+                }`}
+            >
                 <div className="flex items-center gap-3">
                     <span className="text-slate-600 dark:text-gray-400 font-bold">
                         Clusters: <span className="text-slate-900 dark:text-white">{summary.count}</span>
@@ -223,12 +233,12 @@ const LiquidationBubbleChart: React.FC<LiquidationBubbleChartProps> = ({
                             type="number"
                             dataKey="close"
                             domain={['auto', 'auto']}
-                            tick={{ fontSize: 10, fill: '#64748b' }}
+                            tick={{ fontSize: compactMobile ? 9 : 10, fill: '#64748b' }}
                             tickFormatter={(value) => `$${value.toLocaleString()}`}
                             orientation="right"
                             axisLine={false}
                             tickLine={false}
-                            width={68}
+                            width={compactMobile ? 56 : 68}
                         />
                         <ZAxis type="number" dataKey="z" range={[70, 1400]} name="Amount" />
 

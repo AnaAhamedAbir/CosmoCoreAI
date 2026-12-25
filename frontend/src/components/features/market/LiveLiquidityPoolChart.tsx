@@ -14,6 +14,7 @@ export interface LiveLiquidityPoolChartProps {
     highlightedLevels: number[];
     onToggleLevel: (price: number) => void;
     isDark: boolean;
+    hideOverlayBar?: boolean;
 }
 
 export const LiveLiquidityPoolChart: React.FC<LiveLiquidityPoolChartProps> = ({
@@ -25,6 +26,7 @@ export const LiveLiquidityPoolChart: React.FC<LiveLiquidityPoolChartProps> = ({
     highlightedLevels,
     onToggleLevel,
     isDark,
+    hideOverlayBar = false,
 }) => {
     const chartContainerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -252,22 +254,24 @@ export const LiveLiquidityPoolChart: React.FC<LiveLiquidityPoolChartProps> = ({
     return (
         <div className="relative w-full h-full">
             {/* Layer Switcher Bar (Top Right before Fullscreen btn) */}
-            <div className="absolute top-3.5 right-14 z-20 flex items-center gap-1 overflow-x-auto max-w-[52%] sm:max-w-none bg-white/90 dark:bg-black/65 backdrop-blur-md p-1 rounded-xl border border-slate-200 dark:border-white/10 shadow-sm no-scrollbar">
-                {layers.map((layer) => (
-                    <button
-                        key={String(layer.key)}
-                        type="button"
-                        onClick={() => setIndicatorSettings({ [layer.key]: !layer.active })}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all ${
-                            layer.active
-                                ? layer.activeCls
-                                : 'bg-transparent border-transparent text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                    >
-                        {layer.label}
-                    </button>
-                ))}
-            </div>
+            {!hideOverlayBar && (
+                <div className="absolute top-3.5 right-14 z-20 flex items-center gap-1 overflow-x-auto max-w-[52%] sm:max-w-none bg-white/90 dark:bg-black/65 backdrop-blur-md p-1 rounded-xl border border-slate-200 dark:border-white/10 shadow-sm no-scrollbar">
+                    {layers.map((layer) => (
+                        <button
+                            key={String(layer.key)}
+                            type="button"
+                            onClick={() => setIndicatorSettings({ [layer.key]: !layer.active })}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all ${
+                                layer.active
+                                    ? layer.activeCls
+                                    : 'bg-transparent border-transparent text-slate-500 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                        >
+                            {layer.label}
+                        </button>
+                    ))}
+                </div>
+            )}
 
             {isLoadingCandles && (
                 <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">

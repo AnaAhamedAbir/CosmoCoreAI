@@ -8,6 +8,7 @@ export interface PoolLadderPanelProps {
     currentPrice: number;
     highlightedLevels: number[];
     onToggleLevel: (price: number) => void;
+    compactMobile?: boolean;
 }
 
 export const PoolLadderPanel: React.FC<PoolLadderPanelProps> = ({
@@ -15,6 +16,7 @@ export const PoolLadderPanel: React.FC<PoolLadderPanelProps> = ({
     currentPrice,
     highlightedLevels,
     onToggleLevel,
+    compactMobile = false,
 }) => {
     const [sideFilter, setSideFilter] = useState<'all' | 'SHORT_LIQ' | 'LONG_LIQ'>('all');
 
@@ -35,7 +37,11 @@ export const PoolLadderPanel: React.FC<PoolLadderPanelProps> = ({
         highlightedLevels.some((lvl) => Math.abs(lvl - price) / Math.max(1e-9, price) < 0.0005);
 
     return (
-        <div className="flex flex-col h-full p-4 gap-3 overflow-y-auto custom-scrollbar">
+        <div
+            className={`flex flex-col h-full overflow-y-auto touch-pan-y overscroll-y-contain custom-scrollbar ${
+                compactMobile ? 'p-2.5 gap-2' : 'p-4 gap-3'
+            }`}
+        >
             {/* Imbalance Header */}
             <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 p-3">
                 <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">

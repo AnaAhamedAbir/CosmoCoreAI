@@ -27,6 +27,14 @@ export interface SpikeDangerBand {
     reason: string;
 }
 
+export type NewsReactionSignal =
+    | 'BUY_THE_NEWS'
+    | 'SELL_THE_HYPE'
+    | 'SELL_THE_NEWS'
+    | 'BUY_THE_FEAR'
+    | 'MOMENTUM_PUMP'
+    | 'MOMENTUM_DUMP';
+
 export interface SpikeNewsMarker {
     candleTime: number;
     price: number;
@@ -38,6 +46,10 @@ export interface SpikeNewsMarker {
     title: string;
     source: string;
     sentiment: string;
+    sentimentScore: number;
+    reactionSignal: NewsReactionSignal;
+    reactionLabel: string;
+    reactionBias: 'LONG' | 'SHORT' | 'NEUTRAL';
     actual?: string | null;
     forecast?: string | null;
     url?: string | null;
@@ -85,10 +97,13 @@ export interface SpikeMacroEventInput {
 export interface SpikeNewsItemInput {
     id?: string;
     title?: string;
+    content?: string;
     source?: string;
     url?: string | null;
     sentiment?: string;
-    timestamp?: number;
+    sentiment_score?: number;
+    compound?: number;
+    timestamp?: number | string;
     published_at?: string;
     published_on?: number;
 }
@@ -353,6 +368,45 @@ function detectCascadeBands(
     return { bands, maxScore, reasons };
 }
 
+function classifyNewsReaction(
+    sentiment: string,
+    o: number,
+    h: number,
+    l: number,
+    cl: number,
+    direction: 'PUMP' | 'DUMP'
+): {
+    reactionSignal: NewsReactionSignal;
+    reactionLabel: string;
+    reactionBias: 'LONG' | 'SHORT' | 'NEUTRAL';
+} {
+    const sentL = String(sentiment || 'Neutral').trim().toLowerCase();
+    const isPos = sentL.includes('pos') || sentL.includes('bull');
+    const isNeg = sentL.includes('neg') || sentL.includes('bear');
+
+    const barRange = Math.max(1e-12, h - l);
+    const upperWickPct = (h - Math.max(o, cl)) / barRange;
+    const lowerWickPct = (Math.min(o, cl) - l) / barRange;
+
+    if (isPos) {
+        if (direction === 'DUMP' || upperWickPct >= 0.42) {
+            return { reactionSignal: 'SELL_THE_HYPE', reactionLabel: '⚠ SELL THE HYPE', reactionBias: 'SHORT' };
+        }
+        return { reactionSignal: 'BUY_THE_NEWS', reactionLabel: '🚀 BUY NEWS', reactionBias: 'LONG' };
+    }
+    if (isNeg) {
+        if (direction === 'PUMP' || lowerWickPct >= 0.42) {
+            return { reactionSignal: 'BUY_THE_FEAR', reactionLabel: '💎 BUY THE FEAR', reactionBias: 'LONG' };
+        }
+        return { reactionSignal: 'SELL_THE_NEWS', reactionLabel: '🔻 SELL NEWS', reactionBias: 'SHORT' };
+    }
+    return {
+        reactionSignal: direction === 'PUMP' ? 'MOMENTUM_PUMP' : 'MOMENTUM_DUMP',
+        reactionLabel: direction === 'PUMP' ? '⚡ BULL SHOCK' : '⚡ BEAR SHOCK',
+        reactionBias: 'NEUTRAL',
+    };
+}
+
 function correlateSpikeNewsCandles(
     candles: TradingZoneCandle[],
     atr: number,
@@ -368,10 +422,11 @@ function correlateSpikeNewsCandles(
         if (ts) parsedMacros.push({ ts, ev });
     }
 
-    const parsedNews: Array<{ ts: number; item: SpikeNewsItemInput }> = [];
+    const parsedNews: Array<{ ts: number; item: SpikeNewsItemInput; title: string }> = [];
     for (const item of newsItems ?? []) {
         const ts = parseUtcTimestampSec(item.timestamp ?? item.published_at ?? item.published_on);
-        if (ts) parsedNews.push({ ts, item });
+        const title = String(item.title || item.content || '').trim();
+        if (ts && title) parsedNews.push({ ts, item, title });
     }
 
     let barStep = 900;
@@ -388,8 +443,9 @@ function correlateSpikeNewsCandles(
         trs[i] = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
     }
 
-    const scanStart = Math.max(14, n - 120);
+    const scanStart = n > 14 ? 14 : 1;
     const markers: SpikeNewsMarker[] = [];
+    const usedNewsKeys = new Set<string>();
 
     for (let i = scanStart; i < n; i++) {
         const c = candles[i];
@@ -400,7 +456,7 @@ function correlateSpikeNewsCandles(
         const trCount = Math.max(1, i - trStart);
         for (let j = trStart; j < i; j++) trSum += trs[j];
         const localAtr = trSum / trCount;
-        const refAtr = Math.max(localAtr, atr * 0.5, c.open * 0.0008);
+        const refAtr = Math.max(localAtr, atr * 0.45, c.open * 0.0007);
 
         const barRange = c.high - c.low;
         const bodyMove = Math.abs(c.close - c.open);
@@ -414,16 +470,13 @@ function correlateSpikeNewsCandles(
         const avgVol = volSum / volCount;
         const volRatio = avgVol > 0 ? Number(c.volume || 0) / avgVol : 1;
 
-        const isSpike = rangeRatio >= 2.1 || bodyRatio >= 1.65 || (rangeRatio >= 1.65 && volRatio >= 2.2);
-        if (!isSpike) continue;
-
         const tSec = normSec(Number(c.time));
         const direction: 'PUMP' | 'DUMP' = c.close >= c.open ? 'PUMP' : 'DUMP';
         const movePct = ((c.close - c.open) / c.open) * 100;
         const markerPrice = direction === 'PUMP' ? c.high : c.low;
         const moveAtrRatio = Number(Math.max(rangeRatio, bodyRatio).toFixed(2));
 
-        // 1) Macro Calendar match
+        // 1) Macro Calendar match (marks exact candle even on moderate >= 1.0x ATR move)
         const macroWindow = Math.max(barStep, 900);
         let matchedMacro: { ts: number; ev: SpikeMacroEventInput } | null = null;
         let bestMacroDist = 1e9;
@@ -438,7 +491,9 @@ function correlateSpikeNewsCandles(
             }
         }
 
-        if (matchedMacro) {
+        if (matchedMacro && (rangeRatio >= 1.0 || bodyRatio >= 0.8)) {
+            const macroSent = direction === 'PUMP' ? 'Positive' : 'Negative';
+            const rx = classifyNewsReaction(macroSent, c.open, c.high, c.low, c.close, direction);
             markers.push({
                 candleTime: Number(c.time),
                 price: markerPrice,
@@ -449,7 +504,9 @@ function correlateSpikeNewsCandles(
                 impact: String(matchedMacro.ev.impact || 'High'),
                 title: String(matchedMacro.ev.event || 'Macro Release'),
                 source: String(matchedMacro.ev.source || 'Economic Calendar'),
-                sentiment: 'Neutral',
+                sentiment: macroSent,
+                sentimentScore: macroSent === 'Positive' ? 0.65 : -0.65,
+                ...rx,
                 actual: matchedMacro.ev.actual ?? null,
                 forecast: matchedMacro.ev.forecast ?? null,
                 url: null,
@@ -458,29 +515,41 @@ function correlateSpikeNewsCandles(
             continue;
         }
 
-        // 2) Timestamped Crypto News match
-        const newsWindow = Math.max(1200, barStep);
-        let matchedNews: { ts: number; item: SpikeNewsItemInput } | null = null;
+        const isSpike = rangeRatio >= 1.85 || bodyRatio >= 1.45 || (rangeRatio >= 1.5 && volRatio >= 2.0);
+        if (!isSpike) continue;
+
+        // 2) Historical / Live Crypto News match (asymmetric window handles editorial lag)
+        const preWin = Math.max(900, barStep);
+        const postWin = Math.max(3600, barStep * 2);
+        let matchedNews: { ts: number; item: SpikeNewsItemInput; title: string; key: string } | null = null;
         let bestNewsScore = -1;
         for (const nw of parsedNews) {
-            const diff = Math.abs(nw.ts - tSec);
-            if (diff <= newsWindow) {
-                const closeness = 1 - diff / Math.max(1, newsWindow);
+            const diff = nw.ts - tSec;
+            if (diff >= -preWin && diff <= postWin) {
+                const nKey = String(nw.item.id || nw.item.url || nw.title);
+                if (usedNewsKeys.has(nKey)) continue;
+                const span = diff >= 0 ? postWin : preWin;
+                const closeness = 1 - Math.abs(diff) / Math.max(1, span);
                 const sent = String(nw.item.sentiment || 'Neutral').toLowerCase();
+                const sentBonus = sent.includes('pos') || sent.includes('neg') ? 0.2 : 0;
                 const dirBonus =
                     (direction === 'PUMP' && sent.includes('pos')) ||
                     (direction === 'DUMP' && sent.includes('neg'))
-                        ? 0.25
+                        ? 0.15
                         : 0;
-                const sc = closeness + dirBonus;
+                const sc = closeness + sentBonus + dirBonus;
                 if (sc > bestNewsScore) {
                     bestNewsScore = sc;
-                    matchedNews = nw;
+                    matchedNews = { ...nw, key: nKey };
                 }
             }
         }
 
         if (matchedNews) {
+            usedNewsKeys.add(matchedNews.key);
+            const rawSent = String(matchedNews.item.sentiment || 'Neutral');
+            const sentScore = Number(matchedNews.item.sentiment_score ?? matchedNews.item.compound ?? 0) || 0;
+            const rx = classifyNewsReaction(rawSent, c.open, c.high, c.low, c.close, direction);
             markers.push({
                 candleTime: Number(c.time),
                 price: markerPrice,
@@ -488,16 +557,18 @@ function correlateSpikeNewsCandles(
                 moveAtrRatio,
                 movePct: Number(movePct.toFixed(2)),
                 category: 'NEWS',
-                impact: moveAtrRatio >= 2.6 ? 'High' : 'Medium',
-                title: String(matchedNews.item.title || 'Market News').slice(0, 110),
+                impact: moveAtrRatio >= 2.4 ? 'High' : 'Medium',
+                title: matchedNews.title.slice(0, 120),
                 source: String(matchedNews.item.source || 'Live Wire'),
-                sentiment: String(matchedNews.item.sentiment || 'Neutral'),
+                sentiment: rawSent,
+                sentimentScore: Number(sentScore.toFixed(3)),
+                ...rx,
                 actual: null,
                 forecast: null,
                 url: matchedNews.item.url ?? null,
                 eventTime: matchedNews.ts,
             });
-        } else if (moveAtrRatio >= 2.5) {
+        } else if (moveAtrRatio >= 2.4) {
             markers.push({
                 candleTime: Number(c.time),
                 price: markerPrice,
@@ -509,6 +580,10 @@ function correlateSpikeNewsCandles(
                 title: `Sudden ${direction === 'PUMP' ? 'Pump' : 'Dump'} Shock (${moveAtrRatio.toFixed(1)}×ATR)`,
                 source: 'Orderflow Shock',
                 sentiment: direction === 'PUMP' ? 'Positive' : 'Negative',
+                sentimentScore: direction === 'PUMP' ? 0.5 : -0.5,
+                reactionSignal: direction === 'PUMP' ? 'MOMENTUM_PUMP' : 'MOMENTUM_DUMP',
+                reactionLabel: direction === 'PUMP' ? '⚡ BULL SHOCK' : '⚡ BEAR SHOCK',
+                reactionBias: 'NEUTRAL',
                 actual: null,
                 forecast: null,
                 url: null,
@@ -517,7 +592,7 @@ function correlateSpikeNewsCandles(
         }
     }
 
-    return markers.slice(-12);
+    return markers.slice(-35);
 }
 
 export function computeSpikeHazard(input: ComputeSpikeHazardInput): SpikeHazardResult {

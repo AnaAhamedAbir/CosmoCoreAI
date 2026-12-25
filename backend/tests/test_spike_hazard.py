@@ -166,6 +166,92 @@ def test_exness_style_news_and_macro_candle_attribution():
     assert "FOMC" in by_time[c40["time"]]["title"]
     assert by_time[c50["time"]]["category"] == "NEWS"
     assert by_time[c50["time"]]["direction"] == "DUMP"
+    assert by_time[c50["time"]]["reaction_signal"] == "SELL_THE_NEWS"
+    assert by_time[c50["time"]]["reaction_bias"] == "SHORT"
+
+
+def test_historical_rfc2822_news_and_buy_news_sell_hype_signals():
+    from app.services.spike_hazard_service import _parse_utc_timestamp_sec
+
+    # Verify RFC-2822 RSS date string parses cleanly
+    rfc_ts = _parse_utc_timestamp_sec("Thu, 14 Nov 2024 15:00:00 +0000")
+    assert rfc_ts == 1731596400
+
+    # Create 220 historical bars so older candles (> 150 bars back) are scanned too
+    base_ts = 1731500000
+    candles = _make_range_klines(220, 100.0, 102.0, step_sec=900, base_ts=base_ts)
+
+    # Bar 30 (190 bars back): Positive news + massive upper rejection wick -> SELL_THE_HYPE (SHORT)
+    c30 = dict(candles[30])
+    c30["open"] = 101.0
+    c30["high"] = 108.0
+    c30["low"] = 100.8
+    c30["close"] = 101.4
+    c30["volume"] = 5500.0
+    candles[30] = c30
+
+    # Bar 60: Negative news + lower absorption wick bounce -> BUY_THE_FEAR (LONG)
+    c60 = dict(candles[60])
+    c60["open"] = 101.5
+    c60["high"] = 102.0
+    c60["low"] = 94.5
+    c60["close"] = 101.8
+    c60["volume"] = 5800.0
+    candles[60] = c60
+
+    # Bar 90: Positive news + clean strong pump -> BUY_THE_NEWS (LONG)
+    c90 = dict(candles[90])
+    c90["open"] = 101.0
+    c90["high"] = 107.2
+    c90["low"] = 100.9
+    c90["close"] = 106.9
+    c90["volume"] = 6200.0
+    candles[90] = c90
+
+    news_items = [
+        {
+            "content": "Bitcoin ETF records massive institutional inflow hype",
+            "source": "CoinTelegraph",
+            "sentiment": "Positive",
+            "compound": 0.72,
+            "timestamp": datetime.fromtimestamp(c30["time"] + 300, tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000"),
+        },
+        {
+            "content": "Panic FUD rumor sparks sudden liquidations",
+            "source": "Decrypt",
+            "sentiment": "Negative",
+            "compound": -0.78,
+            "timestamp": c60["time"] + 420,
+        },
+        {
+            "content": "Major sovereign fund announces Bitcoin allocation",
+            "source": "CryptoCompare",
+            "sentiment": "Positive",
+            "compound": 0.81,
+            "timestamp": c90["time"] + 240,
+        },
+    ]
+
+    res = compute_spike_hazard(
+        candles=candles,
+        current_price=101.5,
+        atr=1.4,
+        news_items=news_items,
+        now_ms=(candles[-1]["time"] + 60) * 1000,
+    )
+    by_time = {m["candle_time"]: m for m in res["news_spike_markers"]}
+
+    assert c30["time"] in by_time
+    assert by_time[c30["time"]]["reaction_signal"] == "SELL_THE_HYPE"
+    assert by_time[c30["time"]]["reaction_bias"] == "SHORT"
+
+    assert c60["time"] in by_time
+    assert by_time[c60["time"]]["reaction_signal"] == "BUY_THE_FEAR"
+    assert by_time[c60["time"]]["reaction_bias"] == "LONG"
+
+    assert c90["time"] in by_time
+    assert by_time[c90["time"]]["reaction_signal"] == "BUY_THE_NEWS"
+    assert by_time[c90["time"]]["reaction_bias"] == "LONG"
 
 
 def test_trading_zone_tracker_spike_veto_blocks_breakout():

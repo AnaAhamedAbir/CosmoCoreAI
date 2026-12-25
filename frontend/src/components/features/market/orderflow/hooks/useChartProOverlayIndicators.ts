@@ -1045,7 +1045,9 @@ export function useChartProOverlayIndicators({
                     result.events.length,
                     result.latestEvent ? `${result.latestEvent.time}:${result.latestEvent.kind}:${result.latestEvent.confidence}` : '',
                     result.historicalZones.length,
-                    result.spikeHazard ? `${result.spikeHazard.hazardLevel}:${result.spikeHazard.hazardScore}:${result.spikeHazard.flashShockActive ? 1 : 0}:${result.spikeHazard.macroBlackoutActive ? 1 : 0}:${result.spikeHazard.dangerZones.length}:${result.spikeHazard.newsSpikeMarkers.length}` : '0',
+                    result.spikeHazard
+                        ? `${result.spikeHazard.hazardLevel}:${result.spikeHazard.hazardScore}:${result.spikeHazard.flashShockActive ? 1 : 0}:${result.spikeHazard.macroBlackoutActive ? 1 : 0}:${result.spikeHazard.dangerZones.length}:${result.spikeHazard.newsSpikeMarkers.map((m) => `${m.candleTime}:${m.category}:${m.reactionSignal}`).join(',')}`
+                        : '0',
                 ].join('|');
 
                 if (tzSig !== lastTradingZoneSigRef.current) {

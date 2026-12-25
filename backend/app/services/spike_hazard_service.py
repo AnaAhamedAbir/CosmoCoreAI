@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import logging
 import math
@@ -71,7 +72,17 @@ def _parse_utc_timestamp_sec(raw: Any) -> Optional[int]:
             dt = dt.replace(tzinfo=timezone.utc)
         return int(dt.timestamp())
     except ValueError:
-        return None
+        pass
+    # RFC-2822 RSS pubDate format (e.g. "Fri, 25 Dec 2026 14:30:00 +0000")
+    try:
+        dt_rfc = parsedate_to_datetime(s)
+        if dt_rfc is not None:
+            if dt_rfc.tzinfo is None:
+                dt_rfc = dt_rfc.replace(tzinfo=timezone.utc)
+            return int(dt_rfc.timestamp())
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
 def _parse_ob_levels(raw_levels: Any) -> List[Tuple[float, float]]:
@@ -293,6 +304,44 @@ def _detect_cascade_bands(
     return bands, max_score, reasons
 
 
+def _classify_news_reaction(
+    sentiment: str,
+    o: float,
+    h: float,
+    l: float,
+    cl: float,
+    direction: str,
+) -> Tuple[str, str, str]:
+    """
+    Classify the market's reaction to Positive / Negative news into an actionable
+    'Buy the News / Sell the Hype' trading signal.
+    Returns `(reaction_signal, reaction_label, reaction_bias)`.
+    """
+    sent_l = str(sentiment or "Neutral").strip().lower()
+    is_pos = "pos" in sent_l or "bull" in sent_l
+    is_neg = "neg" in sent_l or "bear" in sent_l
+
+    bar_range = max(1e-12, h - l)
+    upper_wick_pct = (h - max(o, cl)) / bar_range
+    lower_wick_pct = (min(o, cl) - l) / bar_range
+
+    if is_pos:
+        if direction == "DUMP" or upper_wick_pct >= 0.42:
+            return ("SELL_THE_HYPE", "⚠ SELL THE HYPE", "SHORT")
+        return ("BUY_THE_NEWS", "🚀 BUY NEWS", "LONG")
+
+    if is_neg:
+        if direction == "PUMP" or lower_wick_pct >= 0.42:
+            return ("BUY_THE_FEAR", "💎 BUY THE FEAR", "LONG")
+        return ("SELL_THE_NEWS", "🔻 SELL NEWS", "SHORT")
+
+    return (
+        "MOMENTUM_PUMP" if direction == "PUMP" else "MOMENTUM_DUMP",
+        "⚡ BULL SHOCK" if direction == "PUMP" else "⚡ BEAR SHOCK",
+        "NEUTRAL",
+    )
+
+
 def _correlate_spike_news_candles(
     candles: List[Dict[str, Any]],
     atr: float,
@@ -300,15 +349,16 @@ def _correlate_spike_news_candles(
     news_items: Optional[List[Dict[str, Any]]],
 ) -> List[Dict[str, Any]]:
     """
-    Exness-style Candle Spike/Dump Attribution:
-    Finds recent abnormal shock candles (>= 2.0x ATR range or >= 1.6x ATR body)
-    and links them by timestamp to real Macro Economic releases or Crypto News headlines.
+    Exness-style Historical & Live Candle Spike/Dump Attribution:
+    Scans ALL loaded candles for abnormal shock candles (>= 1.85x ATR range or
+    >= 1.45x ATR body) plus exact Macro Event candles, links them to real
+    Macroeconomic Calendar releases or Historical/Live Crypto News headlines,
+    and classifies Positive/Negative sentiment into 'Buy the News / Sell the Hype' signals.
     """
     n = len(candles)
     if n < 10 or atr <= 0.0:
         return []
 
-    # Prepare normalized timestamped macro & news events
     parsed_macros: List[Tuple[int, Dict[str, Any]]] = []
     for ev in (macro_events or []):
         if not isinstance(ev, dict):
@@ -324,10 +374,10 @@ def _correlate_spike_news_candles(
         ts = _parse_utc_timestamp_sec(
             item.get("timestamp") or item.get("published_on") or item.get("published_at") or item.get("created_at")
         )
-        if ts:
+        title = str(item.get("title") or item.get("content") or "").strip()
+        if ts and title:
             parsed_news.append((ts, item))
 
-    # Estimate bar interval seconds
     bar_step = 900
     if n >= 2:
         t1 = int(candles[-1].get("time", 0) or 0)
@@ -335,7 +385,6 @@ def _correlate_spike_news_candles(
         if t1 > t0:
             bar_step = max(60, min(86400, t1 - t0))
 
-    # Rolling local ATR baseline per bar so historical shock detection is accurate
     trs: List[float] = []
     for i in range(n):
         c = candles[i]
@@ -345,8 +394,9 @@ def _correlate_spike_news_candles(
         trs.append(max(h - l, abs(h - pc), abs(l - pc)))
 
     vols = [float(c.get("volume", 0.0) or 0.0) for c in candles]
-    scan_start = max(14, n - 120)
+    scan_start = 14 if n > 14 else 1
     markers: List[Dict[str, Any]] = []
+    used_news_keys: set[str] = set()
 
     for i in range(scan_start, n):
         c = candles[i]
@@ -359,7 +409,7 @@ def _correlate_spike_news_candles(
             continue
 
         local_atr = sum(trs[max(0, i - 14) : i]) / max(1, min(14, i))
-        ref_atr = max(local_atr, atr * 0.5, o * 0.0008)
+        ref_atr = max(local_atr, atr * 0.45, o * 0.0007)
         bar_range = h - l
         body_move = abs(cl - o)
         range_ratio = bar_range / ref_atr
@@ -368,15 +418,12 @@ def _correlate_spike_news_candles(
         avg_vol = sum(vols[max(0, i - 20) : i]) / max(1, min(20, i))
         vol_ratio = (vols[i] / avg_vol) if avg_vol > 0 else 1.0
 
-        is_spike = (range_ratio >= 2.1) or (body_ratio >= 1.65) or (range_ratio >= 1.65 and vol_ratio >= 2.2)
-        if not is_spike:
-            continue
-
         direction = "PUMP" if cl >= o else "DUMP"
         move_pct = ((cl - o) / o) * 100.0
         marker_price = h if direction == "PUMP" else l
+        move_atr_ratio = round(max(range_ratio, body_ratio), 2)
 
-        # 1) Prefer exact Macro Event match in [t_sec - 300, t_sec + max(bar_step, 900)]
+        # 1) Exact Macro Calendar match (marks candle even on moderate >= 1.0x ATR reaction)
         matched_macro: Optional[Tuple[int, Dict[str, Any]]] = None
         best_macro_dist = 10**9
         macro_window = max(bar_step, 900)
@@ -388,20 +435,26 @@ def _correlate_spike_news_candles(
                     best_macro_dist = d
                     matched_macro = (ev_ts, ev)
 
-        if matched_macro is not None:
+        if matched_macro is not None and (range_ratio >= 1.0 or body_ratio >= 0.8):
             ev_ts, ev = matched_macro
+            macro_sent = "Positive" if direction == "PUMP" else "Negative"
+            r_sig, r_lbl, r_bias = _classify_news_reaction(macro_sent, o, h, l, cl, direction)
             markers.append(
                 {
                     "candle_time": t_sec,
                     "price": marker_price,
                     "direction": direction,
-                    "move_atr_ratio": round(max(range_ratio, body_ratio), 2),
+                    "move_atr_ratio": move_atr_ratio,
                     "move_pct": round(move_pct, 2),
                     "category": "MACRO",
                     "impact": str(ev.get("impact") or "High"),
                     "title": str(ev.get("event") or "Macro Release"),
                     "source": str(ev.get("source") or "Economic Calendar"),
-                    "sentiment": "Neutral",
+                    "sentiment": macro_sent,
+                    "sentiment_score": 0.65 if macro_sent == "Positive" else -0.65,
+                    "reaction_signal": r_sig,
+                    "reaction_label": r_lbl,
+                    "reaction_bias": r_bias,
                     "actual": ev.get("actual"),
                     "forecast": ev.get("forecast"),
                     "url": None,
@@ -410,56 +463,77 @@ def _correlate_spike_news_candles(
             )
             continue
 
-        # 2) Otherwise match closest timestamped Crypto News headline within +-20 min (or +-bar_step)
-        news_window = max(1200, bar_step)
-        matched_news: Optional[Tuple[int, Dict[str, Any]]] = None
+        is_spike = (range_ratio >= 1.85) or (body_ratio >= 1.45) or (range_ratio >= 1.50 and vol_ratio >= 2.0)
+        if not is_spike:
+            continue
+
+        # 2) Historical / Live Crypto News match (asymmetric window: news often prints shortly after spike)
+        pre_win = max(900, bar_step)
+        post_win = max(3600, bar_step * 2)
+        matched_news: Optional[Tuple[int, Dict[str, Any], str]] = None
         best_news_score = -1.0
         for n_ts, item in parsed_news:
-            diff = abs(n_ts - t_sec)
-            if diff <= news_window:
-                # Prefer closer in time + matching directional sentiment
-                closeness = 1.0 - (diff / max(1.0, float(news_window)))
+            diff = n_ts - t_sec
+            if -pre_win <= diff <= post_win:
+                n_key = str(item.get("id") or item.get("url") or item.get("title") or item.get("content") or "")
+                if n_key in used_news_keys:
+                    continue
+                span = float(post_win if diff >= 0 else pre_win)
+                closeness = 1.0 - (abs(diff) / max(1.0, span))
                 sent = str(item.get("sentiment") or "Neutral").lower()
-                dir_bonus = 0.25 if ((direction == "PUMP" and "pos" in sent) or (direction == "DUMP" and "neg" in sent)) else 0.0
-                sc = closeness + dir_bonus
+                sent_bonus = 0.20 if ("pos" in sent or "neg" in sent) else 0.0
+                dir_bonus = 0.15 if ((direction == "PUMP" and "pos" in sent) or (direction == "DUMP" and "neg" in sent)) else 0.0
+                sc = closeness + sent_bonus + dir_bonus
                 if sc > best_news_score:
                     best_news_score = sc
-                    matched_news = (n_ts, item)
+                    matched_news = (n_ts, item, n_key)
 
         if matched_news is not None:
-            n_ts, item = matched_news
+            n_ts, item, n_key = matched_news
+            used_news_keys.add(n_key)
+            title_txt = str(item.get("title") or item.get("content") or "Market News").strip()[:120]
+            raw_sent = str(item.get("sentiment") or "Neutral")
+            sent_score = float(item.get("sentiment_score", item.get("compound", 0.0)) or 0.0)
+            r_sig, r_lbl, r_bias = _classify_news_reaction(raw_sent, o, h, l, cl, direction)
             markers.append(
                 {
                     "candle_time": t_sec,
                     "price": marker_price,
                     "direction": direction,
-                    "move_atr_ratio": round(max(range_ratio, body_ratio), 2),
+                    "move_atr_ratio": move_atr_ratio,
                     "move_pct": round(move_pct, 2),
                     "category": "NEWS",
-                    "impact": "High" if max(range_ratio, body_ratio) >= 2.6 else "Medium",
-                    "title": str(item.get("title") or "Market News")[:110],
+                    "impact": "High" if move_atr_ratio >= 2.4 else "Medium",
+                    "title": title_txt,
                     "source": str(item.get("source") or "Live Wire"),
-                    "sentiment": str(item.get("sentiment") or "Neutral"),
+                    "sentiment": raw_sent,
+                    "sentiment_score": round(sent_score, 3),
+                    "reaction_signal": r_sig,
+                    "reaction_label": r_lbl,
+                    "reaction_bias": r_bias,
                     "actual": None,
                     "forecast": None,
                     "url": item.get("url"),
                     "event_time": n_ts,
                 }
             )
-        elif max(range_ratio, body_ratio) >= 2.5:
-            # Unscheduled liquidity/whale shock candle
+        elif move_atr_ratio >= 2.4:
             markers.append(
                 {
                     "candle_time": t_sec,
                     "price": marker_price,
                     "direction": direction,
-                    "move_atr_ratio": round(max(range_ratio, body_ratio), 2),
+                    "move_atr_ratio": move_atr_ratio,
                     "move_pct": round(move_pct, 2),
                     "category": "SHOCK",
                     "impact": "High",
-                    "title": f"Sudden {'Pump' if direction == 'PUMP' else 'Dump'} Shock ({max(range_ratio, body_ratio):.1f}×ATR)",
+                    "title": f"Sudden {'Pump' if direction == 'PUMP' else 'Dump'} Shock ({move_atr_ratio:.1f}×ATR)",
                     "source": "Orderflow Shock",
                     "sentiment": "Positive" if direction == "PUMP" else "Negative",
+                    "sentiment_score": 0.5 if direction == "PUMP" else -0.5,
+                    "reaction_signal": "MOMENTUM_PUMP" if direction == "PUMP" else "MOMENTUM_DUMP",
+                    "reaction_label": "⚡ BULL SHOCK" if direction == "PUMP" else "⚡ BEAR SHOCK",
+                    "reaction_bias": "NEUTRAL",
                     "actual": None,
                     "forecast": None,
                     "url": None,
@@ -467,7 +541,7 @@ def _correlate_spike_news_candles(
                 }
             )
 
-    return markers[-12:]
+    return markers[-35:]
 
 
 def compute_spike_hazard(
@@ -701,7 +775,7 @@ class SpikeHazardService:
 
         from app.core.redis import redis_manager
 
-        cache_key = f"adv_spike_news_ctx:v1:{base}"
+        cache_key = f"adv_spike_news_ctx:v2:{base}"
         redis = redis_manager.get_redis()
         if redis:
             try:
@@ -716,11 +790,92 @@ class SpikeHazardService:
                 pass
 
         from app.services.economic_service import economic_service
-        from app.services.public_apis.news_social_provider import news_social_provider
+        from app.services.public_apis.http_cache import public_http
+        from app.services.public_apis.news_social_provider import news_social_provider, _quick_vader
 
-        macro_res, news_res = await asyncio.gather(
+        async def _fetch_keyless_historical_wire() -> List[Dict[str, Any]]:
+            """Keyless CryptoCompare public feed (~50 timestamped crypto articles spanning multi-day history)."""
+            try:
+                data = await public_http.fetch_json(
+                    "https://min-api.cryptocompare.com/data/v2/news/",
+                    provider="cryptocompare_public",
+                    cache_key=f"public:cc_pub:news:{base}",
+                    ttl_seconds=180,
+                    params={"lang": "EN", "categories": base},
+                    timeout=6.0,
+                )
+                raw_data = data.get("Data") if isinstance(data, dict) else None
+                if not isinstance(raw_data, list):
+                    return []
+                out: List[Dict[str, Any]] = []
+                for entry in raw_data[:60]:
+                    if not isinstance(entry, dict):
+                        continue
+                    title = str(entry.get("title") or "").strip()
+                    pub_ts = int(entry.get("published_on") or 0)
+                    if not title or pub_ts <= 0:
+                        continue
+                    v = _quick_vader(title)
+                    src_info = entry.get("source_info") or {}
+                    out.append(
+                        {
+                            "id": f"ccpub_{entry.get('id') or pub_ts}",
+                            "title": title,
+                            "source": str(src_info.get("name") or entry.get("source") or "CryptoCompare"),
+                            "url": entry.get("url") or entry.get("guid"),
+                            "sentiment": v["label"],
+                            "sentiment_score": v["compound"],
+                            "timestamp": pub_ts,
+                        }
+                    )
+                return out
+            except Exception:
+                return []
+
+        def _fetch_db_historical_news() -> List[Dict[str, Any]]:
+            try:
+                from app.db.session import SessionLocal
+                from app.models.education import EducationResource
+
+                db = SessionLocal()
+                try:
+                    rows = (
+                        db.query(EducationResource)
+                        .filter(EducationResource.type == "News")
+                        .order_by(EducationResource.published_at.desc())
+                        .limit(180)
+                        .all()
+                    )
+                    out: List[Dict[str, Any]] = []
+                    for r in rows:
+                        if not r.title or not r.published_at:
+                            continue
+                        dt = r.published_at
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        v = _quick_vader(r.title)
+                        out.append(
+                            {
+                                "id": f"db_{r.id}",
+                                "title": r.title.strip(),
+                                "source": r.source or "News Archive",
+                                "url": r.link,
+                                "sentiment": v["label"],
+                                "sentiment_score": v["compound"],
+                                "timestamp": int(dt.timestamp()),
+                            }
+                        )
+                    return out
+                finally:
+                    db.close()
+            except Exception:
+                return []
+
+        macro_res, news_res, cc_pub_res, db_news_res = await asyncio.gather(
             economic_service.get_latest_indicators_async(),
-            news_social_provider.get_cryptocompare_news(symbol=base, limit=30),
+            news_social_provider.get_cryptocompare_news(symbol=base, limit=80),
+            _fetch_keyless_historical_wire(),
+            asyncio.to_thread(_fetch_db_historical_news),
             return_exceptions=True,
         )
 
@@ -748,30 +903,53 @@ class SpikeHazardService:
                 )
 
         news_items: List[Dict[str, Any]] = []
-        if isinstance(news_res, list):
-            for item in news_res:
+        seen_keys: set[str] = set()
+
+        def _append_news(raw_list: Any) -> None:
+            if not isinstance(raw_list, list):
+                return
+            for item in raw_list:
                 if not isinstance(item, dict):
                     continue
+                title = str(item.get("title") or item.get("content") or "").strip()
+                if not title:
+                    continue
                 ts = _parse_utc_timestamp_sec(
-                    item.get("published_at") or item.get("published_on") or item.get("timestamp")
+                    item.get("timestamp") or item.get("published_at") or item.get("published_on")
                 )
                 if ts is None:
                     continue
+                dedup_k = (str(item.get("url") or "").strip().lower() or title.lower()[:80])
+                if dedup_k in seen_keys:
+                    continue
+                seen_keys.add(dedup_k)
+                raw_sent = item.get("sentiment")
+                raw_comp = item.get("sentiment_score", item.get("compound"))
+                if not raw_sent or raw_comp is None:
+                    v = _quick_vader(title)
+                    raw_sent = raw_sent or v["label"]
+                    raw_comp = v["compound"] if raw_comp is None else float(raw_comp)
                 news_items.append(
                     {
                         "id": item.get("id"),
-                        "title": item.get("title"),
-                        "source": item.get("source"),
+                        "title": title,
+                        "source": item.get("source") or "Live Wire",
                         "url": item.get("url"),
-                        "sentiment": item.get("sentiment") or "Neutral",
+                        "sentiment": str(raw_sent),
+                        "sentiment_score": round(float(raw_comp or 0.0), 3),
                         "timestamp": ts,
                     }
                 )
 
+        _append_news(cc_pub_res)
+        _append_news(news_res)
+        _append_news(db_news_res)
+        news_items.sort(key=lambda x: int(x.get("timestamp", 0)), reverse=True)
+
         payload = {
             "symbol": base,
-            "macro_events": macro_events[:20],
-            "news_items": news_items[:30],
+            "macro_events": macro_events[:40],
+            "news_items": news_items[:150],
             "fetched_at": int(time.time()),
         }
         self._mem_cache[base] = (now_mono, payload)

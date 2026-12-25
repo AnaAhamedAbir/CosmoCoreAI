@@ -1172,7 +1172,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
             }
         }
 
-        // 6D. Exness-style News & Macro Candle Attribution Markers
+        // 6D. Exness-style Historical & Live News/Macro Candle Attribution Markers (with Sentiment & Reaction Signal)
         if (this._primitive.showSpikeNewsMarkers && spikeHazard && spikeHazard.newsSpikeMarkers.length > 0 && !isMinimal) {
             const newsFont = isMobileCompact
                 ? '700 6.6px Inter, system-ui, sans-serif'
@@ -1185,42 +1185,80 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 if (mx === null || my === null || mx < 8 || mx > width - 8 || my < 8 || my > height - 8) continue;
 
                 const isPump = mk.direction === 'PUMP';
-                const iconGlyph = mk.category === 'MACRO' ? '📅' : mk.category === 'NEWS' ? '📰' : '⚡';
-                const badgeBg = mk.category === 'MACRO'
-                    ? (isDark ? 'rgba(88, 28, 135, 0.78)' : 'rgba(243, 232, 255, 0.90)')
-                    : mk.category === 'NEWS'
-                        ? (isDark ? 'rgba(12, 74, 110, 0.78)' : 'rgba(224, 242, 254, 0.90)')
-                        : (isDark ? 'rgba(124, 45, 18, 0.78)' : 'rgba(255, 237, 213, 0.90)');
-                const badgeBorder = mk.category === 'MACRO'
-                    ? (isDark ? 'rgba(192, 132, 252, 0.85)' : 'rgba(147, 51, 234, 0.75)')
-                    : mk.category === 'NEWS'
-                        ? (isDark ? 'rgba(56, 189, 248, 0.85)' : 'rgba(2, 132, 199, 0.75)')
-                        : (isDark ? 'rgba(251, 146, 60, 0.85)' : 'rgba(234, 88, 12, 0.75)');
-                const badgeFg = mk.category === 'MACRO'
-                    ? (isDark ? '#f3e8ff' : '#6b21a8')
-                    : mk.category === 'NEWS'
-                        ? (isDark ? '#e0f2fe' : '#075985')
-                        : (isDark ? '#ffedd5' : '#9a3412');
+                const sentLower = String(mk.sentiment || 'Neutral').toLowerCase();
+                const isPosSent = sentLower.includes('pos') || sentLower.includes('bull');
+                const isNegSent = sentLower.includes('neg') || sentLower.includes('bear');
+                const rx = mk.reactionSignal;
+
+                let badgeBg: string;
+                let badgeBorder: string;
+                let badgeFg: string;
+                let dotColor: string;
+
+                if (rx === 'SELL_THE_HYPE') {
+                    // Positive news rejected -> Bearish Fade ("Sell the Hype")
+                    badgeBg = isDark ? 'rgba(88, 28, 135, 0.84)' : 'rgba(243, 232, 255, 0.94)';
+                    badgeBorder = isDark ? 'rgba(216, 180, 254, 0.92)' : 'rgba(147, 51, 234, 0.82)';
+                    badgeFg = isDark ? '#f3e8ff' : '#6b21a8';
+                    dotColor = '#c084fc';
+                } else if (rx === 'BUY_THE_FEAR') {
+                    // Negative news absorbed -> Bullish Reversal ("Buy the Fear")
+                    badgeBg = isDark ? 'rgba(8, 51, 68, 0.84)' : 'rgba(207, 250, 254, 0.94)';
+                    badgeBorder = isDark ? 'rgba(34, 211, 238, 0.92)' : 'rgba(8, 145, 178, 0.82)';
+                    badgeFg = isDark ? '#cffafe' : '#155e75';
+                    dotColor = '#22d3ee';
+                } else if (rx === 'BUY_THE_NEWS' || (isPosSent && isPump)) {
+                    badgeBg = isDark ? 'rgba(6, 78, 59, 0.84)' : 'rgba(209, 250, 229, 0.94)';
+                    badgeBorder = isDark ? 'rgba(52, 211, 153, 0.92)' : 'rgba(5, 150, 105, 0.82)';
+                    badgeFg = isDark ? '#a7f3d0' : '#065f46';
+                    dotColor = '#34d399';
+                } else if (rx === 'SELL_THE_NEWS' || (isNegSent && !isPump)) {
+                    badgeBg = isDark ? 'rgba(127, 29, 29, 0.84)' : 'rgba(254, 226, 226, 0.94)';
+                    badgeBorder = isDark ? 'rgba(248, 113, 113, 0.92)' : 'rgba(220, 38, 38, 0.82)';
+                    badgeFg = isDark ? '#fecaca' : '#991b1b';
+                    dotColor = '#fb7185';
+                } else {
+                    badgeBg = isDark ? 'rgba(124, 45, 18, 0.80)' : 'rgba(255, 237, 213, 0.92)';
+                    badgeBorder = isDark ? 'rgba(251, 146, 60, 0.88)' : 'rgba(234, 88, 12, 0.78)';
+                    badgeFg = isDark ? '#ffedd5' : '#9a3412';
+                    dotColor = '#fb923c';
+                }
 
                 // Anchor circle on spike candle tip
                 const dotY = clampY(isPump ? my - 6 : my + 6, 8, height - 8);
                 ctx.save();
-                ctx.fillStyle = isPump ? '#34d399' : '#fb7185';
-                ctx.strokeStyle = badgeBorder;
+                ctx.fillStyle = dotColor;
+                ctx.strokeStyle = isDark ? '#090b10' : '#ffffff';
                 ctx.lineWidth = 1.4;
                 ctx.beginPath();
-                ctx.arc(mx, dotY, isMobileCompact ? 3 : 3.6, 0, Math.PI * 2);
+                ctx.arc(mx, dotY, isMobileCompact ? 3.2 : 4, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.stroke();
                 ctx.restore();
 
-                const shortTitle = mk.title.length > (isMobileCompact ? 14 : 26)
-                    ? `${mk.title.slice(0, isMobileCompact ? 14 : 26).trimEnd()}…`
-                    : mk.title;
+                const sentIcon = isPosSent ? '🟢' : isNegSent ? '🔴' : '⚪';
+                const catIcon = mk.category === 'MACRO' ? '📅' : mk.category === 'NEWS' ? '📰' : '⚡';
                 const signPct = `${mk.movePct >= 0 ? '+' : ''}${mk.movePct.toFixed(1)}%`;
+                const shortTitle = mk.title.length > (isMobileCompact ? 12 : 22)
+                    ? `${mk.title.slice(0, isMobileCompact ? 12 : 22).trimEnd()}…`
+                    : mk.title;
+
+                const signalShort =
+                    rx === 'SELL_THE_HYPE'
+                        ? 'SELL HYPE'
+                        : rx === 'BUY_THE_FEAR'
+                            ? 'BUY FEAR'
+                            : rx === 'BUY_THE_NEWS'
+                                ? 'BUY NEWS'
+                                : rx === 'SELL_THE_NEWS'
+                                    ? 'SELL NEWS'
+                                    : '';
+
                 const pillText = isMobileCompact
-                    ? `${iconGlyph} ${signPct}`
-                    : `${iconGlyph} ${shortTitle} (${signPct})`;
+                    ? `${sentIcon}${catIcon} ${signalShort || signPct}`
+                    : signalShort
+                        ? `${sentIcon}${catIcon} ${signalShort} · ${shortTitle} (${signPct})`
+                        : `${catIcon} ${shortTitle} (${signPct})`;
 
                 ctx.save();
                 ctx.font = newsFont;
@@ -1228,7 +1266,11 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 ctx.restore();
 
                 const pillX = clampY(Math.round(mx - estW / 2), 6, Math.max(6, width - estW - 6));
-                const pillY = clampY(isPump ? dotY - (isMobileCompact ? 13 : 16) : dotY + (isMobileCompact ? 13 : 16), 12, height - 12);
+                const pillY = clampY(
+                    isPump ? dotY - (isMobileCompact ? 14 : 18) : dotY + (isMobileCompact ? 14 : 18),
+                    12,
+                    height - 12
+                );
                 const candidateRect: PillScreenRect = {
                     x1: pillX,
                     x2: pillX + estW,
@@ -1244,6 +1286,17 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 );
                 if (!overlaps) {
                     placedZoneRects.push(candidateRect);
+                    // Crisp vertical connector stem from candle dot to badge
+                    ctx.save();
+                    ctx.setLineDash([2, 2]);
+                    ctx.strokeStyle = badgeBorder;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(mx, dotY);
+                    ctx.lineTo(mx, isPump ? pillY + newsPillH / 2 : pillY - newsPillH / 2);
+                    ctx.stroke();
+                    ctx.restore();
+
                     this._drawPill(ctx, pillX, pillY, pillText, badgeBg, badgeBorder, badgeFg, newsFont, isDark, isMobileCompact);
                 }
             }

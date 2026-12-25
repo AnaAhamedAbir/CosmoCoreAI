@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '@/context/ThemeContext';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
+import type { SpikeNewsMarker } from '../../../utils/spikeHazardEngine';
 
 export interface TooltipCandleData {
     time: number; // timestamp in seconds or ms
@@ -20,6 +21,7 @@ export interface TooltipCandleData {
         cloudTop: number | null;
         cloudBottom: number | null;
     };
+    spikeNewsMarker?: SpikeNewsMarker | null;
 }
 
 interface CandlestickTooltipProps {
@@ -270,6 +272,63 @@ export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
                                 )}
                             </>
                         )}
+                        {candle.spikeNewsMarker && (() => {
+                            const mk = candle.spikeNewsMarker!;
+                            const sentLow = String(mk.sentiment || 'Neutral').toLowerCase();
+                            const isPos = sentLow.includes('pos') || sentLow.includes('bull');
+                            const isNeg = sentLow.includes('neg') || sentLow.includes('bear');
+                            const signalTone =
+                                mk.reactionSignal === 'SELL_THE_HYPE'
+                                    ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                                    : mk.reactionSignal === 'BUY_THE_FEAR'
+                                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                                        : mk.reactionBias === 'LONG'
+                                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                            : mk.reactionBias === 'SHORT'
+                                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                                : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+                            return (
+                                <>
+                                    <div className={`w-full h-px my-1.5 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                    <div className="max-w-[235px] flex flex-col gap-1 font-sans">
+                                        <div className="flex items-center justify-between gap-1.5">
+                                            <span className="text-[10px] font-bold uppercase tracking-wide text-sky-500">
+                                                {mk.category === 'MACRO' ? '📅 Macro Event' : mk.category === 'NEWS' ? '📰 News Catalyst' : '⚡ Orderflow Shock'}
+                                            </span>
+                                            <span
+                                                className={`text-[9px] px-1.5 py-0.25 rounded font-bold border ${
+                                                    isPos
+                                                        ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/35'
+                                                        : isNeg
+                                                            ? 'bg-rose-500/15 text-rose-500 border-rose-500/35'
+                                                            : 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                                                }`}
+                                            >
+                                                {isPos ? '🟢 POSITIVE' : isNeg ? '🔴 NEGATIVE' : '⚪ NEUTRAL'}
+                                            </span>
+                                        </div>
+                                        <div className={`text-[11px] font-semibold leading-snug whitespace-normal ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                                            {mk.title}
+                                        </div>
+                                        <div className="flex items-center justify-between text-[9.5px] text-slate-400">
+                                            <span>{mk.source}</span>
+                                            <span className="font-mono">{mk.moveAtrRatio.toFixed(1)}×ATR</span>
+                                        </div>
+                                        {(mk.actual || mk.forecast) && (
+                                            <div className="text-[9.5px] font-mono text-purple-400">
+                                                Actual: {mk.actual ?? '--'} · Forecast: {mk.forecast ?? '--'}
+                                            </div>
+                                        )}
+                                        <div className={`mt-0.5 px-1.5 py-0.5 rounded border text-[9.5px] font-bold flex items-center justify-between ${signalTone}`}>
+                                            <span>{mk.reactionLabel}</span>
+                                            {mk.reactionBias !== 'NEUTRAL' && (
+                                                <span className="font-mono">{mk.reactionBias} SIGNAL</span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </>
+                            );
+                        })()}
                     </div>
                 </motion.div>
             )}

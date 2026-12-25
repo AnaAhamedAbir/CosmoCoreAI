@@ -22,6 +22,10 @@ export function useSpikeNewsContext(
             return;
         }
 
+        // Clear stale news from prior symbol immediately so markers never cross-contaminate pairs
+        spikeNewsRef.current = null;
+        setSpikeNewsContext(null);
+
         let cancelled = false;
 
         const fetchContext = async () => {

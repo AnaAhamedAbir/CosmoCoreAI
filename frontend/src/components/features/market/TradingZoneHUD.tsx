@@ -509,12 +509,22 @@ export const TradingZoneHUD: React.FC<TradingZoneHUDProps> = React.memo(({
                             )}
                             {showSpikeNewsMarkers && data.spikeHazard.newsSpikeMarkers.length > 0 && (() => {
                                 const latestMk = data.spikeHazard!.newsSpikeMarkers[data.spikeHazard!.newsSpikeMarkers.length - 1];
+                                const sentLow = String(latestMk.sentiment || 'Neutral').toLowerCase();
+                                const sentTag = sentLow.includes('pos') ? '🟢+' : sentLow.includes('neg') ? '🔴-' : '⚪';
                                 return (
                                     <div
-                                        className={`text-[7.5px] text-sky-700 dark:text-sky-300 truncate ${showSpikeShield ? 'border-t border-current/15 pt-0.5' : ''}`}
-                                        title={`${latestMk.source}: ${latestMk.title}`}
+                                        className={`flex flex-col gap-0.5 text-[7.5px] text-sky-700 dark:text-sky-300 ${showSpikeShield ? 'border-t border-current/15 pt-0.5' : ''}`}
+                                        title={`${latestMk.source} · ${latestMk.sentiment} · ${latestMk.reactionLabel}: ${latestMk.title}`}
                                     >
-                                        {latestMk.category === 'MACRO' ? '📅' : latestMk.category === 'NEWS' ? '📰' : '⚡'} Last Spike ({latestMk.movePct >= 0 ? '+' : ''}{latestMk.movePct}%): {latestMk.title}
+                                        <div className="flex items-center justify-between gap-1 font-bold">
+                                            <span className="truncate">
+                                                {sentTag} {latestMk.reactionLabel} ({latestMk.movePct >= 0 ? '+' : ''}{latestMk.movePct}%)
+                                            </span>
+                                            <span className="font-mono opacity-80 shrink-0">{data.spikeHazard!.newsSpikeMarkers.length} marked</span>
+                                        </div>
+                                        <div className="truncate opacity-90">
+                                            {latestMk.title}
+                                        </div>
                                     </div>
                                 );
                             })()}

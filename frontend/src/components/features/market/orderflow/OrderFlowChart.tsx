@@ -955,6 +955,23 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                                 };
                             }
                         }
+                        const tzMarkers = latestTradingZoneResultRef.current?.spikeHazard?.newsSpikeMarkers;
+                        if (
+                            indicatorSettingsRef.current.showTradingZone &&
+                            indicatorSettingsRef.current.tradingZoneSpikeNewsMarkers !== false &&
+                            Array.isArray(tzMarkers) &&
+                            tzMarkers.length > 0
+                        ) {
+                            const normT = tNum > 10_000_000_000 ? Math.floor(tNum / 1000) : Math.floor(tNum);
+                            const mkMatch = tzMarkers.find((m) => {
+                                const mt = Number(m.candleTime);
+                                const normMt = mt > 10_000_000_000 ? Math.floor(mt / 1000) : Math.floor(mt);
+                                return normMt === normT;
+                            });
+                            if (mkMatch) {
+                                enrichedTooltip.spikeNewsMarker = mkMatch;
+                            }
+                        }
                         lastTooltipUpdateAtRef.current = nowMs;
                         lastTooltipTimeRef.current = candleData.time as any;
                         setTooltipData(enrichedTooltip);

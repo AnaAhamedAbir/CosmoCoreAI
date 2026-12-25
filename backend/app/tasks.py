@@ -1759,7 +1759,17 @@ def celery_train_model_task(self, job_id: str):
     
     db = _new_db()
     try:
-        succeeded = train_model_task(job_id=job_id, db=db)
+        task_id = getattr(getattr(self, "request", None), "id", None)
+        result = train_model_task(job_id=job_id, db=db, expected_task_id=task_id)
+
+        if result == "superseded":
+            logger.info(f"⏭️ Celery ML Training Job Superseded (yielded to newer run): {job_id}")
+            return {"status": "superseded", "job_id": job_id}
+        if result == "skipped_completed":
+            logger.info(f"⏭️ Celery ML Training Job Already Completed (duplicate skipped): {job_id}")
+            return {"status": "skipped_already_completed", "job_id": job_id}
+
+        succeeded = (result is True)
         db.expire_all()
         job = db.query(ModelTrainingJob).filter(ModelTrainingJob.id == job_id).first()
         final_status = job.status if job else None

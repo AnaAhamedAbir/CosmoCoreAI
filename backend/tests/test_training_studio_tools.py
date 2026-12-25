@@ -651,6 +651,117 @@ class TestTrainingStudioTools(unittest.TestCase):
             r_unauth = self.client.get("/api/v1/model-training/tools/optuna-trials/m_opt_1")
             self.assertEqual(r_unauth.status_code, 404)
 
+    def test_pause_fast_resume_bumps_run_gen_and_rejects_completed_resume(self):
+        from app.api.v1.endpoints import model_training as mt_ep
+
+        # Ensure trader1 has pro access for /train and /resume quota check
+        db = self.TestSessionLocal()
+        try:
+            u1 = db.query(User).filter(User.id == 1).first()
+            u1.is_pro = True
+            u1.plan_tier = "pro"
+            db.commit()
+        finally:
+            db.close()
+
+        app = FastAPI()
+        app.include_router(mt_ep.router, prefix="/api/v1/model-training")
+
+        def override_get_db():
+            session = self.TestSessionLocal()
+            try:
+                yield session
+            finally:
+                session.close()
+
+        def override_get_current_user():
+            session = self.TestSessionLocal()
+            try:
+                return session.query(User).filter(User.id == 1).first()
+            finally:
+                session.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        app.dependency_overrides[deps.get_current_user] = override_get_current_user
+        client = TestClient(app)
+
+        redis_store = {}
+
+        class FakeRedis:
+            def set(self, k, v, ex=None, nx=False):
+                if nx and k in redis_store:
+                    return False
+                redis_store[k] = v
+                return True
+
+            def delete(self, k):
+                redis_store.pop(k, None)
+
+        fake_redis = FakeRedis()
+        dispatched = []
+        with patch("app.utils.get_redis_client", return_value=fake_redis), \
+             patch("app.tasks.celery_train_model_task.apply_async", side_effect=lambda **kw: dispatched.append(kw)), \
+             patch.object(mt_ep, "_send_telegram_in_background"):
+
+            # 1. Start job -> run_gen=0, job_ctrl="RUN:0"
+            r_start = client.post(
+                "/api/v1/model-training/train",
+                json={"symbol": "BTC/USDT", "timeframe": "1h", "algorithm": "Random Forest", "config": {}},
+            )
+            self.assertEqual(r_start.status_code, 200, r_start.text)
+            j = r_start.json()
+            jid = j["id"]
+            self.assertEqual(j["config"]["run_gen"], 0)
+            self.assertEqual(redis_store.get(f"job_ctrl:{jid}"), "RUN:0")
+            tid_0 = dispatched[-1]["task_id"]
+
+            # 2. Pause -> run_gen=1, job_ctrl="PAUSED:1", abort_task set
+            r_pause = client.post(f"/api/v1/model-training/jobs/{jid}/pause")
+            self.assertEqual(r_pause.status_code, 200, r_pause.text)
+            jp = r_pause.json()
+            self.assertEqual(jp["status"], "PAUSED")
+            self.assertEqual(jp["config"]["run_gen"], 1)
+            self.assertEqual(redis_store.get(f"job_ctrl:{jid}"), "PAUSED:1")
+            self.assertEqual(redis_store.get(f"abort_task:{jid}"), "PAUSED:1")
+
+            # 3. Fast Resume -> run_gen=2, job_ctrl="RUN:2", fresh celery_task_id, abort_task cleared
+            r_resume = client.post(f"/api/v1/model-training/jobs/{jid}/resume")
+            self.assertEqual(r_resume.status_code, 200, r_resume.text)
+            jr = r_resume.json()
+            self.assertEqual(jr["status"], "PENDING")
+            self.assertEqual(jr["config"]["run_gen"], 2)
+            self.assertEqual(redis_store.get(f"job_ctrl:{jid}"), "RUN:2")
+            self.assertNotIn(f"abort_task:{jid}", redis_store)
+            tid_1 = dispatched[-1]["task_id"]
+            self.assertNotEqual(tid_0, tid_1)
+            self.assertEqual(jr["config"]["celery_task_id"], tid_1)
+
+            # 4. Reject /resume with 409 Conflict when COMPLETED or output_model_id is already set
+            db = self.TestSessionLocal()
+            try:
+                job_row = db.query(ModelTrainingJob).filter(ModelTrainingJob.id == jid).first()
+                job_row.status = TrainingStatus.COMPLETED
+                db.commit()
+            finally:
+                db.close()
+            r_comp = client.post(f"/api/v1/model-training/jobs/{jid}/resume")
+            self.assertEqual(r_comp.status_code, 409)
+
+            db = self.TestSessionLocal()
+            try:
+                # Even if status were FAILED, having output_model_id must still reject with 409
+                m = CustomMLModel(id="mdl_existing_out", name="Done", model_type="Random Forest", user_id=1)
+                db.add(m)
+                db.flush()
+                job_row = db.query(ModelTrainingJob).filter(ModelTrainingJob.id == jid).first()
+                job_row.status = TrainingStatus.FAILED
+                job_row.output_model_id = m.id
+                db.commit()
+            finally:
+                db.close()
+            r_has_out = client.post(f"/api/v1/model-training/jobs/{jid}/resume")
+            self.assertEqual(r_has_out.status_code, 409)
+
 
 if __name__ == "__main__":
     unittest.main()

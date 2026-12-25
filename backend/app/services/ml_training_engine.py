@@ -196,6 +196,66 @@ class TrainingPausedException(BaseException):
     pass
 
 
+class TrainingSupersededException(BaseException):
+    """Raised when a newer run generation or worker supersedes this task.
+    Inherits BaseException to bypass except Exception handlers and exit cleanly without modifying DB state."""
+    pass
+
+
+def _parse_ctrl_marker(raw_val):
+    """Parse Redis control markers like 'PAUSED:3', 'RUN:4', 'CANCELLED:2', or bare 'PAUSED'."""
+    if not raw_val:
+        return None, None
+    s = str(raw_val).strip()
+    if ":" in s:
+        state, gen_part = s.split(":", 1)
+        try:
+            return state.upper(), int(gen_part)
+        except (TypeError, ValueError):
+            return state.upper(), None
+    return s.upper(), None
+
+
+def _safe_redis_delete_if_equals(r_client, key: str, expected_val: str) -> bool:
+    """Atomically delete a Redis key only when its value matches expected_val."""
+    if r_client is None or expected_val is None:
+        return False
+    try:
+        res = r_client.eval(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+            1,
+            key,
+            expected_val,
+        )
+        return bool(res)
+    except Exception:
+        try:
+            if r_client.get(key) == expected_val:
+                r_client.delete(key)
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _has_nonempty_custom_indicators(custom_indicators) -> bool:
+    """Return True only when custom_indicators actually contains non-empty user entries."""
+    if not custom_indicators:
+        return False
+    if isinstance(custom_indicators, str):
+        return bool(custom_indicators.strip())
+    if isinstance(custom_indicators, list):
+        for item in custom_indicators:
+            if isinstance(item, str) and item.strip():
+                return True
+            if isinstance(item, dict) and any(str(v).strip() for v in item.values() if v is not None):
+                return True
+        return False
+    if isinstance(custom_indicators, dict):
+        return any(str(v).strip() for v in custom_indicators.values() if v is not None)
+    return bool(custom_indicators)
+
+
 def publish_visualizer_event(user_id, job_id, payload: dict) -> None:
     """Publish a DatasetVisualizerModal dict payload via Redis Pub/Sub -> FastAPI WS.
 
@@ -505,11 +565,39 @@ async def _async_live_trade_scraper(symbol: str, target_rows: int, db: Session, 
     df = pd.DataFrame(data)
     return df
 
-def train_model_task(job_id: str, db: Session):
+def train_model_task(job_id: str, db: Session, expected_task_id: str = None):
     job = db.query(models.ModelTrainingJob).filter(models.ModelTrainingJob.id == job_id).first()
     if not job:
-        return
-        
+        return False
+
+    # ── Terminal-State & Stale-Dispatch Guard on Entry ──
+    if job.status == models.TrainingStatus.COMPLETED or bool(job.output_model_id):
+        print(
+            f"[train_model_task] Job {job_id} already completed "
+            f"(status={job.status}, output_model_id={job.output_model_id}); skipping duplicate execution."
+        )
+        return "skipped_completed"
+    if job.status == models.TrainingStatus.PAUSED:
+        print(f"[train_model_task] Job {job_id} is currently PAUSED; exiting cleanly.")
+        return False
+    if job.status == models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower():
+        print(f"[train_model_task] Job {job_id} was already cancelled; exiting cleanly.")
+        return "superseded"
+
+    init_cfg = dict(job.config) if isinstance(job.config, dict) else {}
+    try:
+        my_run_gen = int(init_cfg.get("run_gen", 0) or 0)
+    except (TypeError, ValueError):
+        my_run_gen = 0
+    my_task_id = init_cfg.get("celery_task_id")
+
+    if expected_task_id and my_task_id and expected_task_id != my_task_id:
+        print(
+            f"[train_model_task] Stale Celery dispatch for job {job_id} "
+            f"(expected_task_id={expected_task_id}, db celery_task_id={my_task_id}); exiting cleanly."
+        )
+        return "superseded"
+
     def add_log(msg: str):
         print(msg)
         logs = list(job.logs) if job.logs else []
@@ -524,11 +612,66 @@ def train_model_task(job_id: str, db: Session):
     import uuid
     import redis
     from app.core.config import settings
-    
+
     worker_id = str(uuid.uuid4())
+    lock_acquired = False
+    registered_model_id = None
+    was_superseded = False
+    terminal_cleanup_ctrl = False
+
     try:
         redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
-        redis_client.set(f"job_worker_{job_id}", worker_id, ex=86400)
+        # Pre-lock Redis control marker fence (PAUSED / CANCELLED / newer RUN generation)
+        ctrl_state, ctrl_gen = _parse_ctrl_marker(redis_client.get(f"job_ctrl:{job_id}"))
+        if ctrl_state == "CANCELLED":
+            print(f"[train_model_task] Job {job_id} has Redis CANCELLED marker; exiting cleanly.")
+            return "superseded"
+        if ctrl_state == "PAUSED" and (ctrl_gen is None or ctrl_gen >= my_run_gen):
+            print(f"[train_model_task] Job {job_id} has Redis PAUSED marker (gen={ctrl_gen}); exiting cleanly.")
+            return False
+        if ctrl_state == "RUN" and ctrl_gen is not None and ctrl_gen > my_run_gen:
+            print(
+                f"[train_model_task] Job {job_id} superseded before start "
+                f"(Redis run_gen={ctrl_gen} > worker run_gen={my_run_gen}); exiting cleanly."
+            )
+            return "superseded"
+
+        abort_state, abort_gen = _parse_ctrl_marker(redis_client.get(f"abort_task:{job_id}"))
+        if abort_state == "CANCELLED":
+            print(f"[train_model_task] Job {job_id} has abort_task CANCELLED marker; exiting cleanly.")
+            return "superseded"
+        if abort_state == "PAUSED" and (abort_gen is None or abort_gen >= my_run_gen):
+            print(f"[train_model_task] Job {job_id} has abort_task PAUSED marker; exiting cleanly.")
+            return False
+
+        # Acquire per-job worker lock with nx=True; only take over if lock is stale (no heartbeat)
+        # or if this worker represents a strictly newer run_gen than the existing holder.
+        if redis_client.set(f"job_worker_{job_id}", worker_id, nx=True, ex=86400):
+            lock_acquired = True
+        else:
+            existing_hb = redis_client.get(f"job_hb:{job_id}")
+            existing_gen_raw = redis_client.get(f"job_worker_gen:{job_id}")
+            try:
+                existing_gen = int(existing_gen_raw) if existing_gen_raw is not None else None
+            except (TypeError, ValueError):
+                existing_gen = None
+
+            if not existing_hb:
+                # Stale lock left behind by a crashed worker — safe to take over
+                redis_client.set(f"job_worker_{job_id}", worker_id, ex=86400)
+                lock_acquired = True
+            elif existing_gen is not None and my_run_gen > existing_gen:
+                # Newer resumed run supersedes older in-flight worker; claim lock so old worker aborts
+                redis_client.set(f"job_worker_{job_id}", worker_id, ex=86400)
+                lock_acquired = True
+            else:
+                print(
+                    f"[train_model_task] Active worker already holds job {job_id} "
+                    f"(existing_gen={existing_gen}, my_run_gen={my_run_gen}); skipping duplicate run."
+                )
+                return "superseded"
+
+        redis_client.set(f"job_worker_gen:{job_id}", str(my_run_gen), ex=86400)
         redis_client.set(f"job_hb:{job_id}", worker_id, ex=45)
     except Exception as e:
         print(f"Redis not available for worker lock: {e}")
@@ -539,19 +682,104 @@ def train_model_task(job_id: str, db: Session):
             try:
                 current_worker = redis_client.get(f"job_worker_{job_id}")
                 if current_worker and current_worker != worker_id:
-                    print(f"Another worker ({current_worker}) took over job {job_id}. Terminating this worker.")
-                    raise TrainingCancelledException("Another worker took over this job. Exiting.")
-            except redis.RedisError:
+                    print(f"[train_model_task] Another worker ({current_worker}) took over job {job_id}. Exiting cleanly.")
+                    raise TrainingSupersededException("Another worker took over this job. Exiting.")
+
+                ctrl_state, ctrl_gen = _parse_ctrl_marker(redis_client.get(f"job_ctrl:{job_id}"))
+                if ctrl_state == "CANCELLED":
+                    raise TrainingCancelledException("Training cancelled by user.")
+                if ctrl_state == "PAUSED" and (ctrl_gen is None or ctrl_gen >= my_run_gen):
+                    raise TrainingPausedException("Training paused by user.")
+                if ctrl_state == "RUN" and ctrl_gen is not None and ctrl_gen > my_run_gen:
+                    raise TrainingSupersededException(
+                        f"Job {job_id} superseded by newer run_gen={ctrl_gen} (worker run_gen={my_run_gen})."
+                    )
+
+                abort_state, abort_gen = _parse_ctrl_marker(redis_client.get(f"abort_task:{job_id}"))
+                if abort_state == "CANCELLED":
+                    raise TrainingCancelledException("Training cancelled by user.")
+                if abort_state == "PAUSED" and (abort_gen is None or abort_gen >= my_run_gen):
+                    raise TrainingPausedException("Training paused by user.")
+            except (TrainingCancelledException, TrainingPausedException, TrainingSupersededException):
+                raise
+            except Exception:
                 pass
 
         db.refresh(job)
+        latest_cfg = job.config if isinstance(job.config, dict) else {}
+        try:
+            db_run_gen = int(latest_cfg.get("run_gen", 0) or 0)
+        except (TypeError, ValueError):
+            db_run_gen = my_run_gen
+        db_task_id = latest_cfg.get("celery_task_id")
+
+        if job.status == models.TrainingStatus.COMPLETED:
+            raise TrainingSupersededException(f"Job {job_id} already completed.")
+        if job.output_model_id and job.output_model_id != registered_model_id:
+            raise TrainingSupersededException(
+                f"Job {job_id} already has output_model_id={job.output_model_id}."
+            )
         if job.status == models.TrainingStatus.FAILED and job.error_message and "cancelled" in job.error_message.lower():
             raise TrainingCancelledException("Training cancelled by user.")
         if job.status == models.TrainingStatus.PAUSED:
             raise TrainingPausedException("Training paused by user.")
+        if db_run_gen != my_run_gen:
+            raise TrainingSupersededException(
+                f"Job {job_id} run_gen changed in DB ({my_run_gen} -> {db_run_gen})."
+            )
+        if my_task_id and db_task_id and db_task_id != my_task_id:
+            raise TrainingSupersededException(
+                f"Job {job_id} celery_task_id changed in DB ({my_task_id} -> {db_task_id})."
+            )
+
+    def _verify_ownership_before_commit(stage: str = "pre-registration", allow_output_model_id: str = None):
+        """Strict final DB + Redis ownership fence before registering a model or completing a job."""
+        check_cancelled()
+        latest_cfg = job.config if isinstance(job.config, dict) else {}
+        try:
+            db_run_gen = int(latest_cfg.get("run_gen", 0) or 0)
+        except (TypeError, ValueError):
+            db_run_gen = my_run_gen
+
+        if allow_output_model_id is None:
+            if job.output_model_id is not None:
+                raise TrainingSupersededException(
+                    f"[{stage}] Job {job_id} already has output_model_id={job.output_model_id}; aborting duplicate."
+                )
+        else:
+            if job.output_model_id not in (None, allow_output_model_id):
+                raise TrainingSupersededException(
+                    f"[{stage}] Job {job_id} output_model_id changed to {job.output_model_id}; aborting."
+                )
+
+        if job.status != models.TrainingStatus.RUNNING:
+            if job.status == models.TrainingStatus.PAUSED:
+                raise TrainingPausedException(f"[{stage}] Job {job_id} is PAUSED; aborting.")
+            raise TrainingSupersededException(
+                f"[{stage}] Job {job_id} status is {job.status} (expected RUNNING); aborting."
+            )
+        if db_run_gen != my_run_gen:
+            raise TrainingSupersededException(
+                f"[{stage}] Job {job_id} run_gen mismatch ({my_run_gen} vs {db_run_gen}); aborting."
+            )
+
+    def _update_job_config_keys(updates: dict):
+        """Merge specific keys into job.config after refreshing from DB so run_gen/celery_task_id are never clobbered."""
+        check_cancelled()
+        fresh_cfg = dict(job.config) if isinstance(job.config, dict) else {}
+        changed = False
+        for k, v in updates.items():
+            if fresh_cfg.get(k) != v:
+                fresh_cfg[k] = v
+                changed = True
+        if changed:
+            job.config = fresh_cfg
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(job, "config")
+            db.commit()
 
     import threading
-    
+
     stop_heartbeat = threading.Event()
     def heartbeat_worker():
         start_time = time.time()
@@ -564,7 +792,9 @@ def train_model_task(job_id: str, db: Session):
             elapsed = int(time.time() - start_time)
             if hb_redis is not None:
                 try:
-                    hb_redis.set(f"job_hb:{job_id}", worker_id, ex=45)
+                    owner = hb_redis.get(f"job_worker_{job_id}")
+                    if owner in (None, worker_id):
+                        hb_redis.set(f"job_hb:{job_id}", worker_id, ex=45)
                 except Exception:
                     pass
             # Avoid accessing ORM 'job' object here to prevent SQLAlchemy concurrent session errors
@@ -572,11 +802,11 @@ def train_model_task(job_id: str, db: Session):
             stop_heartbeat.wait(10)
         if hb_redis is not None:
             try:
-                hb_redis.delete(f"job_hb:{job_id}")
+                _safe_redis_delete_if_equals(hb_redis, f"job_hb:{job_id}", worker_id)
                 hb_redis.close()
             except Exception:
                 pass
-            
+
     heartbeat_thread = threading.Thread(target=heartbeat_worker, daemon=True)
     heartbeat_thread.start()
 
@@ -585,9 +815,9 @@ def train_model_task(job_id: str, db: Session):
         job.status = models.TrainingStatus.RUNNING
         if job.progress is None or job.progress < 5.0 or job.progress >= 100.0:
             job.progress = 5.0
-        add_log(f"Starting training job for {job.symbol} using {job.algorithm}")
-        
-        config = job.config or {}
+        add_log(f"Starting training job for {job.symbol} using {job.algorithm} (run_gen={my_run_gen})")
+
+        config = dict(job.config) if isinstance(job.config, dict) else {}
         dataset_type = config.get("dataset_type", "ohlcv")
         
         # ── Update Prometheus Metrics ──
@@ -676,12 +906,14 @@ def train_model_task(job_id: str, db: Session):
                         if isinstance(prev_config, str):
                             prev_config = json.loads(prev_config)
                         feature_keys = ["features", "l2_features", "plp_features", "indicators", "resample_l2", "is_deep_training", "dataset_type", "fractional_diff"]
+                        inherited_updates = {}
                         for k in feature_keys:
                             if k in prev_config:
                                 config[k] = prev_config[k]
+                                inherited_updates[k] = prev_config[k]
                                 add_log(f"   ↳ Inherited config: {k}")
-                        job.config = config
-                        db.commit()
+                        if inherited_updates:
+                            _update_job_config_keys(inherited_updates)
                 except Exception as e_cfg:
                     add_log(f"⚠️ Failed to inherit previous config: {e_cfg}")
         
@@ -706,6 +938,7 @@ def train_model_task(job_id: str, db: Session):
                 is_fine_tune = False
         
         has_saved_dataset = os.path.exists(dataset_path)
+        _loaded_has_pca_cols = False
         if has_saved_dataset and not is_auto_resume:
             add_log(f"📂 Found existing dataset but no checkpoints. Skipping data collection and starting fresh training.")
 
@@ -716,12 +949,21 @@ def train_model_task(job_id: str, db: Session):
             if 'timestamp' in df.columns:
                 df['timestamp'] = pd.to_datetime(df['timestamp'])
                 df.set_index('timestamp', inplace=True)
-            # Reconstruct features list
-            features = config.get("features", [])
-            if not features:
-                # Fallback: all numeric columns except target/timestamp/price/etc.
-                excluded = ['Target', 'timestamp', 'datetime', 'Close', 'Open', 'High', 'Low', 'Volume', 'price', 'qty', 'amount', 'is_buyer_maker', 'side', 'symbol']
-                features = [col for col in df.columns if col not in excluded and pd.api.types.is_numeric_dtype(df[col])]
+            _loaded_has_pca_cols = any(str(col).startswith("PCA_Comp_") for col in df.columns)
+            # Reconstruct features list cleanly: if dataset is a pre-PCA snapshot while config['features']
+            # holds post-PCA names (e.g., PCA_Comp_*) from an interrupted run, prefer the CSV's pre-PCA columns
+            # so PCA orthogonalization re-runs cleanly and produces a consistent .pca artifact.
+            excluded = {
+                'Target', 'Target_Direction', 'Target_SL', 'Target_TP', 'Target_Class', 'Target_Reg',
+                'timestamp', 'datetime', 'index', 'Close', 'Open', 'High', 'Low', 'Volume',
+                'price', 'qty', 'amount', 'is_buyer_maker', 'side', 'symbol',
+            }
+            csv_features = [col for col in df.columns if col not in excluded and pd.api.types.is_numeric_dtype(df[col])]
+            cfg_features = config.get("features", [])
+            if not cfg_features or (not is_auto_resume and any(f not in df.columns for f in cfg_features)):
+                features = csv_features
+            else:
+                features = [f for f in cfg_features if f in df.columns] or csv_features
             df_scaled = df.copy() # Simplification for now, RL engines handle their own scaling or we bypass it
             job.progress = 100.0
 
@@ -1089,7 +1331,7 @@ def train_model_task(job_id: str, db: Session):
             
             # --- CUSTOM INDICATORS (Arbitrary Python exec disabled for security) ---
             custom_indicators = config.get("custom_indicators", [])
-            if custom_indicators:
+            if _has_nonempty_custom_indicators(custom_indicators):
                 add_log("⚠️ Custom Python indicator execution is disabled for server security. Use safe Custom Features formulas instead.")
                         
             # --- CUSTOM FEATURES (Feature Builder — Safe AST Evaluator) ---
@@ -1279,7 +1521,7 @@ def train_model_task(job_id: str, db: Session):
             
             # --- CUSTOM INDICATORS (Arbitrary Python exec disabled for security) ---
             custom_indicators = config.get("custom_indicators", [])
-            if custom_indicators:
+            if _has_nonempty_custom_indicators(custom_indicators):
                 add_log("⚠️ Custom Python indicator execution is disabled for server security. Use safe Custom Features formulas instead.")
                         
             # --- CUSTOM FEATURES (Feature Builder — Safe AST Evaluator) ---
@@ -1338,7 +1580,7 @@ def train_model_task(job_id: str, db: Session):
                 features = ['Close']
         
         # ── Append Alternative Data ──
-        alt_features = config.get("alt_features", [])
+        alt_features = [f for f in (config.get("alt_features") or []) if isinstance(f, str) and f.strip()]
         if alt_features:
             add_log(f"Fetching Alternative Data Features: {', '.join(alt_features)}")
             from app.services.alternative_data_fetcher import AlternativeDataFetcher
@@ -1514,11 +1756,7 @@ def train_model_task(job_id: str, db: Session):
             add_log("⚠️ All features were removed! Falling back to 'obi' or first available numerical column.")
             features = ["obi"] if "obi" in df.columns else [df.select_dtypes(include=[np.number]).columns[0]]
         # Ensure features are saved to config so auto-resume uses the exact same shape
-        current_config = dict(job.config) if job.config else {}
-        if current_config.get("features") != features:
-            current_config["features"] = features
-            job.config = current_config
-            db.commit()
+        _update_job_config_keys({"features": features})
             
         prediction_target = config.get("prediction_target", "classification")
         if prediction_target == "classification" and df['Target'].nunique() == 1:
@@ -1549,12 +1787,91 @@ def train_model_task(job_id: str, db: Session):
         df_train, df_test, y_train_raw, y_test_raw = apply_post_split_cleaning(
             df_train, df_test, y_train_raw, y_test_raw, config, add_log
         )
-        
+
+        # --- PRE-PCA DVC Dataset Snapshot (save unscaled, pre-PCA features so resume always re-runs PCA cleanly) ---
+        dvc_saved_pre_pca = False
+        if not (is_auto_resume or has_saved_dataset):
+            try:
+                check_cancelled()
+                dataset_dir = os.path.join("uploads", "datasets")
+                os.makedirs(dataset_dir, exist_ok=True)
+                dvc_filename = f"dataset_{job.id}.csv"
+                dataset_path = os.path.join(dataset_dir, dvc_filename)
+                _tr_pre = df_train.copy()
+                _te_pre = df_test.copy()
+                if prediction_target == "advanced_setup":
+                    _tr_pre['Target_Direction'] = y_train_raw[:, 0]
+                    _tr_pre['Target_SL'] = y_train_raw[:, 1]
+                    _tr_pre['Target_TP'] = y_train_raw[:, 2]
+                    _te_pre['Target_Direction'] = y_test_raw[:, 0]
+                    _te_pre['Target_SL'] = y_test_raw[:, 1]
+                    _te_pre['Target_TP'] = y_test_raw[:, 2]
+                elif prediction_target == "multi_task":
+                    _tr_pre['Target_Class'] = y_train_raw[:, 0]
+                    _tr_pre['Target_Reg'] = y_train_raw[:, 1]
+                    _te_pre['Target_Class'] = y_test_raw[:, 0]
+                    _te_pre['Target_Reg'] = y_test_raw[:, 1]
+                    _tr_pre['Target'] = _tr_pre['Target_Class']
+                    _te_pre['Target'] = _te_pre['Target_Class']
+                else:
+                    _tr_pre['Target'] = y_train_raw.ravel()
+                    _te_pre['Target'] = y_test_raw.ravel()
+                df_dvc_pre = pd.concat([_tr_pre, _te_pre])
+                if 'raw_prices_backup' in locals() and 'Close' not in df_dvc_pre.columns:
+                    for _pcol in ('Close', 'close', 'microprice', 'trade_price', 'price'):
+                        if _pcol in raw_prices_backup.columns:
+                            try:
+                                df_dvc_pre['Close'] = raw_prices_backup.loc[df_dvc_pre.index, _pcol].values
+                                break
+                            except Exception:
+                                pass
+                df_dvc_pre.reset_index().to_csv(dataset_path, index=False)
+                dvc_saved_pre_pca = True
+                add_log(f"💾 DVC Snapshot (unscaled, pre-PCA) saved to {dataset_path}")
+            except (TrainingCancelledException, TrainingPausedException, TrainingSupersededException):
+                raise
+            except Exception as _pre_dvc_ex:
+                add_log(f"⚠️ Failed to save pre-PCA DVC Snapshot: {_pre_dvc_ex}")
+
+        # Preserve saved .pca artifact when resuming from a checkpoint or legacy post-PCA dataset
+        if fine_tune_pca_model is None and (is_auto_resume or _loaded_has_pca_cols):
+            _job_pca_candidate = os.path.join(model_dir, f"model_{job.id}.pca")
+            if os.path.exists(_job_pca_candidate):
+                try:
+                    _loaded_job_pca = joblib.load(_job_pca_candidate)
+                    if isinstance(_loaded_job_pca, dict) and "pca" in _loaded_job_pca and "to_compress" in _loaded_job_pca:
+                        fine_tune_pca_model = _loaded_job_pca
+                        _to_comp = _loaded_job_pca["to_compress"]
+                        _pca_cols = _loaded_job_pca.get("pca_cols") or [
+                            f"PCA_Comp_{i+1}" for i in range(_loaded_job_pca["pca"].n_components_)
+                        ]
+                        if not all(c in df_train.columns for c in _pca_cols) and all(c in df_train.columns for c in _to_comp):
+                            _tr_pca = _loaded_job_pca["pca"].transform(_loaded_job_pca["scaler"].transform(df_train[_to_comp].fillna(0.0)))
+                            _te_pca = _loaded_job_pca["pca"].transform(_loaded_job_pca["scaler"].transform(df_test[_to_comp].fillna(0.0)))
+                            df_train = pd.concat(
+                                [df_train.drop(columns=_to_comp), pd.DataFrame(_tr_pca, columns=_pca_cols, index=df_train.index)],
+                                axis=1,
+                            )
+                            df_test = pd.concat(
+                                [df_test.drop(columns=_to_comp), pd.DataFrame(_te_pca, columns=_pca_cols, index=df_test.index)],
+                                axis=1,
+                            )
+                            if all(c in df.columns for c in _to_comp):
+                                _full_pca = _loaded_job_pca["pca"].transform(_loaded_job_pca["scaler"].transform(df[_to_comp].fillna(0.0)))
+                                df = pd.concat(
+                                    [df.drop(columns=_to_comp), pd.DataFrame(_full_pca, columns=_pca_cols, index=df.index)],
+                                    axis=1,
+                                )
+                            features = [c for c in df_train.columns if c not in ['Target', 'Target_Direction', 'Target_SL', 'Target_TP', 'Target_Class', 'Target_Reg']]
+                        add_log(f"🔄 Restored saved PCA artifact ({os.path.basename(_job_pca_candidate)}) for resume consistency.")
+                except Exception as _res_pca_ex:
+                    add_log(f"⚠️ Failed to restore saved PCA artifact on resume: {_res_pca_ex}")
+
         pca_model_data = fine_tune_pca_model
 
         # ── ADVANCED FEATURE ENGINEERING (PCA & SHAP) ──
         # Apply PCA Orthogonalization to handle collinearity without data loss
-        if config.get("apply_pca_collinearity", True) and not (is_fine_tune or is_auto_resume):
+        if config.get("apply_pca_collinearity", True) and not (is_fine_tune or is_auto_resume) and not _loaded_has_pca_cols:
             from app.services.ml_utils import apply_pca_orthogonalization
             df_train, df_test, pca_model_data = apply_pca_orthogonalization(
                 df_train, df_test, target_col='Target', add_log=add_log
@@ -1574,6 +1891,15 @@ def train_model_task(job_id: str, db: Session):
                     df = pd.concat([df.drop(columns=to_compress), df_pca], axis=1)
                 except Exception as e:
                     add_log(f"⚠️ Failed to apply PCA to main df: {e}")
+                # Eagerly persist .pca so checkpoint auto-resume can reconstruct exact PCA features
+                try:
+                    check_cancelled()
+                    os.makedirs(model_dir, exist_ok=True)
+                    joblib.dump(pca_model_data, os.path.join(model_dir, f"model_{job.id}.pca"))
+                except (TrainingCancelledException, TrainingPausedException, TrainingSupersededException):
+                    raise
+                except Exception as _early_pca_ex:
+                    add_log(f"⚠️ Failed to pre-save PCA artifact: {_early_pca_ex}")
 
         # Add targets back to df_train and df_test AFTER PCA to prevent target leakage
         if prediction_target == "advanced_setup":
@@ -1639,11 +1965,7 @@ def train_model_task(job_id: str, db: Session):
             gc.collect()
 
         # Ensure features are saved to config again after advanced filtering
-        current_config = dict(job.config) if job.config else {}
-        if current_config.get("features") != features:
-            current_config["features"] = features
-            job.config = current_config
-            db.commit()
+        _update_job_config_keys({"features": features})
             
         X_train_final = df_train[features].values
         X_test_final = df_test[features].values
@@ -1733,6 +2055,7 @@ def train_model_task(job_id: str, db: Session):
         
         # ── Walk-Forward Cross-Validation (ALL model types) ──────────────────
         # Runs BEFORE SMOTE to prevent data leakage. Results stored in cv_result for later save.
+        check_cancelled()
         cv_result = {}
         try:
             from app.services.ml_walk_forward_cv import run_walk_forward_cv
@@ -1750,6 +2073,7 @@ def train_model_task(job_id: str, db: Session):
             )
         except Exception as _cv_ex:
             add_log(f"⚠️ Walk-Forward CV failed (non-critical): {_cv_ex}")
+        check_cancelled()
 
         # FIX: Ensure y_train has at least 3 samples of each class for Stacking CV (cv=3)
         if prediction_target_early == "classification":
@@ -1817,9 +2141,11 @@ def train_model_task(job_id: str, db: Session):
         X_train_df = pd.DataFrame(X_train, columns=features)
         X_test_df  = pd.DataFrame(X_test,  columns=features)
         
-        # --- PHASE 5: DVC Dataset Freezing (save unscaled raw snapshot so auto-resume never double-scales) ---
-        dataset_path = None
-        if not (is_auto_resume or has_saved_dataset):
+        # --- PHASE 5: DVC Dataset Freezing (already saved pre-PCA above; fallback only if pre-PCA save failed) ---
+        if dvc_saved_pre_pca or is_auto_resume or has_saved_dataset:
+            dataset_path = os.path.join("uploads", "datasets", f"dataset_{job.id}.csv")
+        else:
+            dataset_path = None
             try:
                 dataset_dir = os.path.join("uploads", "datasets")
                 os.makedirs(dataset_dir, exist_ok=True)
@@ -1839,8 +2165,6 @@ def train_model_task(job_id: str, db: Session):
             except Exception as e:
                 add_log(f"⚠️ Failed to save DVC Snapshot: {e}")
                 dataset_path = None
-        else:
-            dataset_path = os.path.join("uploads", "datasets", f"dataset_{job.id}.csv")
         # -------------------------------------
         
         job.progress = 10.0
@@ -1862,6 +2186,7 @@ def train_model_task(job_id: str, db: Session):
         optuna_trials_history: list = []
         use_automl = config.get("use_automl", False)
         if use_automl and job.algorithm in ["Random Forest", "XGBoost", "LightGBM", "CatBoost"]:
+            check_cancelled()
             from app.services.ml_automl import run_optuna_study
             n_trials = config.get("automl_trials", 20)
             # Carve a chronological validation split strictly from X_train so X_test remains an untouched holdout
@@ -1883,7 +2208,8 @@ def train_model_task(job_id: str, db: Session):
                 is_classification=is_classification_target,
                 n_trials=n_trials,
                 add_log=add_log,
-                trials_out=optuna_trials_history
+                trials_out=optuna_trials_history,
+                check_cancelled=check_cancelled,
             )
             # Forward all tuned hyperparameters into the final model constructor
             if best_params:
@@ -2998,7 +3324,8 @@ def train_model_task(job_id: str, db: Session):
         except Exception as e:
             add_log(f"⚠️ Failed to generate explainability data: {e}")
             
-        # 5. Register in ML Registry
+        # 5. Register in ML Registry (strict ownership & generation fence right before model creation)
+        _verify_ownership_before_commit("pre-registration")
         add_log("Registering newly trained model in ML Registry...")
         timestamp = int(time.time() * 1000)
         version_id = f"v1.0-{timestamp}"
@@ -3184,6 +3511,7 @@ def train_model_task(job_id: str, db: Session):
             db_model.active_version_id = version_id
             
         job.output_model_id = registry_id
+        registered_model_id = registry_id
 
         # Invalidate any stale in-process inference caches for retrained model
         try:
@@ -3276,6 +3604,7 @@ def train_model_task(job_id: str, db: Session):
         except Exception as e:
             add_log(f"⚠️ Failed to update metadata.json with explainability: {e}")
 
+        _verify_ownership_before_commit("pre-completion", allow_output_model_id=registered_model_id)
         job.progress = 100.0
         job.status = models.TrainingStatus.COMPLETED
         job.completed_at = func.now()
@@ -3283,6 +3612,7 @@ def train_model_task(job_id: str, db: Session):
         set_progress(100.0)
         
         db.commit()
+        terminal_cleanup_ctrl = True
 
         # 6. Send Telegram Success Notification
         try:
@@ -3344,7 +3674,43 @@ def train_model_task(job_id: str, db: Session):
             print(f"Telegram success notification failed: {notif_ex}")
         return True
 
+    except TrainingSupersededException as sup_ex:
+        print(f"[train_model_task] Job {job_id} superseded ({sup_ex}). Rolling back and exiting cleanly without altering DB.")
+        was_superseded = True
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return "superseded"
+
     except TrainingPausedException:
+        # Guard against fast Pause -> Resume race: if a newer run_gen already resumed this job,
+        # do NOT overwrite PENDING/RUNNING back to PAUSED!
+        try:
+            db.rollback()
+            db.refresh(job)
+            latest_cfg = job.config if isinstance(job.config, dict) else {}
+            db_run_gen = int(latest_cfg.get("run_gen", 0) or 0)
+            ctrl_state, ctrl_gen = (None, None)
+            if redis_client:
+                try:
+                    ctrl_state, ctrl_gen = _parse_ctrl_marker(redis_client.get(f"job_ctrl:{job_id}"))
+                except Exception:
+                    pass
+            if (
+                job.status == models.TrainingStatus.COMPLETED
+                or (job.output_model_id and job.output_model_id != registered_model_id)
+                or (ctrl_state == "RUN" and ctrl_gen is not None and ctrl_gen > my_run_gen)
+                or (job.status in (models.TrainingStatus.PENDING, models.TrainingStatus.RUNNING) and db_run_gen > my_run_gen)
+            ):
+                print(
+                    f"[train_model_task] Job {job_id} pause already superseded by newer run "
+                    f"(status={job.status}, db_run_gen={db_run_gen}, ctrl={ctrl_state}:{ctrl_gen}); exiting cleanly."
+                )
+                was_superseded = True
+                return "superseded"
+        except Exception:
+            pass
         print(f"[train_model_task] Job {job_id} was paused by user. Stopping cleanly.")
         add_log("⏸️ Training process has been paused by user.")
         job.status = models.TrainingStatus.PAUSED
@@ -3428,11 +3794,45 @@ def train_model_task(job_id: str, db: Session):
             return False
 
         if "paused" in str(e).lower() and "user" in str(e).lower():
+            try:
+                db.rollback()
+                db.refresh(job)
+                latest_cfg = job.config if isinstance(job.config, dict) else {}
+                db_run_gen = int(latest_cfg.get("run_gen", 0) or 0)
+                if (
+                    job.status == models.TrainingStatus.COMPLETED
+                    or (job.output_model_id and job.output_model_id != registered_model_id)
+                    or (job.status in (models.TrainingStatus.PENDING, models.TrainingStatus.RUNNING) and db_run_gen > my_run_gen)
+                ):
+                    was_superseded = True
+                    return "superseded"
+            except Exception:
+                pass
             print(f"[train_model_task] Job {job_id} was paused by user. Stopping cleanly.")
             add_log("⏸️ Training process has been paused by user.")
             job.status = models.TrainingStatus.PAUSED
             db.commit()
             return False
+
+        # Before marking FAILED, verify we were not already superseded by a newer resumed/completed run
+        try:
+            db.rollback()
+            db.refresh(job)
+            latest_cfg = job.config if isinstance(job.config, dict) else {}
+            db_run_gen = int(latest_cfg.get("run_gen", 0) or 0)
+            if (
+                job.status == models.TrainingStatus.COMPLETED
+                or (job.output_model_id and job.output_model_id != registered_model_id)
+                or db_run_gen != my_run_gen
+            ):
+                print(
+                    f"[train_model_task] Job {job_id} raised error after being superseded "
+                    f"(status={job.status}, db_run_gen={db_run_gen} != my_run_gen={my_run_gen}): {e}"
+                )
+                was_superseded = True
+                return "superseded"
+        except Exception:
+            pass
 
         job.status = models.TrainingStatus.FAILED
         job.error_message = str(e)[:1000]
@@ -3440,6 +3840,7 @@ def train_model_task(job_id: str, db: Session):
         import traceback
         add_log(traceback.format_exc())
         db.commit()
+        terminal_cleanup_ctrl = True
         
         # 7. Send Telegram Failure Notification
         try:
@@ -3473,12 +3874,16 @@ def train_model_task(job_id: str, db: Session):
         stop_heartbeat.set()
         if redis_client:
             try:
-                if redis_client.get(f"job_worker_{job_id}") == worker_id:
-                    redis_client.delete(f"job_worker_{job_id}")
-                redis_client.delete(f"job_hb:{job_id}")
+                owned_lock = _safe_redis_delete_if_equals(redis_client, f"job_worker_{job_id}", worker_id)
+                if owned_lock:
+                    _safe_redis_delete_if_equals(redis_client, f"job_worker_gen:{job_id}", str(my_run_gen))
+                _safe_redis_delete_if_equals(redis_client, f"job_hb:{job_id}", worker_id)
+                if terminal_cleanup_ctrl:
+                    _safe_redis_delete_if_equals(redis_client, f"job_ctrl:{job_id}", f"RUN:{my_run_gen}")
             except Exception:
                 pass
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
+        if not was_superseded:
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()

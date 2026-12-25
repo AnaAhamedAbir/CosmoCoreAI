@@ -3,7 +3,7 @@ import optuna
 from sklearn.metrics import accuracy_score, mean_squared_error
 import numpy as np
 
-def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classification: bool, n_trials: int = 20, add_log=None, trials_out: list = None):
+def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classification: bool, n_trials: int = 20, add_log=None, trials_out: list = None, check_cancelled=None):
     """
     Runs an Optuna hyperparameter optimization study for the specified algorithm.
     Returns a dictionary of the best hyperparameters.
@@ -18,6 +18,8 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
     y_val_1d = y_val_arr[:, 0] if is_multi_out else y_val_arr.ravel()
 
     def objective(trial):
+        if check_cancelled is not None:
+            check_cancelled()
         if algorithm == "Random Forest":
             if is_classification:
                 from sklearn.ensemble import RandomForestClassifier
@@ -146,9 +148,18 @@ def run_optuna_study(algorithm: str, X_train, y_train, X_val, y_val, is_classifi
     direction = 'maximize' if is_classification else 'minimize'
     study = optuna.create_study(direction=direction)
     
-    # We catch exceptions to not crash if a single trial fails
+    def _cancel_callback(study_obj, trial_obj):
+        if check_cancelled is not None:
+            check_cancelled()
+
+    # We catch exceptions to not crash if a single trial fails.
+    # Note: TrainingPausedException / TrainingCancelledException / TrainingSupersededException
+    # inherit from BaseException, so they bypass both Optuna's and this handler's except Exception.
     try:
-        study.optimize(objective, n_trials=n_trials, n_jobs=1)  # single threaded to avoid memory spikes
+        if check_cancelled is not None:
+            check_cancelled()
+        callbacks = [_cancel_callback] if check_cancelled is not None else None
+        study.optimize(objective, n_trials=n_trials, n_jobs=1, callbacks=callbacks)  # single threaded to avoid memory spikes
         best_params = study.best_params
         
         if add_log:

@@ -65,6 +65,39 @@ def _reap_subprocess(proc: subprocess.Popen) -> None:
     threading.Thread(target=_wait, daemon=True).start()
 
 
+def _set_job_ctrl_marker(job_id: str, state: str, run_gen: int, ttl_seconds: int = 86400) -> None:
+    """Write Redis generation-fenced control marker job_ctrl:{job_id} = '<STATE>:<run_gen>'."""
+    try:
+        from app import utils
+        r = utils.get_redis_client()
+        if r is not None:
+            r.set(f"job_ctrl:{job_id}", f"{state}:{int(run_gen)}", ex=ttl_seconds)
+    except Exception as exc:
+        print(f"Failed to set job_ctrl marker for {job_id}: {exc}")
+
+
+def _set_abort_marker(job_id: str, reason: str, ttl_seconds: int = 86400) -> None:
+    """Write Redis abort marker abort_task:{job_id} so in-flight workers bail immediately."""
+    try:
+        from app import utils
+        r = utils.get_redis_client()
+        if r is not None:
+            r.set(f"abort_task:{job_id}", reason, ex=ttl_seconds)
+    except Exception:
+        pass
+
+
+def _clear_abort_marker(job_id: str) -> None:
+    """Clear Redis abort_task:{job_id} marker on resume."""
+    try:
+        from app import utils
+        r = utils.get_redis_client()
+        if r is not None:
+            r.delete(f"abort_task:{job_id}")
+    except Exception:
+        pass
+
+
 def _sanitize_training_config(
     raw_config: Optional[dict],
     db: Session,
@@ -178,6 +211,7 @@ def start_training_job(
     job_id = f"train_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
     celery_task_id = f"{job_id}_{uuid.uuid4().hex[:6]}"
     safe_config["celery_task_id"] = celery_task_id
+    safe_config["run_gen"] = 0
 
     job = models.ModelTrainingJob(
         id=job_id,
@@ -195,9 +229,11 @@ def start_training_job(
     db.commit()
     db.refresh(job)
 
-    # Register task ownership and dispatch Celery background task
+    # Register task ownership and initial generation marker before dispatch
     register_task_owner(celery_task_id, current_user.id)
     register_task_owner(job_id, current_user.id)
+    _clear_abort_marker(job_id)
+    _set_job_ctrl_marker(job_id, "RUN", 0)
 
     try:
         from app.tasks import celery_train_model_task
@@ -279,6 +315,12 @@ def cancel_training_job(
     if job.status in [models.TrainingStatus.COMPLETED, models.TrainingStatus.FAILED]:
         raise HTTPException(status_code=400, detail="Job is already finished")
 
+    cfg = dict(job.config) if isinstance(job.config, dict) else {}
+    new_run_gen = int(cfg.get("run_gen", 0) or 0) + 1
+    cfg["run_gen"] = new_run_gen
+    job.config = cfg
+    flag_modified(job, "config")
+
     job.status = models.TrainingStatus.FAILED
     job.error_message = "Training cancelled by user."
 
@@ -287,18 +329,21 @@ def cancel_training_job(
     job.logs = logs
     flag_modified(job, "logs")
 
+    db.commit()
+    db.refresh(job)
+
+    # Fence any in-flight worker immediately via Redis before revoking Celery task
+    _set_abort_marker(job_id, f"CANCELLED:{new_run_gen}")
+    _set_job_ctrl_marker(job_id, "CANCELLED", new_run_gen)
+
     # Terminate the underlying Celery task using stored celery_task_id (falling back to job_id)
     if not _is_collector_job(job):
         from app.celery_app import celery_app
-        cfg = job.config if isinstance(job.config, dict) else {}
         revoke_target = cfg.get("celery_task_id") or job_id
         try:
             celery_app.control.revoke(revoke_target, terminate=True, signal='SIGTERM')
         except Exception as e:
             print(f"Failed to revoke celery task {revoke_target}: {e}")
-
-    db.commit()
-    db.refresh(job)
     _emit_training_job_event(
         job=job,
         title=f"Training Cancelled: {job.symbol}",
@@ -353,6 +398,12 @@ def pause_training_job(
     if job.status not in [models.TrainingStatus.RUNNING, models.TrainingStatus.PENDING]:
         raise HTTPException(status_code=400, detail="Only running or pending jobs can be paused")
 
+    cfg = dict(job.config) if isinstance(job.config, dict) else {}
+    new_run_gen = int(cfg.get("run_gen", 0) or 0) + 1
+    cfg["run_gen"] = new_run_gen
+    job.config = cfg
+    flag_modified(job, "config")
+
     job.status = models.TrainingStatus.PAUSED
 
     logs = list(job.logs) if job.logs else []
@@ -362,6 +413,10 @@ def pause_training_job(
 
     db.commit()
     db.refresh(job)
+
+    # Atomically fence any in-flight worker even if Resume happens seconds later
+    _set_abort_marker(job_id, f"PAUSED:{new_run_gen}")
+    _set_job_ctrl_marker(job_id, "PAUSED", new_run_gen)
 
     _emit_training_job_event(
         job=job,
@@ -415,11 +470,19 @@ def resume_training_job(
             detail=f"{job.algorithm} is marked Experimental / Coming Soon and cannot be resumed.",
         )
 
-    if job.status in [models.TrainingStatus.RUNNING, models.TrainingStatus.PENDING, models.TrainingStatus.COMPLETED]:
-        raise HTTPException(status_code=400, detail="Job is already pending, running, or completed")
+    if job.status == models.TrainingStatus.COMPLETED or job.output_model_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Job has already completed and registered an output model.",
+        )
+
+    if job.status in [models.TrainingStatus.RUNNING, models.TrainingStatus.PENDING]:
+        raise HTTPException(status_code=400, detail="Job is already pending or running")
 
     new_celery_task_id = f"{job_id}_{uuid.uuid4().hex[:6]}"
     cfg = dict(job.config) if isinstance(job.config, dict) else {}
+    new_run_gen = int(cfg.get("run_gen", 0) or 0) + 1
+    cfg["run_gen"] = new_run_gen
     cfg["celery_task_id"] = new_celery_task_id
     job.config = cfg
     flag_modified(job, "config")
@@ -437,6 +500,8 @@ def resume_training_job(
 
     register_task_owner(new_celery_task_id, current_user.id)
     register_task_owner(job_id, current_user.id)
+    _clear_abort_marker(job_id)
+    _set_job_ctrl_marker(job_id, "RUN", new_run_gen)
 
     try:
         from app.tasks import celery_train_model_task

@@ -551,10 +551,17 @@ class AlternativeDataFetcher:
         final_df["spx_correlation"]      = spx_correlation_val
         final_df["etf_net_flow_usd"]     = etf_net_flow_usd_val
 
-        # ── Diagnostic log ────────────────────────────────────────
-        neutral_map = {"fng_value": 50, "commit_count": 0, "search_interest": 50}
+        # ── Diagnostic log (only inspect actually requested alt features) ──
+        neutral_map = {
+            "fng_value": 50,
+            "commit_count": 0,
+            "search_interest": 50,
+            "estimated_leverage": 1.0,
+            "put_call_ratio": 1.0,
+        }
+        requested_cols = [c for c in final_df.columns if c in selected_features] if selected_features else []
         live_cols, flat_cols = [], []
-        for col in final_df.columns:
+        for col in requested_cols:
             val     = final_df[col].iloc[0] if not final_df.empty else None
             neutral = neutral_map.get(col, 0.0)
             tag     = f"{col}={val:.4f}" if isinstance(val, float) else f"{col}={val}"

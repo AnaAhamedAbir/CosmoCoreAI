@@ -1,5 +1,5 @@
-﻿
-import React, { useState, useEffect, useMemo } from 'react';
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
     ResponsiveContainer,
     ComposedChart,
@@ -17,6 +17,8 @@ import { useTheme } from '@/context/ThemeContext';
 import Card from '@/components/common/Card';
 import { MarketRegime, RegimeDataPoint } from '@/types';
 import { fetchMarketRegime, RegimeResponse } from '@/services/regimeService';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+import MobileRegimeClassifierShell from '@/components/features/market/MobileRegimeClassifierShell';
 
 const getRegimeHeadingClass = (regime: MarketRegime) => {
     switch (regime) {
@@ -328,33 +330,33 @@ const RegimeHistoryChart: React.FC<{ data: RegimeDataPoint[] }> = ({ data }) => 
 };
 
 const MarketRegimeClassifier: React.FC = () => {
+    const { isPhoneMobileUI } = useDeviceProfile();
     const [activePair, setActivePair] = useState(cryptoPairs[0]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [data, setData] = useState<RegimeResponse | null>(null);
 
-    useEffect(() => {
-        const loadData = async () => {
-            setLoading(true);
-            try {
-                const result = await fetchMarketRegime();
-                setData(result);
-                setError(null);
-            } catch (err) {
-                console.error("Failed to fetch market regime", err);
-                setError("Failed to load market data. Ensure backend is running.");
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        if (activePair === 'BTC/USDT') {
-            loadData();
-        } else {
-            // Mock fail for others for now
+    const loadData = useCallback(async () => {
+        if (activePair !== 'BTC/USDT') {
+            setLoading(false);
+            return;
+        }
+        setLoading(true);
+        try {
+            const result = await fetchMarketRegime();
+            setData(result);
+            setError(null);
+        } catch (err) {
+            console.error("Failed to fetch market regime", err);
+            setError("Failed to load market data. Ensure backend is running.");
+        } finally {
             setLoading(false);
         }
     }, [activePair]);
+
+    useEffect(() => {
+        void loadData();
+    }, [loadData]);
 
     // Derived States
     const regimeData: RegimeDataPoint[] = useMemo(() => {
@@ -368,6 +370,22 @@ const MarketRegimeClassifier: React.FC = () => {
 
     const currentRegime = data?.current_regime || 'Bull Stable';
     const currentRegimeInfo = REGIME_DEFINITIONS[currentRegime] || REGIME_DEFINITIONS['Bull Stable'];
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileRegimeClassifierShell
+                pairs={cryptoPairs}
+                activePair={activePair}
+                onPairChange={setActivePair}
+                loading={loading}
+                error={error}
+                data={data}
+                regimeData={regimeData}
+                currentRegime={currentRegime}
+                onRefresh={() => void loadData()}
+            />
+        );
+    }
 
     if (loading) return <div className="p-10 text-center animate-pulse text-gray-500">Initializing HMM Model...</div>;
 

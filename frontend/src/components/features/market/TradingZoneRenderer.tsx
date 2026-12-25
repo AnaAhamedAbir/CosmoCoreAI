@@ -1208,37 +1208,16 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 const isNegSent = sentLower.includes('neg') || sentLower.includes('bear');
                 const rx = mk.reactionSignal;
 
-                let badgeBg: string;
-                let badgeBorder: string;
-                let badgeFg: string;
                 let dotColor: string;
-
                 if (rx === 'SELL_THE_HYPE') {
-                    // Positive news rejected -> Bearish Fade ("Sell the Hype")
-                    badgeBg = isDark ? 'rgba(88, 28, 135, 0.84)' : 'rgba(243, 232, 255, 0.94)';
-                    badgeBorder = isDark ? 'rgba(216, 180, 254, 0.92)' : 'rgba(147, 51, 234, 0.82)';
-                    badgeFg = isDark ? '#f3e8ff' : '#6b21a8';
                     dotColor = '#c084fc';
                 } else if (rx === 'BUY_THE_FEAR') {
-                    // Negative news absorbed -> Bullish Reversal ("Buy the Fear")
-                    badgeBg = isDark ? 'rgba(8, 51, 68, 0.84)' : 'rgba(207, 250, 254, 0.94)';
-                    badgeBorder = isDark ? 'rgba(34, 211, 238, 0.92)' : 'rgba(8, 145, 178, 0.82)';
-                    badgeFg = isDark ? '#cffafe' : '#155e75';
                     dotColor = '#22d3ee';
                 } else if (rx === 'BUY_THE_NEWS' || (isPosSent && isPump)) {
-                    badgeBg = isDark ? 'rgba(6, 78, 59, 0.84)' : 'rgba(209, 250, 229, 0.94)';
-                    badgeBorder = isDark ? 'rgba(52, 211, 153, 0.92)' : 'rgba(5, 150, 105, 0.82)';
-                    badgeFg = isDark ? '#a7f3d0' : '#065f46';
                     dotColor = '#34d399';
                 } else if (rx === 'SELL_THE_NEWS' || (isNegSent && !isPump)) {
-                    badgeBg = isDark ? 'rgba(127, 29, 29, 0.84)' : 'rgba(254, 226, 226, 0.94)';
-                    badgeBorder = isDark ? 'rgba(248, 113, 113, 0.92)' : 'rgba(220, 38, 38, 0.82)';
-                    badgeFg = isDark ? '#fecaca' : '#991b1b';
                     dotColor = '#fb7185';
                 } else {
-                    badgeBg = isDark ? 'rgba(124, 45, 18, 0.80)' : 'rgba(255, 237, 213, 0.92)';
-                    badgeBorder = isDark ? 'rgba(251, 146, 60, 0.88)' : 'rgba(234, 88, 12, 0.78)';
-                    badgeFg = isDark ? '#ffedd5' : '#9a3412';
                     dotColor = '#fb923c';
                 }
 
@@ -1284,7 +1263,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                                     ? 'SELL NEWS'
                                     : '';
 
-                const pillText = isMobileCompact
+                const labelText = isMobileCompact
                     ? `${sentIcon}${catIcon} ${signalShort || signPct}`
                     : signalShort
                         ? `${sentIcon}${catIcon} ${signalShort} · ${shortTitle} (${signPct})`
@@ -1292,12 +1271,12 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
 
                 ctx.save();
                 ctx.font = newsFont;
-                const estW = Math.ceil(ctx.measureText(pillText).width + (isMobileCompact ? 9 : 14));
+                const estW = Math.ceil(ctx.measureText(labelText).width + 4);
                 ctx.restore();
 
                 const pillX = clampY(Math.round(mx - estW / 2), 6, Math.max(6, width - estW - 6));
                 const pillY = clampY(
-                    isPump ? dotY - (isMobileCompact ? 14 : 18) : dotY + (isMobileCompact ? 14 : 18),
+                    isPump ? dotY - (isMobileCompact ? 13 : 16) : dotY + (isMobileCompact ? 13 : 16),
                     12,
                     height - 12
                 );
@@ -1316,7 +1295,7 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                 );
                 if (!overlaps) {
                     placedZoneRects.push(candidateRect);
-                    // Record generous click/tap hit box around drawn badge pill
+                    // Record generous click/tap hit box around clean text label
                     if (hitBoxesRef) {
                         const pad = isMobileCompact ? 8 : 5;
                         hitBoxesRef.current.push({
@@ -1327,18 +1306,26 @@ class TradingZonePaneRenderer implements IPrimitivePaneRenderer {
                             marker: mk,
                         });
                     }
-                    // Crisp vertical connector stem from candle dot to badge
+                    // Subtle vertical connector stem from candle dot to text
                     ctx.save();
                     ctx.setLineDash([2, 2]);
-                    ctx.strokeStyle = badgeBorder;
+                    ctx.strokeStyle = isDark ? 'rgba(248, 250, 252, 0.35)' : 'rgba(15, 23, 42, 0.30)';
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(mx, dotY);
-                    ctx.lineTo(mx, isPump ? pillY + newsPillH / 2 : pillY - newsPillH / 2);
+                    ctx.lineTo(mx, isPump ? pillY + newsPillH / 2 - 1 : pillY - newsPillH / 2 + 1);
                     ctx.stroke();
                     ctx.restore();
 
-                    this._drawPill(ctx, pillX, pillY, pillText, badgeBg, badgeBorder, badgeFg, newsFont, isDark, isMobileCompact);
+                    // Minimalist theme-aware text only (White in Dark mode, Black in Light mode)
+                    ctx.save();
+                    ctx.font = newsFont;
+                    ctx.textBaseline = 'middle';
+                    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+                    ctx.shadowBlur = isMobileCompact ? 2.5 : 3.5;
+                    ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
+                    ctx.fillText(labelText, pillX + 2, pillY + 0.4);
+                    ctx.restore();
                 }
             }
         }

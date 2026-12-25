@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useState, useCallback, useMemo, useRef, useEffect, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { Logo, DashboardIcon, PortfolioIcon, BacktesterIcon, BotLabIcon, MarketIcon, SentimentIcon, FilingsIcon, LogoutIcon, OnChainIcon, RegimeIcon, CorrelationIcon, MLModelIcon, IndicatorStudioIcon, EducationIcon, AIFoundryIcon, AlternativeDataIcon, MLModelMarketplaceIcon, QuantScreenerIcon, AlertsWatchlistIcon, AnalystResearchIcon, InstitutionalHoldingsIcon, BlockTradeDetectorIcon, UnusualOptionsActivityIcon, LiquidationMapIcon, PineScriptIcon, TokenUnlockIcon, ChevronDownIcon, UserCircleIcon, CreditCardIcon, KeyIcon, TaskManagerIcon } from '@/constants';
 // FIX: Updated AppView import to break circular dependency.
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -21,6 +22,7 @@ import GlobalAnnouncementBar from '@/components/common/GlobalAnnouncementBar';
 import { useSettings } from '@/context/SettingsContext';
 import { LatencyGuardProvider } from '@/context/LatencyGuardContext';
 import { useMarketStore } from '@/store/marketStore';
+import { MobileNavDrawer } from '@/components/layout/MobileNavDrawer';
 
 const Dashboard = React.lazy(() => import('./Dashboard'));
 const PortfolioTracker = React.lazy(() => import('./PortfolioTracker'));
@@ -528,7 +530,7 @@ const Sidebar: React.FC<{
         <div ref={profileDrawerRef}>
             {/* Backdrop Overlay (thermal-safe 120Hz fade) */}
             <div
-                className={`fixed inset-0 bg-slate-950/70 z-[100] cosmo-gpu-fade transition-opacity duration-[260ms] ease-out ${isProfileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+                className={`fixed inset-0 bg-slate-950/70 ${isPhoneMobileUI ? 'z-[99970] cosmo-phone-glass-backdrop' : 'z-[100]'} cosmo-gpu-fade transition-opacity duration-[260ms] ease-out ${isProfileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
                 onClick={(e) => {
                     e.stopPropagation();
                     setIsProfileOpen(false);
@@ -543,7 +545,7 @@ const Sidebar: React.FC<{
                         : 'translate3d(calc(-100% - 16px), 0, 0)',
                 }}
                 aria-hidden={!isProfileOpen}
-                className={`fixed top-0 left-0 h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] w-[336px] max-w-[88vw] bg-white dark:bg-[#070B14] shadow-2xl border-r border-slate-200 dark:border-slate-800 z-[110] cosmo-gpu-drawer transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${isProfileOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
+                className={`fixed top-0 left-0 h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] w-[336px] max-w-[88vw] ${isPhoneMobileUI ? 'bg-white/95 dark:bg-[#070B14]/95 cosmo-phone-glass-sheet rounded-r-3xl z-[99975]' : 'bg-white dark:bg-[#070B14] z-[110]'} shadow-2xl border-r border-slate-200 dark:border-slate-800 cosmo-gpu-drawer transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${isProfileOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="flex flex-col h-full">
@@ -677,7 +679,7 @@ const Sidebar: React.FC<{
                     </div>
 
                     {/* Logout Footer */}
-                    <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#050810]">
+                    <div className={`p-4 ${isPhoneMobileUI ? 'pb-[max(16px,env(safe-area-inset-bottom))]' : ''} border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#050810]`}>
                         <button
                             type="button"
                             onClick={onLogout}
@@ -695,12 +697,31 @@ const Sidebar: React.FC<{
     if (isPhoneMobileUI) {
         return (
             <>
-                <div
-                    className={`fixed inset-0 bg-slate-950/70 z-[85] cosmo-gpu-fade transition-opacity duration-[260ms] ease-out ${isMobileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
-                    onClick={onCloseMobile}
+                <MobileNavDrawer
+                    isOpen={isMobileOpen}
+                    onClose={() => onCloseMobile?.()}
+                    currentView={currentView}
+                    categories={navCategories}
+                    userFullName={userProfile.fullName || 'Quant Trader'}
+                    initials={initials}
+                    tierLabel={tierLabel}
+                    isProOrAdmin={Boolean(
+                        userProfile.is_superuser ||
+                            userProfile.plan_tier === 'enterprise' ||
+                            userProfile.plan_tier === 'pro' ||
+                            userProfile.is_pro
+                    )}
+                    onNavigateView={(view) => navigate(getPathFromView(view))}
+                    onOpenAccount={() => {
+                        onCloseMobile?.();
+                        setIsProfileOpen(true);
+                    }}
+                    onOpenSettings={() => navigate(getPathFromView(AppView.SETTINGS))}
+                    onLogout={onLogout}
                 />
-                {renderAsidePanel(false, 'phone')}
-                {accountDrawerOverlay}
+                {typeof document !== 'undefined'
+                    ? createPortal(accountDrawerOverlay, document.body)
+                    : accountDrawerOverlay}
             </>
         );
     }

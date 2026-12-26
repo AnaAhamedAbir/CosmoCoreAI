@@ -1140,6 +1140,28 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
 
         // Fetch real historical data
         let isMounted = true;
+        let pendingInitialZoom = false;
+        const applyDefaultZoom = () => {
+            const totalBars = allCandlesRef.current.length;
+            if (totalBars === 0) return;
+            const isPhoneZoom =
+                deviceProfile.isPhoneMobileUI ||
+                deviceProfile.isPhone ||
+                (typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui'));
+            const defaultVisibleBars = isPhoneZoom ? 50 : 150;
+            const rightPad = isPhoneZoom ? 2 : 3;
+            if (totalBars >= defaultVisibleBars) {
+                chart.timeScale().setVisibleLogicalRange({
+                    from: totalBars - defaultVisibleBars,
+                    to: totalBars - 1 + rightPad,
+                });
+            } else {
+                chart.timeScale().setVisibleLogicalRange({
+                    from: 0,
+                    to: totalBars - 1 + rightPad,
+                });
+            }
+        };
         historyLoadedRef.current = false;
         const fetchKlines = async () => {
             try {
@@ -1241,24 +1263,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         volumeSeriesRef.current.setData(volumeData);
                     }
 
-                    const isPhoneZoom =
-                        deviceProfile.isPhoneMobileUI ||
-                        deviceProfile.isPhone ||
-                        (typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui'));
-                    const defaultVisibleBars = isPhoneZoom ? 50 : 200;
-                    const totalBars = allCandlesRef.current.length;
-                    if (totalBars > defaultVisibleBars) {
-                        chart.timeScale().setVisibleLogicalRange({
-                            from: totalBars - defaultVisibleBars,
-                            to: totalBars - 1 + (isPhoneZoom ? 2 : 3),
-                        });
-                    } else if (totalBars > 0 && isPhoneZoom) {
-                        chart.timeScale().setVisibleLogicalRange({
-                            from: Math.max(0, totalBars - defaultVisibleBars),
-                            to: totalBars - 1 + 2,
-                        });
-                    } else {
-                        chart.timeScale().fitContent();
+                    if ((chartContainerRef.current?.clientWidth || 0) >= 50) {
+                        applyDefaultZoom();
+                        pendingInitialZoom = false;
+                    } else if (allCandlesRef.current.length > 0) {
+                        pendingInitialZoom = true;
                     }
 
                     // Initialize Indicators immediately after fetching history
@@ -1724,6 +1733,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             if (entries.length === 0 || entries[0].target !== chartContainerRef.current) { return; }
             const newRect = entries[0].contentRect;
             chart.applyOptions({ height: newRect.height, width: newRect.width });
+            if (pendingInitialZoom && newRect.width >= 50) {
+                pendingInitialZoom = false;
+                applyDefaultZoom();
+            }
             measureAxisOffsets();
         });
 

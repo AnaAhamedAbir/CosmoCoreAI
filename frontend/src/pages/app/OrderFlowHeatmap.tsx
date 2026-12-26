@@ -106,6 +106,12 @@ const OrderFlowHeatmap: React.FC = () => {
     const { settings: advancedMetrics, updateSettings: onAdvancedMetricsChange } = useAdvancedMetricsSettings();
 
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
+    const [panelWallHunterOpenMap, setPanelWallHunterOpenMap] = useState<Record<string, boolean>>({});
+    const [panelCloseWallHunterTrigger, setPanelCloseWallHunterTrigger] = useState<number>(0);
+    const handlePanelWallHunterOpenChange = useCallback((chartId: string, open: boolean) => {
+        setPanelWallHunterOpenMap((prev) => (Boolean(prev[chartId]) === open ? prev : { ...prev, [chartId]: open }));
+    }, []);
+    const isAnyWallHunterModalOpen = isWallHunterOpen || Object.values(panelWallHunterOpenMap).some(Boolean);
     const [isQuickStartOpen, setIsQuickStartOpen] = useState<boolean>(() => {
         try {
             return localStorage.getItem('cosmo_wallhunter_quickstart_done_v1') !== '1';
@@ -1067,7 +1073,7 @@ const OrderFlowHeatmap: React.FC = () => {
         isOrderBookModalOpen,
         isAIDeploymentModalOpen,
         isManualTradeOpen,
-        isWallHunterOpen,
+        isAnyWallHunterModalOpen,
     ].filter(Boolean).length;
 
     // On phones, keep stateful modals mounted without rendering the chart-overlapping floating dock pill
@@ -2393,6 +2399,8 @@ const OrderFlowHeatmap: React.FC = () => {
                                 renderFloatingTools={!isPhoneMobileUI && hasFullscreenChart ? floatingToolsNode : undefined}
                                 onFullscreenChange={setHasFullscreenChart}
                                 onWallsChange={handleChartWallsChange}
+                                onWallHunterOpenChange={handlePanelWallHunterOpenChange}
+                                externalCloseWallHunterTrigger={panelCloseWallHunterTrigger}
                             />
                         );
                     })}
@@ -2826,7 +2834,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         totalWalls={l2RadarTelemetry.totalWalls || walls.length}
                         selectedHudBotId={selectedHudBotId}
                         isManualTradeOpen={isManualTradeOpen}
-                        isWallBotModalOpen={isWallHunterOpen}
+                        isWallBotModalOpen={isAnyWallHunterModalOpen}
                         onOpenManualTrade={() => {
                             if (isManualTradeOpen) {
                                 setManualTradeCloseTrigger(Date.now());
@@ -2836,8 +2844,9 @@ const OrderFlowHeatmap: React.FC = () => {
                             }
                         }}
                         onOpenWallBot={() => {
-                            if (isWallHunterOpen) {
+                            if (isAnyWallHunterModalOpen) {
                                 setIsWallHunterOpen(false);
+                                setPanelCloseWallHunterTrigger(Date.now());
                             } else if (selectedHudBotId) {
                                 handleOpenMobileSplitTab('bot');
                             } else {

@@ -90,6 +90,8 @@ export const OrderFlowChartPanel = React.memo<{
     renderFloatingTools?: React.ReactNode;
     onFullscreenChange?: (isFullscreen: boolean) => void;
     onWallsChange?: (chartId: string, walls: OrderbookWall[]) => void;
+    onWallHunterOpenChange?: (chartId: string, isOpen: boolean) => void;
+    externalCloseWallHunterTrigger?: number;
 }>(({ 
     config, 
     isMain, 
@@ -138,7 +140,9 @@ export const OrderFlowChartPanel = React.memo<{
     externalFullscreenRequest = 0,
     renderFloatingTools,
     onFullscreenChange,
-    onWallsChange
+    onWallsChange,
+    onWallHunterOpenChange,
+    externalCloseWallHunterTrigger = 0
 }) => {
     const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -177,6 +181,24 @@ export const OrderFlowChartPanel = React.memo<{
         onTradingViewModeChange?.(next);
     }, [onTradingViewModeChange]);
     const [isWallHunterOpen, setIsWallHunterOpen] = useState(false);
+
+    useEffect(() => {
+        onWallHunterOpenChange?.(config.id, isWallHunterOpen);
+    }, [config.id, isWallHunterOpen, onWallHunterOpenChange]);
+
+    useEffect(() => {
+        return () => {
+            onWallHunterOpenChange?.(config.id, false);
+        };
+    }, [config.id, onWallHunterOpenChange]);
+
+    const prevCloseWhTriggerRef = React.useRef<number>(externalCloseWallHunterTrigger);
+    useEffect(() => {
+        if (externalCloseWallHunterTrigger > 0 && externalCloseWallHunterTrigger !== prevCloseWhTriggerRef.current) {
+            prevCloseWhTriggerRef.current = externalCloseWallHunterTrigger;
+            setIsWallHunterOpen(false);
+        }
+    }, [externalCloseWallHunterTrigger]);
     const [panelSmartStop, setPanelSmartStop] = useState<{ botId: number; liveState: BotLiveStateSnapshot } | null>(null);
     const [isPanelSmartStopping, setIsPanelSmartStopping] = useState(false);
     const activeWallHunterId = useBotStore(state => state.activeWallHunterId);

@@ -4,6 +4,7 @@ import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
 import { ChartOverlaysDropdown, type ChartLayersBatchUpdates } from './ChartOverlaysDropdown';
+import { WorkspacePresetsDropdown } from './WorkspacePresetsDropdown';
 import { AdvancedMetricsSettings } from '../../../hooks/useAdvancedMetricsSettings';
 
 export type HeatmapWorkspacePreset = 'scalping' | 'wallhunter' | 'breakout_pro' | 'clean' | 'custom';
@@ -507,9 +508,17 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
 
     return (
         <div className="cosmo-heatmap-subnav flex flex-nowrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
-            {/* Left: 1-Click Workspace Presets + Smart Chart Layers Dropdown + OrderFlow Suite + ML Engine */}
+            {/* Left: Smart Workspace Presets Dropdown + Smart Chart Layers Dropdown + OrderFlow Suite + ML Engine */}
             <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
-                {workspacePresetBar}
+                {onApplyWorkspacePreset && (
+                    <div className="shrink-0">
+                        <WorkspacePresetsDropdown
+                            workspacePreset={workspacePreset}
+                            onApplyWorkspacePreset={onApplyWorkspacePreset}
+                            onOpenQuickStart={onOpenQuickStart}
+                        />
+                    </div>
+                )}
 
                 <div className="shrink-0">
                     <ChartOverlaysDropdown

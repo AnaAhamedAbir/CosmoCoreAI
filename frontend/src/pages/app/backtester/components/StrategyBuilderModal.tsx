@@ -23,48 +23,76 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
     const [name, setName] = useState('');
     const [params, setParams] = useState<any>({});
 
-    // 1. Load Catalog from Backend
+    // 1. Load Catalog from Backend + Escape key handler
     useEffect(() => {
-        if (isOpen) {
-            client.get('/strategies/catalog')
-                .then(res => {
-                    setCatalog(res.data);
-                    // Default selection
-                    if (res.data["Trend Following"]) {
-                        selectStrategyTemplate(res.data["Trend Following"][0]);
+        if (!isOpen) return;
+        let cancelled = false;
+        client.get('/strategies/catalog')
+            .then((res) => {
+                if (cancelled) return;
+                setCatalog(res.data);
+                const categories = Object.keys(res.data || {});
+                const defaultCat = res.data?.['Trend Following'] ? 'Trend Following' : categories[0];
+                if (defaultCat) {
+                    setSelectedCategory(defaultCat);
+                    if (res.data[defaultCat]?.length > 0) {
+                        selectStrategyTemplate(res.data[defaultCat][0]);
                     }
-                })
-                .catch(err => console.error("Failed to load catalog", err));
-        }
-    }, [isOpen]);
+                }
+            })
+            .catch((err) => {
+                console.error('Failed to load catalog', err);
+                if (!cancelled) showToast('Failed to load strategy library catalog.', 'error');
+            });
+
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => {
+            cancelled = true;
+            window.removeEventListener('keydown', handleEsc);
+        };
+    }, [isOpen, onClose, showToast]);
 
     // 2. Handle Strategy Selection
     const selectStrategyTemplate = (strat: any) => {
+        if (!strat) return;
         setSelectedStrategy(strat);
-        setName(strat.name + " Custom"); // Default Name
+        setName(strat.name + ' Custom');
 
-        // Set Default Params based on type
         if (strat.type === 'crossover') setParams({ fast: 10, slow: 30 });
         else if (strat.type === 'oscillator') setParams({ period: 14, lower: 30, upper: 70 });
         else if (strat.type === 'signal') setParams({ period: 14 });
-        else setParams({ period: 20, dev: 2.0 }); // Custom default
+        else setParams({ period: 20, dev: 2.0 });
     };
 
     const handleSubmit = async () => {
-        if (!name) return showToast('Please enter a strategy name', 'error');
+        if (!selectedStrategy) return showToast('Please select a strategy template first', 'error');
+        if (!name.trim()) return showToast('Please enter a strategy name', 'error');
+
+        const sanitizedParams: Record<string, number> = {};
+        for (const [k, v] of Object.entries(params)) {
+            const num = Number(v);
+            if (!Number.isFinite(num)) {
+                return showToast(`Parameter "${k}" must be a valid number`, 'error');
+            }
+            sanitizedParams[k] = num;
+        }
 
         try {
             await client.post('/strategies/builder', {
-                name,
+                name: name.trim(),
                 type: selectedStrategy.type,
                 indicator: selectedStrategy.ind,
-                params
+                params: sanitizedParams,
             });
             showToast('Strategy Created Successfully!', 'success');
             onSuccess();
             onClose();
-        } catch (error) {
-            showToast('Failed to create strategy', 'error');
+        } catch (error: any) {
+            const detail = error?.response?.data?.detail || 'Failed to create strategy';
+            showToast(String(detail), 'error');
         }
     };
 
@@ -164,8 +192,8 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
                                             <label className="block text-[10px] font-mono font-semibold text-slate-500 mb-1 uppercase">{key}</label>
                                             <input
                                                 type="number"
-                                                value={params[key]}
-                                                onChange={(e) => setParams({ ...params, [key]: parseFloat(e.target.value) })}
+                                                value={Number.isFinite(params[key]) ? params[key] : ''}
+                                                onChange={(e) => setParams({ ...params, [key]: e.target.value === '' ? '' : parseFloat(e.target.value) })}
                                                 className="w-full bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/10 rounded-lg p-2 text-xs text-slate-900 dark:text-white font-mono"
                                             />
                                         </div>
@@ -272,8 +300,8 @@ export const StrategyBuilderModal: React.FC<StrategyBuilderModalProps> = ({ isOp
                                                 <label className="block text-[10px] font-semibold text-gray-500 mb-1 uppercase">{key}</label>
                                                 <input
                                                     type="number"
-                                                    value={params[key]}
-                                                    onChange={(e) => setParams({ ...params, [key]: parseFloat(e.target.value) })}
+                                                    value={Number.isFinite(params[key]) ? params[key] : ''}
+                                                    onChange={(e) => setParams({ ...params, [key]: e.target.value === '' ? '' : parseFloat(e.target.value) })}
                                                     className="w-full bg-gray-50 dark:bg-[#0A0A0A] border border-gray-200 dark:border-gray-700 rounded p-1.5 text-sm"
                                                 />
                                             </div>

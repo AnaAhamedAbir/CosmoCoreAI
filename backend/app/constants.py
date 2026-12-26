@@ -56,32 +56,28 @@ STANDARD_STRATEGY_PARAMS = {
 }
 
 # --- GLOBAL STRATEGY CATALOG ---
+# All catalog entries map directly to supported Strategy Builder indicators/types & STRATEGY_MAP
 STRATEGY_CATALOG = {
     "Trend Following": [
         {"name": "SMA Crossover", "ind": "SMA", "type": "crossover", "desc": "Simple Moving Average crossover. Good for long-term trends."},
         {"name": "EMA Crossover", "ind": "EMA", "type": "crossover", "desc": "Exponential Moving Average. Reacts faster to price changes."},
-        {"name": "MACD Trend", "ind": "MACD", "type": "signal", "desc": "Moving Average Convergence Divergence. The king of trend indicators."},
-        {"name": "Parabolic SAR", "ind": "ParabolicSAR", "type": "signal", "desc": "Stop and Reverse system. Excellent for trailing stops."},
-        {"name": "ADX Trend", "ind": "ADX", "type": "signal", "desc": "Average Directional Index. Measures trend strength, not direction."},
-        {"name": "Ichimoku Cloud", "ind": "Ichimoku", "type": "custom", "desc": "Comprehensive indicator that defines support, resistance, and trend."},
-        {"name": "SuperTrend", "ind": "SuperTrend", "type": "signal", "desc": "Trend-following indicator similar to Moving Averages but simpler."}
+        {"name": "WMA Crossover", "ind": "WMA", "type": "crossover", "desc": "Weighted Moving Average crossover emphasizing recent price action."},
+        {"name": "MACD Trend", "ind": "MACD", "type": "signal", "desc": "Moving Average Convergence Divergence trend crossover."},
+        {"name": "Parabolic SAR", "ind": "ParabolicSAR", "type": "signal", "desc": "Stop and Reverse trend system."},
+        {"name": "ADX Trend", "ind": "ADX", "type": "signal", "desc": "Average Directional Index with directional movement filter."},
+        {"name": "Ichimoku Cloud", "ind": "Ichimoku", "type": "signal", "desc": "Cloud breakout trend-following strategy."},
+        {"name": "SuperTrend", "ind": "SuperTrend", "type": "signal", "desc": "ATR-based dynamic trailing trend-following strategy."}
     ],
     "Momentum & Oscillators": [
-        {"name": "RSI Strategy", "ind": "RSI", "type": "oscillator", "desc": "Relative Strength Index. Best for spotting Overbought/Oversold levels."},
-        {"name": "Stochastic", "ind": "Stochastic", "type": "oscillator", "desc": "Compares closing price to a price range. Great for entry signals."},
-        {"name": "CCI Strategy", "ind": "CCI", "type": "oscillator", "desc": "Commodity Channel Index. Finds cyclical trends in asset prices."},
+        {"name": "RSI (Standard)", "ind": "RSI", "type": "oscillator", "desc": "Relative Strength Index. Best for spotting Overbought/Oversold levels."},
+        {"name": "Stochastic (Standard)", "ind": "Stochastic", "type": "oscillator", "desc": "Compares closing price to a price range. Great for entry signals."},
+        {"name": "CCI (Standard)", "ind": "CCI", "type": "oscillator", "desc": "Commodity Channel Index. Finds cyclical trends in asset prices."},
         {"name": "Williams %R", "ind": "WilliamsR", "type": "oscillator", "desc": "Momentum indicator determining overbought and oversold levels."},
         {"name": "Momentum", "ind": "Momentum", "type": "signal", "desc": "Measures the rate of change of closing prices."},
-        {"name": "ROC (Rate of Change)", "ind": "ROC", "type": "signal", "desc": "Percentage change in price between current and past periods."}
+        {"name": "Rate of Change (ROC)", "ind": "ROC", "type": "signal", "desc": "Percentage change in price between current and past periods."}
     ],
     "Volatility": [
-        {"name": "Bollinger Bands", "ind": "BollingerBands", "type": "custom", "desc": "Uses standard deviation to define high and low price ranges."},
-        {"name": "ATR Breakout", "ind": "ATR", "type": "signal", "desc": "Average True Range. Measures market volatility for breakouts."},
-        {"name": "Keltner Channels", "ind": "Keltner", "type": "custom", "desc": "Volatility-based envelopes set above and below an EMA."},
-    ],
-    "Volume": [
-        {"name": "OBV (On Balance Volume)", "ind": "OBV", "type": "signal", "desc": "Uses volume flow to predict changes in stock price."},
-        {"name": "Chaikin Oscillator", "ind": "Chaikin", "type": "oscillator", "desc": "Monitors the accumulation-distribution line of MACD."},
-        {"name": "MFI (Money Flow)", "ind": "MFI", "type": "oscillator", "desc": "Volume-weighted RSI. Shows buying and selling pressure."}
+        {"name": "Bollinger Bands", "ind": "BollingerBands", "type": "oscillator", "desc": "Uses standard deviation bands to define mean-reversion entries."},
+        {"name": "ATR Breakout", "ind": "ATR", "type": "signal", "desc": "Average True Range volatility breakout strategy."}
     ]
 }

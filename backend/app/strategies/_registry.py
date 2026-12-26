@@ -199,11 +199,16 @@ class AdxStrategy(BaseStrategy):
     def __init__(self):
         super().__init__()
         self.adx = btind.ADX(self.data, period=self.params.period)
+        self.plus_di = btind.PlusDirectionalIndicator(self.data, period=self.params.period)
+        self.minus_di = btind.MinusDirectionalIndicator(self.data, period=self.params.period)
     def next(self):
+        if self.order:
+            return
         if not self.position:
-            # Strong Trend (ADX > 25) AND +DI > -DI (implicit check needed or simplified)
-            if self.adx > self.params.threshold: self.buy()
-        elif self.adx < self.params.threshold: self.close()
+            if self.adx[0] > self.params.threshold and self.plus_di[0] > self.minus_di[0]:
+                self.order = self.buy()
+        elif self.adx[0] < self.params.threshold or self.minus_di[0] > self.plus_di[0]:
+            self.order = self.close()
 
 class PriceChannelStrategy(BaseStrategy):
     """Donchian Channel Breakout"""
@@ -213,21 +218,62 @@ class PriceChannelStrategy(BaseStrategy):
         self.highest = btind.Highest(self.data.high, period=self.params.period)
         self.lowest = btind.Lowest(self.data.low, period=self.params.period)
     def next(self):
+        if self.order:
+            return
         if not self.position:
-            if self.data.close > self.highest[-1]: self.buy()
-        elif self.data.close < self.lowest[-1]: self.close()
+            if self.data.close[0] > self.highest[-1]:
+                self.order = self.buy()
+        elif self.data.close[0] < self.lowest[-1]:
+            self.order = self.close()
 
 class SuperTrendStrategy(BaseStrategy):
-    """Simplified SuperTrend Logic using ATR"""
+    """ATR-based SuperTrend Trend-Following Strategy"""
     params = (('period', 10), ('multiplier', 3.0))
+
     def __init__(self):
         super().__init__()
-        self.atr = btind.ATR(period=self.params.period)
-        # Custom logic for SuperTrend typically requires a custom indicator class
-        # Using basic trailing stop logic here as proxy
+        self.atr = btind.ATR(self.data, period=self.params.period)
+        self._upper_band = None
+        self._lower_band = None
+        self._trend = 1  # 1 = bullish, -1 = bearish
+
     def next(self):
-        # Basic placeholder logic
-        pass 
+        if self.order:
+            return
+        hl2 = (self.data.high[0] + self.data.low[0]) / 2.0
+        atr_val = float(self.atr[0])
+        if atr_val <= 0:
+            return
+        mult = float(self.params.multiplier)
+        basic_upper = hl2 + mult * atr_val
+        basic_lower = hl2 - mult * atr_val
+
+        close_curr = float(self.data.close[0])
+        close_prev = float(self.data.close[-1]) if len(self.data) > 1 else close_curr
+
+        if self._upper_band is None or self._lower_band is None:
+            self._upper_band = basic_upper
+            self._lower_band = basic_lower
+            self._trend = 1 if close_curr >= hl2 else -1
+            return
+
+        # Trailing band clamping (standard SuperTrend recurrence)
+        final_upper = basic_upper if (basic_upper < self._upper_band or close_prev > self._upper_band) else self._upper_band
+        final_lower = basic_lower if (basic_lower > self._lower_band or close_prev < self._lower_band) else self._lower_band
+
+        prev_trend = self._trend
+        if prev_trend == 1 and close_curr < final_lower:
+            self._trend = -1
+        elif prev_trend == -1 and close_curr > final_upper:
+            self._trend = 1
+
+        self._upper_band = final_upper
+        self._lower_band = final_lower
+
+        if not self.position and self._trend == 1 and prev_trend == -1:
+            self.order = self.buy()
+        elif self.position and self._trend == -1:
+            self.order = self.close()
 
 class IchimokuStrategy(BaseStrategy):
     """Buy when price is above Cloud"""
@@ -240,31 +286,26 @@ class IchimokuStrategy(BaseStrategy):
             senkou=self.params.senkou
         )
     def next(self):
+        if self.order:
+            return
         if not self.position:
-            # Cloud Breakout (Green Cloud)
-            if self.data.close > self.ichimoku.l.senkou_span_a and \
-               self.data.close > self.ichimoku.l.senkou_span_b:
-                self.buy()
-        elif self.data.close < self.ichimoku.l.kijun_sen:
-            self.close()
+            if self.data.close[0] > self.ichimoku.l.senkou_span_a[0] and \
+               self.data.close[0] > self.ichimoku.l.senkou_span_b[0]:
+                self.order = self.buy()
+        elif self.data.close[0] < self.ichimoku.l.kijun_sen[0]:
+            self.order = self.close()
 
 # -----------------------------------------------------------
-# 4. STRATEGY FACTORY (Dynamic Generation)
+# 4. STRATEGY FACTORY (Deduplicated Built-In Library Only)
 # -----------------------------------------------------------
+# Security & Multi-Tenant Note:
+# STRATEGY_MAP strictly contains vetted built-in library strategies ONLY.
+# User-scoped custom strategies live under app/strategies/custom/user_<id>/
+# and are NEVER imported into the global FastAPI process or shared across tenants.
 
 STRATEGY_MAP = {}
-
-# 1. Load Custom Classes First
 current_module = importlib.import_module(__name__)
-for name, cls in inspect.getmembers(current_module, inspect.isclass):
-    if issubclass(cls, BaseStrategy) and cls is not BaseStrategy and "Generic" not in name:
-        # Human readable name conversion (e.g. MacdStrategy -> MACD Trend)
-        key_name = name.replace("Strategy", "")
-        # Add spaces before capital letters
-        key_name = ''.join([' '+c if c.isupper() else c for c in key_name]).strip()
-        STRATEGY_MAP[key_name] = cls
 
-# 2. Generate Generic Strategies Dynamically
 for config in INDICATOR_CONFIG:
     name = config['name']
     
@@ -297,44 +338,7 @@ for config in INDICATOR_CONFIG:
         )
         STRATEGY_MAP[name] = new_class
 
-# 3. Load User Uploaded Strategies
+
 def load_custom_strategies():
-    custom_strategies = {}
-    current_dir = os.path.dirname(__file__)
-    custom_dir = os.path.join(current_dir, 'custom')
-
-    if not os.path.exists(custom_dir):
-        return custom_strategies
-
-    for _, module_name, _ in pkgutil.iter_modules([custom_dir]):
-        try:
-            full_module_name = f"app.strategies.custom.{module_name}"
-            module = importlib.import_module(full_module_name)
-            for name, cls in inspect.getmembers(module, inspect.isclass):
-                if issubclass(cls, bt.Strategy) and cls is not BaseStrategy and cls.__module__ == full_module_name:
-                    custom_strategies[module_name] = cls
-        except Exception:
-            continue
-
-    # Also load user-scoped custom strategies under app/strategies/custom/user_<id>/
-    for entry in os.listdir(custom_dir):
-        sub_dir = os.path.join(custom_dir, entry)
-        if not (os.path.isdir(sub_dir) and entry.startswith("user_")):
-            continue
-        for _, module_name, _ in pkgutil.iter_modules([sub_dir]):
-            try:
-                full_module_name = f"app.strategies.custom.{entry}.{module_name}"
-                module = importlib.import_module(full_module_name)
-                for name, cls in inspect.getmembers(module, inspect.isclass):
-                    if issubclass(cls, bt.Strategy) and cls is not BaseStrategy and cls.__module__ == full_module_name:
-                        custom_strategies.setdefault(module_name, cls)
-                        custom_strategies[f"{entry}/{module_name}"] = cls
-            except Exception:
-                continue
-    return custom_strategies
-
-try:
-    custom_map = load_custom_strategies()
-    STRATEGY_MAP.update(custom_map)
-except Exception:
-    pass
+    """Deprecated global custom loader (kept as no-op for import compatibility; custom strategies are strictly user-scoped)."""
+    return {}

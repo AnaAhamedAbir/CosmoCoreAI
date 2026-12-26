@@ -314,10 +314,12 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                             CSV Feed
                         </button>
                     </div>
-                    <Button variant="secondary" onClick={handleSyncData} disabled={isSyncing} className="py-1 px-2 text-[10px] h-auto">
-                        {isSyncing ? <RefreshCw className="animate-spin mr-1" size={11} /> : <UploadCloud className="mr-1" size={11} />}
-                        Sync
-                    </Button>
+                    {dataSource === 'database' && (
+                        <Button variant="secondary" onClick={handleSyncData} disabled={isSyncing} className="py-1 px-2 text-[10px] h-auto">
+                            {isSyncing ? <RefreshCw className="animate-spin mr-1" size={11} /> : <UploadCloud className="mr-1" size={11} />}
+                            Sync
+                        </Button>
+                    )}
                 </div>
 
                 {isSyncing && (
@@ -410,10 +412,13 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                 {mode !== 'batch' ? (
                     <div className="space-y-3">
                         <div>
-                            <label className="text-[10px] font-bold text-indigo-400 uppercase block mb-1">Custom Indicator Override</label>
+                            <label className="text-[10px] font-bold text-indigo-400 uppercase block mb-1">
+                                Custom Indicator Override {mode !== 'backtest' && <span className="text-slate-500 normal-case">(Single mode only)</span>}
+                            </label>
                             <select
-                                className={`${inputBaseClasses} border-indigo-500/30`}
-                                value={selectedIndicatorId || ''}
+                                className={`${inputBaseClasses} border-indigo-500/30 disabled:opacity-50`}
+                                value={mode === 'backtest' ? (selectedIndicatorId || '') : ''}
+                                disabled={mode !== 'backtest'}
                                 onChange={(e) => setSelectedIndicatorId(e.target.value ? Number(e.target.value) : null)}
                             >
                                 <option value="">-- Use Standard/Custom Strategy --</option>
@@ -421,7 +426,7 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                             </select>
                         </div>
 
-                        <div className={`space-y-1.5 transition-opacity ${selectedIndicatorId ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
+                        <div className={`space-y-1.5 transition-opacity ${mode === 'backtest' && selectedIndicatorId ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
                             <div className="flex justify-between items-center">
                                 <label className="text-[10px] font-bold text-slate-500 uppercase">Strategy</label>
                                 <button type="button" onClick={() => setIsBuilderOpen(true)} className="text-[10px] text-brand-primary flex items-center gap-1 font-bold hover:underline">
@@ -495,11 +500,11 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                                                 <>
                                                     <div>
                                                         <label className="text-[10px] text-slate-500 block mb-1">Pop</label>
-                                                        <input type="number" value={wfaPopSize} onChange={(e) => setWfaPopSize(Number(e.target.value))} className={`${inputBaseClasses} font-mono`} />
+                                                        <input type="number" min={4} max={200} value={wfaPopSize} onChange={(e) => setWfaPopSize(Math.max(4, Math.min(200, Number(e.target.value) || 4)))} className={`${inputBaseClasses} font-mono`} />
                                                     </div>
                                                     <div>
                                                         <label className="text-[10px] text-slate-500 block mb-1">Gens</label>
-                                                        <input type="number" value={wfaGenerations} onChange={(e) => setWfaGenerations(Number(e.target.value))} className={`${inputBaseClasses} font-mono`} />
+                                                        <input type="number" min={1} max={50} value={wfaGenerations} onChange={(e) => setWfaGenerations(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} className={`${inputBaseClasses} font-mono`} />
                                                     </div>
                                                 </>
                                             )}
@@ -549,6 +554,8 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                     <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Initial Capital ($)</label>
                     <input
                         type="number"
+                        min={1}
+                        step={100}
                         value={initialCash}
                         onChange={(e) => setInitialCash(Number(e.target.value))}
                         className={`${inputBaseClasses} text-sm font-mono font-bold text-emerald-500`}
@@ -613,11 +620,11 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                     <div>
                         <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Commission (dec)</label>
-                        <input type="number" step="0.0005" value={commission} onChange={(e) => setCommission(parseFloat(e.target.value) || 0)} className={`${inputBaseClasses} font-mono`} />
+                        <input type="number" min={0} max={0.1} step="0.0005" value={commission} onChange={(e) => setCommission(Math.max(0, parseFloat(e.target.value) || 0))} className={`${inputBaseClasses} font-mono`} />
                     </div>
                     <div>
                         <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Slippage (dec)</label>
-                        <input type="number" step="0.0005" value={slippage} onChange={(e) => setSlippage(parseFloat(e.target.value) || 0)} className={`${inputBaseClasses} font-mono`} />
+                        <input type="number" min={0} max={0.1} step="0.0005" value={slippage} onChange={(e) => setSlippage(Math.max(0, parseFloat(e.target.value) || 0))} className={`${inputBaseClasses} font-mono`} />
                     </div>
                 </div>
 

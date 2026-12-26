@@ -97,6 +97,47 @@ for i in $(seq 1 40); do
   sleep 2
 done
 
+if [ -f sandbox/Dockerfile ]; then
+  echo "    Ensuring isolated strategy_sandbox microservice is up to date..."
+  SANDBOX_HASH=$(LC_ALL=C sha256sum sandbox/Dockerfile sandbox/requirements.txt sandbox/*.py 2>/dev/null | sha256sum | awk '{print $1}' || echo "")
+  PREV_SANDBOX_HASH=""
+  if [ -f sandbox/.last_sandbox_sha256 ]; then
+    PREV_SANDBOX_HASH=$(cat sandbox/.last_sandbox_sha256)
+  fi
+
+  NEED_SANDBOX_BUILD=0
+  if ! docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'cosmo_strategy_sandbox'; then
+    echo "    cosmo_strategy_sandbox container not found -> building strategy_sandbox image..."
+    NEED_SANDBOX_BUILD=1
+  elif [ -n "$SANDBOX_HASH" ] && [ "$SANDBOX_HASH" != "$PREV_SANDBOX_HASH" ]; then
+    echo "    Detected sandbox/ changes -> rebuilding strategy_sandbox image..."
+    NEED_SANDBOX_BUILD=1
+  fi
+
+  if [ "$NEED_SANDBOX_BUILD" -eq 1 ]; then
+    docker compose $COMPOSE_FILES up -d --build --no-deps strategy_sandbox
+    if [ -n "$SANDBOX_HASH" ]; then
+      echo "$SANDBOX_HASH" > sandbox/.last_sandbox_sha256
+    fi
+  else
+    docker compose $COMPOSE_FILES up -d --no-build --no-deps strategy_sandbox
+  fi
+
+  echo "    Waiting for cosmo_strategy_sandbox healthcheck..."
+  SANDBOX_HEALTHY=0
+  for i in $(seq 1 15); do
+    if docker compose $COMPOSE_FILES exec -T strategy_sandbox python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)" >/dev/null 2>&1; then
+      echo "    cosmo_strategy_sandbox is healthy!"
+      SANDBOX_HEALTHY=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$SANDBOX_HEALTHY" -ne 1 ]; then
+    echo "    WARNING: cosmo_strategy_sandbox did not report healthy within 30s (continuing rolling update)..."
+  fi
+fi
+
 for svc in celery_worker_default celery_beat celery_worker_heavy telegram_bot; do
   echo "    Recreating $svc gently..."
   docker compose $COMPOSE_FILES up -d --no-build --no-deps --force-recreate "$svc"

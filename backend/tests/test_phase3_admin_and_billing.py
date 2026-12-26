@@ -45,6 +45,18 @@ def _install_stubs():
         sys.modules["sqlalchemy"] = sa
         sys.modules["sqlalchemy.orm"] = sa_orm
 
+    if "redis" not in sys.modules:
+        redis_mod = types.ModuleType("redis")
+        redis_mod.from_url = lambda *a, **kw: MagicMock()
+        redis_mod.Redis = MagicMock
+        redis_mod.ConnectionPool = MagicMock
+        redis_async = types.ModuleType("redis.asyncio")
+        redis_async.from_url = lambda *a, **kw: MagicMock()
+        redis_async.Redis = MagicMock
+        redis_mod.asyncio = redis_async
+        sys.modules["redis"] = redis_mod
+        sys.modules["redis.asyncio"] = redis_async
+
     if "httpx" not in sys.modules:
         hx = types.ModuleType("httpx")
         hx.AsyncClient = MagicMock()
@@ -74,6 +86,10 @@ def _install_stubs():
     if m is None:
         m = types.ModuleType("app.models")
         sys.modules["app.models"] = m
+    if not hasattr(m, "User"):
+        class _StubUser:
+            pass
+        m.User = _StubUser
 
     if "app.models.saas_admin" not in sys.modules:
         sm = types.ModuleType("app.models.saas_admin")
@@ -113,6 +129,7 @@ def _install_stubs():
     if "app.core.network" not in sys.modules:
         net = types.ModuleType("app.core.network")
         net.get_client_ip = lambda request: "127.0.0.1"
+        net.get_real_client_ip = lambda request, trust_proxy_headers=True: "127.0.0.1"
         sys.modules["app.core.network"] = net
 
     if "app.core.plans" not in sys.modules:

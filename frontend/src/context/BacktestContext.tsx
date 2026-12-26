@@ -1,7 +1,6 @@
-import React, { createContext, useState, useContext, ReactNode } from 'react';
+import React, { createContext, useState, useContext, useRef, useEffect, ReactNode } from 'react';
 import { BacktestResult } from '@/types';
 import { MOCK_STRATEGIES } from '../constants';
-// নতুন ইম্পোর্ট getBacktestStatus যোগ করা হয়েছে
 import { runBacktestApi, fetchCustomStrategyList, getBacktestStatus } from '@/services/backtester';
 import { useToast } from './ToastContext';
 
@@ -111,8 +110,20 @@ export const BacktestProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     const [singleResult, setSingleResult] = useState<BacktestResult | null>(null);
     const [isLoading, setIsLoading] = useState(false);
-    const [statusMessage, setStatusMessage] = useState(''); // নতুন স্টেট
+    const [statusMessage, setStatusMessage] = useState('');
     const [error, setError] = useState<string | null>(null);
+    const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+    const clearPolling = () => {
+        if (pollIntervalRef.current) {
+            clearInterval(pollIntervalRef.current);
+            pollIntervalRef.current = null;
+        }
+    };
+
+    useEffect(() => {
+        return () => clearPolling();
+    }, []);
 
     // --- Actions ---
 
@@ -125,8 +136,8 @@ export const BacktestProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     };
 
-    // 🔴 নতুন পোলিং লজিক সহ Run Backtest
     const runBacktest = async (options?: any) => {
+        clearPolling();
         setIsLoading(true);
         setSingleResult(null);
         setError(null);
@@ -141,19 +152,17 @@ export const BacktestProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
 
         try {
-            // ১. ব্যাকটেস্ট টাস্ক শুরু করা
             const initialResponse = await runBacktestApi({
                 symbol: options?.symbol || symbol,
                 timeframe: options?.timeframe || timeframe,
                 strategy: options?.strategy || strategy,
-                initial_cash: options?.initial_cash || initialCash, // 👈 ফিক্স: লোকাল স্টেট ব্যবহার
+                initial_cash: options?.initial_cash || initialCash,
                 start_date: startDate,
                 end_date: endDate,
                 params: options?.params || params,
-
                 commission: commission,
                 slippage: slippage,
-                leverage: leverage, // ✅ Pass Leverage
+                leverage: leverage,
                 secondary_timeframe: options?.secondary_timeframe || secondaryTimeframe || undefined,
                 stop_loss: stopLoss,
                 take_profit: takeProfit,
@@ -164,40 +173,59 @@ export const BacktestProvider: React.FC<{ children: ReactNode }> = ({ children }
             });
 
             const taskId = initialResponse.task_id;
+            if (!taskId) {
+                throw new Error('No task ID returned from backtest server.');
+            }
             setStatusMessage('Backtest Running in Background...');
 
-            // ২. পোলিং শুরু (প্রতি ২ সেকেন্ডে চেক করবে)
-            const pollInterval = setInterval(async () => {
+            let consecutiveErrors = 0;
+            pollIntervalRef.current = setInterval(async () => {
                 try {
                     const statusData = await getBacktestStatus(taskId);
+                    consecutiveErrors = 0;
+                    const normalizedStatus = String(statusData?.status ?? '').trim().toUpperCase();
 
-                    if (statusData.status === 'Completed') {
-                        clearInterval(pollInterval); // পোলিং বন্ধ
+                    if (normalizedStatus === 'COMPLETED' || normalizedStatus === 'SUCCESS') {
+                        clearPolling();
 
                         const apiResult = statusData.result;
+                        if (
+                            !apiResult ||
+                            apiResult.status === 'error' ||
+                            apiResult.status === 'failed' ||
+                            apiResult.error
+                        ) {
+                            const errMsg =
+                                apiResult?.message || apiResult?.error || 'Backtest returned an error';
+                            setIsLoading(false);
+                            setStatusMessage('');
+                            setError(String(errMsg));
+                            showToast(`Backtest Failed: ${errMsg}`, 'error');
+                            return;
+                        }
 
-                        // রেজাল্ট ম্যাপিং
+                        const adv = apiResult.advanced_metrics || {};
+                        const ta = apiResult.trade_analysis || {};
+                        const maxDd = adv.max_drawdown ?? apiResult.max_drawdown ?? 0;
+                        const winRateVal = ta.win_rate ?? adv.win_rate ?? apiResult.win_rate ?? 0;
+                        const sharpeVal = adv.sharpe ?? apiResult.sharpe_ratio ?? 0;
+
                         const mappedResult: BacktestResult = {
                             id: Date.now().toString(),
                             market: apiResult.symbol || (options?.symbol || symbol),
+                            symbol: apiResult.symbol || (options?.symbol || symbol),
                             strategy: apiResult.strategy || (options?.strategy || strategy),
                             timeframe: options?.timeframe || timeframe,
                             date: new Date().toISOString().split('T')[0],
-                            profitPercent: apiResult.profit_percent,
-                            maxDrawdown: apiResult.max_drawdown,
-                            winRate: apiResult.win_rate,
-                            sharpeRatio: apiResult.sharpe_ratio,
-                            profit_percent: apiResult.profit_percent,
-
-                            // ✅ ৪. রেজাল্টেও সঠিক ক্যাশ দেখানো
+                            profitPercent: apiResult.profit_percent ?? 0,
+                            maxDrawdown: maxDd,
+                            winRate: winRateVal,
+                            sharpeRatio: sharpeVal,
+                            profit_percent: apiResult.profit_percent ?? 0,
                             initial_cash: options?.initial_cash || initialCash,
-
-                            final_value: apiResult.final_value,
-                            total_trades: apiResult.total_trades,
-                            // max_drawdown: apiResult.max_drawdown, // Removed: Not in type
-                            // win_rate: apiResult.win_rate, // Removed: Not in type
-                            // sharpe_ratio: apiResult.sharpe_ratio, // Removed: Not in type
-                            leverage: apiResult.leverage, // ✅ Capture Leverage in Result
+                            final_value: apiResult.final_value ?? 0,
+                            total_trades: apiResult.total_trades ?? 0,
+                            leverage: apiResult.leverage,
                             trades_log: apiResult.trades_log,
                             closed_trades: apiResult.closed_trades,
                             analytics_breakdown: apiResult.analytics_breakdown,
@@ -210,33 +238,51 @@ export const BacktestProvider: React.FC<{ children: ReactNode }> = ({ children }
                             histogram_data: apiResult.histogram_data,
                             underwater_data: apiResult.underwater_data,
                             monte_carlo: apiResult.monte_carlo,
+                            report_file: apiResult.report_file,
+                            sandboxed: Boolean(apiResult.sandboxed),
                         };
 
                         setSingleResult(mappedResult);
                         setIsLoading(false);
                         setStatusMessage('');
                         showToast('Backtest completed successfully!', 'success');
-
-                    } else if (statusData.status === 'Failed') {
-                        clearInterval(pollInterval);
+                    } else if (
+                        normalizedStatus === 'FAILED' ||
+                        normalizedStatus === 'FAILURE' ||
+                        normalizedStatus === 'ERROR'
+                    ) {
+                        clearPolling();
                         setIsLoading(false);
                         setStatusMessage('');
-                        setError(statusData.error || 'Backtest failed');
-                        showToast(`Backtest Failed: ${statusData.error}`, 'error');
+                        const errMsg = statusData.error || statusData.message || 'Backtest failed';
+                        setError(errMsg);
+                        showToast(`Backtest Failed: ${errMsg}`, 'error');
+                    } else if (normalizedStatus === 'REVOKED') {
+                        clearPolling();
+                        setIsLoading(false);
+                        setStatusMessage('');
+                        showToast('Backtest was stopped.', 'info');
                     } else {
-                        // এখনও প্রসেস হচ্ছে
                         setStatusMessage('Crunching Numbers... Please wait.');
                     }
-                } catch (pollError) {
-                    console.error("Polling Error:", pollError);
-                    // নেটওয়ার্ক এরর হলেও আমরা চেষ্টা চালিয়ে যেতে পারি, বা বন্ধ করে দিতে পারি
-                    // এখানে আপাতত কন্টিনিউ রাখা হলো
+                } catch (pollError: any) {
+                    consecutiveErrors += 1;
+                    console.error('Polling Error:', pollError);
+                    const httpCode = pollError?.response?.status;
+                    if (httpCode === 401 || httpCode === 403 || httpCode === 404 || consecutiveErrors >= 5) {
+                        clearPolling();
+                        setIsLoading(false);
+                        setStatusMessage('');
+                        const msg =
+                            pollError?.response?.data?.detail || 'Lost connection while polling backtest status.';
+                        setError(msg);
+                        showToast(msg, 'error');
+                    }
                 }
-            }, 2000); // ২ সেকেন্ড পর পর চেক
-
+            }, 2000);
         } catch (error: any) {
             console.error(error);
-            const msg = error.response?.data?.detail || "Failed to start backtest.";
+            const msg = error?.response?.data?.detail || error?.message || 'Failed to start backtest.';
             setError(msg);
             showToast(msg, 'error');
             setIsLoading(false);

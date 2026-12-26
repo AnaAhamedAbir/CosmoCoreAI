@@ -38,6 +38,13 @@ export interface OptimizationRequest {
     leverage?: number;
     opt_target?: string;
     min_trades?: number;
+    custom_data_file?: string | null;
+    stop_loss?: number;
+    take_profit?: number;
+    trailing_stop?: number;
+    position_sizing?: 'percent' | 'risk_percent' | 'fixed_usd';
+    position_size_value?: number;
+    direction?: 'both' | 'long' | 'short';
 }
 
 export interface BatchBacktestParams {
@@ -49,6 +56,14 @@ export interface BatchBacktestParams {
     end_date?: string;
     commission?: number;
     slippage?: number;
+    leverage?: number;
+    stop_loss?: number;
+    take_profit?: number;
+    trailing_stop?: number;
+    position_sizing?: 'percent' | 'risk_percent' | 'fixed_usd';
+    position_size_value?: number;
+    direction?: 'both' | 'long' | 'short';
+    custom_data_file?: string | null;
 }
 
 export interface WalkForwardRequest {
@@ -67,8 +82,15 @@ export interface WalkForwardRequest {
     commission?: number;
     slippage?: number;
     leverage?: number;
-    opt_target?: string; // ✅ New
-    min_trades?: number; // ✅ New
+    opt_target?: string;
+    min_trades?: number;
+    custom_data_file?: string | null;
+    stop_loss?: number;
+    take_profit?: number;
+    trailing_stop?: number;
+    position_sizing?: 'percent' | 'risk_percent' | 'fixed_usd';
+    position_size_value?: number;
+    direction?: 'both' | 'long' | 'short';
 }
 
 // --- API Calls Updated with '/v1' prefix and correct router paths ---
@@ -120,12 +142,30 @@ export const getExchangeMarkets = async (exchangeId: string) => {
     return response.data;
 };
 
-export const uploadStrategyFile = async (file: File) => {
+export interface SaveCustomStrategyResponse {
+    status: string;
+    name: string;
+    strategy_key: string;
+    message: string;
+    filename?: string;
+}
+
+export const saveCustomStrategy = async (
+    name: string,
+    code: string
+): Promise<SaveCustomStrategyResponse> => {
+    const response = await apiClient.post<SaveCustomStrategyResponse>('/strategies/save-custom', {
+        name,
+        code,
+    });
+    return response.data;
+};
+
+export const uploadStrategyFile = async (file: File): Promise<SaveCustomStrategyResponse> => {
     const formData = new FormData();
     formData.append('file', file);
 
-    // আগে ছিল: '/strategies/upload' -> এখন: '/v1/strategies/upload'
-    const response = await apiClient.post('/strategies/upload', formData, {
+    const response = await apiClient.post<SaveCustomStrategyResponse>('/strategies/upload', formData, {
         headers: {
             'Content-Type': 'multipart/form-data',
         },
@@ -160,39 +200,33 @@ export const fetchCustomStrategyList = async () => {
 };
 
 export const fetchStrategyCode = async (strategyName: string) => {
-    // আগে ছিল: `/strategies/source/${strategyName}` -> এখন: `/v1/strategies/source/${strategyName}`
-    const response = await apiClient.get(`/strategies/source/${strategyName}`);
+    const response = await apiClient.get(`/strategies/source/${encodeURIComponent(strategyName)}`);
     return response.data;
 };
 
 export const revokeBacktestTask = async (taskId: string) => {
-    // আগে ছিল: `/backtest/revoke/${taskId}` -> এখন: `/v1/backtest/revoke/${taskId}`
-    const response = await apiClient.post(`/backtest/revoke/${taskId}`);
+    const response = await apiClient.post(`/backtest/revoke/${encodeURIComponent(taskId)}`);
     return response.data;
 };
 
-export const downloadCandles = async (payload: { exchange: string; symbol: string; timeframe: string; start_date: string }) => {
-    // আগে ছিল: '/download/candles' -> এখন: '/v1/backtest/download/candles'
+export const downloadCandles = async (payload: { exchange: string; symbol: string; timeframe: string; start_date: string; end_date?: string }) => {
     const response = await apiClient.post('/backtest/download/candles', payload);
     return response.data;
 };
 
-export const downloadTrades = async (payload: { exchange: string; symbol: string; start_date: string }) => {
-    // আগে ছিল: '/download/trades' -> এখন: '/v1/backtest/download/trades'
+export const downloadTrades = async (payload: { exchange: string; symbol: string; start_date: string; end_date?: string }) => {
     const response = await apiClient.post('/backtest/download/trades', payload);
     return response.data;
 };
 
 export const getDownloadStatus = async (taskId: string) => {
-    // আগে ছিল: `/download/status/${taskId}` -> এখন: `/v1/backtest/download/status/${taskId}`
-    const response = await apiClient.get(`/backtest/download/status/${taskId}`);
+    const response = await apiClient.get(`/backtest/download/status/${encodeURIComponent(taskId)}`);
     return response.data;
 };
 
-export const syncMarketData = async (symbol: string, timeframe: string, start_date: string, end_date: string) => {
-    // আগে ছিল: '/market-data/sync' -> এখন: '/v1/market-data/sync'
+export const syncMarketData = async (symbol: string, timeframe: string, start_date: string, end_date: string, exchange?: string) => {
     const response = await apiClient.post('/market-data/sync', null, {
-        params: { symbol, timeframe, start_date, end_date }
+        params: { symbol, timeframe, start_date, end_date, ...(exchange ? { exchange } : {}) }
     });
     return response.data;
 };

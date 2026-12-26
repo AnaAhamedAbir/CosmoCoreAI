@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
     Activity, Layers, Trophy, BarChart2, Download, TrendingUp,
     Flame, LineChart as LineChartIcon, SplitSquareVertical, Search,
-    Copy, GitCompare, PlayCircle, Calendar, Clock
+    Copy, GitCompare, PlayCircle, Calendar, Clock, ShieldCheck
 } from 'lucide-react';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell
@@ -81,16 +81,35 @@ const MetricCard: React.FC<{
     );
 };
 
+const safeNum = (v: any, fallback = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+};
+
+const formatAdaptivePrice = (price: any): string => {
+    const n = Number(price);
+    if (!Number.isFinite(n)) return '-';
+    const abs = Math.abs(n);
+    if (abs >= 100) return n.toFixed(2);
+    if (abs >= 1) return n.toFixed(4);
+    return n.toFixed(6);
+};
+
 const calculateDrawdownFromCandles = (candles: any[]) => {
     if (!candles || !Array.isArray(candles) || candles.length === 0) return [];
     let peak = -Infinity;
-    return candles.map((c) => {
-        const close = Array.isArray(c) ? c[4] : c.close;
-        const time = Array.isArray(c) ? c[0] : c.time;
+    const out: { time: number; value: number }[] = [];
+    for (const c of candles) {
+        if (!c) continue;
+        const close = Number(Array.isArray(c) ? c[4] : c.close);
+        const rawTime = Number(Array.isArray(c) ? c[0] : c.time);
+        if (!Number.isFinite(close) || !Number.isFinite(rawTime)) continue;
+        const time = rawTime > 1e12 ? Math.floor(rawTime / 1000) : Math.floor(rawTime);
         if (close > peak) peak = close;
         const drawdown = peak > 0 ? ((close - peak) / peak) * 100 : 0;
-        return { time, value: drawdown };
-    });
+        out.push({ time, value: drawdown });
+    }
+    return out;
 };
 
 const formatDuration = (sec: number) => {
@@ -115,6 +134,7 @@ const exportTradesCSV = (rows: any[], filename: string) => {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 };
 
 interface ResultsPanelProps {
@@ -155,7 +175,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
         if (!taskId) {
             if (singleResult?.report_file) {
                 try {
-                    const response = await apiClient.get(`/v1/backtest/report/download/${singleResult.report_file}`, { responseType: 'blob' });
+                    setIsDownloading(true);
+                    const response = await apiClient.get(
+                        `/backtest/report/download/${encodeURIComponent(singleResult.report_file)}`,
+                        { responseType: 'blob' }
+                    );
                     const url = window.URL.createObjectURL(new Blob([response.data]));
                     const link = document.createElement('a');
                     link.href = url;
@@ -163,9 +187,15 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                     document.body.appendChild(link);
                     link.click();
                     link.parentNode?.removeChild(link);
+                    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+                    showToast('Report downloaded successfully!', 'success');
                     return;
-                } catch (error) {
+                } catch (error: any) {
                     console.error('Download failed:', error);
+                    showToast(error?.response?.data?.detail || 'Failed to download saved report.', 'error');
+                    return;
+                } finally {
+                    setIsDownloading(false);
                 }
             }
             showToast('Task ID not found. Cannot download report.', 'error');
@@ -182,10 +212,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
             document.body.appendChild(link);
             link.click();
             link.parentNode?.removeChild(link);
+            setTimeout(() => window.URL.revokeObjectURL(url), 1000);
             showToast('Report downloaded successfully!', 'success');
-        } catch (error) {
+        } catch (error: any) {
             console.error('Download failed:', error);
-            showToast('Failed to download report', 'error');
+            showToast(error?.response?.data?.detail || 'Failed to download report', 'error');
         } finally {
             setIsDownloading(false);
         }
@@ -194,6 +225,27 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     const closedTrades = useMemo(() => {
         if (!singleResult || Array.isArray(singleResult)) return [];
         return singleResult.closed_trades || [];
+    }, [singleResult]);
+
+    const normalizedEquity = useMemo(() => {
+        if (!singleResult || Array.isArray(singleResult)) return [];
+        return (singleResult.equity_curve || []).map((d: any) => ({
+            time:
+                d.time !== undefined
+                    ? Number(d.time)
+                    : typeof d.name === 'number'
+                        ? d.name
+                        : Math.floor(new Date(d.name).getTime() / 1000),
+            value: Number(d.value),
+        }));
+    }, [singleResult]);
+
+    const underwaterData = useMemo(() => {
+        if (!singleResult || Array.isArray(singleResult)) return [];
+        if (singleResult.underwater_data && singleResult.underwater_data.length > 0) {
+            return singleResult.underwater_data;
+        }
+        return calculateDrawdownFromCandles(singleResult.candle_data || []);
     }, [singleResult]);
 
     const filteredClosedTrades = useMemo(() => {
@@ -358,19 +410,13 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     }
 
     // 2. Single Backtest Pro Terminal View
-    const normalizedEquity = (singleResult.equity_curve || []).map((d: any) => ({
-        time: d.time !== undefined ? d.time : (typeof d.name === 'number' ? d.name : Math.floor(new Date(d.name).getTime() / 1000)),
-        value: d.value,
-    }));
-
-    const underwaterData = (singleResult.underwater_data && singleResult.underwater_data.length > 0)
-        ? singleResult.underwater_data
-        : calculateDrawdownFromCandles(singleResult.candle_data || []);
-
     const adv = singleResult.advanced_metrics;
     const ta = singleResult.trade_analysis;
     const breakdown = singleResult.analytics_breakdown;
-    const netProfit = ta?.net_profit ?? ((singleResult.final_value ?? 0) - (singleResult.initial_cash ?? 0));
+    const profitPct = safeNum(singleResult.profit_percent ?? singleResult.profitPercent, 0);
+    const finalVal = safeNum(singleResult.final_value, 0);
+    const initCash = safeNum(singleResult.initial_cash, 0);
+    const netProfit = safeNum(ta?.net_profit, finalVal - initCash);
 
     const handleInspectTrade = (trade: ClosedTrade) => {
         setFocusedTrade(trade);
@@ -404,10 +450,18 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                             {singleResult.leverage}x
                         </span>
                     )}
+                    {singleResult.sandboxed && (
+                        <span
+                            className="inline-flex items-center gap-1 text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
+                            title="Executed inside an isolated no-network strategy sandbox container"
+                        >
+                            <ShieldCheck size={12} /> Sandboxed
+                        </span>
+                    )}
                     <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                        (singleResult.profit_percent ?? 0) >= 0 ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
+                        profitPct >= 0 ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
                     }`}>
-                        {(singleResult.profit_percent ?? 0) >= 0 ? '+' : ''}{singleResult.profit_percent}%
+                        {profitPct >= 0 ? '+' : ''}{profitPct.toFixed(2)}%
                     </span>
                 </div>
 
@@ -549,19 +603,19 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                 {currentAnalyticsTab === 'overview' && (
                     <div className="p-4 space-y-5 animate-fade-in">
                         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
-                            <MetricCard label="Net P&L" value={netProfit} prefix="$" positive={netProfit >= 0} subtext={`Final: $${(singleResult.final_value ?? 0).toLocaleString()}`} />
-                            <MetricCard label="CAGR" value={adv?.cagr ?? 0} suffix="%" positive={(adv?.cagr ?? 0) >= 0} />
-                            <MetricCard label="Sharpe" value={singleResult.sharpeRatio ?? adv?.sharpe ?? 0} positive={(adv?.sharpe ?? 0) >= 1} />
-                            <MetricCard label="Sortino" value={adv?.sortino ?? 0} positive={(adv?.sortino ?? 0) >= 1} />
-                            <MetricCard label="Max Drawdown" value={singleResult.maxDrawdown ?? adv?.max_drawdown ?? 0} suffix="%" positive={false} />
-                            <MetricCard label="Profit Factor" value={adv?.profit_factor ?? 0} positive={(adv?.profit_factor ?? 0) >= 1.2} />
-                            <MetricCard label="Win Rate" value={singleResult.winRate ?? ta?.win_rate ?? adv?.win_rate ?? 0} suffix="%" />
+                            <MetricCard label="Net P&L" value={netProfit} prefix="$" positive={netProfit >= 0} subtext={`Final: $${finalVal.toLocaleString()}`} />
+                            <MetricCard label="CAGR" value={safeNum(adv?.cagr)} suffix="%" positive={safeNum(adv?.cagr) >= 0} />
+                            <MetricCard label="Sharpe" value={safeNum(singleResult.sharpeRatio ?? adv?.sharpe)} positive={safeNum(singleResult.sharpeRatio ?? adv?.sharpe) >= 1} />
+                            <MetricCard label="Sortino" value={safeNum(adv?.sortino)} positive={safeNum(adv?.sortino) >= 1} />
+                            <MetricCard label="Max Drawdown" value={-Math.abs(safeNum(singleResult.maxDrawdown ?? adv?.max_drawdown))} suffix="%" positive={false} />
+                            <MetricCard label="Profit Factor" value={safeNum(adv?.profit_factor)} positive={safeNum(adv?.profit_factor) >= 1.2} />
+                            <MetricCard label="Win Rate" value={safeNum(singleResult.winRate ?? ta?.win_rate ?? adv?.win_rate)} suffix="%" />
                             <MetricCard
                                 label="Expectancy"
-                                value={breakdown?.expectancy ?? adv?.expectancy ?? 0}
+                                value={safeNum(breakdown?.expectancy ?? adv?.expectancy)}
                                 prefix="$"
-                                positive={(breakdown?.expectancy ?? 0) >= 0}
-                                subtext={breakdown ? `SQN: ${breakdown.sqn}` : undefined}
+                                positive={safeNum(breakdown?.expectancy ?? adv?.expectancy) >= 0}
+                                subtext={breakdown ? `SQN: ${safeNum(breakdown.sqn).toFixed(2)}` : undefined}
                             />
                         </div>
 
@@ -804,20 +858,20 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                                                     <td className={`px-3 py-2 font-bold ${t.side === 'LONG' ? 'text-emerald-500' : 'text-rose-500'}`}>
                                                         {t.side}
                                                     </td>
-                                                    <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{new Date(t.entry_time * 1000).toLocaleString()}</td>
-                                                    <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{new Date(t.exit_time * 1000).toLocaleString()}</td>
-                                                    <td className="px-3 py-2 text-right text-slate-900 dark:text-slate-200">{t.entry_price.toFixed(2)}</td>
-                                                    <td className="px-3 py-2 text-right text-slate-900 dark:text-slate-200">{t.exit_price.toFixed(2)}</td>
-                                                    <td className="px-3 py-2 text-right text-slate-500 dark:text-slate-400">{t.size.toFixed(4)}</td>
-                                                    <td className="px-3 py-2 text-right text-slate-500 dark:text-slate-400">{formatDuration(t.duration_seconds)}</td>
+                                                    <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{t.entry_time ? new Date(t.entry_time * 1000).toLocaleString() : '-'}</td>
+                                                    <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{t.exit_time ? new Date(t.exit_time * 1000).toLocaleString() : '-'}</td>
+                                                    <td className="px-3 py-2 text-right text-slate-900 dark:text-slate-200">{formatAdaptivePrice(t.entry_price)}</td>
+                                                    <td className="px-3 py-2 text-right text-slate-900 dark:text-slate-200">{formatAdaptivePrice(t.exit_price)}</td>
+                                                    <td className="px-3 py-2 text-right text-slate-500 dark:text-slate-400">{safeNum(t.size).toFixed(4)}</td>
+                                                    <td className="px-3 py-2 text-right text-slate-500 dark:text-slate-400">{formatDuration(safeNum(t.duration_seconds))}</td>
                                                     <td className="px-3 py-2 text-right text-[11px]">
-                                                        <span className="text-rose-500 dark:text-rose-400">{t.mae_pct}%</span> / <span className="text-emerald-500 dark:text-emerald-400">+{t.mfe_pct}%</span>
+                                                        <span className="text-rose-500 dark:text-rose-400">{safeNum(t.mae_pct).toFixed(2)}%</span> / <span className="text-emerald-500 dark:text-emerald-400">+{safeNum(t.mfe_pct).toFixed(2)}%</span>
                                                     </td>
                                                     <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">
-                                                        {t.r_multiple !== null ? `${t.r_multiple}R` : '-'}
+                                                        {t.r_multiple != null && Number.isFinite(Number(t.r_multiple)) ? `${Number(t.r_multiple).toFixed(2)}R` : '-'}
                                                     </td>
-                                                    <td className={`px-3 py-2 text-right font-bold ${t.pnl_net >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                                                        {t.pnl_net >= 0 ? '+' : ''}${t.pnl_net.toFixed(2)} ({t.return_pct}%)
+                                                    <td className={`px-3 py-2 text-right font-bold ${safeNum(t.pnl_net) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                                        {safeNum(t.pnl_net) >= 0 ? '+' : ''}${safeNum(t.pnl_net).toFixed(2)} ({safeNum(t.return_pct).toFixed(2)}%)
                                                     </td>
                                                 </tr>
                                             );

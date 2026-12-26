@@ -1,58 +1,72 @@
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile
-from typing import List
 from pydantic import BaseModel
-import shutil
+from urllib.parse import unquote
+import json
 import os
+import shutil
 
-from app import models, schemas
+from app import models
 from app.api import deps
 from app.constants import STANDARD_STRATEGY_PARAMS, STRATEGY_CATALOG
+from app.core.quotas import check_custom_python_strategy_access
+from app.core.rate_limiter import rate_limit_by_ip
 from app.core.storage_isolation import (
-    sanitize_filename,
-    sanitize_identifier,
+    ensure_within_directory,
     get_user_scoped_dir,
     resolve_user_file_path,
-    ensure_within_directory,
+    sanitize_filename,
+    sanitize_identifier,
 )
-from app.strategy_parser import parse_strategy_params, compile_visual_to_python
+from app.schemas.strategy import AIStrategyConfig, VisualStrategyConfig
+from app.services.strategy_ast_validator import validate_strategy_ast
+from app.strategy_parser import compile_visual_to_python, parse_strategy_params
+
 
 class AIServiceProxy:
     def __getattr__(self, name):
         from app.services import ai_service
         return getattr(ai_service, name)
 
-ai_service = AIServiceProxy()
-from app.schemas.strategy import VisualStrategyConfig, AIStrategyConfig
-import json
 
+ai_service = AIServiceProxy()
 router = APIRouter()
 
 UPLOAD_DIR = "app/strategies/custom"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+
 class GenerateRequest(BaseModel):
     prompt: str
 
-# ✅ যেসব প্যারামিটার ইউজারের দেখার দরকার নেই (System Internal)
+
+class SaveCustomStrategyRequest(BaseModel):
+    name: str
+    code: str
+
+
+MAX_CUSTOM_STRATEGY_BYTES = 256 * 1024  # 256 KB
+
+
 HIDDEN_PARAMS = ['ind_name', 'verbose', 'plot', 'name']
+
 
 def generate_param_config(key, default_val):
     if not isinstance(default_val, (int, float)) or isinstance(default_val, bool):
         return {
             "type": "text" if not isinstance(default_val, bool) else "boolean",
             "label": key.replace('_', ' ').title(),
-            "default": default_val
+            "default": default_val,
         }
 
     is_int = isinstance(default_val, int)
     min_val = 0 if default_val >= 0 else default_val * 2
-    
     if default_val > 0:
         min_val = 1 if is_int else 0.1
-    
+
     max_val = default_val * 5 if default_val > 0 else 100
-    if max_val == 0: max_val = 100
-    
+    if max_val == 0:
+        max_val = 100
+
     step = 1 if is_int else round(default_val / 10, 3) or 0.01
 
     return {
@@ -61,148 +75,487 @@ def generate_param_config(key, default_val):
         "default": default_val,
         "min": min_val,
         "max": max_val,
-        "step": step
+        "step": step,
     }
+
+
+def _list_user_custom_strategy_names(user_id: int) -> list[str]:
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, user_id, create=False)
+    if not os.path.isdir(user_dir):
+        return []
+    names = []
+    for fname in os.listdir(user_dir):
+        if fname.endswith(".py") and fname != "__init__.py":
+            names.append(fname[:-3])
+    return sorted(names)
+
+
+@router.post("/save-custom")
+async def save_custom_strategy(
+    request: SaveCustomStrategyRequest,
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """
+    Validate and save a user's custom Python Backtrader strategy into their
+    isolated `custom/user_<id>/` directory. Requires Pro, Enterprise, or Superuser.
+    """
+    check_custom_python_strategy_access(current_user)
+
+    raw_name = (request.name or "").strip().removesuffix(".py")
+    try:
+        safe_name = sanitize_identifier(raw_name.replace(" ", "_"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not safe_name or not safe_name.isidentifier():
+        if safe_name and safe_name[0].isdigit():
+            safe_name = f"Strategy_{safe_name}"
+        else:
+            raise HTTPException(status_code=400, detail="Strategy name must be a valid identifier.")
+
+    code_str = request.code or ""
+    if len(code_str.encode("utf-8")) > MAX_CUSTOM_STRATEGY_BYTES:
+        raise HTTPException(status_code=413, detail="Strategy file exceeds 256 KB limit.")
+
+    validation = validate_strategy_ast(code_str)
+    if not validation.valid:
+        raise HTTPException(status_code=400, detail="; ".join(validation.errors))
+
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id)
+    file_location = ensure_within_directory(user_dir, os.path.join(user_dir, f"{safe_name}.py"))
+    try:
+        with open(file_location, "w", encoding="utf-8") as f:
+            f.write(code_str.rstrip() + "\n")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not save strategy: {str(e)}")
+
+    return {
+        "status": "success",
+        "name": safe_name,
+        "strategy_key": f"user_{current_user.id}/{safe_name}",
+        "message": f"Strategy '{safe_name}' saved successfully.",
+    }
+
 
 @router.post("/upload")
 async def upload_strategy(
     file: UploadFile = File(...),
-    current_user: models.User = Depends(deps.get_current_active_superuser),
+    current_user: models.User = Depends(deps.get_current_user),
 ):
+    """
+    Upload a custom `.py` Backtrader strategy into `custom/user_<id>/`.
+    Requires Pro, Enterprise, or Superuser; strictly AST-validated and size-capped.
+    """
+    check_custom_python_strategy_access(current_user)
+
     try:
         safe_filename = sanitize_filename(file.filename or "", allowed_extensions=(".py",))
+        safe_stem = sanitize_identifier(safe_filename.removesuffix(".py"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded strategy file is empty.")
+    if len(raw_bytes) > MAX_CUSTOM_STRATEGY_BYTES:
+        raise HTTPException(status_code=413, detail="Strategy file exceeds 256 KB limit.")
+
+    code_str = raw_bytes.decode("utf-8", errors="ignore")
+    validation = validate_strategy_ast(code_str)
+    if not validation.valid:
+        raise HTTPException(status_code=400, detail="; ".join(validation.errors))
+
     user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id)
-    file_location = ensure_within_directory(user_dir, os.path.join(user_dir, safe_filename))
+    final_filename = f"{safe_stem}.py"
+    file_location = ensure_within_directory(user_dir, os.path.join(user_dir, final_filename))
     try:
-        with open(file_location, "wb+") as file_object:
-            shutil.copyfileobj(file.file, file_object)
+        with open(file_location, "wb") as file_object:
+            file_object.write(raw_bytes)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not save file: {str(e)}")
-    
-    return {"filename": safe_filename, "message": "Strategy uploaded successfully."}
+
+    return {
+        "status": "success",
+        "name": safe_stem,
+        "filename": final_filename,
+        "strategy_key": f"user_{current_user.id}/{safe_stem}",
+        "message": f"Strategy '{safe_stem}' uploaded successfully.",
+    }
+
 
 @router.get("/standard-params")
 def get_standard_strategy_params(current_user: models.User = Depends(deps.get_current_user)):
     return STANDARD_STRATEGY_PARAMS
 
+
 @router.get("/catalog")
 def get_strategy_catalog(current_user: models.User = Depends(deps.get_current_user)):
-    """
-    Returns the categorized list of all available global strategies.
-    """
+    """Returns the categorized list of all available strategy builder templates."""
     return STRATEGY_CATALOG
+
 
 @router.get("/list")
 def get_all_strategies(current_user: models.User = Depends(deps.get_current_user)):
     """
-    Returns the combined list of 'Strategy Library' and 'Custom Strategies'.
+    Returns deduplicated built-in strategies PLUS ONLY the current user's own
+    custom strategies (dynamically scanned from disk; zero cross-tenant leakage).
     """
     try:
-        # STRATEGY_MAP থেকে সব কী (Key) নিয়ে লিস্ট তৈরি করা
         from app.strategies import STRATEGY_MAP
-        # এতে __init__.py তে যোগ করা সব নতুন স্ট্র্যাটেজি অটোমেটিক চলে আসবে
-        all_strategies = list(STRATEGY_MAP.keys())
-        
-        # বর্ণানুক্রমে সাজানো (Optional)
-        return sorted(all_strategies)
-
+        built_in = set(STRATEGY_MAP.keys())
+        user_custom = set(_list_user_custom_strategy_names(current_user.id))
+        return sorted(built_in | user_custom)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/source/{strategy_name}")
+
+@router.get("/source/{strategy_name:path}")
 def get_strategy_source(strategy_name: str, current_user: models.User = Depends(deps.get_current_user)):
+    decoded_name = unquote(strategy_name or "").strip()
+    if not decoded_name or "\x00" in decoded_name or ".." in decoded_name:
+        raise HTTPException(status_code=400, detail="Invalid strategy name")
+
     try:
-        try:
-            safe_stem = sanitize_identifier(strategy_name.removesuffix(".py"))
-            filename = f"{safe_stem}.py"
-            file_path = resolve_user_file_path(
-                UPLOAD_DIR,
-                current_user.id,
-                filename,
-                fallback_shared=True,
-                allowed_extensions=(".py",),
-            )
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid strategy name")
-        
-        # ১. স্ট্র্যাটেজি ম্যাপ থেকে লোড করা (Standard/Library Strategies)
-        if not os.path.exists(file_path):
-             from app.strategies import STRATEGY_MAP
-             if strategy_name in STRATEGY_MAP:
-                 strategy_class = STRATEGY_MAP[strategy_name]
-                 standard_params = {}
+        from app.strategies import STRATEGY_MAP
 
-                 if hasattr(strategy_class, 'params'):
-                     params_dict = {}
-                     if hasattr(strategy_class.params, '_getpairs'):
-                         params_dict = strategy_class.params._getpairs()
-                     elif isinstance(strategy_class.params, dict):
-                         params_dict = strategy_class.params
-                     elif isinstance(strategy_class.params, tuple):
-                         params_dict = dict(strategy_class.params)
-                     
-                     for key, val in params_dict.items():
-                         # ✅ ফিল্টার: ইন্টারনাল প্যারামিটার বাদ দেওয়া হচ্ছে
-                         if val is not None and key not in HIDDEN_PARAMS:
-                             standard_params[key] = generate_param_config(key, val)
+        # 1. Check user's own custom strategy file first (strictly isolated to current_user.id)
+        # Supports both plain "<name>" and scoped "user_<id>/<name>" strategy_key formats
+        file_path = None
+        lookup_stem = decoded_name
+        if "/" in decoded_name and "\\" not in decoded_name:
+            prefix, rest = decoded_name.split("/", 1)
+            if prefix.startswith("user_") and "/" not in rest:
+                if prefix != f"user_{current_user.id}":
+                    raise HTTPException(status_code=403, detail="Not authorized to access another user's strategy")
+                lookup_stem = rest
+            else:
+                lookup_stem = ""
 
-                 return {
-                     "code": f"# Strategy Library: {strategy_name}\n# This is a built-in strategy.",
-                     "inferred_params": standard_params
-                 }
-             
-             raise HTTPException(status_code=404, detail="Strategy file not found")
-            
-        # ২. কাস্টম ফাইল লোড করা
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            code = f.read()
+        if lookup_stem and "/" not in lookup_stem and "\\" not in lookup_stem:
+            try:
+                safe_stem = sanitize_identifier(lookup_stem.removesuffix(".py"))
+                candidate = resolve_user_file_path(
+                    UPLOAD_DIR,
+                    current_user.id,
+                    f"{safe_stem}.py",
+                    fallback_shared=False,
+                    allowed_extensions=(".py",),
+                )
+                if os.path.isfile(candidate):
+                    file_path = candidate
+            except ValueError:
+                file_path = None
 
-        extracted_params = {}
-        try:
-            raw_params_dict = parse_strategy_params(file_path)
-            for key, default_val in raw_params_dict.items():
-                if key not in HIDDEN_PARAMS: # কাস্টম ফাইলেও ফিল্টার অ্যাপ্লাই
-                    extracted_params[key] = generate_param_config(key, default_val)
-        except Exception as e:
-            pass
-            
-        return {
-            "code": code,
-            "inferred_params": extracted_params
-        }
-        
+        if file_path is not None:
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                code = f.read()
+
+            extracted_params = {}
+            try:
+                raw_params_dict = parse_strategy_params(file_path)
+                for key, default_val in raw_params_dict.items():
+                    if key not in HIDDEN_PARAMS:
+                        extracted_params[key] = generate_param_config(key, default_val)
+            except Exception:
+                pass
+
+            return {
+                "code": code,
+                "inferred_params": extracted_params,
+            }
+
+        # 2. Built-in Strategy Library lookup (supports names with spaces, parens, %, etc.)
+        if decoded_name in STRATEGY_MAP:
+            strategy_class = STRATEGY_MAP[decoded_name]
+            standard_params = {}
+
+            if hasattr(strategy_class, 'params'):
+                params_dict = {}
+                if hasattr(strategy_class.params, '_getpairs'):
+                    params_dict = strategy_class.params._getpairs()
+                elif isinstance(strategy_class.params, dict):
+                    params_dict = strategy_class.params
+                elif isinstance(strategy_class.params, tuple):
+                    params_dict = dict(strategy_class.params)
+
+                for key, val in params_dict.items():
+                    if val is not None and key not in HIDDEN_PARAMS:
+                        standard_params[key] = generate_param_config(key, val)
+
+            return {
+                "code": f"# Strategy Library: {decoded_name}\n# This is a built-in strategy.",
+                "inferred_params": standard_params,
+            }
+
+        raise HTTPException(status_code=404, detail="Strategy not found")
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File read error: {str(e)}")
 
 
-
-
-# --- Request Model ---
 class StrategyConfig(BaseModel):
     name: str
-    type: str  # 'crossover', 'oscillator', 'signal'
-    indicator: str  # 'SMA', 'RSI', 'EMA'
-    params: dict  # {'period': 14, 'fast': 10, ...}
+    type: str        # 'crossover', 'oscillator', 'signal', 'custom'
+    indicator: str   # 'SMA', 'RSI', 'EMA', etc.
+    params: dict = {}
+
 
 _ALLOWED_BUILDER_INDICATORS = {
-    "SMA", "EMA", "WMA", "RSI", "MACD", "ATR", "CCI", "ROC", "Momentum", "Stochastic", "BollingerBands"
+    "SMA", "EMA", "WMA", "DEMA", "TEMA", "KAMA", "SMMA",
+    "RSI", "MACD", "ATR", "CCI", "ROC", "Momentum",
+    "Stochastic", "BollingerBands", "ParabolicSAR", "ADX",
+    "WilliamsR", "Ichimoku", "SuperTrend",
 }
-_ALLOWED_BUILDER_TYPES = {"crossover", "oscillator", "signal"}
+_ALLOWED_BUILDER_TYPES = {"crossover", "oscillator", "signal", "custom"}
+
+
+def _build_strategy_python_code(clean_name: str, config: StrategyConfig, sanitized_params: dict) -> str:
+    ind = config.indicator
+    stype = config.type
+
+    # Ensure required defaults exist for every template so generated code never raises AttributeError
+    params = dict(sanitized_params)
+    if ind == "MACD":
+        params.setdefault("fast", params.pop("fast_period", 12))
+        params.setdefault("slow", params.pop("slow_period", 26))
+        params.setdefault("signal", params.pop("signal_period", 9))
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated MACD Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.macd = bt.indicators.MACD(self.data.close, period_me1=self.params.fast, period_me2=self.params.slow, period_signal=self.params.signal)\n"
+            "        self.crossover = bt.indicators.CrossOver(self.macd.macd, self.macd.signal)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.crossover > 0:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.crossover < 0:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if ind == "BollingerBands":
+        params.setdefault("period", 20)
+        params.setdefault("devfactor", params.pop("std_dev", 2.0))
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated Bollinger Bands Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.bb = bt.indicators.BollingerBands(self.data.close, period=self.params.period, devfactor=self.params.devfactor)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.data.close[0] < self.bb.lines.bot[0]:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.data.close[0] > self.bb.lines.mid[0]:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if ind == "ParabolicSAR":
+        params.setdefault("af", 0.02)
+        params.setdefault("afmax", 0.2)
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated Parabolic SAR Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.psar = bt.indicators.ParabolicSAR(af=self.params.af, afmax=self.params.afmax)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.data.close[0] > self.psar[0]:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.data.close[0] < self.psar[0]:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if ind == "ADX":
+        params.setdefault("period", 14)
+        params.setdefault("threshold", 25)
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated ADX Trend Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.adx = bt.indicators.ADX(self.data, period=self.params.period)\n"
+            "        self.plus_di = bt.indicators.PlusDirectionalIndicator(self.data, period=self.params.period)\n"
+            "        self.minus_di = bt.indicators.MinusDirectionalIndicator(self.data, period=self.params.period)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.adx[0] > self.params.threshold and self.plus_di[0] > self.minus_di[0]:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.adx[0] < self.params.threshold or self.minus_di[0] > self.plus_di[0]:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if ind == "Ichimoku":
+        params.setdefault("tenkan", 9)
+        params.setdefault("kijun", 26)
+        params.setdefault("senkou", 52)
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated Ichimoku Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.ichimoku = bt.indicators.Ichimoku(tenkan=self.params.tenkan, kijun=self.params.kijun, senkou=self.params.senkou)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.data.close[0] > self.ichimoku.l.senkou_span_a[0] and self.data.close[0] > self.ichimoku.l.senkou_span_b[0]:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.data.close[0] < self.ichimoku.l.kijun_sen[0]:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if ind in ("ATR", "SuperTrend"):
+        params.setdefault("period", 14 if ind == "ATR" else 10)
+        params.setdefault("multiplier", 3.0)
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated {ind} Strategy: {clean_name}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.atr = bt.indicators.ATR(self.data, period=self.params.period)\n"
+            "        self.sma = bt.indicators.SMA(self.data.close, period=20)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        upper_band = self.sma[0] + (self.atr[0] * self.params.multiplier)\n"
+            "        if not self.position:\n"
+            "            if self.data.close[0] > upper_band:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.data.close[0] < self.sma[0]:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if stype == 'crossover':
+        params.setdefault("fast", params.pop("fast_period", 10))
+        params.setdefault("slow", params.pop("slow_period", 30))
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated Strategy: {clean_name} | Crossover | {ind}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            f"        self.fast = bt.indicators.{ind}(self.data.close, period=self.params.fast)\n"
+            f"        self.slow = bt.indicators.{ind}(self.data.close, period=self.params.slow)\n"
+            "        self.crossover = bt.indicators.CrossOver(self.fast, self.slow)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            "            if self.crossover > 0:\n"
+            "                self.order = self.buy()\n"
+            "        elif self.crossover < 0:\n"
+            "            self.order = self.close()\n"
+        )
+
+    if stype == 'oscillator':
+        params.setdefault("period", 14)
+        if ind == "CCI":
+            params.setdefault("lower", -100)
+            params.setdefault("upper", 100)
+        elif ind == "WilliamsR":
+            params.setdefault("lower", -80)
+            params.setdefault("upper", -20)
+        elif ind == "Stochastic":
+            params.setdefault("lower", 20)
+            params.setdefault("upper", 80)
+        else:
+            params.setdefault("lower", 30)
+            params.setdefault("upper", 70)
+        data_arg = "self.data" if ind in ("Stochastic", "CCI", "WilliamsR") else "self.data.close"
+        line_expr = "self.ind.percK[0]" if ind == "Stochastic" else "self.ind[0]"
+        params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+        return (
+            "import backtrader as bt\n"
+            "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+            f"class {clean_name}(BaseStrategy):\n"
+            f"    '''Auto-generated Strategy: {clean_name} | Oscillator | {ind}'''\n"
+            f"    params = ({params_tuple},)\n\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            f"        self.ind = bt.indicators.{ind}({data_arg}, period=self.params.period)\n\n"
+            "    def next(self):\n"
+            "        if self.order:\n"
+            "            return\n"
+            "        if not self.position:\n"
+            f"            if {line_expr} < self.params.lower:\n"
+            "                self.order = self.buy()\n"
+            f"        elif {line_expr} > self.params.upper:\n"
+            "            self.order = self.close()\n"
+        )
+
+    # Default 'signal' (zero-line cross)
+    params.setdefault("period", 14)
+    params_tuple = ", ".join(f"({k!r}, {v!r})" for k, v in params.items())
+    return (
+        "import backtrader as bt\n"
+        "from app.strategies.base_strategy import BaseStrategy\n\n\n"
+        f"class {clean_name}(BaseStrategy):\n"
+        f"    '''Auto-generated Strategy: {clean_name} | Signal | {ind}'''\n"
+        f"    params = ({params_tuple},)\n\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.ind = bt.indicators.{ind}(self.data.close, period=self.params.period)\n"
+        "        self.crossover = bt.indicators.CrossOver(self.ind, 0.0)\n\n"
+        "    def next(self):\n"
+        "        if self.order:\n"
+        "            return\n"
+        "        if not self.position:\n"
+        "            if self.crossover > 0:\n"
+        "                self.order = self.buy()\n"
+        "        elif self.crossover < 0:\n"
+        "            self.order = self.close()\n"
+    )
+
 
 @router.post("/builder")
 async def build_strategy(config: StrategyConfig, current_user: models.User = Depends(deps.get_current_user)):
-    """
-    Builds a strategy python file from frontend configuration
-    """
+    """Builds a validated Backtrader strategy Python file from frontend configuration."""
     try:
         clean_name = sanitize_identifier(config.name.replace(" ", ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not clean_name.isidentifier():
-        raise HTTPException(status_code=400, detail="Strategy name must be a valid identifier")
+        raise HTTPException(status_code=400, detail="Strategy name must be a valid Python identifier")
     if config.indicator not in _ALLOWED_BUILDER_INDICATORS:
         raise HTTPException(status_code=400, detail=f"Unsupported indicator '{config.indicator}'")
     if config.type not in _ALLOWED_BUILDER_TYPES:
@@ -216,65 +569,23 @@ async def build_strategy(config: StrategyConfig, current_user: models.User = Dep
             raise HTTPException(status_code=400, detail=f"Parameter '{k}' must be numeric or boolean")
         sanitized_params[k] = v
 
+    code = _build_strategy_python_code(clean_name, config, sanitized_params)
+    validation = validate_strategy_ast(code)
+    if not validation.valid:
+        raise HTTPException(status_code=400, detail="; ".join(validation.errors))
+
     filename = f"{clean_name}.py"
     user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id)
     file_path = ensure_within_directory(user_dir, os.path.join(user_dir, filename))
-    
-    # 1. কোড টেমপ্লেট জেনারেট করা
-    code = f"""import backtrader as bt
-from app.strategies.base_strategy import BaseStrategy
 
-class {clean_name}(BaseStrategy):
-    '''
-    Auto-generated Strategy: {clean_name}
-    Type: {config.type.title()} | Indicator: {config.indicator}
-    '''
-    params = ("""
-    
-    # প্যারামস টিপল তৈরি
-    for k, v in sanitized_params.items():
-        code += f"({k!r}, {v!r}), "
-    code += ")\n\n"
-
-    # __init__ এবং next লজিক
-    code += "    def __init__(self):\\n"
-    code += "        super().__init__()\\n"
-    
-    if config.type == 'crossover':
-        code += f"        self.fast = bt.indicators.{config.indicator}(self.data.close, period=self.params.fast)\\n"
-        code += f"        self.slow = bt.indicators.{config.indicator}(self.data.close, period=self.params.slow)\\n"
-        code += "        self.crossover = bt.indicators.CrossOver(self.fast, self.slow)\\n\\n"
-        
-        code += "    def next(self):\\n"
-        code += "        if not self.position:\\n"
-        code += "            if self.crossover > 0: self.buy()\\n"
-        code += "        elif self.crossover < 0: self.close()\\n"
-
-    elif config.type == 'oscillator':
-        code += f"        self.ind = bt.indicators.{config.indicator}(self.data.close, period=self.params.period)\\n\\n"
-        
-        code += "    def next(self):\\n"
-        code += "        if not self.position:\\n"
-        code += "            if self.ind < self.params.lower: self.buy()\\n"
-        code += "        elif self.ind > self.params.upper: self.close()\\n"
-        
-    elif config.type == 'signal':
-        code += f"        self.ind = bt.indicators.{config.indicator}(self.data.close, period=self.params.period)\\n"
-        code += "        self.crossover = bt.indicators.CrossOver(self.ind, 0.0)\\n\\n"
-        
-        code += "    def next(self):\\n"
-        code += "        if not self.position:\\n"
-        code += "            if self.crossover > 0: self.buy()\\n"
-        code += "        elif self.crossover < 0: self.close()\\n"
-
-    # 2. ফাইল সেভ করা
     try:
-        with open(file_path, "w") as f:
+        with open(file_path, "w", encoding="utf-8") as f:
             f.write(code)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save strategy: {str(e)}")
 
-    return {"message": "Strategy created successfully!", "filename": filename}
+    return {"message": "Strategy created successfully!", "filename": filename, "name": clean_name}
+
 
 # --- Visual Strategy Builder Endpoints ---
 
@@ -283,133 +594,134 @@ async def compile_visual_strategy(
     config: VisualStrategyConfig,
     current_user: models.User = Depends(deps.get_current_user),
 ):
-    """
-    Compiles a visual strategy configuration into Python code.
-    """
     try:
-        # Convert Pydantic model to dict for the compiler
-        config_dict = config.dict()
-        code = compile_visual_to_python(config_dict, class_name=config.nodes[0].data.get("label", "VisualStrategy").replace(" ", "") if config.nodes else "VisualStrategy")
+        config_dict = config.model_dump()
+        class_name = (
+            config.nodes[0].data.get("label", "VisualStrategy").replace(" ", "")
+            if config.nodes
+            else "VisualStrategy"
+        )
+        code = compile_visual_to_python(config_dict, class_name=class_name)
+        validation = validate_strategy_ast(code)
+        if not validation.valid:
+            raise HTTPException(status_code=400, detail="; ".join(validation.errors))
         return {"code": code}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.post("/visual/save")
-async def save_visual_strategy(name: str, config: VisualStrategyConfig, current_user: models.User = Depends(deps.get_current_user)):
-    """
-    Saves a visual strategy:
-    1. Compiles and saves as .py file
-    2. Saves the visual configuration as .json file
-    """
+async def save_visual_strategy(
+    name: str,
+    config: VisualStrategyConfig,
+    current_user: models.User = Depends(deps.get_current_user),
+):
     try:
         clean_name = sanitize_identifier(name.replace(" ", "_"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    
-    # 1. Compile Code
+
     try:
-        config_dict = config.dict()
+        config_dict = config.model_dump()
         code = compile_visual_to_python(config_dict, class_name=clean_name)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Compilation failed: {e}")
 
+    validation = validate_strategy_ast(code)
+    if not validation.valid:
+        raise HTTPException(status_code=400, detail=f"Validation failed: {'; '.join(validation.errors)}")
+
     user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id)
-
-    # 2. Save .py file
     py_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{clean_name}.py"))
-    try:
-        with open(py_path, "w") as f:
-            f.write(code)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save Python file: {e}")
-
-    # 3. Save .json file (Visual Config)
     json_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{clean_name}.json"))
+
     try:
-        with open(json_path, "w") as f:
+        with open(py_path, "w", encoding="utf-8") as f:
+            f.write(code)
+        with open(json_path, "w", encoding="utf-8") as f:
             json.dump(config_dict, f, indent=4)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save JSON config: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to save strategy files: {e}")
 
     return {"message": "Strategy saved successfully", "filename": clean_name}
 
+
 @router.get("/visual/{name}")
 async def get_visual_strategy(name: str, current_user: models.User = Depends(deps.get_current_user)):
-    """
-    Retrieves the visual configuration for a stored strategy.
-    """
     try:
         clean_name = sanitize_identifier(name.replace(".py", "").replace(".json", ""))
         json_path = resolve_user_file_path(
             UPLOAD_DIR,
             current_user.id,
             f"{clean_name}.json",
-            fallback_shared=True,
+            fallback_shared=False,
             allowed_extensions=(".json",),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    
+
     if not os.path.exists(json_path):
         raise HTTPException(status_code=404, detail="Visual configuration not found")
-        
+
     try:
-        with open(json_path, "r") as f:
+        with open(json_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load configuration: {e}")
+
 
 @router.post("/visual/validate")
 async def validate_visual_strategy(
     config: VisualStrategyConfig,
     current_user: models.User = Depends(deps.get_current_user),
 ):
-    """
-    Validates the strategy logic by dry-run compilation and basic syntax checks.
-    """
     try:
-        # 1. Compile
-        config_dict = config.dict()
+        config_dict = config.model_dump()
         code = compile_visual_to_python(config_dict)
-        
-        # 2. Syntax Check
+        validation = validate_strategy_ast(code)
+        if not validation.valid:
+            return {"valid": False, "message": "; ".join(validation.errors)}
         compile(code, "<string>", "exec")
-        
-        return {"valid": True, "message": "Strategy is valid"}
+        return {"valid": True, "message": "Strategy is valid", "code": code}
     except SyntaxError as e:
         return {"valid": False, "message": f"Syntax Error: {e.msg} at line {e.lineno}"}
     except Exception as e:
         return {"valid": False, "message": f"Validation Error: {str(e)}"}
 
-@router.post("/visual/generate")
+
+@router.post(
+    "/visual/generate",
+    dependencies=[Depends(rate_limit_by_ip("strategies_ai_generate", max_requests=15, window_seconds=60))],
+)
 async def generate_visual_strategy_endpoint(
     request: GenerateRequest,
     current_user: models.User = Depends(deps.get_current_user),
 ):
-    """
-    Generates a visual strategy layout from a text prompt using AI.
-    """
     from app.core.quotas import check_and_increment_ai_quota
     check_and_increment_ai_quota(current_user)
     try:
-        data = ai_service.generate_visual_strategy(request.prompt)
-        return data
+        return ai_service.generate_visual_strategy(request.prompt)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/generate", response_model=AIStrategyConfig)
+
+@router.post(
+    "/generate",
+    response_model=AIStrategyConfig,
+    dependencies=[Depends(rate_limit_by_ip("strategies_ai_generate", max_requests=15, window_seconds=60))],
+)
 async def generate_strategy_config_endpoint(
     request: GenerateRequest,
     current_user: models.User = Depends(deps.get_current_user),
 ):
-    """
-    Generates a trading strategy configuration from a natural language prompt.
-    """
     from app.core.quotas import check_and_increment_ai_quota
     check_and_increment_ai_quota(current_user)
     try:
-        config = await ai_service.generate_strategy_config(request.prompt)
-        return config
+        return await ai_service.generate_strategy_config(request.prompt)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

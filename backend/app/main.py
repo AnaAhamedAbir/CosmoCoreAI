@@ -138,99 +138,139 @@ class EndpointFilter(logging.Filter):
 
 async def subscribe_to_redis_logs():
     print("📡 Listening to Redis Log Stream...")
-    redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-    pubsub = redis.pubsub()
-    await pubsub.subscribe("bot_logs")
+    while True:
+        redis = None
+        pubsub = None
+        try:
+            redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+            pubsub = redis.pubsub()
+            await pubsub.subscribe("bot_logs")
 
-    try:
-        async for message in pubsub.listen():
-            if message["type"] == "message":
+            async for message in pubsub.listen():
+                if message["type"] == "message":
+                    try:
+                        payload = json.loads(message["data"])
+                        target_channel = payload.get("channel")
+                        log_data = payload.get("data")
+                        if target_channel and target_channel.startswith("logs_") and target_channel != "logs_backend":
+                            await manager.broadcast_to_symbol(target_channel, log_data)
+                        elif target_channel == "logs_backend":
+                            await manager.broadcast_to_symbol("logs_admin", log_data)
+                    except Exception as e:
+                        print(f"Log Forward Error: {e}")
+        except asyncio.CancelledError:
+            print("Redis Subscriber Task Cancelled.")
+            raise
+        except Exception as e:
+            print(f"Redis Log Subscriber Error (reconnecting in 3s): {e}")
+            await asyncio.sleep(3)
+        finally:
+            if pubsub is not None:
                 try:
-                    payload = json.loads(message["data"])
-                    target_channel = payload.get("channel")
-                    log_data = payload.get("data")
-                    
-                    # 1. Worker Logs Forwarding
-                    if target_channel and target_channel.startswith("logs_") and target_channel != "logs_backend":
-                         await manager.broadcast_to_symbol(target_channel, log_data)
-                    
-                    # 2. Backend System Logs Forwarding (Admin-only isolated channel)
-                    elif target_channel == "logs_backend":
-                        await manager.broadcast_to_symbol("logs_admin", log_data)
-
-                except Exception as e:
-                    print(f"Log Forward Error: {e}")
-    except asyncio.CancelledError:
-        print("Redis Subscriber Task Cancelled.")
-    finally:
-        await redis.close()
+                    await pubsub.close()
+                except Exception:
+                    pass
+            if redis is not None:
+                try:
+                    await redis.close()
+                except Exception:
+                    pass
 
 async def subscribe_to_task_updates():
     print("📡 Listening to Redis Task Updates...")
-    redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-    pubsub = redis.pubsub()
-    await pubsub.subscribe("task_updates")
+    while True:
+        redis = None
+        pubsub = None
+        try:
+            redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+            pubsub = redis.pubsub()
+            await pubsub.subscribe("task_updates")
 
-    try:
-        async for message in pubsub.listen():
-            if message["type"] == "message":
-                try:
-                    data = json.loads(message["data"])
-                    task_type = data.get("task_type") or data.get("type")
-                    if task_type == "TRAINING_VISUALIZER":
-                        viz_payload = data.get("data") if "data" in data else data.get("payload")
-                        if isinstance(viz_payload, str):
-                            try:
-                                viz_payload = json.loads(viz_payload)
-                            except Exception:
-                                continue
-                        if not isinstance(viz_payload, dict):
-                            viz_payload = data
-                        uid = data.get("user_id")
-                        target_channel = (
-                            f"training_visualizer_user_{int(uid)}"
-                            if uid is not None
-                            else "training_visualizer"
+            async for message in pubsub.listen():
+                if message["type"] == "message":
+                    try:
+                        data = json.loads(message["data"])
+                        task_type = data.get("task_type") or data.get("type")
+                        if task_type == "TRAINING_VISUALIZER":
+                            viz_payload = data.get("data") if "data" in data else data.get("payload")
+                            if isinstance(viz_payload, str):
+                                try:
+                                    viz_payload = json.loads(viz_payload)
+                                except Exception:
+                                    continue
+                            if not isinstance(viz_payload, dict):
+                                viz_payload = data
+                            uid = data.get("user_id")
+                            target_channel = (
+                                f"training_visualizer_user_{int(uid)}"
+                                if uid is not None
+                                else "training_visualizer"
+                            )
+                            await manager.broadcast(viz_payload, target_channel)
+                            continue
+                        await manager.broadcast_status(
+                            task_type=data.get("task_type"),
+                            task_id=data.get("task_id"),
+                            status=data.get("status"),
+                            progress=data.get("progress"),
+                            data=data.get("data"),
+                            features=data.get("features", []),
+                            user_id=data.get("user_id"),
                         )
-                        await manager.broadcast(viz_payload, target_channel)
-                        continue
-                    # data expected format: { "task_type":..., "task_id":..., "status":..., "progress":..., "data":... }
-                    await manager.broadcast_status(
-                        task_type=data.get("task_type"),
-                        task_id=data.get("task_id"),
-                        status=data.get("status"),
-                        progress=data.get("progress"),
-                        data=data.get("data"),
-                        features=data.get("features", []),
-                        user_id=data.get("user_id"),
-                    )
-                except Exception as e:
-                    print(f"Task Update Forward Error: {e}")
-    except asyncio.CancelledError:
-        print("Task Update Subscriber Cancelled.")
-    finally:
-        await redis.close()
+                    except Exception as e:
+                        print(f"Task Update Forward Error: {e}")
+        except asyncio.CancelledError:
+            print("Task Update Subscriber Cancelled.")
+            raise
+        except Exception as e:
+            print(f"Task Update Redis Error (reconnecting in 3s): {e}")
+            await asyncio.sleep(3)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.close()
+                except Exception:
+                    pass
+            if redis is not None:
+                try:
+                    await redis.close()
+                except Exception:
+                    pass
 
 async def subscribe_to_block_trades():
     print("📡 Listening to Block Trade Stream...")
-    redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-    pubsub = redis.pubsub()
-    await pubsub.subscribe("block_trade_stream")
+    while True:
+        redis = None
+        pubsub = None
+        try:
+            redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+            pubsub = redis.pubsub()
+            await pubsub.subscribe("block_trade_stream")
 
-    try:
-        async for message in pubsub.listen():
-            if message["type"] == "message":
+            async for message in pubsub.listen():
+                if message["type"] == "message":
+                    try:
+                        data = json.loads(message["data"])
+                        await manager.broadcast(data, "block_trades")
+                    except Exception as e:
+                        print(f"Block Trade Forward Error: {e}")
+        except asyncio.CancelledError:
+            print("Block Trade Subscriber Cancelled.")
+            raise
+        except Exception as e:
+            print(f"Block Trade Redis Error (reconnecting in 3s): {e}")
+            await asyncio.sleep(3)
+        finally:
+            if pubsub is not None:
                 try:
-                    data = json.loads(message["data"])
-                    # Directly broadcast to "block_trades" channel
-                    # Frontend will subscribe to this channel via /ws/block_trades endpoint
-                    await manager.broadcast(data, "block_trades")
-                except Exception as e:
-                    print(f"Block Trade Forward Error: {e}")
-    except asyncio.CancelledError:
-        print("Block Trade Subscriber Cancelled.")
-    finally:
-        await redis.close()
+                    await pubsub.close()
+                except Exception:
+                    pass
+            if redis is not None:
+                try:
+                    await redis.close()
+                except Exception:
+                    pass
 
 
 async def subscribe_to_system_alerts():

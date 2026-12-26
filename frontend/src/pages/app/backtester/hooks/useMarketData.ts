@@ -7,124 +7,204 @@ export const useMarketData = () => {
     const { showToast } = useToast();
     const [exchanges, setExchanges] = useState<string[]>([]);
     const [markets, setMarkets] = useState<string[]>([]);
-    const { globalExchange: selectedExchange, setGlobalExchange: setSelectedExchange, globalSymbol: symbol, setGlobalSymbol: setSymbol } = useMarketStore();
+    const {
+        globalExchange: selectedExchange,
+        setGlobalExchange: setSelectedExchange,
+        globalSymbol: symbol,
+        setGlobalSymbol: setSymbol,
+    } = useMarketStore();
     const [isLoadingMarkets, setIsLoadingMarkets] = useState(false);
 
     // Sync States
     const [isSyncing, setIsSyncing] = useState(false);
     const [syncProgress, setSyncProgress] = useState(0);
-    const [syncStatusText, setSyncStatusText] = useState("Initializing connection...");
+    const [syncStatusText, setSyncStatusText] = useState('Initializing connection...');
+    const syncWsRef = useRef<WebSocket | null>(null);
+    const syncCompletedToastRef = useRef(false);
+
+    // Keep latest store values in refs to preserve user's persisted selections on mount
+    const selectedExchangeRef = useRef(selectedExchange);
+    selectedExchangeRef.current = selectedExchange;
+    const symbolRef = useRef(symbol);
+    symbolRef.current = symbol;
 
     // Initial Data Fetching
     useEffect(() => {
+        let cancelled = false;
         const initData = async () => {
             try {
                 const exList = await getExchangeList();
+                if (cancelled || !Array.isArray(exList)) return;
                 setExchanges(exList);
-                if (exList.length > 0) setSelectedExchange(exList[0]);
-            } catch (e) { console.error(e); }
+                const currentEx = selectedExchangeRef.current;
+                if (exList.length > 0 && (!currentEx || !exList.includes(currentEx))) {
+                    setSelectedExchange(exList[0]);
+                }
+            } catch (e) {
+                console.error(e);
+            }
         };
         initData();
-    }, []);
+        return () => {
+            cancelled = true;
+        };
+    }, [setSelectedExchange]);
 
     // Load Markets when Exchange Changes
     useEffect(() => {
+        let cancelled = false;
         const loadMarkets = async () => {
             if (!selectedExchange) return;
             setIsLoadingMarkets(true);
             try {
                 const pairs = await getExchangeMarkets(selectedExchange);
+                if (cancelled || !Array.isArray(pairs)) return;
                 setMarkets(pairs);
-                const defaultPair = pairs.includes('BTC/USDT') ? 'BTC/USDT' : pairs[0];
-                setSymbol(defaultPair || '');
-            } catch (error) { showToast('Failed to load market pairs', 'error'); }
-            finally { setIsLoadingMarkets(false); }
+                const currentSym = symbolRef.current;
+                if (!currentSym || !pairs.includes(currentSym)) {
+                    const defaultPair = pairs.includes('BTC/USDT') ? 'BTC/USDT' : pairs[0];
+                    setSymbol(defaultPair || '');
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    showToast('Failed to load market pairs', 'error');
+                }
+            } finally {
+                if (!cancelled) setIsLoadingMarkets(false);
+            }
         };
         loadMarkets();
-    }, [selectedExchange]);
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedExchange, setSymbol, showToast]);
 
-    // WebSocket Connection for Sync Progress
+    // WebSocket Connection for Sync Progress (strictly scoped to active sync lifecycle)
     useEffect(() => {
+        if (!isSyncing) {
+            if (syncWsRef.current) {
+                try {
+                    syncWsRef.current.close(1000, 'Sync finished');
+                } catch { /* ignore */ }
+                syncWsRef.current = null;
+            }
+            return;
+        }
+
         let ws: WebSocket | null = null;
-        let reconnectTimeout: NodeJS.Timeout;
+        let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+        let isDisposed = false;
 
         const connectWebSocket = () => {
-            if (!isSyncing) return;
+            if (isDisposed) return;
 
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const host = window.location.hostname;
-            // Port fallback if strict CSP or different port
-            const port = '8000';
+            const host = window.location.host;
             const safeSymbol = symbol ? symbol.replace('/', '') : 'BTCUSDT';
-            const wsUrl = `${protocol}//${host}:${port}/ws/market-data/${safeSymbol}`;
+            const wsUrl = `${protocol}//${host}/ws/market-data/${encodeURIComponent(safeSymbol)}`;
 
-            console.log("Connecting to Sync WS:", wsUrl);
             ws = new WebSocket(wsUrl);
+            syncWsRef.current = ws;
 
             ws.onopen = () => {
-                console.log("✅ Connected to Sync WS");
-                setSyncStatusText("Connected. Fetching data...");
+                if (isDisposed) {
+                    ws?.close(1000);
+                    return;
+                }
+                setSyncStatusText('Connected. Fetching data...');
             };
 
             ws.onmessage = (event) => {
+                if (isDisposed) return;
                 try {
                     const data = JSON.parse(event.data);
-                    if (data.type === "sync_progress") {
-                        setSyncProgress(data.percent || 0);
-                        setSyncStatusText(data.status || "Syncing data...");
+                    if (data.type === 'sync_progress') {
+                        const pct = typeof data.percent === 'number' ? data.percent : 0;
+                        setSyncProgress(pct);
+                        setSyncStatusText(data.status || 'Syncing data...');
 
-                        if (data.percent >= 100) {
-                            setTimeout(() => {
-                                setIsSyncing(false);
+                        if (pct >= 100) {
+                            isDisposed = true;
+                            try {
+                                ws?.close(1000, 'Sync complete');
+                            } catch { /* ignore */ }
+                            syncWsRef.current = null;
+                            setIsSyncing(false);
+                            if (!syncCompletedToastRef.current) {
+                                syncCompletedToastRef.current = true;
                                 showToast('Data Sync Completed Successfully!', 'success');
-                            }, 1500);
+                            }
                         }
                     }
-                } catch (err) {
-                    console.warn("WS Message Parse Error", err);
+                } catch {
+                    // Ignore unrelated market frames
                 }
             };
 
-            ws.onerror = (event) => {
-                console.error("WS Error (Market Data):", event);
-                setSyncStatusText("Connection issue, retrying...");
+            ws.onerror = () => {
+                if (isDisposed) return;
+                setSyncStatusText('Syncing in progress...');
             };
 
             ws.onclose = (event) => {
-                console.log(`Market Data WS closed: ${event.code}`);
-                if (isSyncing && event.code !== 1000) {
+                if (syncWsRef.current === ws) {
+                    syncWsRef.current = null;
+                }
+                if (!isDisposed && event.code !== 1000) {
                     reconnectTimeout = setTimeout(connectWebSocket, 3000);
                 }
             };
         };
 
-        if (isSyncing) {
-            connectWebSocket();
-        }
+        connectWebSocket();
 
         return () => {
-            if (ws) ws.close();
+            isDisposed = true;
             if (reconnectTimeout) clearTimeout(reconnectTimeout);
+            if (ws) {
+                try {
+                    ws.close(1000, 'Cleanup');
+                } catch { /* ignore */ }
+            }
+            if (syncWsRef.current === ws) {
+                syncWsRef.current = null;
+            }
         };
-    }, [isSyncing, symbol]);
+    }, [isSyncing, symbol, showToast]);
 
     const handleSyncData = async (timeframe: string, startDate: string, endDate: string) => {
+        if (!symbol) {
+            showToast('Please select a market pair first.', 'error');
+            return;
+        }
+        syncCompletedToastRef.current = false;
         setIsSyncing(true);
         setSyncProgress(0);
-        setSyncStatusText("Initiating Sync Request...");
+        setSyncStatusText('Initiating Sync Request...');
 
         try {
-            const response = await syncMarketData(symbol, timeframe, startDate, endDate);
-            if (response.status === 'error') {
-                showToast(`Sync Failed: ${response.message}`, 'error');
-                setIsSyncing(false);
+            const response = await syncMarketData(symbol, timeframe, startDate, endDate, selectedExchange);
+            if (response?.status === 'error') {
+                showToast(`Sync Failed: ${response.message || 'Unknown error'}`, 'error');
             } else {
-                showToast(`Sync started for ${symbol}...`, 'info');
+                setSyncProgress(100);
+                if (!syncCompletedToastRef.current) {
+                    syncCompletedToastRef.current = true;
+                    showToast(`Data Sync Completed for ${symbol}!`, 'success');
+                }
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error(error);
-            showToast('Failed to initiate sync.', 'error');
+            const detail = error?.response?.data?.detail || 'Failed to sync market data.';
+            showToast(String(detail), 'error');
+        } finally {
             setIsSyncing(false);
+            if (syncWsRef.current) {
+                try {
+                    syncWsRef.current.close(1000, 'Sync finished');
+                } catch { /* ignore */ }
+                syncWsRef.current = null;
+            }
         }
     };
 
@@ -139,6 +219,6 @@ export const useMarketData = () => {
         isSyncing,
         syncProgress,
         syncStatusText,
-        handleSyncData
+        handleSyncData,
     };
 };

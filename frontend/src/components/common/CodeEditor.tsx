@@ -1,18 +1,57 @@
 import React, { useRef, useEffect } from 'react';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 
-const pythonKeywords = [
+const pythonKeywordSet = new Set([
     'def', 'return', 'import', 'from', 'class', 'if', 'else', 'elif', 'for', 'while', 'in', 'and', 'or', 'not', 'is', 'None', 'True', 'False', 'with', 'as', 'try', 'except', 'finally', 'raise', 'assert', 'del', 'global', 'nonlocal', 'lambda', 'pass', 'yield'
-];
+]);
+
+const escapeHtml = (str: string) =>
+    str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// Single-pass tokenizer so generated <span class="..."> markup is never re-tokenized
+const TOKEN_REGEX =
+    /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#[^\n]*|\/\/[^\n]*)|\b(\d+(?:\.\d+)?)\b|\b([a-zA-Z_]\w*)\b/g;
 
 const highlightSyntax = (code: string) => {
-    return code
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') // HTML escape
-        .replace(/(\/\/.*$|#.*$)/gm, '<span class="token-comment">$1</span>') // Comments (supports // and #)
-        .replace(/('.*?'|".*?")/g, '<span class="token-string">$1</span>') // Strings
-        .replace(new RegExp(`\\b(${pythonKeywords.join('|')})\\b`, 'g'), '<span class="token-keyword">$1</span>') // Keywords
-        .replace(/\b(\d+\.?\d*)\b/g, '<span class="token-number">$1</span>') // Numbers
-        .replace(/([a-zA-Z_]\w*)\s*(?=\()/g, '<span class="token-function">$1</span>'); // Function names before parentheses
+    const src = code ?? '';
+    let result = '';
+    let lastIndex = 0;
+
+    for (const match of src.matchAll(TOKEN_REGEX)) {
+        const idx = match.index ?? 0;
+        if (idx > lastIndex) {
+            result += escapeHtml(src.slice(lastIndex, idx));
+        }
+
+        const [full, strTok, commentTok, numTok, identTok] = match;
+        if (strTok !== undefined) {
+            result += `<span class="token-string">${escapeHtml(strTok)}</span>`;
+        } else if (commentTok !== undefined) {
+            result += `<span class="token-comment">${escapeHtml(commentTok)}</span>`;
+        } else if (numTok !== undefined) {
+            result += `<span class="token-number">${escapeHtml(numTok)}</span>`;
+        } else if (identTok !== undefined) {
+            if (pythonKeywordSet.has(identTok)) {
+                result += `<span class="token-keyword">${escapeHtml(identTok)}</span>`;
+            } else {
+                const nextChar = src.slice(idx + full.length).match(/^\s*\(/);
+                if (nextChar) {
+                    result += `<span class="token-function">${escapeHtml(identTok)}</span>`;
+                } else {
+                    result += escapeHtml(identTok);
+                }
+            }
+        } else {
+            result += escapeHtml(full);
+        }
+
+        lastIndex = idx + full.length;
+    }
+
+    if (lastIndex < src.length) {
+        result += escapeHtml(src.slice(lastIndex));
+    }
+    return result;
 };
 
 

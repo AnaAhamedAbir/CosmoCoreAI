@@ -30,23 +30,27 @@ class FoundryBacktestRequest(BaseModel):
     code: Optional[str] = None
     symbol: str = "BTC/USDT"
     timeframe: str = "1h"
-    initial_cash: float = 10000.0
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     params: Dict[str, Any] = Field(default_factory=dict)
     custom_data_file: Optional[str] = None
-    commission: float = 0.001
-    slippage: float = 0.0
-    leverage: float = 1.0
-    stop_loss: float = 0.0
-    take_profit: float = 0.0
-    trailing_stop: float = 0.0
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
+    stop_loss: float = Field(0.0, ge=0.0, le=100.0)
+    take_profit: float = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: float = Field(0.0, ge=0.0, le=100.0)
 
 
 class FoundryOptParamRange(BaseModel):
     start: float
     end: float
-    step: float
+    step: float = Field(..., gt=0)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.end < self.start:
+            raise ValueError("Parameter range 'end' must be greater than or equal to 'start'")
 
 
 class FoundryOptimizeRequest(BaseModel):
@@ -54,19 +58,19 @@ class FoundryOptimizeRequest(BaseModel):
     code: Optional[str] = None
     symbol: str = "BTC/USDT"
     timeframe: str = "1h"
-    initial_cash: float = 10000.0
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     params: Dict[str, FoundryOptParamRange]
     method: str = "grid"
-    population_size: int = 20
-    generations: int = 5
+    population_size: int = Field(20, ge=4, le=200)
+    generations: int = Field(5, ge=1, le=50)
     opt_target: str = "sharpe"
-    min_trades: int = 3
-    commission: float = 0.001
-    slippage: float = 0.0
-    leverage: float = 1.0
+    min_trades: int = Field(3, ge=0, le=10000)
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
     custom_data_file: Optional[str] = None
-    stop_loss: float = 0.0
-    take_profit: float = 0.0
-    trailing_stop: float = 0.0
+    stop_loss: float = Field(0.0, ge=0.0, le=100.0)
+    take_profit: float = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: float = Field(0.0, ge=0.0, le=100.0)

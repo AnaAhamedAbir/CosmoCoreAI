@@ -67,11 +67,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg ca-c
 # Copy all backend files
 COPY . .
 
-# Fix line endings for prestart.sh (Windows compatibility)
-RUN sed -i 's/\r$//' /app/prestart.sh
+# Fix line endings and permissions for prestart.sh (Windows/Linux compatibility)
+RUN sed -i 's/\r$//' /app/prestart.sh && chmod +x /app/prestart.sh
 
 # Expose port
 EXPOSE 8000
 
-# Command to run the app
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+# Run safe idempotent migrations via prestart.sh on API container startup
+# (Celery workers/beat override `command:` in docker-compose.yml so only backend runs migrations)
+CMD ["bash", "-c", "bash /app/prestart.sh && uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 65"]

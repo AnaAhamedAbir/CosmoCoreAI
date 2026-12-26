@@ -1,107 +1,188 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { buildAuthenticatedWsUrl } from '@/utils/wsAuth';
 
-interface SocketMessage {
-    type: 'BACKTEST' | 'DOWNLOAD' | 'OPTIMIZE' | 'BATCH' | 'Task';
-    task_id: string;
-    status: 'pending' | 'processing' | 'completed' | 'failed' | 'Revoked' | 'REVOKED';
-    progress: number;
+export interface SocketMessage {
+    type?: 'BACKTEST' | 'DOWNLOAD' | 'OPTIMIZE' | 'BATCH' | 'WFA' | 'Task' | string;
+    task_id?: string;
+    status?: string;
+    progress?: number;
     payload?: any;
-    data?: any; // To support both payload and data keys just in case
+    data?: any;
 }
 
-export const useBacktestSocket = () => {
-    const [isConnected, setIsConnected] = useState(false);
-    const [lastMessage, setLastMessage] = useState<SocketMessage | null>(null);
-    const socketRef = useRef<WebSocket | null>(null);
-    const reconnectTimeout = useRef<NodeJS.Timeout | null>(null);
-    const isUnmountedRef = useRef(false);
+type MessageListener = (msg: SocketMessage) => void;
+type ConnectionListener = (connected: boolean) => void;
 
-    // Connection Logic
-    const connect = useCallback(async () => {
-        if (isUnmountedRef.current) return;
-        // Prevent multiple connections
+/**
+ * Shared singleton WebSocket manager for `/ws/backtest`.
+ * Prevents duplicate WebSocket connections when multiple hooks
+ * (`useBacktestExecution`, `useDownloadData`, etc.) mount simultaneously,
+ * and keeps a tiny recent-message ring buffer so fast task completions
+ * arriving before `setTaskId()` are never dropped.
+ */
+class SharedBacktestSocket {
+    private ws: WebSocket | null = null;
+    private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    private isConnecting = false;
+    private connected = false;
+    private subscriberCount = 0;
+    private messageListeners = new Set<MessageListener>();
+    private connectionListeners = new Set<ConnectionListener>();
+    private recentMessagesByTask = new Map<string, SocketMessage>();
+
+    public isConnected(): boolean {
+        return this.connected;
+    }
+
+    public getLatestForTask(taskId: string): SocketMessage | null {
+        return this.recentMessagesByTask.get(taskId) ?? null;
+    }
+
+    public subscribe(onMessage: MessageListener, onConnection: ConnectionListener): () => void {
+        this.messageListeners.add(onMessage);
+        this.connectionListeners.add(onConnection);
+        this.subscriberCount += 1;
+
+        onConnection(this.connected);
+        this.ensureConnected();
+
+        return () => {
+            this.messageListeners.delete(onMessage);
+            this.connectionListeners.delete(onConnection);
+            this.subscriberCount = Math.max(0, this.subscriberCount - 1);
+
+            if (this.subscriberCount === 0) {
+                this.teardown();
+            }
+        };
+    }
+
+    private setConnected(val: boolean) {
+        if (this.connected === val) return;
+        this.connected = val;
+        this.connectionListeners.forEach((cb) => cb(val));
+    }
+
+    private scheduleReconnect(delayMs = 3000) {
+        if (this.subscriberCount === 0) return;
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.ensureConnected();
+        }, delayMs);
+    }
+
+    private async ensureConnected() {
+        if (this.subscriberCount === 0 || this.isConnecting) return;
         if (
-            socketRef.current &&
-            (socketRef.current.readyState === WebSocket.OPEN ||
-                socketRef.current.readyState === WebSocket.CONNECTING)
+            this.ws &&
+            (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
         ) {
             return;
         }
 
-        const wsUrl = await buildAuthenticatedWsUrl('/ws/backtest');
-        if (!wsUrl || isUnmountedRef.current) return;
+        this.isConnecting = true;
+        try {
+            const wsUrl = await buildAuthenticatedWsUrl('/ws/backtest');
+            if (this.subscriberCount === 0) return;
 
-        console.log("🔌 Connecting to Backtest WebSocket...");
-        const ws = new WebSocket(wsUrl);
-        socketRef.current = ws;
-
-        ws.onopen = () => {
-            if (isUnmountedRef.current) {
-                ws.close();
+            if (!wsUrl) {
+                // Token might be refreshing or momentarily unavailable — retry instead of permanently giving up.
+                this.setConnected(false);
+                this.scheduleReconnect(3000);
                 return;
             }
-            console.log('✅ Backtest WS Connected');
-            setIsConnected(true);
-        };
 
-        ws.onmessage = (event) => {
-            if (isUnmountedRef.current) return;
-            try {
-                const data: SocketMessage = JSON.parse(event.data);
-                // Payload might be in 'data' or 'payload' key based on backend implementation
-                // Our backend sends "data", but frontend spec had "payload". Let's normalize.
-                if (data.data && !data.payload) {
-                    data.payload = data.data;
+            const ws = new WebSocket(wsUrl);
+            this.ws = ws;
+
+            ws.onopen = () => {
+                if (this.subscriberCount === 0) {
+                    ws.close();
+                    return;
                 }
-                setLastMessage(data);
-            } catch (e) {
-                console.error('WS Parse Error:', e);
-            }
-        };
+                this.setConnected(true);
+            };
 
-        ws.onclose = () => {
-            if (socketRef.current === ws) {
-                socketRef.current = null;
-            }
-            if (isUnmountedRef.current) return;
-            console.log('❌ Backtest WS Disconnected. Reconnecting in 3s...');
-            setIsConnected(false);
+            ws.onmessage = (event) => {
+                if (this.subscriberCount === 0) return;
+                try {
+                    const data: SocketMessage = JSON.parse(event.data);
+                    if (data && data.data !== undefined && data.payload === undefined) {
+                        data.payload = data.data;
+                    }
+                    if (data?.task_id) {
+                        this.recentMessagesByTask.set(data.task_id, data);
+                        if (this.recentMessagesByTask.size > 30) {
+                            const oldestKey = this.recentMessagesByTask.keys().next().value;
+                            if (oldestKey) this.recentMessagesByTask.delete(oldestKey);
+                        }
+                    }
+                    this.messageListeners.forEach((cb) => cb(data));
+                } catch (e) {
+                    console.error('Backtest WS Parse Error:', e);
+                }
+            };
 
-            // Clear existing timeout if any
-            if (reconnectTimeout.current) clearTimeout(reconnectTimeout.current);
-            reconnectTimeout.current = setTimeout(connect, 3000);
-        };
+            ws.onclose = () => {
+                if (this.ws === ws) {
+                    this.ws = null;
+                }
+                this.setConnected(false);
+                if (this.subscriberCount > 0) {
+                    this.scheduleReconnect(3000);
+                }
+            };
 
-        ws.onerror = (err) => {
-            if (isUnmountedRef.current) return;
-            console.error("Backtest WS Error:", err);
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.close(); // Trigger onclose
-            }
-        };
-    }, []);
-
-    useEffect(() => {
-        isUnmountedRef.current = false;
-        connect();
-        return () => {
-            isUnmountedRef.current = true;
-            if (reconnectTimeout.current) clearTimeout(reconnectTimeout.current);
-            const ws = socketRef.current;
-            socketRef.current = null;
-            if (ws) {
+            ws.onerror = (err) => {
+                if (this.subscriberCount === 0) return;
+                console.error('Backtest WS Error:', err);
                 if (ws.readyState === WebSocket.OPEN) {
                     ws.close();
-                } else if (ws.readyState === WebSocket.CONNECTING) {
-                    ws.onopen = () => ws.close();
-                    ws.onmessage = null;
-                    ws.onerror = null;
-                    ws.onclose = null;
                 }
-            }
-        };
-    }, [connect]);
+            };
+        } finally {
+            this.isConnecting = false;
+        }
+    }
 
-    return { isConnected, lastMessage };
+    private teardown() {
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        const ws = this.ws;
+        this.ws = null;
+        this.setConnected(false);
+        if (ws) {
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.close();
+            } else if (ws.readyState === WebSocket.CONNECTING) {
+                ws.onopen = () => ws.close();
+                ws.onmessage = null;
+                ws.onerror = null;
+                ws.onclose = null;
+            }
+        }
+    }
+}
+
+export const sharedBacktestSocket = new SharedBacktestSocket();
+
+export const useBacktestSocket = () => {
+    const [isConnected, setIsConnected] = useState<boolean>(() => sharedBacktestSocket.isConnected());
+    const [lastMessage, setLastMessage] = useState<SocketMessage | null>(null);
+
+    useEffect(() => {
+        return sharedBacktestSocket.subscribe(
+            (msg) => setLastMessage(msg),
+            (connected) => setIsConnected(connected)
+        );
+    }, []);
+
+    return {
+        isConnected,
+        lastMessage,
+        getLatestForTask: (taskId: string) => sharedBacktestSocket.getLatestForTask(taskId),
+    };
 };

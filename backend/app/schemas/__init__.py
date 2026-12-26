@@ -1,5 +1,5 @@
-from pydantic import BaseModel, EmailStr
-from typing import Optional, Dict, Any, List
+from pydantic import BaseModel, EmailStr, Field, model_validator
+from typing import Optional, Dict, Any, List, Literal
 from datetime import datetime
 
 # --- User Schemas ---
@@ -128,30 +128,38 @@ class BacktestRequest(BaseModel):
     timeframe: str
     secondary_timeframe: Optional[str] = None
     strategy: str
-    initial_cash: float = 10000.0
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     params: Dict[str, Any] = {}
     custom_data_file: Optional[str] = None
-    commission: float = 0.001
-    slippage: float = 0.0
-    leverage: float = 1.0
-    stop_loss: Optional[float] = 0.0
-    take_profit: Optional[float] = 0.0
-    trailing_stop: Optional[float] = 0.0
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
+    stop_loss: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    take_profit: Optional[float] = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: Optional[float] = Field(0.0, ge=0.0, le=100.0)
     indicator_id: Optional[int] = None
-    position_sizing: str = "percent"
-    position_size_value: float = 90.0
-    direction: str = "both"
+    position_sizing: Literal["percent", "fixed_usd", "risk_percent"] = "percent"
+    position_size_value: float = Field(90.0, gt=0, le=1e12)
+    direction: Literal["both", "long", "short"] = "both"
 
 class BatchBacktestRequest(BaseModel):
     symbol: str
     timeframe: str
-    initial_cash: float = 10000.0
+    secondary_timeframe: Optional[str] = None
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
-    commission: float = 0.001
-    slippage: float = 0.0
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
+    stop_loss: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    take_profit: Optional[float] = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    position_sizing: Literal["percent", "fixed_usd", "risk_percent"] = "percent"
+    position_size_value: float = Field(90.0, gt=0, le=1e12)
+    direction: Literal["both", "long", "short"] = "both"
     strategies: Optional[List[str]] = None 
     custom_data_file: Optional[str] = None
 
@@ -161,57 +169,63 @@ class GenerateStrategyRequest(BaseModel):
 class OptimizationParam(BaseModel):
     start: float
     end: float
-    step: float
+    step: float = Field(..., gt=0)
+
+    @model_validator(mode="after")
+    def _validate_range(self):
+        if self.end < self.start:
+            raise ValueError("Optimization parameter 'end' must be >= 'start'")
+        return self
 
 class OptimizationRequest(BaseModel):
     symbol: str
     timeframe: str
     strategy: str
-    initial_cash: float = 10000.0
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     params: Dict[str, OptimizationParam]
     method: str = "grid"
-    population_size: int = 50
-    generations: int = 10
-    commission: float = 0.001
-    slippage: float = 0.0
-    leverage: float = 1.0
+    population_size: int = Field(50, ge=4, le=200)
+    generations: int = Field(10, ge=1, le=50)
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
     opt_target: str = "profit"
-    min_trades: int = 5
+    min_trades: int = Field(5, ge=0, le=10000)
     custom_data_file: Optional[str] = None
-    stop_loss: Optional[float] = 0.0
-    take_profit: Optional[float] = 0.0
-    trailing_stop: Optional[float] = 0.0
-    position_sizing: str = "percent"
-    position_size_value: float = 90.0
-    direction: str = "both"
+    stop_loss: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    take_profit: Optional[float] = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    position_sizing: Literal["percent", "fixed_usd", "risk_percent"] = "percent"
+    position_size_value: float = Field(90.0, gt=0, le=1e12)
+    direction: Literal["both", "long", "short"] = "both"
 
 class WalkForwardRequest(BaseModel):
     symbol: str
     timeframe: str
     strategy: str
-    initial_cash: float = 10000.0
+    initial_cash: float = Field(10000.0, gt=0, le=1e12)
     params: Dict[str, Any]
     start_date: str
     end_date: str
-    train_window_days: int = 90
-    test_window_days: int = 30
+    train_window_days: int = Field(90, ge=1, le=3650)
+    test_window_days: int = Field(30, ge=1, le=3650)
     method: str = "grid"
-    population_size: int = 20
-    generations: int = 5
-    commission: float = 0.001
-    slippage: float = 0.0
-    leverage: float = 1.0
+    population_size: int = Field(20, ge=4, le=200)
+    generations: int = Field(5, ge=1, le=50)
+    commission: float = Field(0.001, ge=0.0, le=0.5)
+    slippage: float = Field(0.0, ge=0.0, le=0.5)
+    leverage: float = Field(1.0, ge=1.0, le=125.0)
     opt_target: str = "profit"
-    min_trades: int = 5
+    min_trades: int = Field(5, ge=0, le=10000)
     custom_data_file: Optional[str] = None
-    stop_loss: Optional[float] = 0.0
-    take_profit: Optional[float] = 0.0
-    trailing_stop: Optional[float] = 0.0
-    position_sizing: str = "percent"
-    position_size_value: float = 90.0
-    direction: str = "both"
+    stop_loss: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    take_profit: Optional[float] = Field(0.0, ge=0.0, le=10000.0)
+    trailing_stop: Optional[float] = Field(0.0, ge=0.0, le=100.0)
+    position_sizing: Literal["percent", "fixed_usd", "risk_percent"] = "percent"
+    position_size_value: float = Field(90.0, gt=0, le=1e12)
+    direction: Literal["both", "long", "short"] = "both"
 
 class DownloadRequest(BaseModel):
     exchange: str

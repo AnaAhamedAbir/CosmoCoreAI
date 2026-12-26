@@ -241,9 +241,25 @@ def _emit_backtest_notification(
         pass
 
 
-@celery_app.task(bind=True)
+def _parse_iso_dt_safe(val):
+    if not val:
+        return None
+    try:
+        from datetime import datetime as _dt, timezone as _tz
+        s = str(val).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        parsed = _dt.fromisoformat(s)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(_tz.utc).replace(tzinfo=None)
+        return parsed
+    except Exception:
+        return None
+
+
+@celery_app.task(bind=True, soft_time_limit=300, time_limit=360)
 def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, initial_cash: float, params: dict, start_date: str = None, end_date: str = None, custom_data_file: str = None, commission: float = 0.001, slippage: float = 0.0, leverage: float = 1.0, secondary_timeframe: str = None, stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0, indicator_id: int = None, position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both", user_id: int = None):
-    from app.services.backtest_engine import BacktestEngine
+    from app.services.backtest_engine import BacktestEngine, sanitize_json_value
     from app.services.report_generator import generate_report
     db = _new_db()
     engine = BacktestEngine()
@@ -257,13 +273,10 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
                 state='PROGRESS',
                 meta={'percent': percent, 'status': 'Running Strategy...'}
             )
-            publish_task_status('BACKTEST', self.request.id, 'processing', percent)
-
-            if percent % 10 == 0:
-                print(f"⏳ Backtest Progress: {percent}%", flush=True)
+            publish_task_status('BACKTEST', self.request.id, 'processing', percent, user_id=user_id)
 
     try:
-        publish_task_status('BACKTEST', self.request.id, 'processing', 0)
+        publish_task_status('BACKTEST', self.request.id, 'processing', 0, user_id=user_id)
         result = engine.run(
             db=db,
             symbol=symbol,
@@ -288,11 +301,24 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
             direction=direction,
             user_id=user_id,
         )
-        if result.get("status") == "success":
-            generate_report(self.request.id, result.get("daily_returns", "{}"), symbol, timeframe)
+        result = sanitize_json_value(result)
+        is_ok = isinstance(result, dict) and result.get("status") == "success"
+
+        if is_ok:
+            if result.get("daily_returns"):
+                report_path = generate_report(
+                    self.request.id,
+                    result.get("daily_returns"),
+                    symbol,
+                    timeframe,
+                    format="pdf",
+                    user_id=user_id,
+                )
+                if report_path:
+                    result["report_file"] = os.path.basename(report_path)
+
             if user_id:
                 try:
-                    from datetime import datetime
                     from app.models.backtest import Backtest
                     adv = result.get("advanced_metrics") or {}
                     rec = Backtest(
@@ -300,8 +326,8 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
                         strategy=strategy_name,
                         symbol=symbol,
                         timeframe=timeframe,
-                        start_date=datetime.fromisoformat(start_date) if start_date else None,
-                        end_date=datetime.fromisoformat(end_date) if end_date else None,
+                        start_date=_parse_iso_dt_safe(start_date),
+                        end_date=_parse_iso_dt_safe(end_date),
                         initial_cash=float(initial_cash or 0),
                         final_equity=float(result.get("final_value") or 0),
                         profit_percent=float(result.get("profit_percent") or 0),
@@ -315,10 +341,39 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
                     db.commit()
                 except Exception:
                     db.rollback()
+        else:
+            err_msg = (result.get("error") or result.get("message") or "Backtest failed") if isinstance(result, dict) else "Backtest failed"
+            result = {"status": "error", "error": str(err_msg), "message": str(err_msg)}
+            if user_id:
+                try:
+                    from app.models.backtest import Backtest
+                    rec = Backtest(
+                        owner_id=user_id,
+                        strategy=strategy_name,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        start_date=_parse_iso_dt_safe(start_date),
+                        end_date=_parse_iso_dt_safe(end_date),
+                        initial_cash=float(initial_cash or 0),
+                        final_equity=float(initial_cash or 0),
+                        profit_percent=0.0,
+                        max_drawdown=0.0,
+                        win_rate=0.0,
+                        sharpe_ratio=0.0,
+                        status="FAILED",
+                        task_id=self.request.id,
+                    )
+                    db.add(rec)
+                    db.commit()
+                except Exception:
+                    db.rollback()
 
         print_pretty_result(result)
-        publish_task_status('BACKTEST', self.request.id, 'completed', 100, result)
-        is_ok = result.get("status") == "success"
+        if is_ok:
+            publish_task_status('BACKTEST', self.request.id, 'completed', 100, result, user_id=user_id)
+        else:
+            publish_task_status('BACKTEST', self.request.id, 'failed', 0, result, user_id=user_id)
+
         profit_pct = result.get("profit_percent", 0)
         _emit_backtest_notification(
             user_id=user_id,
@@ -326,7 +381,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
             message=(
                 f"Strategy: {strategy_name} ({timeframe}) | Return: {profit_pct}%"
                 if is_ok
-                else f"Strategy: {strategy_name} ({timeframe}) | Error: {result.get('message') or 'Backtest failed'}"
+                else f"Strategy: {strategy_name} ({timeframe}) | Error: {result.get('message') or result.get('error') or 'Backtest failed'}"
             ),
             success=is_ok,
             meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
@@ -337,7 +392,8 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
     except Exception as e:
         import traceback
         print(f"❌ Backtest Error Traceback:\n{traceback.format_exc()}", flush=True)
-        publish_task_status('BACKTEST', self.request.id, 'failed', 0, {"error": str(e)})
+        err_payload = {"status": "error", "error": str(e), "message": str(e)}
+        publish_task_status('BACKTEST', self.request.id, 'failed', 0, err_payload, user_id=user_id)
         _emit_backtest_notification(
             user_id=user_id,
             title=f"Backtest Failed: {symbol}",
@@ -346,31 +402,24 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
             meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
             dedup_key=f"bt_fail:{self.request.id}" if self.request.id else None,
         )
-        return {"status": "error", "message": str(e)}
+        return err_payload
         
     finally:
         db.close()
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, soft_time_limit=900, time_limit=960)
 def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str, initial_cash: float, params: dict, start_date: str = None, end_date: str = None, method="grid", population_size=50, generations=10, commission: float = 0.001, slippage: float = 0.0, leverage: float = 1.0, opt_target: str = "profit", min_trades: int = 5, custom_data_file: str = None, stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0, position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both", user_id: int = None):
-    from app.services.backtest_engine import BacktestEngine
+    from app.services.backtest_engine import BacktestEngine, sanitize_json_value
     db = _new_db()
     engine = BacktestEngine()
     
     def on_progress(percent, meta=None):
-        if meta is None: meta = {}
+        if meta is None:
+            meta = {}
+        meta = sanitize_json_value(meta)
         current = meta.get('current', 0)
         total = meta.get('total', 0)
         best_profit = meta.get('best_profit', 0)
-
-        print_custom_progress_bar(
-            percent, 
-            prefix=f"🧬 OPTIMIZING", 
-            suffix=f"[Iter: {current}/{total} | Best: {best_profit}%]"
-        )
-
-        if percent == 100:
-            print("\n✅ Optimization Completed!") 
 
         self.update_state(
             state='PROGRESS',
@@ -379,10 +428,10 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
                 'total': total,
                 'percent': percent,
                 'status': 'Processing',
-                'best_profit': meta.get('best_profit', 0)
+                'best_profit': best_profit
             }
         )
-        publish_task_status('OPTIMIZE', self.request.id, 'processing', percent, data=meta)
+        publish_task_status('OPTIMIZE', self.request.id, 'processing', percent, data=meta, user_id=user_id)
 
     def check_abort():
         try:
@@ -394,7 +443,6 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
         return False
 
     try:
-        print(f"🔄 Starting Optimization for {strategy_name} on {symbol}...")
         results = engine.optimize(
             db=db,
             symbol=symbol,
@@ -423,13 +471,29 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
             direction=direction,
             user_id=user_id,
         )
+        results = sanitize_json_value(results)
         
         try:
             r = utils.get_redis_client()
             r.delete(f"abort_task:{self.request.id}")
-        except: pass
+        except Exception:
+            pass
 
-        publish_task_status('OPTIMIZE', self.request.id, 'completed', 100, results)
+        if isinstance(results, dict) and (results.get("status") == "error" or "error" in results):
+            err_msg = results.get("error") or results.get("message") or "Optimization failed"
+            err_payload = {"status": "error", "error": str(err_msg), "message": str(err_msg)}
+            publish_task_status('OPTIMIZE', self.request.id, 'failed', 0, err_payload, user_id=user_id)
+            _emit_backtest_notification(
+                user_id=user_id,
+                title=f"Optimization Failed: {symbol}",
+                message=f"Strategy: {strategy_name} ({timeframe}) | Error: {str(err_msg)[:200]}",
+                success=False,
+                meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
+                dedup_key=f"opt_fail:{self.request.id}" if self.request.id else None,
+            )
+            return err_payload
+
+        publish_task_status('OPTIMIZE', self.request.id, 'completed', 100, results, user_id=user_id)
         _emit_backtest_notification(
             user_id=user_id,
             title=f"Optimization Completed: {symbol}",
@@ -444,7 +508,8 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
         print(f"\n❌ Optimization Error: {e}", flush=True)
         import traceback
         traceback.print_exc()
-        publish_task_status('OPTIMIZE', self.request.id, 'failed', 0, {"error": str(e)})
+        err_payload = {"status": "error", "error": str(e), "message": str(e)}
+        publish_task_status('OPTIMIZE', self.request.id, 'failed', 0, err_payload, user_id=user_id)
         _emit_backtest_notification(
             user_id=user_id,
             title=f"Optimization Failed: {symbol}",
@@ -453,30 +518,32 @@ def run_optimization_task(self, symbol: str, timeframe: str, strategy_name: str,
             meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
             dedup_key=f"opt_fail:{self.request.id}" if self.request.id else None,
         )
-        return {"status": "error", "message": str(e)}
+        return err_payload
         
     finally:
         db.close()
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, soft_time_limit=900, time_limit=960)
 def run_walk_forward_task(self, symbol, timeframe, strategy_name, initial_cash, params, start_date, end_date, 
                           train_window_days, test_window_days, method, population_size, generations, 
                           commission, slippage, leverage, opt_target='profit', min_trades=2,
                           custom_data_file=None, stop_loss=0.0, take_profit=0.0, trailing_stop=0.0,
                           position_sizing='percent', position_size_value=90.0, direction='both', user_id: int = None):
     
+    from app.services.backtest_engine import BacktestEngine, sanitize_json_value
+
     def progress_callback(percent, meta=None):
+        safe_meta = sanitize_json_value(meta or {})
         self.update_state(
             state='PROGRESS',
             meta={
                 'percent': percent,
-                'status': meta.get('status', 'Processing...') if meta else 'Processing...',
-                'current_equity': meta.get('current_equity', 0) if meta else 0
+                'status': safe_meta.get('status', 'Processing...'),
+                'current_equity': safe_meta.get('current_equity', 0)
             }
         )
-        publish_task_status('WFA', self.request.id, 'processing', percent, data=meta)
+        publish_task_status('WFA', self.request.id, 'processing', percent, data=safe_meta, user_id=user_id)
 
-    from app.services.backtest_engine import BacktestEngine
     db = _new_db()
     engine = BacktestEngine()
     
@@ -498,33 +565,37 @@ def run_walk_forward_task(self, symbol, timeframe, strategy_name, initial_cash, 
             progress_callback=progress_callback,
             user_id=user_id,
         )
+        result = sanitize_json_value(result)
         
-        if result.get("status") == "success":
-             publish_task_status('WFA', self.request.id, 'completed', 100, result)
-             _emit_backtest_notification(
-                 user_id=user_id,
-                 title=f"Walk-Forward Completed: {symbol}",
-                 message=f"Strategy: {strategy_name} ({timeframe}) | WFA completed successfully.",
-                 success=True,
-                 meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
-                 dedup_key=f"wfa:{self.request.id}" if self.request.id else None,
-             )
+        if isinstance(result, dict) and result.get("status") == "success":
+            publish_task_status('WFA', self.request.id, 'completed', 100, result, user_id=user_id)
+            _emit_backtest_notification(
+                user_id=user_id,
+                title=f"Walk-Forward Completed: {symbol}",
+                message=f"Strategy: {strategy_name} ({timeframe}) | WFA completed successfully.",
+                success=True,
+                meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
+                dedup_key=f"wfa:{self.request.id}" if self.request.id else None,
+            )
         else:
-             publish_task_status('WFA', self.request.id, 'failed', 0, result)
-             _emit_backtest_notification(
-                 user_id=user_id,
-                 title=f"Walk-Forward Failed: {symbol}",
-                 message=f"Strategy: {strategy_name} ({timeframe}) | Error: {result.get('message') or 'WFA failed'}",
-                 success=False,
-                 meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
-                 dedup_key=f"wfa_fail:{self.request.id}" if self.request.id else None,
-             )
+            err_msg = (result.get("error") or result.get("message") or "WFA failed") if isinstance(result, dict) else "WFA failed"
+            result = {"status": "error", "error": str(err_msg), "message": str(err_msg)}
+            publish_task_status('WFA', self.request.id, 'failed', 0, result, user_id=user_id)
+            _emit_backtest_notification(
+                user_id=user_id,
+                title=f"Walk-Forward Failed: {symbol}",
+                message=f"Strategy: {strategy_name} ({timeframe}) | Error: {str(err_msg)[:200]}",
+                success=False,
+                meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
+                dedup_key=f"wfa_fail:{self.request.id}" if self.request.id else None,
+            )
              
         return result
 
     except Exception as e:
         print(f"❌ WFA Task Error: {e}", flush=True)
-        publish_task_status('WFA', self.request.id, 'failed', 0, {"error": str(e)})
+        err_payload = {"status": "error", "error": str(e), "message": str(e)}
+        publish_task_status('WFA', self.request.id, 'failed', 0, err_payload, user_id=user_id)
         _emit_backtest_notification(
             user_id=user_id,
             title=f"Walk-Forward Failed: {symbol}",
@@ -533,114 +604,150 @@ def run_walk_forward_task(self, symbol, timeframe, strategy_name, initial_cash, 
             meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "strategy": strategy_name},
             dedup_key=f"wfa_fail:{self.request.id}" if self.request.id else None,
         )
-        return {"status": "error", "message": str(e)}
+        return err_payload
         
     finally:
         db.close()
 
-@celery_app.task(bind=True)
-def run_batch_backtest_task(self, symbol: str, timeframe: str, initial_cash: float, strategies: list = None, start_date: str = None, end_date: str = None, commission: float = 0.001, slippage: float = 0.0, custom_data_file: str = None, user_id: int = None):
-    from app.services.backtest_engine import BacktestEngine
+@celery_app.task(bind=True, soft_time_limit=900, time_limit=960)
+def run_batch_backtest_task(
+    self,
+    symbol: str,
+    timeframe: str,
+    initial_cash: float,
+    strategies: list = None,
+    start_date: str = None,
+    end_date: str = None,
+    commission: float = 0.001,
+    slippage: float = 0.0,
+    custom_data_file: str = None,
+    leverage: float = 1.0,
+    secondary_timeframe: str = None,
+    stop_loss: float = 0.0,
+    take_profit: float = 0.0,
+    trailing_stop: float = 0.0,
+    position_sizing: str = "percent",
+    position_size_value: float = 90.0,
+    direction: str = "both",
+    user_id: int = None,
+):
+    from app.services.backtest_engine import BacktestEngine, sanitize_json_value
     from app.strategies import STRATEGY_MAP
     db = _new_db()
     engine = BacktestEngine()
-    
     results = []
     errors = []
-    
-    if strategies and len(strategies) > 0:
-        available_strategies = [s for s in strategies if s in STRATEGY_MAP]
-        if not available_strategies:
-            available_strategies = list(STRATEGY_MAP.keys())
-    else:
-        available_strategies = list(STRATEGY_MAP.keys())
 
-    total = len(available_strategies)
-    print(f"🚀 Starting Batch Task for {total} strategies on {symbol}")
-
-    r = utils.get_redis_client()
-
-    for i, strategy_name in enumerate(available_strategies):
-        if r.exists(f"abort_task:{self.request.id}"):
-            print(f"🛑 Batch Task Aborted by User at {strategy_name}")
-            publish_task_status('BATCH', self.request.id, 'REVOKED', 0, {"message": "Batch testing stopped."})
-            return {"status": "Revoked", "message": "Stopped by user"}
-
-        current_progress = int((i / total) * 100)
-        print(f"🔄 [{i+1}/{total}] Testing {strategy_name}... ({current_progress}%)", flush=True)
-
-        self.update_state(
-            state='PROGRESS',
-            meta={
-                'current': i + 1,
-                'total': total,
-                'percent': current_progress,
-                'status': f"Testing {strategy_name}..."
-            }
+    try:
+        # Preload OHLCV dataset ONCE for all strategies in the batch
+        shared_df, load_err, _, _ = engine._load_ohlcv_dataframe(
+            db=db,
+            symbol=symbol,
+            timeframe=timeframe,
+            start_date=start_date,
+            end_date=end_date,
+            custom_data_file=custom_data_file,
+            user_id=user_id,
         )
-        publish_task_status('BATCH', self.request.id, 'processing', current_progress)
-        
-        time.sleep(0.1) 
+        if load_err or shared_df is None:
+            err_payload = {"status": "error", "error": load_err or "Insufficient data", "message": load_err or "Insufficient data"}
+            publish_task_status('BATCH', self.request.id, 'failed', 0, err_payload, user_id=user_id)
+            return err_payload
 
-        try:
-            result = engine.run(
-                db=db,
-                symbol=symbol,
-                timeframe=timeframe,
-                strategy_name=strategy_name,
-                initial_cash=initial_cash,
-                params={}, 
-                start_date=start_date,
-                end_date=end_date,
-                custom_data_file=custom_data_file,
-                commission=commission,
-                slippage=slippage
-            )
-            
-            if result.get("status") != "success":
-                error_msg = result.get("message") or result.get("error") or "Unknown error occurred"
-                errors.append({"strategy": strategy_name, "error": str(error_msg)})
-                print(f"⚠️ Batch Skip {strategy_name}: {error_msg}")
-            else:
-                metrics = result.get('advanced_metrics', {})
-                summary = {
-                    "strategy": strategy_name,
-                    "profit_percent": clean_metric(result.get("profit_percent")),
-                    "total_trades": result.get("total_trades", 0),
-                    "final_value": clean_metric(result.get("final_value")),
-                    "win_rate": clean_metric(metrics.get('win_rate')),
-                    "max_drawdown": clean_metric(metrics.get('max_drawdown')),
-                    "sharpe_ratio": clean_metric(metrics.get('sharpe'))
+        if strategies and len(strategies) > 0:
+            available_strategies = list(dict.fromkeys(strategies))
+        else:
+            available_strategies = list(STRATEGY_MAP.keys())
+
+        total = len(available_strategies)
+        r = utils.get_redis_client()
+
+        for i, strategy_name in enumerate(available_strategies):
+            if r.exists(f"abort_task:{self.request.id}"):
+                publish_task_status('BATCH', self.request.id, 'REVOKED', 0, {"message": "Batch testing stopped."}, user_id=user_id)
+                return {"status": "Revoked", "message": "Stopped by user"}
+
+            current_progress = int((i / max(1, total)) * 100)
+            self.update_state(
+                state='PROGRESS',
+                meta={
+                    'current': i + 1,
+                    'total': total,
+                    'percent': current_progress,
+                    'status': f"Testing {strategy_name}..."
                 }
-                results.append(summary)
-                
-        except Exception as e:
-            print(f"❌ Batch Error for {strategy_name}: {e}")
-            errors.append({"strategy": strategy_name, "error": str(e)})
+            )
+            publish_task_status('BATCH', self.request.id, 'processing', current_progress, user_id=user_id)
 
-    db.close()
-    
-    results.sort(key=lambda x: x['profit_percent'], reverse=True)
-    
-    print(f"✅ Batch Task Completed! Scanned {len(results)} strategies.")
+            try:
+                result = engine.run(
+                    db=db,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    strategy_name=strategy_name,
+                    initial_cash=initial_cash,
+                    params={},
+                    start_date=start_date,
+                    end_date=end_date,
+                    custom_data_file=None,
+                    commission=commission,
+                    slippage=slippage,
+                    leverage=leverage,
+                    secondary_timeframe=secondary_timeframe,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                    trailing_stop=trailing_stop,
+                    position_sizing=position_sizing,
+                    position_size_value=position_size_value,
+                    direction=direction,
+                    df_data=shared_df,
+                    user_id=user_id,
+                )
 
-    final_result = {
-        "status": "completed",
-        "symbol": symbol,
-        "total_tested": total,
-        "results": results,
-        "errors": errors
-    }
-    publish_task_status('BATCH', self.request.id, 'completed', 100, final_result)
-    _emit_backtest_notification(
-        user_id=user_id,
-        title=f"Batch Backtest Completed: {symbol}",
-        message=f"Tested {len(results)}/{total} strategies on {symbol} ({timeframe}).",
-        success=True,
-        meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "tested": len(results), "total": total},
-        dedup_key=f"batch:{self.request.id}" if self.request.id else None,
-    )
-    return final_result
+                if not isinstance(result, dict) or result.get("status") != "success":
+                    error_msg = (result.get("message") or result.get("error") or "Unknown error occurred") if isinstance(result, dict) else "Unknown error"
+                    errors.append({"strategy": strategy_name, "error": str(error_msg)})
+                else:
+                    metrics = result.get('advanced_metrics', {})
+                    trade_a = result.get('trade_analysis', {})
+                    results.append({
+                        "strategy": strategy_name,
+                        "profit_percent": clean_metric(result.get("profit_percent")),
+                        "total_trades": result.get("total_trades", 0),
+                        "final_value": clean_metric(result.get("final_value")),
+                        "win_rate": clean_metric(trade_a.get('win_rate', metrics.get('win_rate'))),
+                        "max_drawdown": clean_metric(metrics.get('max_drawdown')),
+                        "sharpe_ratio": clean_metric(metrics.get('sharpe')),
+                    })
+            except Exception as e:
+                errors.append({"strategy": strategy_name, "error": str(e)})
+
+        results.sort(key=lambda x: x['profit_percent'], reverse=True)
+        final_result = sanitize_json_value({
+            "status": "completed",
+            "symbol": symbol,
+            "total_tested": total,
+            "results": results,
+            "errors": errors,
+        })
+        publish_task_status('BATCH', self.request.id, 'completed', 100, final_result, user_id=user_id)
+        _emit_backtest_notification(
+            user_id=user_id,
+            title=f"Batch Backtest Completed: {symbol}",
+            message=f"Tested {len(results)}/{total} strategies on {symbol} ({timeframe}).",
+            success=True,
+            meta={"task_id": self.request.id, "symbol": symbol, "timeframe": timeframe, "tested": len(results), "total": total},
+            dedup_key=f"batch:{self.request.id}" if self.request.id else None,
+        )
+        return final_result
+
+    except Exception as e:
+        err_payload = {"status": "error", "error": str(e), "message": str(e)}
+        publish_task_status('BATCH', self.request.id, 'failed', 0, err_payload, user_id=user_id)
+        return err_payload
+
+    finally:
+        db.close()
 
 @celery_app.task(bind=True)
 def run_live_bot_task(self, bot_id: int):
@@ -722,219 +829,295 @@ def safe_parse_date(exchange, date_str):
         except:
             return None
 
-@celery_app.task(bind=True)
-def download_candles_task(self, exchange_id, symbol, timeframe, start_date, end_date=None):
+@celery_app.task(bind=True, soft_time_limit=1800, time_limit=1860)
+def download_candles_task(self, exchange_id, symbol, timeframe, start_date, end_date=None, user_id: int = None):
+    from app.core.storage_isolation import (
+        ensure_within_directory,
+        get_user_scoped_dir,
+        sanitize_filename,
+        sanitize_identifier,
+    )
+
+    def _fail(msg: str):
+        payload = {"status": "failed", "error": msg, "message": msg}
+        publish_task_status('DOWNLOAD', self.request.id, 'failed', 0, payload, user_id=user_id)
+        return payload
+
+    exchange = None
     try:
         import ccxt
         from tqdm import tqdm
+
         if exchange_id not in ccxt.exchanges:
-            return {"status": "failed", "error": f"Exchange {exchange_id} not found"}
-            
+            return _fail(f"Exchange {exchange_id} not found")
+
         exchange_class = getattr(ccxt, exchange_id)
         exchange = exchange_class({
-            'enableRateLimit': True, 'options': {'adjustForTimeDifference': True},
+            'enableRateLimit': True,
+            'options': {'adjustForTimeDifference': True},
             'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
             'timeout': 10000,
         })
         redis_client = get_redis_client()
-        
-        safe_symbol = symbol.replace('/', '-')
-        filename = f"{exchange_id}_{safe_symbol}_{timeframe}.csv"
-        save_path = f"{DATA_FEED_DIR}/{filename}"
-        
+
+        safe_ex = sanitize_identifier(str(exchange_id))
+        safe_symbol = sanitize_identifier(str(symbol).replace('/', '-'))
+        safe_tf = sanitize_identifier(str(timeframe))
+        filename = sanitize_filename(f"{safe_ex}_{safe_symbol}_{safe_tf}.csv", allowed_extensions=(".csv",))
+        target_dir = get_user_scoped_dir(DATA_FEED_DIR, user_id, create=True) if user_id else DATA_FEED_DIR
+        os.makedirs(target_dir, exist_ok=True)
+        save_path = ensure_within_directory(target_dir, os.path.join(target_dir, filename))
+
         since = safe_parse_date(exchange, start_date)
         if since is None:
-            return {"status": "failed", "error": f"Invalid start_date format: {start_date}"}
-        
+            return _fail(f"Invalid start_date format: {start_date}")
+
         if end_date:
             end_ts = safe_parse_date(exchange, end_date)
             if end_ts is None:
-                return {"status": "failed", "error": f"Invalid end_date format: {end_date}"}
-        else:
-            end_ts = exchange.milliseconds()
-
-        if os.path.exists(save_path):
-            with open(save_path, 'r') as f:
-                lines = f.readlines()
-                if len(lines) > 1:
-                    last_line = lines[-1].strip().split(',')
-                    try:
-                        last_ts_obj = datetime.strptime(last_line[0], "%Y-%m-%d %H:%M:%S")
-                        last_ts = int(last_ts_obj.timestamp() * 1000)
-                        if last_ts:
-                            since = last_ts + 1
-                            print(f"🔄 Resuming {symbol} download from {last_line[0]}")
-                    except: pass
-
-        total_duration = end_ts - since
-        if total_duration <= 0:
-             return {"status": "completed", "message": "Data is already up to date."}
-
-        start_ts = since
-        mode = 'a' if os.path.exists(save_path) else 'w'
-        
-        print(f"🚀 Starting download: {symbol} ({timeframe}) | Target: {end_date or 'NOW'}")
-
-        with open(save_path, mode, newline='') as f:
-            writer = csv.writer(f)
-            if mode == 'w' or os.path.getsize(save_path) == 0:
-                writer.writerow(['datetime', 'open', 'high', 'low', 'close', 'volume'])
-            
-            with tqdm(total=total_duration, unit="ms", desc=f"📥 {symbol}", ncols=80) as pbar:
-                while True:
-                    if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
-                        print(f"🛑 Stop signal received via Redis for task {self.request.id}")
-                        return {"status": "Revoked", "message": "Stopped by user"}
-
-                    try:
-                        if since >= end_ts: break
-                        exchange.timeout = 10000 
-                        candles = exchange.fetch_ohlcv(symbol, timeframe, since, limit=1000)
-                        
-                        if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
-                             return {"status": "Revoked", "message": "Stopped by user"}
-                        
-                        if not candles: break
-                        
-                        rows = []
-                        for c in candles:
-                            if c[0] > end_ts: continue
-                            dt_str = datetime.fromtimestamp(c[0]/1000).strftime('%Y-%m-%d %H:%M:%S')
-                            rows.append([dt_str, c[1], c[2], c[3], c[4], c[5]])
-                        
-                        if rows:
-                            writer.writerows(rows)
-                            f.flush()
-                        
-                        current_ts = candles[-1][0]
-                        step = current_ts - since
-                        pbar.update(step)
-                        since = current_ts + 1
-                        
-                        progress_pct = min(100, int(((current_ts - start_ts) / total_duration) * 100))
-                        self.update_state(state='PROGRESS', meta={'percent': progress_pct, 'status': 'Downloading...'})
-                        publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct)
-                        
-                        if current_ts >= end_ts: break
-                        
-                    except Exception as e:
-                        print(f"Fetch Error: {e}")
-                        time.sleep(2)
-                        continue
-
-        publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, {"filename": filename})
-        return {"status": "completed", "filename": filename}
-
-    except Exception as e:
-        return {"status": "failed", "error": str(e)}
-
-@celery_app.task(bind=True)
-def download_trades_task(self, exchange_id, symbol, start_date, end_date=None):
-    try:
-        import ccxt
-        from tqdm import tqdm
-        if exchange_id not in ccxt.exchanges:
-             return {"status": "failed", "error": f"Exchange {exchange_id} not found"}
-        
-        exchange_class = getattr(ccxt, exchange_id)
-        exchange = exchange_class({
-            'enableRateLimit': True, 'options': {'adjustForTimeDifference': True},
-            'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-            'timeout': 10000,
-        })
-        redis_client = get_redis_client() 
-        
-        safe_symbol = symbol.replace('/', '-')
-        filename = f"trades_{exchange_id}_{safe_symbol}.csv"
-        save_path = f"{DATA_FEED_DIR}/{filename}"
-        
-        since = safe_parse_date(exchange, start_date)
-        if since is None:
-            return {"status": "failed", "error": f"Invalid start_date format: {start_date}"}
-
-        if end_date:
-            end_ts = safe_parse_date(exchange, end_date)
+                return _fail(f"Invalid end_date format: {end_date}")
         else:
             end_ts = exchange.milliseconds()
 
         if os.path.exists(save_path):
             last_ts = get_last_timestamp(save_path)
-            if last_ts: 
+            if last_ts:
                 since = last_ts + 1
-                print(f"🔄 Resuming Trades {symbol} from timestamp {last_ts}")
-        
+
         total_duration = end_ts - since
         if total_duration <= 0:
-             return {"status": "completed", "message": "Trades already up to date."}
+            done_payload = {"status": "completed", "filename": filename, "message": "Data is already up to date."}
+            publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, done_payload, user_id=user_id)
+            return done_payload
 
         start_ts = since
         mode = 'a' if os.path.exists(save_path) else 'w'
-        
-        print(f"🚀 Starting Trade DL: {symbol} | Target: {end_date or 'NOW'}")
+        consecutive_errors = 0
+        max_consecutive_errors = 5
+
+        with open(save_path, mode, newline='') as f:
+            writer = csv.writer(f)
+            if mode == 'w' or os.path.getsize(save_path) == 0:
+                writer.writerow(['datetime', 'open', 'high', 'low', 'close', 'volume'])
+
+            with tqdm(total=total_duration, unit="ms", desc=f"📥 {symbol}", ncols=80) as pbar:
+                while True:
+                    if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
+                        revoked = {"status": "Revoked", "message": "Stopped by user"}
+                        publish_task_status('DOWNLOAD', self.request.id, 'REVOKED', 0, revoked, user_id=user_id)
+                        return revoked
+
+                    try:
+                        if since >= end_ts:
+                            break
+                        exchange.timeout = 10000
+                        candles = exchange.fetch_ohlcv(symbol, timeframe, since, limit=1000)
+                        consecutive_errors = 0
+
+                        if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
+                            revoked = {"status": "Revoked", "message": "Stopped by user"}
+                            publish_task_status('DOWNLOAD', self.request.id, 'REVOKED', 0, revoked, user_id=user_id)
+                            return revoked
+
+                        if not candles:
+                            break
+
+                        rows = []
+                        for c in candles:
+                            if c[0] > end_ts:
+                                continue
+                            dt_str = datetime.utcfromtimestamp(c[0] / 1000.0).strftime('%Y-%m-%d %H:%M:%S')
+                            rows.append([dt_str, c[1], c[2], c[3], c[4], c[5]])
+
+                        if rows:
+                            writer.writerows(rows)
+                            f.flush()
+
+                        current_ts = candles[-1][0]
+                        if current_ts < since:
+                            break
+                        pbar.update(max(0, current_ts - since))
+                        since = current_ts + 1
+
+                        progress_pct = min(100, max(0, int(((current_ts - start_ts) / total_duration) * 100)))
+                        self.update_state(state='PROGRESS', meta={'percent': progress_pct, 'status': 'Downloading...'})
+                        publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct, user_id=user_id)
+
+                        if current_ts >= end_ts:
+                            break
+
+                    except (ccxt.BadSymbol, ccxt.BadRequest, ccxt.AuthenticationError) as fatal_e:
+                        return _fail(f"Exchange rejected request: {fatal_e}")
+                    except Exception as e:
+                        consecutive_errors += 1
+                        print(f"Fetch Error ({consecutive_errors}/{max_consecutive_errors}): {e}")
+                        if consecutive_errors >= max_consecutive_errors:
+                            return _fail(f"Download aborted after {max_consecutive_errors} consecutive errors: {e}")
+                        time.sleep(min(10, 2 * consecutive_errors))
+                        continue
+
+        done_payload = {"status": "completed", "filename": filename}
+        publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, done_payload, user_id=user_id)
+        return done_payload
+
+    except Exception as e:
+        return _fail(str(e))
+    finally:
+        if exchange is not None and hasattr(exchange, "close"):
+            try:
+                exchange.close()
+            except Exception:
+                pass
+
+
+@celery_app.task(bind=True, soft_time_limit=1800, time_limit=1860)
+def download_trades_task(self, exchange_id, symbol, start_date, end_date=None, user_id: int = None):
+    from app.core.storage_isolation import (
+        ensure_within_directory,
+        get_user_scoped_dir,
+        sanitize_filename,
+        sanitize_identifier,
+    )
+
+    def _fail(msg: str):
+        payload = {"status": "failed", "error": msg, "message": msg}
+        publish_task_status('DOWNLOAD', self.request.id, 'failed', 0, payload, user_id=user_id)
+        return payload
+
+    exchange = None
+    try:
+        import ccxt
+        from tqdm import tqdm
+
+        if exchange_id not in ccxt.exchanges:
+            return _fail(f"Exchange {exchange_id} not found")
+
+        exchange_class = getattr(ccxt, exchange_id)
+        exchange = exchange_class({
+            'enableRateLimit': True,
+            'options': {'adjustForTimeDifference': True},
+            'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'timeout': 10000,
+        })
+        redis_client = get_redis_client()
+
+        safe_ex = sanitize_identifier(str(exchange_id))
+        safe_symbol = sanitize_identifier(str(symbol).replace('/', '-'))
+        filename = sanitize_filename(f"trades_{safe_ex}_{safe_symbol}.csv", allowed_extensions=(".csv",))
+        target_dir = get_user_scoped_dir(DATA_FEED_DIR, user_id, create=True) if user_id else DATA_FEED_DIR
+        os.makedirs(target_dir, exist_ok=True)
+        save_path = ensure_within_directory(target_dir, os.path.join(target_dir, filename))
+
+        since = safe_parse_date(exchange, start_date)
+        if since is None:
+            return _fail(f"Invalid start_date format: {start_date}")
+
+        if end_date:
+            end_ts = safe_parse_date(exchange, end_date)
+            if end_ts is None:
+                return _fail(f"Invalid end_date format: {end_date}")
+        else:
+            end_ts = exchange.milliseconds()
+
+        if os.path.exists(save_path):
+            last_ts = get_last_timestamp(save_path)
+            if last_ts:
+                since = last_ts + 1
+
+        total_duration = end_ts - since
+        if total_duration <= 0:
+            done_payload = {"status": "completed", "filename": filename, "message": "Trades already up to date."}
+            publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, done_payload, user_id=user_id)
+            return done_payload
+
+        start_ts = since
+        mode = 'a' if os.path.exists(save_path) else 'w'
+        consecutive_errors = 0
+        max_consecutive_errors = 5
 
         with open(save_path, mode, newline='') as f:
             writer = csv.writer(f)
             if mode == 'w' or os.path.getsize(save_path) == 0:
                 writer.writerow(['id', 'timestamp', 'datetime', 'symbol', 'side', 'price', 'amount', 'cost'])
-            
+
             with tqdm(total=total_duration, unit="ms", desc=f"Tick {symbol}", ncols=80) as pbar:
                 while True:
                     if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
-                          return {"status": "Revoked", "message": "Stopped by user"}
+                        revoked = {"status": "Revoked", "message": "Stopped by user"}
+                        publish_task_status('DOWNLOAD', self.request.id, 'REVOKED', 0, revoked, user_id=user_id)
+                        return revoked
 
                     try:
-                        if since >= end_ts: break
-                        exchange.timeout = 10000 
-                        
+                        if since >= end_ts:
+                            break
+                        exchange.timeout = 10000
                         fetch_params = {}
                         if exchange_id == 'mexc' and since:
                             fetch_params['until'] = min(since + 3600 * 1000, end_ts)
-                            
+
                         trades = exchange.fetch_trades(symbol, since, limit=1000, params=fetch_params)
-                        
+                        consecutive_errors = 0
+
                         if self.request.id and redis_client.exists(f"abort_task:{self.request.id}"):
-                             return {"status": "Revoked", "message": "Stopped by user"}
-                        
+                            revoked = {"status": "Revoked", "message": "Stopped by user"}
+                            publish_task_status('DOWNLOAD', self.request.id, 'REVOKED', 0, revoked, user_id=user_id)
+                            return revoked
+
                         if not trades:
-                            # Advance by 1 hour (common window for binance aggTrades) if no trades found
                             step = 3600 * 1000
                             since += step
                             pbar.update(step)
-                            progress_pct = min(100, int(((since - start_ts) / total_duration) * 100))
+                            progress_pct = min(100, max(0, int(((since - start_ts) / total_duration) * 100)))
                             self.update_state(state='PROGRESS', meta={'percent': progress_pct, 'status': 'Fetching Trades... (Skipping empty window)'})
-                            publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct)
+                            publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct, user_id=user_id)
                             continue
-                        
+
                         rows = []
                         for t in trades:
-                            if t['timestamp'] > end_ts: continue
+                            if t['timestamp'] > end_ts:
+                                continue
                             rows.append([t['id'], t['timestamp'], t['datetime'], t['symbol'], t['side'], t['price'], t['amount'], t['cost']])
-                        
+
                         if rows:
                             writer.writerows(rows)
                             f.flush()
-                        
+
                         current_ts = trades[-1]['timestamp']
-                        step = current_ts - since
-                        pbar.update(step)
+                        if current_ts < since:
+                            since += 3600 * 1000
+                            continue
+                        pbar.update(max(0, current_ts - since))
                         since = current_ts + 1
-                        
-                        progress_pct = min(100, int(((current_ts - start_ts) / total_duration) * 100))
+
+                        progress_pct = min(100, max(0, int(((current_ts - start_ts) / total_duration) * 100)))
                         self.update_state(state='PROGRESS', meta={'percent': progress_pct, 'status': 'Fetching Trades...'})
-                        publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct)
-                        
-                        if current_ts >= end_ts: break
-                        
+                        publish_task_status('DOWNLOAD', self.request.id, 'processing', progress_pct, user_id=user_id)
+
+                        if current_ts >= end_ts:
+                            break
+
+                    except (ccxt.BadSymbol, ccxt.BadRequest, ccxt.AuthenticationError) as fatal_e:
+                        return _fail(f"Exchange rejected request: {fatal_e}")
                     except Exception as e:
-                        print(f"Fetch Trades Error: {e}")
-                        time.sleep(2)
+                        consecutive_errors += 1
+                        print(f"Fetch Trades Error ({consecutive_errors}/{max_consecutive_errors}): {e}")
+                        if consecutive_errors >= max_consecutive_errors:
+                            return _fail(f"Trade download aborted after {max_consecutive_errors} consecutive errors: {e}")
+                        time.sleep(min(10, 2 * consecutive_errors))
                         continue
-                    
-        publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, {"filename": filename})
-        return {"status": "completed", "filename": filename}
+
+        done_payload = {"status": "completed", "filename": filename}
+        publish_task_status('DOWNLOAD', self.request.id, 'completed', 100, done_payload, user_id=user_id)
+        return done_payload
 
     except Exception as e:
-        return {"status": "failed", "error": str(e)}
+        return _fail(str(e))
+    finally:
+        if exchange is not None and hasattr(exchange, "close"):
+            try:
+                exchange.close()
+            except Exception:
+                pass
 
 @celery_app.task(bind=True)
 def fetch_and_store_sentiment(self):

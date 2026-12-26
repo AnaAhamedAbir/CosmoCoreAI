@@ -17,13 +17,32 @@ interface EquityChartProps {
     data: EquityPoint[];
     benchmarkData?: EquityPoint[];
     compareSeries?: CompareSeries[];
+    primaryLabel?: string;
     height?: number;
 }
+
+const normalizeTs = (raw: number) => (raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw));
+
+const uniqueSorted = (pts: EquityPoint[]) => {
+    const m = new Map<number, number>();
+    for (const p of pts || []) {
+        if (!p) continue;
+        const t = normalizeTs(Number(p.time));
+        const v = Number(p.value);
+        if (Number.isFinite(t) && Number.isFinite(v)) {
+            m.set(t, v);
+        }
+    }
+    return Array.from(m.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([t, v]) => ({ time: t as Time, value: v }));
+};
 
 const EquityChart: React.FC<EquityChartProps> = ({
     data = [],
     benchmarkData = [],
     compareSeries = [],
+    primaryLabel = 'Strategy',
     height = 300,
 }) => {
     const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -31,27 +50,43 @@ const EquityChart: React.FC<EquityChartProps> = ({
     const [isLogScale, setIsLogScale] = useState(false);
     const [showBenchmark, setShowBenchmark] = useState(true);
 
+    const sortedPrimary = useMemo(() => uniqueSorted(data), [data]);
+    const sortedBenchmark = useMemo(() => uniqueSorted(benchmarkData), [benchmarkData]);
+    const sortedCompare = useMemo(
+        () =>
+            (compareSeries || [])
+                .map((cs) => ({ ...cs, points: uniqueSorted(cs.data) }))
+                .filter((cs) => cs.points.length > 0),
+        [compareSeries]
+    );
+
+    const hasAnySeries = sortedPrimary.length > 0 || sortedCompare.length > 0;
+
     const stats = useMemo(() => {
-        if (!data.length) return null;
-        const first = data[0].value;
-        const last = data[data.length - 1].value;
-        const stratRet = first > 0 ? ((last - first) / first) * 100 : 0;
+        if (sortedPrimary.length < 1) return null;
+        const first = sortedPrimary[0].value;
+        const last = sortedPrimary[sortedPrimary.length - 1].value;
+        const stratRet = Number.isFinite(first) && Number.isFinite(last) && first > 0
+            ? ((last - first) / first) * 100
+            : 0;
 
         let benchRet: number | null = null;
-        if (benchmarkData.length > 1) {
-            const bFirst = benchmarkData[0].value;
-            const bLast = benchmarkData[benchmarkData.length - 1].value;
-            if (bFirst > 0) benchRet = ((bLast - bFirst) / bFirst) * 100;
+        if (sortedBenchmark.length > 1) {
+            const bFirst = sortedBenchmark[0].value;
+            const bLast = sortedBenchmark[sortedBenchmark.length - 1].value;
+            if (Number.isFinite(bFirst) && Number.isFinite(bLast) && bFirst > 0) {
+                benchRet = ((bLast - bFirst) / bFirst) * 100;
+            }
         }
         return {
             stratRet,
             benchRet,
             alpha: benchRet !== null ? stratRet - benchRet : null,
         };
-    }, [data, benchmarkData]);
+    }, [sortedPrimary, sortedBenchmark]);
 
     useEffect(() => {
-        if (!chartContainerRef.current || !data || data.length === 0) return;
+        if (!chartContainerRef.current || !hasAnySeries) return;
 
         const chart = createChart(chartContainerRef.current, {
             layout: {
@@ -71,6 +106,7 @@ const EquityChart: React.FC<EquityChartProps> = ({
             },
             rightPriceScale: {
                 borderColor: '#1F1F1F',
+                scaleMargins: { top: 0.14, bottom: 0.12 },
                 mode: isLogScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
             },
             crosshair: {
@@ -80,27 +116,20 @@ const EquityChart: React.FC<EquityChartProps> = ({
         });
         chartRef.current = chart;
 
-        const areaSeries = chart.addSeries(AreaSeries, {
-            topColor: 'rgba(59, 130, 246, 0.35)',
-            bottomColor: 'rgba(59, 130, 246, 0.0)',
-            lineColor: '#3b82f6',
-            lineWidth: 2,
-            title: 'Strategy',
-            crosshairMarkerVisible: true,
-            crosshairMarkerRadius: 4,
-        });
+        if (sortedPrimary.length > 0) {
+            const areaSeries = chart.addSeries(AreaSeries, {
+                topColor: 'rgba(59, 130, 246, 0.35)',
+                bottomColor: 'rgba(59, 130, 246, 0.0)',
+                lineColor: '#3b82f6',
+                lineWidth: 2,
+                title: primaryLabel,
+                crosshairMarkerVisible: true,
+                crosshairMarkerRadius: 4,
+            });
+            areaSeries.setData(sortedPrimary);
+        }
 
-        const uniqueSorted = (pts: EquityPoint[]) => {
-            const m = new Map<number, number>();
-            pts.forEach((p) => { if (Number.isFinite(p.time) && Number.isFinite(p.value)) m.set(p.time, p.value); });
-            return Array.from(m.entries())
-                .sort((a, b) => a[0] - b[0])
-                .map(([t, v]) => ({ time: t as Time, value: v }));
-        };
-
-        areaSeries.setData(uniqueSorted(data));
-
-        if (showBenchmark && benchmarkData && benchmarkData.length > 0) {
+        if (showBenchmark && sortedBenchmark.length > 0) {
             const benchSeries = chart.addSeries(LineSeries, {
                 color: '#F59E0B',
                 lineWidth: 2,
@@ -108,18 +137,17 @@ const EquityChart: React.FC<EquityChartProps> = ({
                 title: 'Buy & Hold',
                 priceLineVisible: false,
             });
-            benchSeries.setData(uniqueSorted(benchmarkData));
+            benchSeries.setData(sortedBenchmark);
         }
 
-        compareSeries.forEach((cs) => {
-            if (!cs.data.length) return;
+        sortedCompare.forEach((cs) => {
             const s = chart.addSeries(LineSeries, {
                 color: cs.color,
                 lineWidth: 2,
                 title: cs.label,
                 priceLineVisible: false,
             });
-            s.setData(uniqueSorted(cs.data));
+            s.setData(cs.points);
         });
 
         chart.timeScale().fitContent();
@@ -138,10 +166,10 @@ const EquityChart: React.FC<EquityChartProps> = ({
             chart.remove();
             chartRef.current = null;
         };
-    }, [data, benchmarkData, compareSeries, height, isLogScale, showBenchmark]);
+    }, [sortedPrimary, sortedBenchmark, sortedCompare, primaryLabel, hasAnySeries, height, isLogScale, showBenchmark]);
 
     return (
-        <div className="w-full bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-3">
+        <div className="relative w-full bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2 px-1">
                 <div className="flex items-center gap-3">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -154,7 +182,7 @@ const EquityChart: React.FC<EquityChartProps> = ({
                             </span>
                             {stats.benchRet !== null && (
                                 <span className="text-amber-400">
-                                    B&H: {stats.benchRet >= 0 ? '+' : ''}{stats.benchRet.toFixed(2)}%
+                                    B&amp;H: {stats.benchRet >= 0 ? '+' : ''}{stats.benchRet.toFixed(2)}%
                                 </span>
                             )}
                             {stats.alpha !== null && (
@@ -167,8 +195,9 @@ const EquityChart: React.FC<EquityChartProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                    {benchmarkData.length > 0 && (
+                    {sortedBenchmark.length > 0 && (
                         <button
+                            type="button"
                             onClick={() => setShowBenchmark((v) => !v)}
                             className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
                                 showBenchmark
@@ -176,10 +205,11 @@ const EquityChart: React.FC<EquityChartProps> = ({
                                     : 'text-slate-500 border-[#1F1F1F] hover:text-slate-300'
                             }`}
                         >
-                            Buy & Hold
+                            Buy &amp; Hold
                         </button>
                     )}
                     <button
+                        type="button"
                         onClick={() => setIsLogScale((v) => !v)}
                         className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
                             isLogScale
@@ -192,6 +222,12 @@ const EquityChart: React.FC<EquityChartProps> = ({
                 </div>
             </div>
             <div ref={chartContainerRef} className="w-full" style={{ height }} />
+
+            {!hasAnySeries && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/40 text-slate-500 text-sm rounded-xl pointer-events-none">
+                    No Equity Curve Data
+                </div>
+            )}
         </div>
     );
 };

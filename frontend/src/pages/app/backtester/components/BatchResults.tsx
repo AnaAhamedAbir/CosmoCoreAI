@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import Button from '@/components/common/Button';
-import { List, BarChart2, Eye, Download, Trophy } from 'lucide-react';
+import { List, BarChart2, Eye, Download, Trophy, AlertTriangle } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
 const getSafeValue = (item: any, keys: string[]) => {
@@ -17,11 +17,13 @@ const getSafeValue = (item: any, keys: string[]) => {
 const downloadCSV = (data: any[], filename = 'batch_backtest_results.csv') => {
     if (!data || !data.length) return;
     const flattenRow = (row: any) => {
-        const { params, ...rest } = row;
-        return { ...rest, ...params };
+        const { params, id: _id, profitVal: _profitVal, ...rest } = row;
+        return { ...rest, ...(params && typeof params === 'object' ? params : {}) };
     };
     const flatData = data.map(flattenRow);
-    const headers = Object.keys(flatData[0]);
+    const headerSet = new Set<string>();
+    flatData.forEach((r) => Object.keys(r).forEach((k) => headerSet.add(k)));
+    const headers = Array.from(headerSet);
     const csvRows = [
         headers.join(','),
         ...flatData.map((row) =>
@@ -43,10 +45,12 @@ const downloadCSV = (data: any[], filename = 'batch_backtest_results.csv') => {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 };
 
 interface BatchResultsProps {
     batchResults?: any[];
+    batchErrors?: { strategy: string; error: string }[];
     multiObjectiveResults?: any[];
     results?: any;
     viewMode?: 'table' | 'chart';
@@ -56,6 +60,7 @@ interface BatchResultsProps {
 
 export const BatchResults: React.FC<BatchResultsProps> = ({
     batchResults,
+    batchErrors,
     multiObjectiveResults,
     results: rawResultProp,
     viewMode,
@@ -63,6 +68,11 @@ export const BatchResults: React.FC<BatchResultsProps> = ({
     setSelectedBatchResult,
 }) => {
     const rawData = batchResults || multiObjectiveResults || (rawResultProp?.results ? rawResultProp.results : rawResultProp);
+    const errorsList: { strategy: string; error: string }[] = Array.isArray(batchErrors)
+        ? batchErrors
+        : Array.isArray(rawResultProp?.errors)
+            ? rawResultProp.errors
+            : [];
 
     const processedResults = useMemo(() => {
         if (!rawData || !Array.isArray(rawData)) return [];
@@ -80,11 +90,35 @@ export const BatchResults: React.FC<BatchResultsProps> = ({
     const currentViewMode = viewMode === 'chart' || viewMode === 'table' ? viewMode : localViewMode;
     const changeView = setViewMode || setLocalViewMode;
 
-    if (!processedResults || processedResults.length === 0) return null;
+    if ((!processedResults || processedResults.length === 0) && errorsList.length === 0) {
+        return (
+            <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-8 text-center text-xs text-slate-500">
+                No batch backtest results returned.
+            </div>
+        );
+    }
 
     return (
         <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl overflow-hidden animate-fade-in">
-            <div className="p-5">
+            <div className="p-5 space-y-4">
+                {errorsList.length > 0 && (
+                    <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300 space-y-1.5">
+                        <div className="flex items-center gap-2 font-bold">
+                            <AlertTriangle size={14} className="shrink-0" />
+                            <span>{errorsList.length} strateg{errorsList.length === 1 ? 'y' : 'ies'} failed during batch run:</span>
+                        </div>
+                        <ul className="list-disc pl-5 space-y-0.5 font-mono text-[11px] max-h-28 overflow-y-auto custom-scrollbar">
+                            {errorsList.map((e, i) => (
+                                <li key={i}>
+                                    <span className="font-bold">{e.strategy}:</span> {e.error}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+
+                {processedResults.length === 0 ? null : (
+                <>
                 <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
                     <div className="flex items-center gap-3">
                         <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -195,6 +229,8 @@ export const BatchResults: React.FC<BatchResultsProps> = ({
                             </tbody>
                         </table>
                     </div>
+                )}
+                </>
                 )}
             </div>
         </div>

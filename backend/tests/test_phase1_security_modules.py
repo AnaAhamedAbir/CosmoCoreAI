@@ -31,7 +31,14 @@ def _install_lightweight_stubs():
     if "redis" not in sys.modules:
         redis_mod = types.ModuleType("redis")
         redis_mod.from_url = lambda *a, **kw: MagicMock()
+        redis_mod.Redis = MagicMock
+        redis_mod.ConnectionPool = MagicMock
+        redis_async = types.ModuleType("redis.asyncio")
+        redis_async.from_url = lambda *a, **kw: MagicMock()
+        redis_async.Redis = MagicMock
+        redis_mod.asyncio = redis_async
         sys.modules["redis"] = redis_mod
+        sys.modules["redis.asyncio"] = redis_async
 
     if "app.core.config" not in sys.modules:
         cfg_mod = types.ModuleType("app.core.config")
@@ -110,15 +117,16 @@ class TestNetworkHelpers(unittest.TestCase):
             },
             client=SimpleNamespace(host="127.0.0.1"),
         )
-        self.assertEqual(get_real_client_ip(req, trust_proxy_headers=True), "198.51.100.2")
+        # Without TRUST_CLOUDFLARE_HEADER, X-Real-IP takes priority over spoofable CF-Connecting-IP
+        self.assertEqual(get_real_client_ip(req, trust_proxy_headers=True), "10.0.0.2")
         self.assertEqual(get_real_client_ip(req, trust_proxy_headers=False), "127.0.0.1")
 
-    def test_x_forwarded_for_first_hop(self):
+    def test_x_forwarded_for_trusted_rightmost_hop(self):
         req = SimpleNamespace(
             headers={"X-Forwarded-For": " 203.0.113.9 , 172.18.0.5 "},
             client=SimpleNamespace(host="172.18.0.5"),
         )
-        self.assertEqual(get_real_client_ip(req, trust_proxy_headers=True), "203.0.113.9")
+        self.assertEqual(get_real_client_ip(req, trust_proxy_headers=True), "172.18.0.5")
 
 
 class TestStorageIsolation(unittest.TestCase):

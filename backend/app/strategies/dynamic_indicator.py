@@ -1,75 +1,70 @@
 import backtrader as bt
+from app.strategies.base_strategy import BaseStrategy
 
-class DynamicIndicatorStrategy(bt.Strategy):
+
+class DynamicIndicatorStrategy(BaseStrategy):
     """
-    This strategy dynamically loads an indicator based on database configuration.
-    It buys when price crosses over the indicator and sells when it crosses under.
-    (This is a basic logic wrapper for testing indicators)
+    Dynamically loads an indicator based on database configuration.
+    Inherits BaseStrategy for SL/TP/Trailing Stop and trade_history recording.
     """
     params = (
-        ('indicator_type', 'SMA'),  # SMA, RSI, BB, etc.
+        ('indicator_type', 'SMA'),  # SMA, RSI, EMA, BB, MACD, etc.
         ('params', {}),             # Dict of params like {'period': 14}
-        ('stop_loss', 0.0),
-        ('take_profit', 0.0),
     )
 
     def __init__(self):
+        super().__init__()
         self.dataclose = self.datas[0].close
         self.indicator = None
-        
-        # Map DB 'base_type' to Backtrader Indicators
-        # Note: Params keys must match Backtrader's expected args (e.g., 'period')
-        ind_type = self.params.indicator_type.upper()
-        p = self.params.params
+        self._ind_type = str(self.params.indicator_type or 'SMA').strip().upper()
+        p = self.params.params or {}
 
-        if ind_type == 'SMA' or ind_type == 'SIMPLE MOVING AVERAGE':
-            period = int(p.get('period', p.get('length', 20)))
-            self.indicator = bt.indicators.SimpleMovingAverage(
-                self.datas[0], period=period
-            )
-        
-        elif ind_type == 'RSI' or ind_type == 'RELATIVE STRENGTH INDEX':
-            period = int(p.get('period', p.get('length', 14)))
-            self.indicator = bt.indicators.RSI(
-                self.datas[0], period=period
-            )
-            
-        elif ind_type == 'EMA':
-            period = int(p.get('period', p.get('length', 20)))
-            self.indicator = bt.indicators.ExponentialMovingAverage(
-                self.datas[0], period=period
-            )
-
-        # Add more mappings here as needed (MACD, Bollinger, etc.)
+        if self._ind_type in ('SMA', 'SIMPLE MOVING AVERAGE'):
+            period = max(1, int(p.get('period', p.get('length', 20))))
+            self.indicator = bt.indicators.SimpleMovingAverage(self.datas[0], period=period)
+            self._mode = 'ma'
+        elif self._ind_type in ('RSI', 'RELATIVE STRENGTH INDEX'):
+            period = max(1, int(p.get('period', p.get('length', 14))))
+            self.indicator = bt.indicators.RSI(self.datas[0], period=period)
+            self._lower = float(p.get('lower', 30))
+            self._upper = float(p.get('upper', 70))
+            self._mode = 'rsi'
+        elif self._ind_type in ('EMA', 'EXPONENTIAL MOVING AVERAGE'):
+            period = max(1, int(p.get('period', p.get('length', 20))))
+            self.indicator = bt.indicators.ExponentialMovingAverage(self.datas[0], period=period)
+            self._mode = 'ma'
+        elif self._ind_type in ('MACD',):
+            fast = max(1, int(p.get('fast_period', p.get('fast', 12))))
+            slow = max(fast + 1, int(p.get('slow_period', p.get('slow', 26))))
+            sig = max(1, int(p.get('signal_period', p.get('signal', 9))))
+            self.indicator = bt.indicators.MACD(self.datas[0], period_me1=fast, period_me2=slow, period_signal=sig)
+            self._mode = 'macd'
+        else:
+            period = max(1, int(p.get('period', p.get('length', 20))))
+            self.indicator = bt.indicators.SimpleMovingAverage(self.datas[0], period=period)
+            self._mode = 'ma'
 
     def next(self):
-        if not self.indicator:
+        if not self.indicator or self.order:
             return
 
         if not self.position:
-            # Basic Logic: Price > SMA -> Buy
-            # For RSI: RSI < 30 -> Buy
-            
             signal = False
-            if self.params.indicator_type == 'RSI':
-                if self.indicator[0] < 30:
-                    signal = True
+            if self._mode == 'rsi':
+                signal = self.indicator[0] < self._lower
+            elif self._mode == 'macd':
+                signal = self.indicator.macd[0] > self.indicator.signal[0]
             else:
-                # Default for Moving Averages
-                if self.dataclose[0] > self.indicator[0]:
-                    signal = True
-            
+                signal = self.dataclose[0] > self.indicator[0]
             if signal:
-                self.buy()
+                self.order = self.buy()
         else:
-            # Exit Logic
             signal = False
-            if self.params.indicator_type == 'RSI':
-                if self.indicator[0] > 70:
-                    signal = True
+            if self._mode == 'rsi':
+                signal = self.indicator[0] > self._upper
+            elif self._mode == 'macd':
+                signal = self.indicator.macd[0] < self.indicator.signal[0]
             else:
-                if self.dataclose[0] < self.indicator[0]:
-                    signal = True
-            
+                signal = self.dataclose[0] < self.indicator[0]
             if signal:
-                self.close()
+                self.order = self.close()

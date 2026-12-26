@@ -24,6 +24,8 @@ export interface UserProfile {
     currency: string;
     is_pro?: boolean;
     plan_tier?: string;
+    plan?: string;
+    subscription_tier?: string;
     is_superuser?: boolean;
     is_email_verified?: boolean;
     is_2fa_enabled?: boolean;
@@ -32,6 +34,15 @@ export interface UserProfile {
     avatar_url?: string;
     auth_provider?: string;
 }
+
+export const canUseCustomPython = (user?: Partial<UserProfile> | null): boolean => {
+    if (!user) return false;
+    if (user.is_superuser || user.is_pro) return true;
+    const tier = String(user.plan_tier ?? user.plan ?? user.subscription_tier ?? '')
+        .trim()
+        .toLowerCase();
+    return tier === 'pro' || tier === 'enterprise';
+};
 
 interface SettingsContextType {
     apiKeys: ApiKeyConfig[]; // ✅ Array instead of Record

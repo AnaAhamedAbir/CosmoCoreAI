@@ -89,6 +89,25 @@ def run_post_training_backtest(
 
 # ─── Internal Helpers ────────────────────────────────────────────────────────
 
+def _causal_expanding_signals(values: np.ndarray, quantile: float = 0.5, min_periods: int = 20) -> list:
+    """
+    Generate causal binary signals without look-ahead bias:
+    each bar i is compared strictly against the historical quantile of values[:i]
+    (never peeking at future bars > i).
+    """
+    arr = np.asarray(values, dtype=float).flatten()
+    n = len(arr)
+    if n == 0:
+        return []
+    series = pd.Series(arr)
+    # Shift by 1 so threshold at bar i uses ONLY bars 0..i-1
+    expanding_thresh = series.expanding(min_periods=min(min_periods, max(1, n // 4))).quantile(quantile).shift(1)
+    signals = np.zeros(n, dtype=int)
+    valid_mask = expanding_thresh.notna().values
+    signals[valid_mask] = (arr[valid_mask] > expanding_thresh.values[valid_mask]).astype(int)
+    return signals.tolist()
+
+
 def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_target: str, add_log: Callable, features: list = None, sequence_length: int = 30):
     """Generate binary signals (0/1) from the trained model."""
     DEEP_LEARNING_ALGOS = {"LSTM", "GRU", "1D-CNN", "DeepLOB", "Transformer", "TCN", "TabNet", "Auto-Encoder"}
@@ -108,10 +127,9 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                     reconstructed = model(X_t)
                     mse = torch.mean((reconstructed - X_t) ** 2, dim=1).numpy()
                 
-                # Use the top 20% highest MSE values as anomalies
-                threshold = np.percentile(mse, 80)
-                signals = (mse > threshold).astype(int).tolist()
-                add_log(f"[Post-Backtest] Auto-Encoder Anomaly Threshold (80th percentile) set to: {threshold:.6f}")
+                # Causal 80th percentile anomaly threshold (strictly past bars only — no look-ahead bias)
+                signals = _causal_expanding_signals(mse, quantile=0.80)
+                add_log("[Post-Backtest] Auto-Encoder causal expanding 80th-percentile threshold applied.")
                 
             else:
                 import torch
@@ -153,10 +171,11 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                             if prediction_target == "advanced_setup":
                                 sig_arr = (out >= 0.5).astype(int)
                                 if sig_arr.sum() == 0 or sig_arr.sum() == len(sig_arr):
-                                    sig_arr = (out > np.median(out)).astype(int)
-                                signals = sig_arr.tolist()
+                                    signals = _causal_expanding_signals(out, quantile=0.50)
+                                else:
+                                    signals = sig_arr.tolist()
                             else:
-                                signals = (out > np.median(out)).astype(int).tolist()
+                                signals = _causal_expanding_signals(out, quantile=0.50)
 
         elif algorithm in ["PPO-RL", "SAC-RL", "A2C-RL", "DDPG-RL", "DQN-RL", "TD3-RL", "QR-DQN", "CQL", "GAIL", "Decision-Transformer", "Liquid-NN"]:
             add_log(f"[Post-Backtest] {algorithm} backtest via signal replay not supported. Skipped.")
@@ -173,16 +192,14 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                 raw_preds = raw_preds[:, 0]
             
             if prediction_target == "classification":
-                # Convert logic to probabilities for classification
-                probs = 1 / (1 + np.exp(-raw_preds))
+                probs = 1 / (1 + np.exp(-np.clip(raw_preds, -500, 500)))
                 signals = (probs > 0.5).astype(int).flatten().tolist()
             else:
-                signals = (raw_preds > np.median(raw_preds)).astype(int).flatten().tolist()
+                signals = _causal_expanding_signals(raw_preds, quantile=0.50)
 
 
         else:
             # sklearn-compatible: RF, XGBoost, LightGBM, CatBoost
-            # ✅ Wrap in DataFrame to preserve feature names (avoids sklearn UserWarning)
             X_pred = X_test
             if features is not None and len(features) == X_test.shape[1]:
                 try:
@@ -193,7 +210,7 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                 try:
                     X_pred = pd.DataFrame(X_test, columns=model.feature_names_in_)
                 except Exception:
-                    pass  # fallback to numpy if column count mismatch
+                    pass
 
             if prediction_target == "classification":
                 raw_preds = model.predict(X_pred)
@@ -204,7 +221,7 @@ def _generate_signals(model, algorithm: str, X_test: np.ndarray, prediction_targ
                 raw_preds = model.predict(X_pred)
                 if len(raw_preds.shape) > 1 and raw_preds.shape[1] > 1:
                     raw_preds = raw_preds[:, 0]
-                signals = (raw_preds > np.median(raw_preds)).astype(int).tolist()
+                signals = _causal_expanding_signals(raw_preds, quantile=0.50)
 
         add_log(f"[Post-Backtest] Generated {len(signals)} signals. BUY signals: {sum(signals)} ({sum(signals)/max(1,len(signals))*100:.1f}%)")
         return signals

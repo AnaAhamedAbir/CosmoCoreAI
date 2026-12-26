@@ -6,6 +6,7 @@ Provides the full live pipeline:
   -> User-Scoped Persistence -> Real Celery Backtest & Optimization.
 """
 
+import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
@@ -229,13 +230,17 @@ def run_foundry_backtest(
     safe_data_file = None
     if request.custom_data_file:
         try:
-            safe_data_file = sanitize_filename(request.custom_data_file)
+            safe_data_file = sanitize_filename(request.custom_data_file, allowed_extensions=(".csv", ".parquet"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     check_and_increment_backtest_quota(current_user)
 
-    task = run_backtest_task.apply_async(
+    task_id = str(uuid.uuid4())
+    register_task_owner(task_id, current_user.id)
+
+    run_backtest_task.apply_async(
+        task_id=task_id,
         kwargs=dict(
             symbol=request.symbol,
             timeframe=request.timeframe,
@@ -255,9 +260,8 @@ def run_foundry_backtest(
         ),
         queue="heavy",
     )
-    register_task_owner(task.id, current_user.id)
     return {
-        "task_id": task.id,
+        "task_id": task_id,
         "status": "Processing",
         "strategy_name": saved_name,
     }
@@ -275,6 +279,13 @@ def run_foundry_optimization(
     if not request.params:
         raise HTTPException(status_code=400, detail="At least one tunable parameter range is required for optimization.")
 
+    params_dict = {k: v.model_dump() for k, v in request.params.items()}
+    if request.method == "grid":
+        from app.services.backtest_engine import count_grid_combinations
+        _, range_err = count_grid_combinations(params_dict)
+        if range_err:
+            raise HTTPException(status_code=400, detail=range_err)
+
     try:
         saved_name = _ensure_validated_saved_strategy(
             user_id=current_user.id,
@@ -291,14 +302,17 @@ def run_foundry_optimization(
     safe_data_file = None
     if request.custom_data_file:
         try:
-            safe_data_file = sanitize_filename(request.custom_data_file)
+            safe_data_file = sanitize_filename(request.custom_data_file, allowed_extensions=(".csv", ".parquet"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     check_and_increment_backtest_quota(current_user)
 
-    params_dict = {k: v.model_dump() for k, v in request.params.items()}
-    task = run_optimization_task.apply_async(
+    task_id = str(uuid.uuid4())
+    register_task_owner(task_id, current_user.id)
+
+    run_optimization_task.apply_async(
+        task_id=task_id,
         kwargs=dict(
             symbol=request.symbol,
             timeframe=request.timeframe,
@@ -323,9 +337,8 @@ def run_foundry_optimization(
         ),
         queue="heavy",
     )
-    register_task_owner(task.id, current_user.id)
     return {
-        "task_id": task.id,
+        "task_id": task_id,
         "status": "Processing",
         "strategy_name": saved_name,
     }

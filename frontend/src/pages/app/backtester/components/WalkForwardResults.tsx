@@ -1,6 +1,6 @@
 import React from 'react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell } from 'recharts';
-import { TrendingUp, TrendingDown, Activity, DollarSign, PlayCircle } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, DollarSign, PlayCircle, AlertTriangle } from 'lucide-react';
 
 interface WFAStep {
     step: number;
@@ -25,6 +25,21 @@ interface WFAResult {
     steps_detail: WFAStep[];
 }
 
+const safeNum = (v: any, fallback = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+};
+
+const formatCompactCurrency = (v: any): string => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '$0';
+    const sign = n < 0 ? '-' : '';
+    const abs = Math.abs(n);
+    if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
+    if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}k`;
+    return `${sign}$${abs.toFixed(0)}`;
+};
+
 const MetricCard = ({ label, value, icon: Icon, color }: any) => (
     <div className="bg-white dark:bg-[#0A0A0A] p-4 rounded-xl border border-slate-200 dark:border-[#1F1F1F]">
         <div className="flex justify-between items-start mb-1.5">
@@ -41,60 +56,78 @@ interface WalkForwardResultsProps {
 }
 
 export const WalkForwardResults: React.FC<WalkForwardResultsProps> = ({ results, onApplyParams }) => {
-    if (!results || !results.steps_detail) {
+    if (!results || !Array.isArray(results.steps_detail)) {
         return <div className="text-slate-400 text-sm p-6">No Walk-Forward Analysis data available.</div>;
+    }
+
+    if (results.steps_detail.length === 0) {
+        return (
+            <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-8 text-center space-y-2">
+                <AlertTriangle className="mx-auto text-amber-400" size={24} />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Walk-Forward Windows Completed</h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Your selected date range may be shorter than Train Window + Test Window, or no step had sufficient market candles. Try shortening the window lengths or expanding the date range.
+                </p>
+            </div>
+        );
     }
 
     const equityData = results.steps_detail.map((step) => ({
         step: `W${step.step}`,
-        equity: step.end_equity,
-        profit: step.profit_percent,
-        drawdown: step.drawdown,
+        equity: safeNum(step.end_equity),
+        profit: safeNum(step.profit_percent),
+        drawdown: safeNum(step.drawdown),
     }));
 
-    const profitableSteps = results.steps_detail.filter((s) => s.profit >= 0).length;
-    const consistencyPct = results.total_steps > 0 ? Math.round((profitableSteps / results.total_steps) * 100) : 0;
+    const totalSteps = safeNum(results.total_steps, results.steps_detail.length);
+    const finalEquity = safeNum(results.final_equity);
+    const totalProfit = safeNum(results.total_profit);
+    const totalProfitPct = safeNum(results.total_profit_percent);
+    const avgDrawdown = safeNum(results.average_drawdown);
+
+    const profitableSteps = results.steps_detail.filter((s) => safeNum(s.profit) >= 0).length;
+    const consistencyPct = totalSteps > 0 ? Math.round((profitableSteps / totalSteps) * 100) : 0;
 
     return (
         <div className="space-y-5 animate-fade-in">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <Activity className="text-brand-primary" size={18} /> Walk-Forward Analysis — {results.strategy}
+                        <Activity className="text-brand-primary" size={18} /> Walk-Forward Analysis — {results.strategy || 'Strategy'}
                     </h2>
-                    <p className="text-xs text-slate-500">Out-of-sample rolling validation across {results.total_steps} windows</p>
+                    <p className="text-xs text-slate-500">Out-of-sample rolling validation across {totalSteps} windows</p>
                 </div>
                 <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
                     consistencyPct >= 60
                         ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
                         : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
                 }`}>
-                    Window Consistency: {profitableSteps}/{results.total_steps} ({consistencyPct}%)
+                    Window Consistency: {profitableSteps}/{totalSteps} ({consistencyPct}%)
                 </span>
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <MetricCard
                     label="Final Equity"
-                    value={`$${results.final_equity.toLocaleString()}`}
+                    value={`$${finalEquity.toLocaleString()}`}
                     icon={DollarSign}
-                    color="text-emerald-500"
+                    color={finalEquity >= safeNum(results.initial_cash) ? 'text-emerald-500' : 'text-rose-500'}
                 />
                 <MetricCard
                     label="Out-of-Sample Return"
-                    value={`${results.total_profit_percent >= 0 ? '+' : ''}${results.total_profit_percent}%`}
+                    value={`${totalProfitPct >= 0 ? '+' : ''}${totalProfitPct.toFixed(2)}%`}
                     icon={TrendingUp}
-                    color={results.total_profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}
+                    color={totalProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}
                 />
                 <MetricCard
                     label="OOS Windows"
-                    value={results.total_steps}
+                    value={totalSteps}
                     icon={Activity}
                     color="text-blue-400"
                 />
                 <MetricCard
                     label="Avg Window DD"
-                    value={`${results.average_drawdown}%`}
+                    value={`${avgDrawdown.toFixed(2)}%`}
                     icon={TrendingDown}
                     color="text-rose-400"
                 />
@@ -104,7 +137,7 @@ export const WalkForwardResults: React.FC<WalkForwardResultsProps> = ({ results,
                 <div className="lg:col-span-7 bg-white dark:bg-[#0A0A0A] p-4 rounded-xl border border-slate-200 dark:border-[#1F1F1F] h-[300px]">
                     <h3 className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-3">Cumulative OOS Equity Curve</h3>
                     <ResponsiveContainer width="100%" height="90%">
-                        <AreaChart data={equityData}>
+                        <AreaChart data={equityData} margin={{ top: 8, right: 12, left: 6, bottom: 0 }}>
                             <defs>
                                 <linearGradient id="wfaEquity" x1="0" y1="0" x2="0" y2="1">
                                     <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.3} />
@@ -113,8 +146,11 @@ export const WalkForwardResults: React.FC<WalkForwardResultsProps> = ({ results,
                             </defs>
                             <CartesianGrid strokeDasharray="3 3" stroke="#1F1F1F" />
                             <XAxis dataKey="step" stroke="#64748b" fontSize={11} />
-                            <YAxis stroke="#64748b" fontSize={11} tickFormatter={(v) => `$${Number(v).toLocaleString()}`} />
-                            <Tooltip contentStyle={{ backgroundColor: '#0A0A0A', borderColor: '#1F1F1F', color: '#fff', fontSize: '12px' }} />
+                            <YAxis stroke="#64748b" fontSize={11} width={76} tickFormatter={formatCompactCurrency} />
+                            <Tooltip
+                                contentStyle={{ backgroundColor: '#0A0A0A', borderColor: '#1F1F1F', color: '#fff', fontSize: '12px' }}
+                                formatter={(val: any) => [`$${safeNum(val).toLocaleString()}`, 'Equity']}
+                            />
                             <Area type="monotone" dataKey="equity" stroke="#3B82F6" strokeWidth={2} fillOpacity={1} fill="url(#wfaEquity)" />
                         </AreaChart>
                     </ResponsiveContainer>
@@ -123,11 +159,14 @@ export const WalkForwardResults: React.FC<WalkForwardResultsProps> = ({ results,
                 <div className="lg:col-span-5 bg-white dark:bg-[#0A0A0A] p-4 rounded-xl border border-slate-200 dark:border-[#1F1F1F] h-[300px]">
                     <h3 className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-3">Per-Window OOS Return (%)</h3>
                     <ResponsiveContainer width="100%" height="90%">
-                        <BarChart data={equityData}>
+                        <BarChart data={equityData} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
                             <CartesianGrid strokeDasharray="3 3" stroke="#1F1F1F" vertical={false} />
                             <XAxis dataKey="step" stroke="#64748b" fontSize={11} />
-                            <YAxis stroke="#64748b" fontSize={11} tickFormatter={(v) => `${v}%`} />
-                            <Tooltip contentStyle={{ backgroundColor: '#0A0A0A', borderColor: '#1F1F1F', color: '#fff', fontSize: '12px' }} />
+                            <YAxis stroke="#64748b" fontSize={11} width={58} tickFormatter={(v) => `${safeNum(v).toFixed(0)}%`} />
+                            <Tooltip
+                                contentStyle={{ backgroundColor: '#0A0A0A', borderColor: '#1F1F1F', color: '#fff', fontSize: '12px' }}
+                                formatter={(val: any) => [`${safeNum(val).toFixed(2)}%`, 'Return']}
+                            />
                             <Bar dataKey="profit" name="Return %" radius={[4, 4, 0, 0]}>
                                 {equityData.map((entry, idx) => (
                                     <Cell key={idx} fill={entry.profit >= 0 ? '#10B981' : '#EF4444'} />
@@ -157,31 +196,39 @@ export const WalkForwardResults: React.FC<WalkForwardResultsProps> = ({ results,
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-[#1F1F1F] font-mono">
-                            {results.steps_detail.map((row, idx) => (
-                                <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-[#111] transition-colors">
-                                    <td className="px-4 py-2.5 font-bold text-slate-400">#{row.step}</td>
-                                    <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 font-sans">{row.test_period}</td>
-                                    <td className="px-4 py-2.5 text-right text-slate-600 dark:text-slate-400">${row.start_equity.toLocaleString()}</td>
-                                    <td className="px-4 py-2.5 text-right text-slate-900 dark:text-white font-bold">${row.end_equity.toLocaleString()}</td>
-                                    <td className={`px-4 py-2.5 text-right font-bold ${row.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                                        {row.profit >= 0 ? '+' : ''}{row.profit_percent}%
-                                    </td>
-                                    <td className="px-4 py-2.5 text-right text-rose-400">{row.drawdown}%</td>
-                                    <td className="px-4 py-2.5 text-[11px] text-slate-400 max-w-xs truncate">
-                                        {row.best_params ? Object.entries(row.best_params).map(([k, v]) => `${k}=${v}`).join(', ') : '-'}
-                                    </td>
-                                    {onApplyParams && (
-                                        <td className="px-4 py-2.5 text-center">
-                                            <button
-                                                onClick={() => row.best_params && onApplyParams(row.best_params)}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-brand-primary/10 hover:bg-brand-primary text-brand-primary hover:text-white text-[11px] font-sans font-semibold transition-colors"
-                                            >
-                                                <PlayCircle size={12} /> Apply
-                                            </button>
+                            {results.steps_detail.map((row, idx) => {
+                                const startEq = safeNum(row.start_equity);
+                                const endEq = safeNum(row.end_equity);
+                                const rowProfit = safeNum(row.profit);
+                                const rowProfitPct = safeNum(row.profit_percent);
+                                const rowDd = safeNum(row.drawdown);
+                                return (
+                                    <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-[#111] transition-colors">
+                                        <td className="px-4 py-2.5 font-bold text-slate-400">#{row.step}</td>
+                                        <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 font-sans">{row.test_period}</td>
+                                        <td className="px-4 py-2.5 text-right text-slate-600 dark:text-slate-400">${startEq.toLocaleString()}</td>
+                                        <td className="px-4 py-2.5 text-right text-slate-900 dark:text-white font-bold">${endEq.toLocaleString()}</td>
+                                        <td className={`px-4 py-2.5 text-right font-bold ${rowProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                            {rowProfit >= 0 ? '+' : ''}{rowProfitPct.toFixed(2)}%
                                         </td>
-                                    )}
-                                </tr>
-                            ))}
+                                        <td className="px-4 py-2.5 text-right text-rose-400">{rowDd.toFixed(2)}%</td>
+                                        <td className="px-4 py-2.5 text-[11px] text-slate-400 max-w-xs truncate">
+                                            {row.best_params ? Object.entries(row.best_params).map(([k, v]) => `${k}=${v}`).join(', ') : '-'}
+                                        </td>
+                                        {onApplyParams && (
+                                            <td className="px-4 py-2.5 text-center">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => row.best_params && onApplyParams(row.best_params)}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-brand-primary/10 hover:bg-brand-primary text-brand-primary hover:text-white text-[11px] font-sans font-semibold transition-colors"
+                                                >
+                                                    <PlayCircle size={12} /> Apply
+                                                </button>
+                                            </td>
+                                        )}
+                                    </tr>
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>

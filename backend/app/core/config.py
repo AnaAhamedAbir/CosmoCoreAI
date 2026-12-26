@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: str = "redis://redis:6379/0"
     REDIS_URL: str = "redis://redis:6379/0" # Added for previous fix related request
 
+    # Isolated Strategy Sandbox Microservice (zero-network, read-only container)
+    STRATEGY_SANDBOX_URL: str = "http://strategy_sandbox:8090"
+    SANDBOX_MODE: str = "http"  # "http" (production default) | "local_subprocess" (tests only)
+    SANDBOX_INTERNAL_TOKEN: Optional[str] = None
+
     # Encryption
     ENCRYPTION_KEY: str = _DEFAULT_ENCRYPTION_KEY
 

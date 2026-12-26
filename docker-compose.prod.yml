@@ -49,6 +49,9 @@ services:
 
   backend:
     ports: !reset []
+    # Inherits `command:` (prestart.sh -> safe Alembic auto-migration -> uvicorn) and `./backend:/app`
+    # from docker-compose.yml so `git pull && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
+    # applies new Alembic migrations automatically and idempotently before workers start.
     environment:
       - ENVIRONMENT=production
       - TRUST_PROXY_HEADERS=true

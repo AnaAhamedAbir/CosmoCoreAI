@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useBacktest } from '@/context/BacktestContext';
 import { useToast } from '@/context/ToastContext';
@@ -7,6 +7,7 @@ import {
     fetchCustomStrategyList,
     fetchStrategyCode,
     generateStrategy,
+    saveCustomStrategy,
     uploadStrategyFile,
     revokeBacktestTask,
     uploadBacktestDataFile,
@@ -26,6 +27,7 @@ import { DownloadDataModal } from './components/DownloadDataModal';
 import { useDownloadData } from './hooks/useDownloadData';
 import { WalkForwardResults } from './components/WalkForwardResults';
 import { MobileBacktesterShell } from './components/MobileBacktesterShell';
+import { estimateGridCombinations, MAX_GRID_COMBINATIONS } from './components/StrategyParams';
 import EquityChart from '@/components/features/backtest/EquityChart';
 
 import {
@@ -45,6 +47,51 @@ interface SavedRunSnapshot {
 
 const LOCAL_HISTORY_KEY = 'cosmoquant_backtest_runs_v1';
 const COMPARE_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EC4899'];
+
+const formatLocalDateISO = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const getDefaultStartDate = (daysAgo = 180): string => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return formatLocalDateISO(d);
+};
+
+const buildSmartOptRange = (defVal: any, rawMin?: any, rawMax?: any, rawStep?: any) => {
+    const numDef = Number(defVal);
+    if (typeof defVal === 'boolean' || defVal === '' || defVal === null || !Number.isFinite(numDef)) {
+        return null;
+    }
+    const isInt = Number.isInteger(numDef) && (!rawStep || Number.isInteger(Number(rawStep)));
+    const baseStep = Number.isFinite(Number(rawStep)) && Number(rawStep) > 0 ? Number(rawStep) : isInt ? 1 : 0.1;
+
+    // Keep default ranges compact (~5 steps per param) so multi-param grid stays well under 500 combos
+    const halfSpan = isInt ? Math.max(2, Math.round(Math.abs(numDef) * 0.4)) : Math.max(baseStep * 2, Number((Math.abs(numDef) * 0.3).toFixed(2)));
+    let start = numDef - halfSpan;
+    let end = numDef + halfSpan;
+
+    if (Number.isFinite(Number(rawMin))) start = Math.max(Number(rawMin), start);
+    if (Number.isFinite(Number(rawMax))) end = Math.min(Number(rawMax), end);
+    if (numDef > 0 && start <= 0) start = isInt ? 1 : baseStep;
+    if (end <= start) end = start + baseStep * 4;
+
+    const span = end - start;
+    let step = baseStep;
+    const rawCount = Math.floor(span / step) + 1;
+    if (rawCount > 5) {
+        step = isInt ? Math.max(1, Math.ceil(span / 4)) : Number((span / 4).toFixed(3));
+    }
+
+    return {
+        start: isInt ? Math.round(start) : Number(start.toFixed(3)),
+        end: isInt ? Math.round(end) : Number(end.toFixed(3)),
+        step: step > 0 ? step : baseStep,
+    };
+};
 
 const parseParamsFromCode = (code: string): Record<string, any> => {
     const match = code.match(/#\s*@params\s*([\s\S]*?)#\s*@params_end/);
@@ -83,7 +130,7 @@ export const BacktesterContainer: React.FC = () => {
         isConverting: isDlConverting,
     } = useDownloadData();
 
-    const { execute, isLoading, progress, statusMessage, errorMessage, results: liveResults, taskId } = useBacktestExecution();
+    const { execute, markStopped, isLoading, progress, statusMessage, errorMessage, results: liveResults, taskId } = useBacktestExecution();
     const {
         commission, setCommission,
         slippage, setSlippage,
@@ -110,8 +157,8 @@ export const BacktesterContainer: React.FC = () => {
     const [selectedIndicatorId, setSelectedIndicatorId] = useState<number | null>(null);
     const [strategy, setStrategy] = useState('');
     const [timeframe, setTimeframe] = useState('1h');
-    const [startDate, setStartDate] = useState('2023-01-01');
-    const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState(() => getDefaultStartDate(180));
+    const [endDate, setEndDate] = useState(() => formatLocalDateISO(new Date()));
     const [mode, setMode] = useState<'backtest' | 'optimization' | 'walk_forward' | 'batch'>('backtest');
 
     // WFA & Optimization States
@@ -134,7 +181,9 @@ export const BacktesterContainer: React.FC = () => {
     // AI Strategy Lab State
     const [aiPrompt, setAiPrompt] = useState('');
     const [currentStrategyCode, setCurrentStrategyCode] = useState('# Code will appear here');
+    const [customStrategyName, setCustomStrategyName] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
+    const [isSavingStrategy, setIsSavingStrategy] = useState(false);
     const [fileName, setFileName] = useState('');
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -148,6 +197,7 @@ export const BacktesterContainer: React.FC = () => {
 
     // History, Loaded Snapshot & Compare State
     const [loadedSnapshotResult, setLoadedSnapshotResult] = useState<BacktestResult | null>(null);
+    const [loadedSnapshotTaskId, setLoadedSnapshotTaskId] = useState<string | null>(null);
     const [savedRuns, setSavedRuns] = useState<SavedRunSnapshot[]>(() => {
         try {
             const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
@@ -163,15 +213,37 @@ export const BacktesterContainer: React.FC = () => {
     const [selectedBatchResult, setSelectedBatchResult] = useState<any>(null);
     const [liveResultsVersion, setLiveResultsVersion] = useState(0);
 
-    const activeResults = liveResults ?? loadedSnapshotResult;
+    // Loaded historical snapshots take priority over previous live results (onRun clears loadedSnapshotResult)
+    const activeResults = loadedSnapshotResult ?? liveResults;
+    const activeTaskId = loadedSnapshotResult ? loadedSnapshotTaskId : taskId;
+
+    // Refs for snapshot label metadata so editing form inputs never re-triggers history persistence/API spam
+    const metaRef = useRef({ symbol, strategy, timeframe, params });
+    metaRef.current = { symbol, strategy, timeframe, params };
 
     useEffect(() => {
         if (liveResults) {
+            setLoadedSnapshotResult(null);
+            setLoadedSnapshotTaskId(null);
             setLiveResultsVersion((v) => v + 1);
         }
     }, [liveResults]);
 
-    const loadStrategies = useCallback(async () => {
+    // Escape key closes History Drawer, Compare Modal, and Batch Inspect Modal
+    useEffect(() => {
+        if (!isHistoryOpen && !isCompareOpen && !selectedBatchResult) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                if (selectedBatchResult) setSelectedBatchResult(null);
+                else if (isCompareOpen) setIsCompareOpen(false);
+                else if (isHistoryOpen) setIsHistoryOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isHistoryOpen, isCompareOpen, selectedBatchResult]);
+
+    const loadStrategies = useCallback(async (preferredStrategy?: string): Promise<string[]> => {
         try {
             const [fullList, indicators] = await Promise.all([
                 fetchCustomStrategyList(),
@@ -182,11 +254,18 @@ export const BacktesterContainer: React.FC = () => {
             if (combined.length > 0) {
                 setStrategies(combined);
                 setCustomStrategies(combined);
-                setStrategy((prev) => (!prev || !combined.includes(prev) ? combined[0] : prev));
+                setStrategy((prev) => {
+                    if (preferredStrategy && combined.includes(preferredStrategy)) {
+                        return preferredStrategy;
+                    }
+                    return !prev || !combined.includes(prev) ? combined[0] : prev;
+                });
             }
+            return combined;
         } catch (e) {
             console.error('Failed to load strategies:', e);
             showToast('Failed to load strategy list', 'error');
+            return [];
         }
     }, [showToast]);
 
@@ -204,35 +283,33 @@ export const BacktesterContainer: React.FC = () => {
         loadDbHistory();
     }, [loadStrategies, loadDbHistory]);
 
-    // Persist completed single runs into local snapshot history
+    // Persist completed single runs into local snapshot history (fires ONLY when a new live result arrives)
     useEffect(() => {
         if (!liveResults || Array.isArray(liveResults) || liveResults.steps_detail || liveResults.results) return;
         if (liveResults.status !== 'success') return;
 
-        setLoadedSnapshotResult(null);
+        const { symbol: curSymbol, strategy: curStrategy, timeframe: curTimeframe, params: curParams } = metaRef.current;
         const snapId = taskId || `run_${Date.now()}`;
         setSavedRuns((prev) => {
             if (prev.some((r) => r.runId === snapId)) return prev;
             const compactResult: BacktestResult = {
                 ...liveResults,
-                // Keep candle_data capped only if huge to respect localStorage quota safely
                 candle_data: Array.isArray(liveResults.candle_data) ? liveResults.candle_data.slice(-1500) : liveResults.candle_data,
             };
             const next: SavedRunSnapshot[] = [
                 {
                     runId: snapId,
                     savedAt: new Date().toISOString(),
-                    label: `${liveResults.symbol || symbol} • ${liveResults.strategy || strategy} (${timeframe})`,
+                    label: `${liveResults.symbol || curSymbol} • ${liveResults.strategy || curStrategy} (${curTimeframe})`,
                     result: compactResult,
-                    params: { ...params },
-                    timeframe,
+                    params: { ...curParams },
+                    timeframe: curTimeframe,
                 },
                 ...prev,
             ].slice(0, 12);
             try {
                 localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(next));
             } catch {
-                // If quota exceeded, keep in memory & store trimmed without candles
                 try {
                     const trimmed = next.map((item, i) =>
                         i === 0 ? { ...item, result: { ...item.result, candle_data: [] } } : item
@@ -243,9 +320,10 @@ export const BacktesterContainer: React.FC = () => {
             return next;
         });
         loadDbHistory();
-    }, [liveResults, taskId, symbol, strategy, timeframe, params, loadDbHistory]);
+    }, [liveResults, taskId, loadDbHistory]);
 
     useEffect(() => {
+        let cancelled = false;
         const updateParams = async () => {
             if (selectedIndicatorId) {
                 const ind = savedIndicators.find((i: any) => i.id === selectedIndicatorId);
@@ -256,12 +334,16 @@ export const BacktesterContainer: React.FC = () => {
                     const newParams: any = {};
                     const newOptParams: any = {};
                     Object.entries(finalParams).forEach(([key, val]: [string, any]) => {
-                        const defaultVal = typeof val === 'object' && val !== null && 'default' in val ? val.default : val;
+                        const isObj = typeof val === 'object' && val !== null && 'default' in val;
+                        const defaultVal = isObj ? val.default : val;
                         newParams[key] = defaultVal;
-                        const numVal = Number(defaultVal);
-                        newOptParams[key] = !isNaN(numVal)
-                            ? { start: numVal, end: numVal * 2, step: 1 }
-                            : { start: 0, end: 10, step: 1 };
+                        const optRange = buildSmartOptRange(
+                            defaultVal,
+                            isObj ? val.min : undefined,
+                            isObj ? val.max : undefined,
+                            isObj ? val.step : undefined
+                        );
+                        if (optRange) newOptParams[key] = optRange;
                     });
                     setParams(newParams);
                     setOptimizationParams(newOptParams);
@@ -269,24 +351,35 @@ export const BacktesterContainer: React.FC = () => {
                 }
             }
 
+            if (!strategy) return;
+
             const isCustom = customStrategies.includes(strategy);
             if (isCustom) {
                 try {
                     const data = await fetchStrategyCode(strategy);
-                    setCurrentStrategyCode(data.code);
-                    const extracted = parseParamsFromCode(data.code);
+                    if (cancelled) return;
+                    setCurrentStrategyCode(data.code || `# ${strategy}`);
+                    const extracted = parseParamsFromCode(data.code || '');
                     const finalParams = Object.keys(extracted).length ? extracted : (data.inferred_params || {});
                     setOptimizableParams(finalParams);
                     const newParams: any = {};
                     const newOptParams: any = {};
                     Object.entries(finalParams).forEach(([key, config]: [string, any]) => {
-                        newParams[key] = config.default;
-                        newOptParams[key] = { start: config.default, end: config.max || config.default * 2, step: config.step || 1 };
+                        const defVal = config?.default;
+                        newParams[key] = defVal;
+                        const optRange = buildSmartOptRange(defVal, config?.min, config?.max, config?.step);
+                        if (optRange) newOptParams[key] = optRange;
                     });
                     setParams(newParams);
                     setOptimizationParams(newOptParams);
-                } catch (e) {
+                } catch (e: any) {
+                    if (cancelled) return;
                     console.error(e);
+                    setOptimizableParams({});
+                    setParams({});
+                    setOptimizationParams({});
+                    setCurrentStrategyCode(`# Unable to load source for ${strategy}`);
+                    showToast(e?.response?.data?.detail || `Failed to load parameters for ${strategy}`, 'error');
                 }
             } else {
                 setCurrentStrategyCode(`# Standard Source: ${strategy}`);
@@ -298,14 +391,18 @@ export const BacktesterContainer: React.FC = () => {
                     const conf = config[key];
                     const def = conf.default ?? conf.defaultValue;
                     newParams[key] = def;
-                    newOptParams[key] = { start: conf.min ?? def, end: conf.max ?? def, step: conf.step || 1 };
+                    const optRange = buildSmartOptRange(def, conf.min, conf.max, conf.step);
+                    if (optRange) newOptParams[key] = optRange;
                 });
                 setParams(newParams);
                 setOptimizationParams(newOptParams);
             }
         };
         updateParams();
-    }, [strategy, customStrategies, standardParamsConfig, savedIndicators, selectedIndicatorId]);
+        return () => {
+            cancelled = true;
+        };
+    }, [strategy, customStrategies, standardParamsConfig, savedIndicators, selectedIndicatorId, showToast]);
 
     useEffect(() => { setContextParams(params); }, [params, setContextParams]);
 
@@ -348,10 +445,44 @@ export const BacktesterContainer: React.FC = () => {
             showToast(res?.message || 'Strategy uploaded successfully!', 'success');
             setFileName('');
             if (fileInputRef.current) fileInputRef.current.value = '';
-            await loadStrategies();
+            const preferred = res?.name || res?.strategy_key || res?.filename?.replace(/\.py$/i, '');
+            const list = await loadStrategies(preferred);
+            if (preferred && !list.includes(preferred) && res?.strategy_key && list.includes(res.strategy_key)) {
+                setStrategy(res.strategy_key);
+            }
         } catch (err: any) {
             const detail = err?.response?.data?.detail || 'Strategy upload failed.';
-            showToast(detail, 'error');
+            showToast(String(detail), 'error');
+        }
+    };
+
+    const handleSaveCustomStrategy = async () => {
+        const targetName = (customStrategyName || strategy || '').trim();
+        if (!targetName) {
+            showToast('Please enter a strategy name before saving.', 'error');
+            return;
+        }
+        if (!currentStrategyCode || !currentStrategyCode.trim()) {
+            showToast('Strategy Python code cannot be empty.', 'error');
+            return;
+        }
+        setIsSavingStrategy(true);
+        try {
+            const res = await saveCustomStrategy(targetName, currentStrategyCode);
+            const savedName = res?.name || targetName;
+            setCustomStrategyName(savedName);
+            const list = await loadStrategies(savedName);
+            if (list.includes(savedName)) {
+                setStrategy(savedName);
+            } else if (res?.strategy_key && list.includes(res.strategy_key)) {
+                setStrategy(res.strategy_key);
+            }
+            showToast(res?.message || `Saved "${savedName}" to your strategy library!`, 'success');
+        } catch (err: any) {
+            const detail = err?.response?.data?.detail || 'Failed to save custom strategy.';
+            showToast(String(detail), 'error');
+        } finally {
+            setIsSavingStrategy(false);
         }
     };
 
@@ -365,8 +496,12 @@ export const BacktesterContainer: React.FC = () => {
             const cfg = await generateStrategy(aiPrompt);
             if (cfg?.code) {
                 setCurrentStrategyCode(cfg.code);
+                if (cfg.strategy_name) {
+                    setCustomStrategyName(cfg.strategy_name.replace(/[^a-zA-Z0-9_]/g, '') || 'AIStrategy');
+                }
             } else if (cfg?.strategy_name) {
                 const className = cfg.strategy_name.replace(/[^a-zA-Z0-9]/g, '') || 'AIStrategy';
+                setCustomStrategyName(className);
                 const generatedCode = `import backtrader as bt\nfrom app.strategies.base_strategy import BaseStrategy\n\nclass ${className}(BaseStrategy):\n    \"\"\"${cfg.description || ''}\"\"\"\n    params = (\n        ('fast_period', 14),\n        ('slow_period', 50),\n        ('stop_loss', ${cfg.stop_loss ?? 2.0}),\n        ('take_profit', ${cfg.take_profit ?? 6.0}),\n    )\n\n    def __init__(self):\n        super().__init__()\n        self.fast = bt.indicators.EMA(self.data.close, period=self.params.fast_period)\n        self.slow = bt.indicators.EMA(self.data.close, period=self.params.slow_period)\n        self.crossover = bt.indicators.CrossOver(self.fast, self.slow)\n\n    def next(self):\n        if not self.position:\n            if self.crossover > 0:\n                self.buy()\n        elif self.crossover < 0:\n            self.close()\n`;
                 setCurrentStrategyCode(generatedCode);
                 if (cfg.leverage) setLeverage(Number(cfg.leverage));
@@ -377,7 +512,7 @@ export const BacktesterContainer: React.FC = () => {
             showToast('AI Strategy & risk config generated!', 'success');
         } catch (err: any) {
             const detail = err?.response?.data?.detail || 'Failed to generate AI strategy.';
-            showToast(detail, 'error');
+            showToast(String(detail), 'error');
         } finally {
             setIsGenerating(false);
         }
@@ -387,9 +522,11 @@ export const BacktesterContainer: React.FC = () => {
         if (!taskId) return;
         try {
             await revokeBacktestTask(taskId);
-            showToast('Task stopping...', 'info');
+            markStopped();
+            showToast('Backtest task stopped.', 'info');
         } catch (e) {
             console.error(e);
+            showToast('Failed to stop task.', 'error');
         }
     };
 
@@ -402,10 +539,76 @@ export const BacktesterContainer: React.FC = () => {
             showToast('Please upload a CSV data file first.', 'error');
             return;
         }
+        if (!Number.isFinite(initialCash) || initialCash <= 0) {
+            showToast('Initial Capital must be greater than $0.', 'error');
+            return;
+        }
+        if (startDate && endDate && startDate >= endDate) {
+            showToast('Start Date must be strictly earlier than End Date.', 'error');
+            return;
+        }
+        if (!Number.isFinite(commission) || commission < 0 || !Number.isFinite(slippage) || slippage < 0) {
+            showToast('Commission and Slippage must be >= 0.', 'error');
+            return;
+        }
+        if (!Number.isFinite(positionSizeValue) || positionSizeValue <= 0) {
+            showToast('Position size must be greater than 0.', 'error');
+            return;
+        }
+
+        // Validate optimization / WFA parameter ranges
+        if (activeTab === 'optimization' || activeTab === 'walk_forward') {
+            const optEntries = Object.entries(optimizationParams || {});
+            if (optEntries.length === 0) {
+                showToast('This strategy has no numeric parameters to optimize.', 'error');
+                return;
+            }
+            for (const [k, v] of optEntries as [string, any][]) {
+                const s = Number(v?.start);
+                const e = Number(v?.end);
+                const st = Number(v?.step);
+                if (!Number.isFinite(s) || !Number.isFinite(e) || !Number.isFinite(st) || st <= 0 || e < s) {
+                    showToast(`Invalid optimization range for "${k}" (ensure Min <= Max and Step > 0).`, 'error');
+                    return;
+                }
+            }
+            const isGridMode =
+                (activeTab === 'optimization' && optimizationMethod === 'gridSearch') ||
+                (activeTab === 'walk_forward' && wfaMethod === 'grid');
+            if (isGridMode) {
+                const combos = estimateGridCombinations(optimizationParams);
+                if (combos > MAX_GRID_COMBINATIONS) {
+                    showToast(
+                        `Grid search has ${combos.toLocaleString()} combinations (max ${MAX_GRID_COMBINATIONS}). Narrow parameter ranges or increase Step.`,
+                        'error'
+                    );
+                    return;
+                }
+            }
+        }
+
+        if (activeTab === 'walk_forward') {
+            if (wfaTrainWindow < 1 || wfaTestWindow < 1) {
+                showToast('Walk-Forward Train and Test windows must be at least 1 day.', 'error');
+                return;
+            }
+            if (startDate && endDate) {
+                const rangeDays = Math.floor(
+                    (new Date(`${endDate}T00:00:00`).getTime() - new Date(`${startDate}T00:00:00`).getTime()) / 86400000
+                );
+                if (wfaTrainWindow + wfaTestWindow > rangeDays) {
+                    showToast(
+                        `Train (${wfaTrainWindow}d) + Test (${wfaTestWindow}d) exceeds the ${rangeDays}-day date range.`,
+                        'error'
+                    );
+                    return;
+                }
+            }
+        }
 
         let indicatorId: number | undefined = undefined;
         let selectedStrategy = strategy;
-        if (selectedIndicatorId) {
+        if (activeTab === 'single' && selectedIndicatorId) {
             const ind = savedIndicators.find((i: any) => i.id === selectedIndicatorId);
             if (ind) {
                 indicatorId = ind.id;
@@ -436,11 +639,13 @@ export const BacktesterContainer: React.FC = () => {
         };
 
         setLoadedSnapshotResult(null);
+        setLoadedSnapshotTaskId(null);
 
         if (activeTab === 'walk_forward') {
             execute(
                 {
                     ...commonParams,
+                    indicator_id: undefined,
                     params: optimizationParams,
                     train_window_days: wfaTrainWindow,
                     test_window_days: wfaTestWindow,
@@ -456,6 +661,7 @@ export const BacktesterContainer: React.FC = () => {
             execute(
                 {
                     ...commonParams,
+                    indicator_id: undefined,
                     params: optimizationParams,
                     method: optimizationMethod === 'gridSearch' ? 'grid' : 'genetic',
                     population_size: gaParams.populationSize,
@@ -484,17 +690,18 @@ export const BacktesterContainer: React.FC = () => {
         batchStrategies, execute, showToast,
     ]);
 
-    // Ctrl+Enter / Cmd+Enter to run backtest
+    // Ctrl+Enter / Cmd+Enter to run backtest (disabled while any modal/drawer is open)
+    const isAnyOverlayOpen = isDownloadModalOpen || isHistoryOpen || isCompareOpen || Boolean(selectedBatchResult);
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeTab !== 'editor' && !isLoading) {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeTab !== 'editor' && !isLoading && !isAnyOverlayOpen) {
                 e.preventDefault();
                 onRun();
             }
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [onRun, activeTab, isLoading]);
+    }, [onRun, activeTab, isLoading, isAnyOverlayOpen]);
 
     const handleApplyParamsAndRun = (nextParams: Record<string, any>) => {
         setParams((prev) => ({ ...prev, ...nextParams }));
@@ -534,28 +741,61 @@ export const BacktesterContainer: React.FC = () => {
         showToast('Strategy & Risk config copied to clipboard!', 'success');
     };
 
-    const compareRuns = savedRuns.filter((r) => compareIds.includes(r.runId));
+    const compareRuns = useMemo(
+        () => savedRuns.filter((r) => compareIds.includes(r.runId)),
+        [savedRuns, compareIds]
+    );
 
-    const handleLoadDbHistoryRun = async (h: BacktestHistoryItem) => {
+    const comparePrimaryData = useMemo(() => {
+        const first = compareRuns[0];
+        if (!first) return [];
+        return (first.result.equity_curve || []).map((d: any) => ({
+            time: d.time !== undefined ? Number(d.time) : Math.floor(new Date(d.name).getTime() / 1000),
+            value: Number(d.value),
+        }));
+    }, [compareRuns]);
+
+    const compareOverlaySeries = useMemo(() => {
+        return compareRuns.slice(1).map((r, idx) => ({
+            label: r.label,
+            color: COMPARE_COLORS[(idx + 1) % COMPARE_COLORS.length],
+            data: (r.result.equity_curve || []).map((d: any) => ({
+                time: d.time !== undefined ? Number(d.time) : Math.floor(new Date(d.name).getTime() / 1000),
+                value: Number(d.value),
+            })),
+        }));
+    }, [compareRuns]);
+
+    const handleLoadLocalRun = (run: SavedRunSnapshot) => {
+        setLoadedSnapshotResult(run.result);
+        setLoadedSnapshotTaskId(run.runId);
+        setActiveTabState('single');
+        setMode('backtest');
+        setIsHistoryOpen(false);
+    };
+
+    const handleLoadDbHistoryRun = async (h: BacktestHistoryItem): Promise<boolean> => {
         const localHit = savedRuns.find((r) => r.runId === h.task_id);
         if (localHit) {
-            setLoadedSnapshotResult(localHit.result);
-            setActiveTabState('single');
-            setIsHistoryOpen(false);
-            return;
+            handleLoadLocalRun(localHit);
+            return true;
         }
-        if (!h.task_id) return;
+        if (!h.task_id) return false;
         try {
             const st = await getBacktestStatus(h.task_id);
-            if (st?.status === 'Completed' && st?.result && st.result.status !== 'error') {
+            if (st?.status === 'Completed' && st?.result && st.result.status !== 'error' && !st.result.error) {
                 setLoadedSnapshotResult(st.result);
+                setLoadedSnapshotTaskId(h.task_id);
                 setActiveTabState('single');
+                setMode('backtest');
                 setIsHistoryOpen(false);
-            } else {
-                showToast('Full chart payload expired from worker cache; summary only.', 'info');
+                return true;
             }
+            showToast('Full chart payload expired from worker cache; summary only.', 'info');
+            return false;
         } catch {
             showToast('Could not fetch cached run payload.', 'error');
+            return false;
         }
     };
 
@@ -629,13 +869,13 @@ export const BacktesterContainer: React.FC = () => {
     const handlePinCurrentResult = () => {
         if (!activeResults) return;
         const existing = savedRuns.find(
-            (r) => (taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy)
+            (r) => (activeTaskId && r.runId === activeTaskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy)
         );
         if (existing) {
             toggleCompareId(existing.runId);
             showToast(compareIds.includes(existing.runId) ? 'Removed from Compare' : 'Pinned to Compare', 'info');
         } else {
-            showToast('Run saved in History — open Runs tab to compare.', 'info');
+            showToast('Run saved in History — open Runs drawer to compare.', 'info');
         }
     };
 
@@ -644,7 +884,7 @@ export const BacktesterContainer: React.FC = () => {
             savedRuns.some(
                 (r) =>
                     compareIds.includes(r.runId) &&
-                    ((taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy))
+                    ((activeTaskId && r.runId === activeTaskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy))
             )
     );
 
@@ -672,7 +912,7 @@ export const BacktesterContainer: React.FC = () => {
                     liveResultsVersion={liveResultsVersion}
                     resultsTab={resultsTab}
                     setResultsTab={setResultsTab}
-                    taskId={taskId}
+                    taskId={activeTaskId}
                     batchViewMode={batchViewMode}
                     setBatchViewMode={setBatchViewMode}
                     setSelectedBatchResult={setSelectedBatchResult}
@@ -688,10 +928,7 @@ export const BacktesterContainer: React.FC = () => {
                     onPinToCompare={handlePinCurrentResult}
                     isPinnedForCompare={isCurrentPinned}
                     onCopyConfig={handleCopyConfig}
-                    onLoadLocalRun={(run) => {
-                        setLoadedSnapshotResult(run.result);
-                        setActiveTabState('single');
-                    }}
+                    onLoadLocalRun={handleLoadLocalRun}
                     onLoadDbRun={handleLoadDbHistoryRun}
                     onClearLocalRuns={() => {
                         setSavedRuns([]);
@@ -721,6 +958,10 @@ export const BacktesterContainer: React.FC = () => {
                         strategy,
                         currentStrategyCode,
                         setCurrentStrategyCode,
+                        customStrategyName,
+                        setCustomStrategyName,
+                        handleSaveCustomStrategy,
+                        isSavingStrategy,
                     }}
                 />
             ) : (
@@ -811,6 +1052,10 @@ export const BacktesterContainer: React.FC = () => {
                             strategy={strategy}
                             currentStrategyCode={currentStrategyCode}
                             setCurrentStrategyCode={setCurrentStrategyCode}
+                            customStrategyName={customStrategyName}
+                            setCustomStrategyName={setCustomStrategyName}
+                            handleSaveCustomStrategy={handleSaveCustomStrategy}
+                            isSavingStrategy={isSavingStrategy}
                         />
                     </div>
                 ) : (
@@ -819,70 +1064,7 @@ export const BacktesterContainer: React.FC = () => {
                         {!isSidebarCollapsed && (
                             <div className={`w-full md:w-[340px] border-r-0 md:border-r border-b md:border-b-0 border-slate-200 dark:border-[#1F1F1F] bg-slate-50/50 dark:bg-[#080808] flex flex-col ${isPhoneMobileUI ? '' : 'min-h-0'} shrink-0`}>
                                 <div className="flex-1 overflow-y-auto p-3 custom-scrollbar">
-                                    <BacktestForm
-                                        strategies={strategies}
-                                        customStrategies={customStrategies}
-                                        strategy={strategy}
-                                        setStrategy={setStrategy}
-                                        batchStrategies={batchStrategies}
-                                        setBatchStrategies={setBatchStrategies}
-                                        exchanges={exchanges}
-                                        selectedExchange={selectedExchange}
-                                        setSelectedExchange={setSelectedExchange}
-                                        markets={markets}
-                                        symbol={symbol}
-                                        setSymbol={setSymbol}
-                                        timeframe={timeframe}
-                                        setTimeframe={setTimeframe}
-                                        startDate={startDate}
-                                        setStartDate={setStartDate}
-                                        endDate={endDate}
-                                        setEndDate={setEndDate}
-                                        dataSource={dataSource}
-                                        setDataSource={setDataSource}
-                                        handleDataFileUpload={handleDataFileUpload}
-                                        isUploadingData={isUploadingData}
-                                        dataFileInputRef={dataFileInputRef}
-                                        csvFileName={csvFileName}
-                                        handleSyncData={() => handleSyncData(timeframe, startDate, endDate)}
-                                        isSyncing={isSyncing}
-                                        syncProgress={syncProgress}
-                                        syncStatusText={syncStatusText}
-                                        enableRiskManagement={enableRiskManagement}
-                                        setEnableRiskManagement={setEnableRiskManagement}
-                                        initialCash={initialCash}
-                                        setInitialCash={setInitialCash}
-                                        mode={activeTab === 'batch' ? 'batch' : mode}
-                                        setMode={setMode}
-                                        wfaTrainWindow={wfaTrainWindow}
-                                        setWfaTrainWindow={setWfaTrainWindow}
-                                        wfaTestWindow={wfaTestWindow}
-                                        setWfaTestWindow={setWfaTestWindow}
-                                        wfaMethod={wfaMethod}
-                                        setWfaMethod={setWfaMethod}
-                                        wfaPopSize={wfaPopSize}
-                                        setWfaPopSize={setWfaPopSize}
-                                        wfaGenerations={wfaGenerations}
-                                        setWfaGenerations={setWfaGenerations}
-                                        wfaOptTarget={wfaOptTarget}
-                                        setWfaOptTarget={setWfaOptTarget}
-                                        wfaMinTrades={wfaMinTrades}
-                                        setWfaMinTrades={setWfaMinTrades}
-                                        activeTab={activeTab}
-                                        params={params}
-                                        setParams={setParams}
-                                        optimizationParams={optimizationParams}
-                                        setOptimizationParams={setOptimizationParams}
-                                        optimizableParams={optimizableParams}
-                                        optimizationMethod={optimizationMethod}
-                                        setOptimizationMethod={setOptimizationMethod}
-                                        gaParams={gaParams}
-                                        setGaParams={setGaParams}
-                                        savedIndicators={savedIndicators}
-                                        selectedIndicatorId={selectedIndicatorId}
-                                        setSelectedIndicatorId={setSelectedIndicatorId}
-                                        onStrategyCreated={loadStrategies}
-                                    />
+                                    {formElement}
                                 </div>
 
                                 {/* Pre-flight Summary & Pinned Run CTA */}
@@ -947,11 +1129,12 @@ export const BacktesterContainer: React.FC = () => {
                                 </div>
                             )}
                             {activeResults ? (
-                                activeTab === 'walk_forward' && activeResults.steps_detail ? (
+                                !Array.isArray(activeResults) && Array.isArray(activeResults.steps_detail) ? (
                                     <WalkForwardResults results={activeResults} onApplyParams={handleApplyParamsAndRun} />
-                                ) : activeTab === 'batch' && activeResults.results ? (
+                                ) : !Array.isArray(activeResults) && Array.isArray(activeResults.results) ? (
                                     <BatchResults
                                         batchResults={activeResults.results || []}
+                                        batchErrors={activeResults.errors || []}
                                         viewMode={batchViewMode}
                                         setViewMode={setBatchViewMode}
                                         setSelectedBatchResult={setSelectedBatchResult}
@@ -961,24 +1144,10 @@ export const BacktesterContainer: React.FC = () => {
                                         singleResult={activeResults}
                                         resultsTab={resultsTab}
                                         setResultsTab={setResultsTab}
-                                        taskId={taskId || undefined}
+                                        taskId={activeTaskId || undefined}
                                         onApplyOptimizationParams={handleApplyParamsAndRun}
-                                        onPinToCompare={() => {
-                                            const existing = savedRuns.find(
-                                                (r) => (taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy)
-                                            );
-                                            if (existing) {
-                                                toggleCompareId(existing.runId);
-                                                showToast(compareIds.includes(existing.runId) ? 'Removed from Compare' : 'Pinned to Compare', 'info');
-                                            } else {
-                                                showToast('Run saved in History — open Runs drawer to compare.', 'info');
-                                            }
-                                        }}
-                                        isPinnedForCompare={savedRuns.some(
-                                            (r) =>
-                                                compareIds.includes(r.runId) &&
-                                                ((taskId && r.runId === taskId) || (r.result.final_value === activeResults.final_value && r.result.strategy === activeResults.strategy))
-                                        )}
+                                        onPinToCompare={handlePinCurrentResult}
+                                        isPinnedForCompare={isCurrentPinned}
                                         onCopyConfig={handleCopyConfig}
                                     />
                                 )
@@ -1054,10 +1223,7 @@ export const BacktesterContainer: React.FC = () => {
                                                             </button>
                                                             <div
                                                                 className="cursor-pointer min-w-0"
-                                                                onClick={() => {
-                                                                    setLoadedSnapshotResult(run.result);
-                                                                    setActiveTabState('single');
-                                                                }}
+                                                                onClick={() => handleLoadLocalRun(run)}
                                                             >
                                                                 <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{run.label}</p>
                                                                 <p className="text-[10px] font-mono text-slate-500">
@@ -1070,10 +1236,7 @@ export const BacktesterContainer: React.FC = () => {
                                                                 {(run.result.profit_percent ?? 0) >= 0 ? '+' : ''}{run.result.profit_percent}%
                                                             </span>
                                                             <button
-                                                                onClick={() => {
-                                                                    setLoadedSnapshotResult(run.result);
-                                                                    setActiveTabState('single');
-                                                                }}
+                                                                onClick={() => handleLoadLocalRun(run)}
                                                                 className="px-2.5 py-1 rounded bg-brand-primary/10 text-brand-primary text-[11px] font-sans font-bold hover:bg-brand-primary hover:text-white transition-colors"
                                                             >
                                                                 Load
@@ -1141,11 +1304,7 @@ export const BacktesterContainer: React.FC = () => {
                                             </div>
                                         </div>
                                         <button
-                                            onClick={() => {
-                                                setLoadedSnapshotResult(run.result);
-                                                setActiveTabState('single');
-                                                setIsHistoryOpen(false);
-                                            }}
+                                            onClick={() => handleLoadLocalRun(run)}
                                             className="px-2.5 py-1 rounded bg-brand-primary text-white text-[11px] font-bold shrink-0"
                                         >
                                             Inspect
@@ -1172,27 +1331,7 @@ export const BacktesterContainer: React.FC = () => {
                                                 </span>
                                                 {h.task_id && (
                                                     <button
-                                                        onClick={async () => {
-                                                            const localHit = savedRuns.find((r) => r.runId === h.task_id);
-                                                            if (localHit) {
-                                                                setLoadedSnapshotResult(localHit.result);
-                                                                setActiveTabState('single');
-                                                                setIsHistoryOpen(false);
-                                                                return;
-                                                            }
-                                                            try {
-                                                                const st = await getBacktestStatus(h.task_id);
-                                                                if (st?.status === 'Completed' && st?.result && st.result.status !== 'error') {
-                                                                    setLoadedSnapshotResult(st.result);
-                                                                    setActiveTabState('single');
-                                                                    setIsHistoryOpen(false);
-                                                                } else {
-                                                                    showToast('Full chart payload expired from worker cache; summary only.', 'info');
-                                                                }
-                                                            } catch {
-                                                                showToast('Could not fetch cached run payload.', 'error');
-                                                            }
-                                                        }}
+                                                        onClick={() => handleLoadDbHistoryRun(h)}
                                                         className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1A1A1A] text-slate-700 dark:text-slate-300 hover:text-brand-primary text-[10px] font-bold"
                                                     >
                                                         Load
@@ -1235,18 +1374,9 @@ export const BacktesterContainer: React.FC = () => {
                         </div>
                         <div className={`flex-1 overflow-y-auto ${isPhoneMobileUI ? 'p-3 space-y-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'p-5 space-y-5'} custom-scrollbar`}>
                             <EquityChart
-                                data={(compareRuns[0].result.equity_curve || []).map((d: any) => ({
-                                    time: d.time ?? Math.floor(new Date(d.name).getTime() / 1000),
-                                    value: d.value,
-                                }))}
-                                compareSeries={compareRuns.slice(1).map((r, idx) => ({
-                                    label: r.label,
-                                    color: COMPARE_COLORS[(idx + 1) % COMPARE_COLORS.length],
-                                    data: (r.result.equity_curve || []).map((d: any) => ({
-                                        time: d.time ?? Math.floor(new Date(d.name).getTime() / 1000),
-                                        value: d.value,
-                                    })),
-                                }))}
+                                data={comparePrimaryData}
+                                primaryLabel={compareRuns[0]?.label || 'Strategy'}
+                                compareSeries={compareOverlaySeries}
                                 height={isPhoneMobileUI ? 210 : 320}
                             />
 
@@ -1302,7 +1432,14 @@ export const BacktesterContainer: React.FC = () => {
                         <div className="grid grid-cols-2 gap-3 font-mono text-xs">
                             <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111]">
                                 <span className="text-slate-500 block text-[10px]">Profit %</span>
-                                <span className="text-lg font-bold text-emerald-500">{selectedBatchResult.profitPercent ?? selectedBatchResult.profit_percent ?? 0}%</span>
+                                {(() => {
+                                    const p = Number(selectedBatchResult.profitPercent ?? selectedBatchResult.profit_percent ?? 0);
+                                    return (
+                                        <span className={`text-lg font-bold ${p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                            {p >= 0 ? '+' : ''}{p.toFixed(2)}%
+                                        </span>
+                                    );
+                                })()}
                             </div>
                             <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111]">
                                 <span className="text-slate-500 block text-[10px]">Win Rate</span>

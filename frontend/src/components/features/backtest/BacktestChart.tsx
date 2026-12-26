@@ -133,18 +133,46 @@ const findClosestCandle = (sortedData: CandleData[], targetTime: number) => {
 };
 
 const formatChartData = (rawData: any[]): CandleData[] => {
-    if (!rawData || rawData.length === 0) return [];
-    if (!Array.isArray(rawData[0])) {
-        return (rawData as CandleData[]).map((c) => ({ ...c, time: normalizeTs(Number(c.time)) }));
+    if (!Array.isArray(rawData) || rawData.length === 0) return [];
+    const parsed: CandleData[] = [];
+    for (const item of rawData) {
+        if (!item) continue;
+        const c: CandleData = Array.isArray(item)
+            ? {
+                  time: normalizeTs(Number(item[0])),
+                  open: Number(item[1]),
+                  high: Number(item[2]),
+                  low: Number(item[3]),
+                  close: Number(item[4]),
+                  volume: Number(item[5] ?? 0),
+              }
+            : {
+                  time: normalizeTs(Number(item.time)),
+                  open: Number(item.open),
+                  high: Number(item.high),
+                  low: Number(item.low),
+                  close: Number(item.close),
+                  volume: Number(item.volume ?? 0),
+              };
+        if (
+            Number.isFinite(c.time) &&
+            Number.isFinite(c.open) &&
+            Number.isFinite(c.high) &&
+            Number.isFinite(c.low) &&
+            Number.isFinite(c.close)
+        ) {
+            parsed.push(c);
+        }
     }
-    return rawData.map((c: any[]) => ({
-        time: normalizeTs(Number(c[0])),
-        open: c[1],
-        high: c[2],
-        low: c[3],
-        close: c[4],
-        volume: c[5] ?? 0,
-    }));
+    return parsed;
+};
+
+const formatAdaptivePrice = (price: number): string => {
+    if (!Number.isFinite(price)) return '';
+    const abs = Math.abs(price);
+    if (abs >= 100) return price.toFixed(2);
+    if (abs >= 1) return price.toFixed(4);
+    return price.toFixed(6);
 };
 
 const BacktestChart: React.FC<BacktestChartProps> = ({
@@ -165,6 +193,9 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
 
     const [showVolume, setShowVolume] = useState(true);
     const [showSignals, setShowSignals] = useState(true);
+    const [showSignalLabels, setShowSignalLabels] = useState<boolean | null>(null);
+    const heightRef = useRef(height);
+    heightRef.current = height;
     const [indicators, setIndicators] = useState<IndicatorConfig[]>([
         { id: 'sma20', name: 'SMA 20', type: 'SMA', period: 20, color: '#F59E0B', visible: false },
         { id: 'ema50', name: 'EMA 50', type: 'EMA', period: 50, color: '#3B82F6', visible: false },
@@ -201,7 +232,10 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
         return [];
     }, [trades, closedTrades]);
 
-    // 1. Initialize Chart + ResizeObserver
+    // Default to compact markers (no overlapping text blobs) when > 25 trade markers
+    const effectiveShowLabels = showSignalLabels ?? normalizedTrades.length <= 25;
+
+    // 1. Initialize Chart once + ResizeObserver
     useEffect(() => {
         if (!chartContainerRef.current) return;
 
@@ -215,7 +249,7 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
                 horzLines: { color: '#1A1A1A', style: LineStyle.Dotted },
             },
             width: chartContainerRef.current.clientWidth,
-            height,
+            height: heightRef.current,
             timeScale: {
                 timeVisible: true,
                 secondsVisible: false,
@@ -254,7 +288,7 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
         const observer = new ResizeObserver((entries) => {
             for (const entry of entries) {
                 if (entry.contentRect.width > 0) {
-                    chart.applyOptions({ width: entry.contentRect.width, height });
+                    chart.applyOptions({ width: entry.contentRect.width, height: heightRef.current });
                 }
             }
         });
@@ -262,6 +296,7 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
 
         return () => {
             observer.disconnect();
+            indicatorSeriesRefs.current.clear();
             chart.remove();
             chartRef.current = null;
             candlestickSeriesRef.current = null;
@@ -269,29 +304,47 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
             markersPluginRef.current = null;
             focusSeriesRef.current = null;
         };
+    }, []);
+
+    // 1b. Update height cleanly without tearing down series/overlays
+    useEffect(() => {
+        if (chartRef.current && chartContainerRef.current) {
+            chartRef.current.applyOptions({
+                width: chartContainerRef.current.clientWidth,
+                height,
+            });
+        }
     }, [height]);
 
-    // 2. Update Candle Data, Volume & Trade Markers
+    // 2. Update Candle Data (and fitContent only when dataset changes)
     useEffect(() => {
-        if (!candlestickSeriesRef.current || formattedData.length === 0) return;
-
+        if (!candlestickSeriesRef.current) return;
         candlestickSeriesRef.current.setData(formattedData as any);
-
-        if (volumeSeriesRef.current) {
-            if (showVolume) {
-                const volData = formattedData.map((d) => ({
-                    time: d.time as Time,
-                    value: d.volume ?? 0,
-                    color: d.close >= d.open ? 'rgba(16, 185, 129, 0.28)' : 'rgba(239, 68, 68, 0.28)',
-                }));
-                volumeSeriesRef.current.setData(volData);
-            } else {
-                volumeSeriesRef.current.setData([]);
-            }
+        if (chartRef.current && formattedData.length > 0 && !focusedTrade) {
+            chartRef.current.timeScale().fitContent();
         }
+    }, [formattedData]);
 
+    // 2b. Update Volume overlay (never resets zoom)
+    useEffect(() => {
+        if (!volumeSeriesRef.current) return;
+        if (showVolume && formattedData.length > 0) {
+            const volData = formattedData.map((d) => ({
+                time: d.time as Time,
+                value: d.volume ?? 0,
+                color: d.close >= d.open ? 'rgba(16, 185, 129, 0.28)' : 'rgba(239, 68, 68, 0.28)',
+            }));
+            volumeSeriesRef.current.setData(volData);
+        } else {
+            volumeSeriesRef.current.setData([]);
+        }
+    }, [formattedData, showVolume]);
+
+    // 2c. Update Trade Markers (never resets zoom; declutters dense trades)
+    useEffect(() => {
+        if (!candlestickSeriesRef.current) return;
         const validMarkers: SeriesMarker<Time>[] = [];
-        if (showSignals) {
+        if (showSignals && formattedData.length > 0) {
             normalizedTrades.forEach((trade) => {
                 const tradeTime = normalizeTs(Number(trade.time));
                 if (!Number.isFinite(tradeTime)) return;
@@ -299,15 +352,17 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
                 if (closest && Math.abs(closest.time - tradeTime) <= 86400 * 7) {
                     const rawDir = String(trade.type || trade.side || '').toLowerCase();
                     const isBuy = rawDir === 'buy' || rawDir === 'long' || (!rawDir && Number(trade.size) > 0);
-                    const label = isBuy ? 'BUY' : 'SELL';
-                    const priceTxt = Number.isFinite(Number(trade.price)) ? Number(trade.price).toFixed(2) : '';
+                    const label = isBuy ? 'B' : 'S';
+                    const priceTxt = Number.isFinite(Number(trade.price))
+                        ? formatAdaptivePrice(Number(trade.price))
+                        : '';
                     validMarkers.push({
                         time: closest.time as Time,
                         position: isBuy ? 'belowBar' : 'aboveBar',
                         color: isBuy ? '#10B981' : '#EF4444',
                         shape: isBuy ? 'arrowUp' : 'arrowDown',
-                        text: priceTxt ? `${label} @ ${priceTxt}` : label,
-                        size: 1.5,
+                        text: effectiveShowLabels ? (priceTxt ? `${label} @ ${priceTxt}` : label) : '',
+                        size: effectiveShowLabels ? 1.2 : 1,
                     });
                 }
             });
@@ -319,11 +374,7 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
         } else {
             markersPluginRef.current = createSeriesMarkers(candlestickSeriesRef.current, validMarkers);
         }
-
-        if (chartRef.current && !focusedTrade) {
-            chartRef.current.timeScale().fitContent();
-        }
-    }, [formattedData, normalizedTrades, showVolume, showSignals, focusedTrade]);
+    }, [formattedData, normalizedTrades, showSignals, effectiveShowLabels]);
 
     // 3. Handle Indicators Layer
     useEffect(() => {
@@ -444,6 +495,7 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
                         <Activity size={13} className="text-brand-primary" /> Overlays
                     </span>
                     <button
+                        type="button"
                         onClick={() => setShowSignals((v) => !v)}
                         className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-all border ${
                             showSignals
@@ -453,6 +505,20 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
                     >
                         {showSignals ? <Eye size={11} /> : <EyeOff size={11} />} Signals ({normalizedTrades.length})
                     </button>
+                    {showSignals && normalizedTrades.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => setShowSignalLabels(!effectiveShowLabels)}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all border ${
+                                effectiveShowLabels
+                                    ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/40'
+                                    : 'bg-transparent text-slate-500 border-slate-300 dark:border-[#1F1F1F] hover:text-slate-300'
+                            }`}
+                            title="Toggle signal price labels"
+                        >
+                            Labels
+                        </button>
+                    )}
                     <button
                         onClick={() => setShowVolume((v) => !v)}
                         className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-all border ${

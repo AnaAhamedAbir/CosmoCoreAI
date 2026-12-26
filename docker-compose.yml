@@ -84,6 +84,9 @@ services:
     command: celery -A app.core.celery_app worker -Q heavy --loglevel=warning --concurrency=1 --max-tasks-per-child=1
     volumes:
       - ./backend:/app
+    networks:
+      - default
+      - sandbox_net
     security_opt:
       - no-new-privileges:true
     depends_on:
@@ -93,6 +96,8 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy
+      strategy_sandbox:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -100,6 +105,8 @@ services:
       - CELERY_BROKER_URL=${CELERY_BROKER_URL:-redis://redis:6379/0}
       - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - STRATEGY_SANDBOX_URL=http://strategy_sandbox:8090
+      - SANDBOX_MODE=http
       - PYTHONWARNINGS=ignore
       - OMP_NUM_THREADS=1
       - OPENBLAS_NUM_THREADS=1
@@ -258,6 +265,35 @@ services:
       - MALLOC_ARENA_MAX=2
     restart: always
 
+  # 2d. Isolated Custom Python Strategy Sandbox (Zero Internet, Zero Secrets, Read-Only RootFS)
+  strategy_sandbox:
+    build: ./sandbox
+    container_name: cosmo_strategy_sandbox
+    restart: always
+    networks:
+      - sandbox_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 volumes:
   postgres_data:
   clickhouse_data:
+
+networks:
+  default:
+  sandbox_net:
+    internal: true

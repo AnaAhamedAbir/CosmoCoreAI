@@ -44,8 +44,8 @@ const MonthlyReturnsHeatmap: React.FC<MonthlyReturnsHeatmapProps> = ({ data }) =
                 <div className="space-y-2"> {/* সারিগুলোর মাঝের গ্যাপ বাড়ানো হয়েছে */}
                     {processedData.years.map(year => {
                         const yearData = processedData.map.get(year) || {};
-                        const yearReturns = Object.values(yearData);
-                        const ytd = yearReturns.reduce((acc, val) => (1 + acc/100) * (1 + val/100) - 1, 0) * 100;
+                        const yearReturns = Object.values(yearData).filter((v) => typeof v === 'number' && Number.isFinite(v));
+                        const ytd = (yearReturns.reduce((acc, val) => acc * (1 + val / 100), 1) - 1) * 100;
 
                         return (
                             <div key={year} className="grid grid-cols-13 gap-2 items-center">
@@ -61,7 +61,7 @@ const MonthlyReturnsHeatmap: React.FC<MonthlyReturnsHeatmapProps> = ({ data }) =
                                 {Array.from({ length: 12 }).map((_, i) => {
                                     const monthIndex = i + 1;
                                     const value = yearData[monthIndex];
-                                    const hasValue = value !== undefined;
+                                    const hasValue = typeof value === 'number' && Number.isFinite(value);
 
                                     return (
                                         <div

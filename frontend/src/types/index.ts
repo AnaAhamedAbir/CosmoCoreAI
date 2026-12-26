@@ -243,6 +243,7 @@ export interface BacktestResult {
   candle_data?: any[];
   report_file?: string;
   symbol?: string; // ✅ Symbol Name
+  sandboxed?: boolean;
 
   // লিগ্যাসি ফিল্ডস (Optional রাখুন যাতে আগের কোড না ভাঙ্গে)
   maxDrawdown?: number;

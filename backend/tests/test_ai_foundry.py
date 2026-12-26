@@ -153,12 +153,14 @@ def test_backtest_engine_loads_user_scoped_strategy_dynamically():
             f.write(VALID_STRATEGY_CODE)
 
         engine = BacktestEngine()
-        cls = engine._load_strategy_class("DynamicFoundryStrat", user_id=999999)
-        assert cls is not None
-        assert cls.__name__ == "EmaCrossFoundry"
+        # Custom user strategies are resolved as source code for isolated sandbox execution (never in-process exec_module)
+        code = engine._resolve_custom_strategy_code("DynamicFoundryStrat", user_id=999999)
+        assert code is not None
+        assert "class EmaCrossFoundry" in code
+        assert engine._load_strategy_class("DynamicFoundryStrat", user_id=999999) is None
 
         # Another user_id must not load user 999999's private strategy
-        other_cls = engine._load_strategy_class("DynamicFoundryStrat", user_id=888888)
-        assert other_cls is None
+        other_code = engine._resolve_custom_strategy_code("DynamicFoundryStrat", user_id=888888)
+        assert other_code is None
     finally:
         shutil.rmtree(user_dir, ignore_errors=True)

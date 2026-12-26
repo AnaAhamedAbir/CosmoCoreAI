@@ -2,7 +2,6 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { BarChart2, TrendingUp, X } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip } from 'recharts';
-import { useTheme } from '@/context/ThemeContext';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import Button from '@/components/common/Button';
 import type { ActiveBot, BacktestResult } from '@/types';
@@ -55,12 +54,20 @@ const BacktestResultModal: React.FC<BacktestResultModalProps> = ({ bot, result, 
 
                 <div className={`flex-1 overflow-y-auto touch-pan-y ${isPhoneMobileUI ? 'p-4 space-y-4' : 'p-8 space-y-8'}`}>
                     {/* Stats Grid */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                        <StatBox label="Total Profit" value={`${result.profitPercent > 0 ? '+' : ''}${result.profitPercent.toFixed(2)}%`} isPositive={result.profitPercent >= 0} />
-                        <StatBox label="Max Drawdown" value={`${result.maxDrawdown.toFixed(2)}%`} isPositive={false} />
-                        <StatBox label="Win Rate" value={`${result.winRate.toFixed(1)}%`} />
-                        <StatBox label="Sharpe Ratio" value={result.sharpeRatio.toFixed(2)} />
-                    </div>
+                    {(() => {
+                        const profitPct = Number(result.profitPercent ?? result.profit_percent ?? 0);
+                        const maxDd = Number(result.maxDrawdown ?? result.advanced_metrics?.max_drawdown ?? 0);
+                        const winRate = Number(result.winRate ?? result.trade_analysis?.win_rate ?? result.advanced_metrics?.win_rate ?? 0);
+                        const sharpe = Number(result.sharpeRatio ?? result.advanced_metrics?.sharpe ?? 0);
+                        return (
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                <StatBox label="Total Profit" value={`${profitPct > 0 ? '+' : ''}${profitPct.toFixed(2)}%`} isPositive={profitPct >= 0} />
+                                <StatBox label="Max Drawdown" value={`${maxDd.toFixed(2)}%`} isPositive={false} />
+                                <StatBox label="Win Rate" value={`${winRate.toFixed(1)}%`} />
+                                <StatBox label="Sharpe Ratio" value={sharpe.toFixed(2)} />
+                            </div>
+                        );
+                    })()}
 
                     {/* Chart Area */}
                     <div>
@@ -71,7 +78,19 @@ const BacktestResultModal: React.FC<BacktestResultModalProps> = ({ bot, result, 
                                     <LineChart data={result.equity_curve}>
                                         <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
                                         <XAxis dataKey="name" stroke="#64748b" axisLine={false} tickLine={false} dy={10} fontSize={10} />
-                                        <YAxis stroke="#64748b" tickFormatter={(value) => `$${Number(value) / 1000}k`} axisLine={false} tickLine={false} dx={-10} fontSize={10} />
+                                        <YAxis
+                                            stroke="#64748b"
+                                            width={64}
+                                            tickFormatter={(value) => {
+                                                const n = Number(value);
+                                                if (!Number.isFinite(n)) return '$0';
+                                                return Math.abs(n) >= 1000 ? `$${(n / 1000).toFixed(1)}k` : `$${n.toFixed(0)}`;
+                                            }}
+                                            axisLine={false}
+                                            tickLine={false}
+                                            dx={-4}
+                                            fontSize={10}
+                                        />
                                         <Tooltip
                                             contentStyle={{ backgroundColor: '#0A0A0A', border: '1px solid #141414', borderRadius: '12px', color: '#fff' }}
                                             itemStyle={{ color: '#fff' }}

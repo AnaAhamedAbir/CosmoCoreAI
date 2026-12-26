@@ -111,136 +111,211 @@ class VisualStrategyCompiler:
         
         self.indicators = []
         self.logic_lines = []
-        self.node_vars = {} # Maps node_id -> variable_name
-        self.indent = "        " # 8 spaces
+        self.node_vars = {}   # node_id -> variable_name
+        self.node_kinds = {}  # node_id -> canonical indicator kind
+        self.indent = "        "  # 8 spaces
 
     def compile(self, class_name: str = "GeneratedStrategy") -> str:
-        # 1. First Pass: Identify Indicators and generate __init__ code
+        if not self.nodes:
+            raise ValueError("Visual strategy must contain at least one node.")
         self._scan_indicators()
-        
-        # 2. Second Pass: Build Logic Flow (next method)
         self._build_logic()
-
-        # 3. Assemble the full class code
+        if not self.logic_lines:
+            raise ValueError("Visual strategy must connect at least one Condition/Trigger node to an Action node.")
         return self._generate_code(class_name)
 
+    @staticmethod
+    def _merged_node_params(node: StrategyNode) -> Dict[str, Any]:
+        """Merge flat node.data fields with nested node.data['params'] (params takes precedence)."""
+        raw_data = node.data if isinstance(node.data, dict) else {}
+        nested = raw_data.get('params') if isinstance(raw_data.get('params'), dict) else {}
+        merged = {k: v for k, v in raw_data.items() if k != 'params'}
+        merged.update(nested)
+        return merged
+
     def _scan_indicators(self):
-        """Finds all indicator nodes and prepares them for __init__"""
+        """Finds all indicator/trigger nodes with indicator config and prepares them for __init__."""
         count = 0
         for node in self.nodes.values():
-            if node.type == 'INDICATOR' or 'RSI' in node.data.get('label', '') or 'MACD' in node.data.get('label', ''):
-                # Generate a variable name
-                var_name = f"self.ind_{count}"
-                self.node_vars[node.id] = var_name
-                count += 1
-                
-                # Extract params safely (force strict numeric bounds to prevent code injection)
-                label = str(node.data.get('label', 'SMA'))
-                params = node.data.get('params', {}) or {}
-                
-                if 'RSI' in label or label == 'RSI':
-                    period = max(1, min(int(params.get('period', 14)), 500))
-                    self.indicators.append(f"{var_name} = bt.indicators.RSI(period={period})")
-                
-                elif 'MACD' in label or label == 'MACD':
-                    period_me1 = max(1, min(int(params.get('fast', 12)), 500))
-                    period_me2 = max(1, min(int(params.get('slow', 26)), 500))
-                    period_signal = max(1, min(int(params.get('signal', 9)), 500))
-                    self.indicators.append(f"{var_name} = bt.indicators.MACD(period_me1={period_me1}, period_me2={period_me2}, period_signal={period_signal})")
-                
-                elif 'SMA' in label or 'Mov' in label:
-                    period = max(1, min(int(params.get('period', 20)), 500))
-                    self.indicators.append(f"{var_name} = bt.indicators.SMA(period={period})")
+            label = str(node.data.get('label', '') or '')
+            params = self._merged_node_params(node)
+            ind_hint = str(params.get('indicator') or label).upper()
+            is_ind_node = node.type.upper() in ('INDICATOR', 'TRIGGER') or any(
+                k in ind_hint for k in ('RSI', 'MACD', 'SMA', 'EMA', 'BOLLINGER', 'BB', 'ATR', 'CCI', 'STOCH')
+            )
+            if not is_ind_node:
+                continue
+
+            var_name = f"self.ind_{count}"
+            if 'RSI' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 14))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.RSI(self.data.close, period={period})")
+                self.node_kinds[node.id] = 'RSI'
+            elif 'MACD' in ind_hint:
+                p1 = max(1, min(int(float(params.get('fast', 12))), 500))
+                p2 = max(p1 + 1, min(int(float(params.get('slow', 26))), 500))
+                ps = max(1, min(int(float(params.get('signal', 9))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.MACD(self.data.close, period_me1={p1}, period_me2={p2}, period_signal={ps})")
+                self.node_kinds[node.id] = 'MACD'
+            elif 'EMA' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 20))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.EMA(self.data.close, period={period})")
+                self.node_kinds[node.id] = 'EMA'
+            elif 'SMA' in ind_hint or 'MOV' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 20))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.SMA(self.data.close, period={period})")
+                self.node_kinds[node.id] = 'SMA'
+            elif 'BOLLINGER' in ind_hint or ind_hint == 'BB':
+                period = max(2, min(int(float(params.get('period', 20))), 500))
+                dev = max(0.1, min(float(params.get('devfactor', params.get('std_dev', 2.0))), 10.0))
+                self.indicators.append(f"{var_name} = bt.indicators.BollingerBands(self.data.close, period={period}, devfactor={dev})")
+                self.node_kinds[node.id] = 'BB'
+            elif 'ATR' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 14))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.ATR(self.data, period={period})")
+                self.node_kinds[node.id] = 'ATR'
+            elif 'CCI' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 20))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.CCI(self.data, period={period})")
+                self.node_kinds[node.id] = 'CCI'
+            elif 'STOCH' in ind_hint:
+                period = max(1, min(int(float(params.get('period', 14))), 500))
+                self.indicators.append(f"{var_name} = bt.indicators.Stochastic(self.data, period={period})")
+                self.node_kinds[node.id] = 'STOCH'
+            else:
+                continue
+
+            self.node_vars[node.id] = var_name
+            count += 1
 
     def _build_logic(self):
-        """Constructs the decision tree for the 'next' method"""
-        # Start from Trigger nodes
-        trigger_nodes = [n for n in self.nodes.values() if n.type == 'TRIGGER' or 'Trigger' in n.data.get('label', '')]
-        
-        if not trigger_nodes:
-             # If no explicit trigger, assume we check conditions every bar (implicit trigger)
-             # Find condition nodes that are root of logic
-             pass
-
-        # For now, we iterate through 'Condition' nodes and linked Actions
-        # A simple approach: Find edges: Condition -> Action
-        
+        """Constructs the decision tree for the 'next' method from connected edges."""
         for edge in self.edges:
             source = self.nodes.get(edge.source)
             target = self.nodes.get(edge.target)
-            
             if not source or not target:
                 continue
-                
-            # If Source is a Condition (e.g., RSI < 30)
-            if source.type == 'CONDITION' or 'Condition' in source.data.get('label', ''):
-                cond_code = self._parse_condition(source)
-                
-                if target.type == 'ACTION' or 'Action' in target.data.get('label', ''):
+
+            src_type = source.type.upper()
+            tgt_type = target.type.upper()
+
+            if src_type in ('CONDITION', 'TRIGGER') or 'CONDITION' in str(source.data.get('label', '')).upper():
+                if tgt_type == 'ACTION' or 'ACTION' in str(target.data.get('label', '')).upper():
+                    cond_code = self._parse_condition(source)
                     action_code = self._parse_action(target)
-                    
                     block = f"if {cond_code}:\n{self.indent}    {action_code}"
                     self.logic_lines.append(block)
 
-    def _parse_condition(self, node: StrategyNode) -> str:
-        # Expected format: "RSI(14) < 30" in label or detailed params
-        # We need to map this to our created indicators
-        
-        # Heuristic: Try to find which indicator this condition is connected to
-        # BUT current UI mocks often embed the indicator IN the condition or just text.
-        # Let's support the static strings from the UI mock first: "RSI(14) < 30"
-        
-        text = node.data.get('label', '')
-        
-        # 1. Check for linked indicators (more robust)
-        # Find incoming edge to this condition
-        incoming = [e for e in self.edges if e.target == node.id]
-        lhs = "self.data.close[0]" # Default
-        
-        if incoming:
-            prev_node_id = incoming[0].source
-            if prev_node_id in self.node_vars:
-                # It's an indicator
-                lhs = f"{self.node_vars[prev_node_id]}[0]"
-        
-        # If text contains manual parsing logic
-        if "RSI" in text and "<" in text:
-            # Try to find a matching rsi indicator
-            rsi_var = next((v for k,v in self.node_vars.items() if "ind" in v), "self.rsi") # Fallback
-            # Extract number
-            import re
-            val = re.findall(r'\d+', text.split('<')[1])
-            thresh = val[0] if val else "30"
-            return f"{rsi_var}[0] < {thresh}"
-            
-        elif "RSI" in text and ">" in text:
-            rsi_var = next((v for k,v in self.node_vars.items() if "ind" in v), "self.rsi")
-            val = re.findall(r'\d+', text.split('>')[1])
-            thresh = val[0] if val else "70"
-            return f"{rsi_var}[0] > {thresh}"
+    def _resolve_lhs(self, node: StrategyNode) -> tuple[str, str]:
+        """Resolve LHS expression and indicator kind for a condition/trigger node."""
+        if node.id in self.node_vars:
+            var = self.node_vars[node.id]
+            kind = self.node_kinds.get(node.id, '')
+            if kind == 'MACD':
+                return f"({var}.macd[0] - {var}.signal[0])", kind
+            if kind == 'BB':
+                return f"{var}.lines.mid[0]", kind
+            if kind == 'STOCH':
+                return f"{var}.percK[0]", kind
+            return f"{var}[0]", kind
 
-        return "True" # Fallback
+        incoming = [e for e in self.edges if e.target == node.id]
+        for inc in incoming:
+            if inc.source in self.node_vars:
+                var = self.node_vars[inc.source]
+                kind = self.node_kinds.get(inc.source, '')
+                if kind == 'MACD':
+                    return f"({var}.macd[0] - {var}.signal[0])", kind
+                if kind == 'BB':
+                    return f"{var}.lines.mid[0]", kind
+                if kind == 'STOCH':
+                    return f"{var}.percK[0]", kind
+                return f"{var}[0]", kind
+
+        # Match by indicator name in label if user did not link an indicator node explicitly
+        label_up = str(node.data.get('label', '') or '').upper()
+        for nid, kind in self.node_kinds.items():
+            if kind in label_up:
+                var = self.node_vars[nid]
+                if kind == 'MACD':
+                    return f"({var}.macd[0] - {var}.signal[0])", kind
+                if kind == 'BB':
+                    return f"{var}.lines.mid[0]", kind
+                if kind == 'STOCH':
+                    return f"{var}.percK[0]", kind
+                return f"{var}[0]", kind
+
+        return "self.data.close[0]", "PRICE"
+
+    def _parse_condition(self, node: StrategyNode) -> str:
+        import re
+
+        params = self._merged_node_params(node)
+        text = str(node.data.get('label', '') or '').strip()
+        lhs, kind = self._resolve_lhs(node)
+        prev_lhs = lhs.replace("[0]", "[-1]")
+
+        op = str(params.get('operator', '') or '').strip().lower()
+        val_raw = params.get('value', None)
+
+        if op and val_raw is not None and str(val_raw).strip() != "":
+            num = float(val_raw)
+            if op in ('<', '>', '<=', '>=', '=='):
+                if kind in ('SMA', 'EMA', 'BB'):
+                    return f"self.data.close[0] {op} {lhs}"
+                return f"{lhs} {op} {num}"
+            if op == '=':
+                return f"{lhs} == {num}"
+            if op in ('crosses_above', 'crossing_up'):
+                return f"({prev_lhs} <= {num} and {lhs} > {num})"
+            if op in ('crosses_below', 'crossing_down'):
+                return f"({prev_lhs} >= {num} and {lhs} < {num})"
+            raise ValueError(f"Unsupported condition operator: '{op}'")
+
+        # Fallback: parse explicit operator + number from label like "RSI(14) < 30" or "Close > SMA(20)"
+        m = re.search(r"(<=|>=|<|>|==)\s*(-?\d+(?:\.\d+)?)", text)
+        if m:
+            parsed_op, parsed_num = m.group(1), float(m.group(2))
+            return f"{lhs} {parsed_op} {parsed_num}"
+
+        if kind in ('SMA', 'EMA', 'BB'):
+            if '>' in text or 'above' in text.lower():
+                return f"self.data.close[0] > {lhs}"
+            if '<' in text or 'below' in text.lower():
+                return f"self.data.close[0] < {lhs}"
+
+        if kind == 'MACD':
+            if '>' in text or 'bull' in text.lower() or 'above' in text.lower():
+                return f"{lhs} > 0.0"
+            if '<' in text or 'bear' in text.lower() or 'below' in text.lower():
+                return f"{lhs} < 0.0"
+
+        raise ValueError(
+            f"Condition node '{text or node.id}' is missing a valid comparison operator and threshold."
+        )
 
     def _parse_action(self, node: StrategyNode) -> str:
-        text = node.data.get('label', '').lower()
-        if "buy" in text:
-            return "self.buy()"
-        elif "sell" in text:
-             return "self.sell()"
-        return "pass"
+        params = self._merged_node_params(node)
+        action_hint = str(params.get('action') or node.data.get('label', '') or '').lower()
+        if "buy" in action_hint or "long" in action_hint:
+            return "if not self.position: self.order = self.buy()"
+        elif "close" in action_hint or "exit" in action_hint:
+            return "if self.position: self.order = self.close()"
+        elif "sell" in action_hint or "short" in action_hint:
+            return "if self.position: self.order = self.close()"
+        raise ValueError(f"Unsupported action node: '{node.data.get('label', node.id)}'")
 
     def _generate_code(self, class_name: str) -> str:
         from app.core.storage_isolation import sanitize_identifier
         safe_class_name = sanitize_identifier(class_name or "VisualStrategy")
         if not safe_class_name.isidentifier():
             safe_class_name = f"Strategy_{safe_class_name}"
-        header = f"""
-import backtrader as bt
+        header = f"""import backtrader as bt
 from app.strategies.base_strategy import BaseStrategy
 
+
 class {safe_class_name}(BaseStrategy):
-    # Auto-generated by BotLab Compiler
-    
+    # Auto-generated by Visual Strategy Compiler
     params = (
         ('stop_loss', 1.0),
         ('take_profit', 2.0),
@@ -248,39 +323,18 @@ class {safe_class_name}(BaseStrategy):
 
     def __init__(self):
         super().__init__()
-        # Indicators
 """
-        
-        # Indent indicators
-        ind_code = ""
-        if self.indicators:
-            for ind in self.indicators:
-                ind_code += f"        {ind}\n"
-        else:
-            ind_code = "        pass\n"
-
-        logic_header = f"""
+        ind_code = "".join(f"        {ind}\n" for ind in self.indicators) or "        pass\n"
+        logic_header = """
     def next(self):
-        if self.order: # Waiting for order execution
+        if self.order:
             return
-
-        # Strategy Logic
 """
-        logic_code = ""
-        if self.logic_lines:
-            for line in self.logic_lines:
-                logic_code += f"        {line}\n"
-        else:
-            logic_code = "        pass\n"
-
+        logic_code = "".join(f"        {line}\n" for line in self.logic_lines) or "        pass\n"
         return header + ind_code + logic_header + logic_code
 
+
 def compile_visual_to_python(config_dict: Dict[str, Any], class_name: str = "VisualStrategy") -> str:
-    try:
-        # Convert dict to Pydantic model
-        config = VisualStrategyConfig(**config_dict)
-        compiler = VisualStrategyCompiler(config)
-        return compiler.compile(class_name)
-    except Exception as e:
-        logger.error(f"Compilation Error: {e}")
-        return f"# Error compiling strategy: {e}"
+    config = VisualStrategyConfig(**config_dict)
+    compiler = VisualStrategyCompiler(config)
+    return compiler.compile(class_name)

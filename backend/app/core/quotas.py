@@ -109,17 +109,25 @@ def _ai_day_key(user_id: int) -> str:
     return f"quota:ai:{int(user_id)}:{day_tag}"
 
 
+def _redis_counter_decrement(key: str) -> None:
+    try:
+        r = utils.get_redis_client()
+        if hasattr(r, "decr"):
+            r.decr(key)
+    except Exception as e:
+        logger.debug(f"[Quotas] Redis counter decrement unavailable ({key}): {e}")
+
+
 def check_and_increment_backtest_quota(user: models.User) -> None:
     limits = get_plan_limits(user)
     if limits.max_backtests_per_month is None:
         return
 
     key = _backtest_month_key(user.id)
-    current = _redis_counter_get(key)
-    if current >= limits.max_backtests_per_month:
+    new_count = _redis_counter_increment(key, ttl_seconds=35 * 86400)
+    if new_count > limits.max_backtests_per_month:
+        _redis_counter_decrement(key)
         _raise_quota_exceeded("backtests per month", limits.max_backtests_per_month, limits.tier)
-
-    _redis_counter_increment(key, ttl_seconds=35 * 86400)
 
 
 def check_and_increment_ai_quota(user: models.User) -> None:
@@ -128,11 +136,10 @@ def check_and_increment_ai_quota(user: models.User) -> None:
         return
 
     key = _ai_day_key(user.id)
-    current = _redis_counter_get(key)
-    if current >= limits.max_ai_calls_per_day:
+    new_count = _redis_counter_increment(key, ttl_seconds=2 * 86400)
+    if new_count > limits.max_ai_calls_per_day:
+        _redis_counter_decrement(key)
         _raise_quota_exceeded("AI generations per day", limits.max_ai_calls_per_day, limits.tier)
-
-    _redis_counter_increment(key, ttl_seconds=2 * 86400)
 
 
 def check_ml_training_access(user: models.User) -> None:
@@ -144,6 +151,16 @@ def check_ml_training_access(user: models.User) -> None:
                 "PLAN_LIMIT_EXCEEDED: Auto-ML & RL Model Training requires a Pro or Enterprise plan. "
                 "Please upgrade your plan to start training jobs."
             ),
+        )
+
+
+def check_custom_python_strategy_access(user: models.User) -> None:
+    """Custom Python save/upload requires Pro, Enterprise, or Superuser."""
+    limits = get_plan_limits(user)
+    if not limits.custom_python_strategies_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Custom Python strategies require a Pro or Enterprise plan.",
         )
 
 
@@ -251,6 +268,7 @@ def get_user_quota_summary(db: Session, user: models.User) -> Dict[str, Any]:
             "max_backtests_per_month": limits.max_backtests_per_month,
             "max_ai_calls_per_day": limits.max_ai_calls_per_day,
             "ml_training_enabled": limits.ml_training_enabled,
+            "custom_python_strategies_enabled": limits.custom_python_strategies_enabled,
             "max_active_sentinels": limits.max_active_sentinels,
             "max_watchlists": limits.max_watchlists,
             "max_watchlist_symbols": limits.max_watchlist_symbols,

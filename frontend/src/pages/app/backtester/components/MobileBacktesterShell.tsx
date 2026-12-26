@@ -71,7 +71,7 @@ export interface MobileBacktesterShellProps {
     isPinnedForCompare: boolean;
     onCopyConfig: () => void;
     onLoadLocalRun: (run: MobileSavedRunSnapshot) => void;
-    onLoadDbRun: (item: BacktestHistoryItem) => void;
+    onLoadDbRun: (item: BacktestHistoryItem) => Promise<boolean>;
     onClearLocalRuns: () => void;
     onApplyQuickPreset: (preset: { title: string; sym: string; tf: string; sl: number; tp: number; lev: number }) => void;
     formElement: React.ReactNode;
@@ -87,6 +87,10 @@ export interface MobileBacktesterShellProps {
         strategy: string;
         currentStrategyCode: string;
         setCurrentStrategyCode: (code: string) => void;
+        customStrategyName: string;
+        setCustomStrategyName: (name: string) => void;
+        handleSaveCustomStrategy: () => void;
+        isSavingStrategy: boolean;
     };
 }
 
@@ -156,8 +160,8 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
     useEffect(() => {
         if (activeTab === 'editor') {
             setMobileTab('ailab');
-        } else if (mobileTab === 'ailab') {
-            setMobileTab('setup');
+        } else {
+            setMobileTab((prev) => (prev === 'ailab' ? 'setup' : prev));
         }
     }, [activeTab]);
 
@@ -311,7 +315,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                         )}
 
                         {activeResults ? (
-                            activeTab === 'walk_forward' && activeResults.steps_detail ? (
+                            !Array.isArray(activeResults) && Array.isArray(activeResults.steps_detail) ? (
                                 <WalkForwardResults
                                     results={activeResults}
                                     onApplyParams={(p) => {
@@ -319,9 +323,10 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                         setMobileTab('setup');
                                     }}
                                 />
-                            ) : activeTab === 'batch' && activeResults.results ? (
+                            ) : !Array.isArray(activeResults) && Array.isArray(activeResults.results) ? (
                                 <BatchResults
                                     batchResults={activeResults.results || []}
+                                    batchErrors={activeResults.errors || []}
                                     viewMode={batchViewMode}
                                     setViewMode={setBatchViewMode}
                                     setSelectedBatchResult={setSelectedBatchResult}
@@ -508,9 +513,9 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                                 {h.task_id && (
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            onLoadDbRun(h);
-                                                            setMobileTab('results');
+                                                        onClick={async () => {
+                                                            const loaded = await onLoadDbRun(h);
+                                                            if (loaded) setMobileTab('results');
                                                         }}
                                                         className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300 text-[10px] font-mono font-bold cursor-pointer"
                                                     >

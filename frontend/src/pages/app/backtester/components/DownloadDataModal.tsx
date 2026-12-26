@@ -1,8 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Download, AlertCircle, ChevronLeft, ChevronRight, Calendar, Clock, FileJson, RefreshCw, BarChart3, ArrowRightLeft, Zap } from 'lucide-react';
-import { getYear, getMonth } from 'date-fns';
-import Button from '@/components/common/Button';
+import { getYear, getMonth, format } from 'date-fns';
 import SearchableSelect from '@/components/common/SearchableSelect';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import DatePicker from "react-datepicker";
@@ -38,12 +37,6 @@ interface DownloadDataModalProps {
     isConverting: boolean;
 }
 
-const TIMEFRAME_OPTIONS = [
-    "1m", "3m", "5m", "15m", "30m", "45m",
-    "1h", "2h", "3h", "4h", "6h", "8h", "12h",
-    "1d", "3d", "1w", "1M"
-];
-
 export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
     isOpen,
     onClose,
@@ -74,6 +67,15 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
     isConverting
 }) => {
     const { isPhoneMobileUI } = useDeviceProfile();
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && !isDownloading && !isConverting) onClose();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isOpen, isDownloading, isConverting, onClose]);
 
     const range = (start: number, end: number, step = 1) => {
         const result = [];
@@ -161,7 +163,7 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
     return createPortal(
         <div
             className={`cosmo-phone-glass-backdrop fixed inset-0 z-[99985] flex ${isPhoneMobileUI ? 'items-end justify-center p-0' : 'items-start justify-center p-4 pt-16'} bg-black/60 backdrop-blur-md animate-backdrop-fade-in`}
-            onClick={onClose}
+            onClick={() => { if (!isDownloading && !isConverting) onClose(); }}
         >
             <div className="animate-modal-content-slide-down w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
                 {/* Main Card */}
@@ -347,8 +349,8 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
                                                 <Calendar size={14} className="text-gray-400 group-focus-within:text-brand-primary transition-colors" />
                                             </div>
                                             <DatePicker
-                                                selected={dlStartDate ? new Date(dlStartDate) : null}
-                                                onChange={(date: Date) => setDlStartDate(date?.toISOString().split('T')[0] || '')}
+                                                selected={dlStartDate ? new Date(`${dlStartDate}T00:00:00`) : null}
+                                                onChange={(date: Date | null) => setDlStartDate(date ? format(date, 'yyyy-MM-dd') : '')}
                                                 className={`${inputBaseClasses} !rounded-xl pl-9 font-medium transition-all hover:border-brand-primary/50 cursor-pointer`}
                                                 dateFormat="yyyy-MM-dd"
                                                 placeholderText="Select start"
@@ -367,8 +369,8 @@ export const DownloadDataModal: React.FC<DownloadDataModalProps> = ({
                                                 <Clock size={14} className="text-gray-400 group-focus-within:text-brand-primary transition-colors" />
                                             </div>
                                             <DatePicker
-                                                selected={dlEndDate ? new Date(dlEndDate) : null}
-                                                onChange={(date: Date) => setDlEndDate(date?.toISOString().split('T')[0] || '')}
+                                                selected={dlEndDate ? new Date(`${dlEndDate}T00:00:00`) : null}
+                                                onChange={(date: Date | null) => setDlEndDate(date ? format(date, 'yyyy-MM-dd') : '')}
                                                 className={`${inputBaseClasses} !rounded-xl pl-9 font-medium transition-all hover:border-brand-primary/50 cursor-pointer`}
                                                 dateFormat="yyyy-MM-dd"
                                                 placeholderText="Select end"

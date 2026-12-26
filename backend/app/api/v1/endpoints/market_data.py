@@ -1,125 +1,171 @@
-from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, File, Query, UploadFile, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
-from typing import List
-import shutil
+from typing import List, Optional
+import asyncio
 import os
-import ccxt
 
-# ✅ ফিক্স: deps কে 'app.api' থেকে ইম্পোর্ট করা হয়েছে
 from app import models
-from app.api import deps  
-from app.services.websocket_manager import manager
+from app.api import deps
+from app.core.rate_limiter import rate_limit_by_ip
+from app.core.storage_isolation import (
+    ensure_within_directory,
+    get_user_scoped_dir,
+    sanitize_filename,
+)
 from app.services.ccxt_service import CcxtService
 
 router = APIRouter()
 
+DATA_FEED_DIR = "app/data_feeds"
+os.makedirs(DATA_FEED_DIR, exist_ok=True)
+MAX_DATA_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per uploaded CSV/Parquet file
+
+
 class MarketServiceProxy:
     def __init__(self):
         self._instance = None
-    
+
     def __getattr__(self, name):
         if self._instance is None:
             from app.services.market_service import MarketService
             self._instance = MarketService()
         return getattr(self._instance, name)
 
+
 market_service = MarketServiceProxy()
 
 
-# ✅ 1. সব এক্সচেঞ্জের লিস্ট
+def _validate_exchange(exchange_id: str) -> str:
+    norm = CcxtService.normalize_exchange_id(exchange_id)
+    if norm not in CcxtService.POPULAR_EXCHANGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported exchange '{exchange_id}'. Allowed: {', '.join(CcxtService.POPULAR_EXCHANGES)}",
+        )
+    return norm
+
+
 @router.get("/exchanges", response_model=List[str])
 def get_exchanges():
     try:
-        # Use curated list of popular reliable exchanges from ccxt_service
         return CcxtService.POPULAR_EXCHANGES
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# ✅ 2. নির্দিষ্ট এক্সচেঞ্জের সব পেয়ার (আপডেটেড কোড)
-# মনে রাখবেন: এখানে 'async' যোগ করা হয়েছে কারণ market_service.get_exchange_markets একটি async ফাংশন
+
 @router.get("/markets/{exchange_id}")
 async def get_markets(exchange_id: str):
     try:
-        # সরাসরি ccxt ব্যবহার না করে market_service ব্যবহার করুন
-        # কারণ market_service.py ফাইলে ইতিমধ্যে API Key লোড করার লজিক লেখা আছে
-        symbols = await market_service.get_exchange_markets(exchange_id)
-        
+        norm_ex = _validate_exchange(exchange_id)
+        symbols = await market_service.get_exchange_markets(norm_ex)
         if not symbols:
-            raise HTTPException(status_code=404, detail=f"Markets not found for {exchange_id}. Check API Keys in .env")
-
+            raise HTTPException(status_code=404, detail=f"Markets not found for {norm_ex}. Check API Keys in .env")
         return symbols
-
-    except HTTPException as he:
-        raise he
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
 
-# ✅ 3. নির্দিষ্ট এক্সচেঞ্জের সব পেয়ার (BotLab এর জন্য)
+
 @router.get("/pairs/{exchange_id}")
 async def get_exchange_pairs(exchange_id: str):
     return await get_markets(exchange_id)
 
-# ✅ 4. ডাটা সিঙ্ক
-@router.post("/sync")
-async def sync_market_data(
-    symbol: str = "BTC/USDT", 
-    timeframe: str = "1h", 
-    start_date: str = None,
-    end_date: str = None,
-    db: Session = Depends(deps.get_db),
-    current_user: models.User = Depends(deps.get_current_user)
-):
-    result = await market_service.fetch_and_store_candles(db, symbol, timeframe, start_date, end_date)
-    return result
 
-# ✅ 5. ডাটা রিড
+@router.post(
+    "/sync",
+    dependencies=[Depends(rate_limit_by_ip("market_data_sync", max_requests=10, window_seconds=60))],
+)
+async def sync_market_data(
+    symbol: str = "BTC/USDT",
+    timeframe: str = "1h",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    exchange: str = "binance",
+    db: Session = Depends(deps.get_db),
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    norm_ex = _validate_exchange(exchange)
+    return await market_service.fetch_and_store_candles(
+        db, symbol, timeframe, start_date, end_date, exchange_id=norm_ex
+    )
+
+
 @router.get("/")
 def get_market_data(
-    symbol: str = "BTC/USDT", 
-    timeframe: str = "1h", 
-    db: Session = Depends(deps.get_db)
+    symbol: str = "BTC/USDT",
+    timeframe: str = "1h",
+    limit: int = Query(500, ge=1, le=2000),
+    db: Session = Depends(deps.get_db),
 ):
-    candles = market_service.get_candles_from_db(db, symbol, timeframe)
-    formatted_data = []
-    for c in candles:
-        formatted_data.append({
+    candles = market_service.get_candles_from_db(db, symbol, timeframe, limit=limit)
+    return [
+        {
             "time": c[0].isoformat(),
             "open": c[1],
             "high": c[2],
             "low": c[3],
             "close": c[4],
-            "volume": c[5]
-        })
-    return formatted_data
+            "volume": c[5],
+        }
+        for c in candles
+    ]
 
-# ✅ 6. ফাইল আপলোড
-DATA_FEED_DIR = "app/data_feeds"
-os.makedirs(DATA_FEED_DIR, exist_ok=True)
 
-@router.post("/upload")
-async def upload_market_data(file: UploadFile = File(...), current_user: models.User = Depends(deps.get_current_user)):
-    from app.core.storage_isolation import sanitize_filename, ensure_within_directory
-
+@router.post(
+    "/upload",
+    dependencies=[Depends(rate_limit_by_ip("market_data_upload", max_requests=15, window_seconds=60))],
+)
+async def upload_market_data(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(deps.get_current_user),
+):
     try:
         safe_name = sanitize_filename(file.filename or "", allowed_extensions=(".csv", ".parquet"))
-        file_location = ensure_within_directory(DATA_FEED_DIR, os.path.join(DATA_FEED_DIR, safe_name))
+        user_dir = get_user_scoped_dir(DATA_FEED_DIR, current_user.id, create=True)
+        file_location = ensure_within_directory(user_dir, os.path.join(user_dir, safe_name))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    written = 0
     try:
-        with open(file_location, "wb+") as file_object:
-            shutil.copyfileobj(file.file, file_object)
+        with open(file_location, "wb") as file_object:
+            while True:
+                chunk = await file.read(1024 * 1024)  # 1 MB chunks
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_DATA_UPLOAD_BYTES:
+                    file_object.close()
+                    if os.path.exists(file_location):
+                        os.remove(file_location)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file exceeds maximum allowed size of {MAX_DATA_UPLOAD_BYTES // (1024 * 1024)} MB.",
+                    )
+                file_object.write(chunk)
+        if written == 0:
+            if os.path.exists(file_location):
+                os.remove(file_location)
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    except HTTPException:
+        raise
     except Exception as e:
+        if os.path.exists(file_location):
+            try:
+                os.remove(file_location)
+            except OSError:
+                pass
         raise HTTPException(status_code=500, detail=f"Could not save data file: {str(e)}")
-        
+
     return {
         "filename": safe_name,
-        "message": "Data file uploaded successfully."
+        "message": "Data file uploaded successfully.",
     }
+
 
 @router.get("/coin-logos")
 async def get_coin_logos():
-    """Return cached symbol -> official coin logo URL mapping."""
     from app.services.coin_logo_service import coin_logo_service
     logos = await coin_logo_service.get_logo_map()
     return {"logos": logos}
@@ -127,7 +173,6 @@ async def get_coin_logos():
 
 @router.get("/public-overview")
 async def get_public_market_overview():
-    """Return top crypto ticker snapshot enriched with official coin logos for public views."""
     from app.services.coin_logo_service import coin_logo_service
     coins = await coin_logo_service.get_public_overview()
     return {"coins": coins}
@@ -136,148 +181,148 @@ async def get_public_market_overview():
 @router.get("/timeframes/{exchange_id}")
 async def get_timeframes(exchange_id: str):
     try:
-        timeframes = await market_service.get_exchange_timeframes(exchange_id)
+        norm_ex = _validate_exchange(exchange_id)
+        timeframes = await market_service.get_exchange_timeframes(norm_ex)
         if not timeframes:
             return ["1m", "5m", "15m", "1h", "4h", "1d"]
         return timeframes
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/exchange-credentials")
+
+@router.get(
+    "/exchange-credentials",
+    dependencies=[Depends(rate_limit_by_ip("market_exchange_creds", max_requests=20, window_seconds=60))],
+)
 async def get_exchange_credentials():
     try:
         return await market_service.get_exchange_credentials_info()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/common-pairs")
+
+@router.get(
+    "/common-pairs",
+    dependencies=[Depends(rate_limit_by_ip("market_common_pairs", max_requests=20, window_seconds=60))],
+)
 async def get_common_pairs(exchange_a: str, exchange_b: str):
     try:
-        # Fetch markets for both exchanges
-        markets_a = await market_service.get_exchange_markets(exchange_a)
-        markets_b = await market_service.get_exchange_markets(exchange_b)
-        
-        # Find intersection
-        set_a = set(markets_a)
-        set_b = set(markets_b)
-        common_pairs = list(set_a.intersection(set_b))
-        
-        # Sort for better UX
-        common_pairs.sort()
-        
-        return common_pairs
+        ex_a = _validate_exchange(exchange_a)
+        ex_b = _validate_exchange(exchange_b)
+        markets_a = await market_service.get_exchange_markets(ex_a)
+        markets_b = await market_service.get_exchange_markets(ex_b)
+        return sorted(set(markets_a).intersection(set(markets_b)))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# ✅ 7. Direct Klines Endpoint for Frontend Chart
-@router.get("/klines")
+
+@router.get(
+    "/klines",
+    dependencies=[Depends(rate_limit_by_ip("market_klines", max_requests=60, window_seconds=60))],
+)
 async def get_klines(
     symbol: str,
     interval: str = "1h",
-    limit: int = 500,
-    exchange: str = "binance"
+    limit: int = Query(500, ge=1, le=1500),
+    exchange: str = "binance",
 ):
     try:
-        # We use a temporary CCXT instance or the market_service wrapper
-        # Use cached exchange instance from MarketDepthService which handles rate limits
+        norm_ex = _validate_exchange(exchange)
         from app.services.market_depth_service import market_depth_service
-        
         try:
-            ex = await market_depth_service.get_exchange_instance(exchange, symbol)
-            # CCXT returns list of [timestamp, open, high, low, close, volume]
+            ex = await market_depth_service.get_exchange_instance(norm_ex, symbol)
             ohlcv = await ex.fetch_ohlcv(symbol, interval, limit=limit)
             return ohlcv
         except Exception as e:
             error_str = str(e).lower()
             if 'badsymbol' in error_str or 'does not exist' in error_str or 'does not have market symbol' in error_str or 'bad symbol' in error_str:
-                 raise HTTPException(status_code=400, detail=f"Symbol {symbol} not found or invalid.")
+                raise HTTPException(status_code=400, detail=f"Symbol {symbol} not found or invalid.")
             raise HTTPException(status_code=500, detail=f"Error fetching klines: {str(e)}")
-
-    except HTTPException as he:
-        raise he
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch klines: {str(e)}")
 
-# ✅ 7.5 Aether Flow System Endpoint
-@router.get("/aether-flow")
+
+@router.get(
+    "/aether-flow",
+    dependencies=[Depends(rate_limit_by_ip("market_aether_flow", max_requests=30, window_seconds=60))],
+)
 async def get_aether_flow(
     symbol: str,
     interval: str = "1h",
-    limit: int = 500,
-    exchange: str = "binance"
+    limit: int = Query(500, ge=1, le=1500),
+    exchange: str = "binance",
 ):
     try:
+        norm_ex = _validate_exchange(exchange)
         from app.services.market_depth_service import market_depth_service
         from app.strategies.helpers.aether_flow_analyzer import AetherFlowAnalyzer
 
-        data = await market_depth_service.fetch_ohlcv(symbol, exchange, interval, limit=limit)
+        data = await market_depth_service.fetch_ohlcv(symbol, norm_ex, interval, limit=limit)
         if not data:
             return {"signals": [], "trend": "neutral", "data": []}
 
         analyzer = AetherFlowAnalyzer()
-        result = analyzer.analyze(data)
-        return result
-        
+        return analyzer.analyze(data)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to calculate aether flow: {str(e)}")
 
-# ✅ 8. WebSocket for Real-Time Candle Updates (Polling Simulation)
+
 @router.websocket("/ws/candle")
 async def websocket_candle(
     websocket: WebSocket,
     symbol: str = "BTC/USDT",
     interval: str = "1h",
-    exchange: str = "binance"
+    exchange: str = "binance",
 ):
-    await websocket.accept()
-    import ccxt.async_support as ccxt_async
-    import asyncio
+    from app.core.ws_auth import authenticate_websocket
+    from app.db.session import SessionLocal
+    from app.services.market_depth_service import market_depth_service
 
-    ex = None
+    db = SessionLocal()
     try:
-        # Initialize Exchange
-        if exchange == 'binance':
-            ex = ccxt_async.binance()
-        else:
-             # Fallback or dynamic
-             ex = getattr(ccxt_async, exchange)()
-        
+        user = await authenticate_websocket(websocket, db)
+        if not user:
+            return
+    finally:
+        db.close()
+
+    norm_ex = CcxtService.normalize_exchange_id(exchange)
+    if norm_ex not in CcxtService.POPULAR_EXCHANGES:
+        await websocket.close(code=4000, reason=f"Unsupported exchange '{exchange}'")
+        return
+
+    await websocket.accept()
+    try:
+        ex = await market_depth_service.get_exchange_instance(norm_ex, symbol)
         while True:
             try:
-                # Fetch only the last candle for efficiency
-                # limit=2 to ensure we get the latest open one + previous one if needed
                 ohlcv = await ex.fetch_ohlcv(symbol, interval, limit=2)
-                
                 if ohlcv:
                     latest = ohlcv[-1]
-                    # Format: [time, open, high, low, close, volume]
-                    data = {
+                    await websocket.send_json({
                         "time": latest[0],
                         "open": latest[1],
                         "high": latest[2],
                         "low": latest[3],
                         "close": latest[4],
                         "volume": latest[5],
-                        "symbol": symbol
-                    }
-                    await websocket.send_json(data)
-                
-                # Poll interval (2 seconds is decent for "realtime" feel without hitting rate limits)
+                        "symbol": symbol,
+                    })
                 await asyncio.sleep(2)
-                
             except Exception as inner_e:
-                err_msg = str(inner_e)
-                if "closed" in err_msg.lower() or "close message" in err_msg.lower():
-                    print("WS Closed, stopping loop.")
+                err_msg = str(inner_e).lower()
+                if "closed" in err_msg or "close message" in err_msg or "disconnect" in err_msg:
                     break
-                print(f"WS Fetch Error: {inner_e}")
-                # Don't break loop immediately for network blips, but stop if closed
                 await asyncio.sleep(5)
-
     except WebSocketDisconnect:
-        print("Client disconnected from Candle WS")
+        pass
     except Exception as e:
-        print(f"WS Error: {e}")
-    finally:
-        if ex:
-            await ex.close()
+        print(f"WS Candle Error: {e}")

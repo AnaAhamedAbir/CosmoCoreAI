@@ -85,6 +85,8 @@ celery_app.conf.update(
         'app.tasks.run_optimization_task': {'queue': 'heavy'},
         'app.tasks.run_walk_forward_task': {'queue': 'heavy'},
         'app.tasks.run_batch_backtest_task': {'queue': 'heavy'},
+        'app.tasks.download_candles_task': {'queue': 'heavy'},
+        'app.tasks.download_trades_task': {'queue': 'heavy'},
         'app.tasks.celery_train_model_task': {'queue': 'heavy'},
         'app.tasks.celery_forex_train_model_task': {'queue': 'heavy'},
         'app.tasks.fetch_market_news': {'queue': 'heavy'},

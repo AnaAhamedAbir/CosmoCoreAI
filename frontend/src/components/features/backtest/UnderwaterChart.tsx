@@ -12,14 +12,42 @@ interface UnderwaterChartProps {
     height?: number;
 }
 
+const normalizeTs = (raw: string | number): number => {
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    if (Number.isFinite(n)) {
+        return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+    }
+    const parsed = Date.parse(String(raw));
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : NaN;
+};
+
 const UnderwaterChart: React.FC<UnderwaterChartProps> = ({ data = [], height = 180 }) => {
     const chartContainerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
 
-    const maxDD = useMemo(() => {
-        if (!data.length) return 0;
-        return Math.min(...data.map((d) => (d.value > 0 ? -d.value : d.value)));
+    const formattedData = useMemo(() => {
+        if (!Array.isArray(data) || data.length === 0) return [];
+        const dedup = new Map<number, number>();
+        for (const d of data) {
+            if (!d) continue;
+            const t = normalizeTs(d.time);
+            const rawVal = Number(d.value);
+            if (!Number.isFinite(t) || !Number.isFinite(rawVal)) continue;
+            const ddVal = rawVal > 0 ? -rawVal : rawVal;
+            dedup.set(t, ddVal);
+        }
+        return Array.from(dedup.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map(([t, v]) => ({ time: t as Time, value: v }));
     }, [data]);
+
+    const maxDD = useMemo(() => {
+        let minVal = 0;
+        for (const pt of formattedData) {
+            if (pt.value < minVal) minVal = pt.value;
+        }
+        return minVal;
+    }, [formattedData]);
 
     useEffect(() => {
         if (!chartContainerRef.current) return;
@@ -42,7 +70,7 @@ const UnderwaterChart: React.FC<UnderwaterChartProps> = ({ data = [], height = 1
             },
             rightPriceScale: {
                 borderColor: '#1F1F1F',
-                scaleMargins: { top: 0.1, bottom: 0.1 },
+                scaleMargins: { top: 0.12, bottom: 0.12 },
             },
         });
         chartRef.current = chart;
@@ -54,15 +82,10 @@ const UnderwaterChart: React.FC<UnderwaterChartProps> = ({ data = [], height = 1
             lineWidth: 2,
         });
 
-        const formattedData = data
-            .map((d) => ({
-                time: d.time as Time,
-                value: d.value > 0 ? -d.value : d.value,
-            }))
-            .sort((a, b) => Number(a.time) - Number(b.time));
-
-        drawdownSeries.setData(formattedData);
-        chart.timeScale().fitContent();
+        if (formattedData.length > 0) {
+            drawdownSeries.setData(formattedData);
+            chart.timeScale().fitContent();
+        }
 
         const observer = new ResizeObserver((entries) => {
             for (const entry of entries) {
@@ -78,7 +101,7 @@ const UnderwaterChart: React.FC<UnderwaterChartProps> = ({ data = [], height = 1
             chart.remove();
             chartRef.current = null;
         };
-    }, [data, height]);
+    }, [formattedData, height]);
 
     return (
         <div className="relative w-full bg-white dark:bg-[#0A0A0A] rounded-xl border border-slate-200 dark:border-[#1F1F1F] p-3">
@@ -92,8 +115,8 @@ const UnderwaterChart: React.FC<UnderwaterChartProps> = ({ data = [], height = 1
             </div>
             <div ref={chartContainerRef} className="w-full" style={{ height }} />
 
-            {!data.length && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-slate-500 text-sm rounded-xl">
+            {!formattedData.length && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-slate-500 text-sm rounded-xl pointer-events-none">
                     No Drawdown Data
                 </div>
             )}

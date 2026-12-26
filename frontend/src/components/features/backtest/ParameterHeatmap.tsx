@@ -41,21 +41,33 @@ const ParameterHeatmap: React.FC<ParameterHeatmapProps> = ({ results, onSelectCo
             xSet.add(xVal);
             ySet.add(yVal);
 
-            const rawVal = res[selectedMetric as keyof BacktestResult] as number;
-            const cleanVal = rawVal === undefined || rawVal === null || isNaN(rawVal) ? 0 : rawVal;
+            const rawVal = Number(res[selectedMetric as keyof BacktestResult]);
+            const cleanVal = Number.isFinite(rawVal) ? rawVal : 0;
 
-            if (cleanVal < min) min = cleanVal;
-            if (cleanVal > max) max = cleanVal;
+            const cellKey = `${xVal}-${yVal}`;
+            const existing = dataMap.get(cellKey);
+            const isBetter =
+                !existing ||
+                (selectedMetric === 'maxDrawdown'
+                    ? Math.abs(cleanVal) < Math.abs(existing.val)
+                    : cleanVal > existing.val);
 
-            dataMap.set(`${xVal}-${yVal}`, { val: cleanVal, res });
+            if (isBetter) {
+                dataMap.set(cellKey, { val: cleanVal, res });
+            }
+        });
+
+        dataMap.forEach(({ val }) => {
+            if (val < min) min = val;
+            if (val > max) max = val;
         });
 
         return {
             matrix: dataMap,
             xValues: Array.from(xSet).sort((a, b) => a - b),
             yValues: Array.from(ySet).sort((a, b) => b - a),
-            minValue: min,
-            maxValue: max,
+            minValue: Number.isFinite(min) ? min : 0,
+            maxValue: Number.isFinite(max) ? max : 0,
         };
     }, [results, effectiveX, effectiveY, selectedMetric]);
 
@@ -76,8 +88,9 @@ const ParameterHeatmap: React.FC<ParameterHeatmapProps> = ({ results, onSelectCo
 
     const getCellColor = (value: number) => {
         const isDrawdown = selectedMetric === 'maxDrawdown';
+        const maxAbs = Math.max(Math.abs(minValue), Math.abs(maxValue), 1);
         if (isDrawdown) {
-            const intensity = Math.min(0.2 + (Math.abs(value) / Math.max(Math.abs(maxValue), 1)) * 0.75, 0.95);
+            const intensity = Math.min(0.2 + (Math.abs(value) / maxAbs) * 0.75, 0.95);
             return `rgba(244, 63, 94, ${intensity})`;
         }
         if (value > 0) {
@@ -169,9 +182,9 @@ const ParameterHeatmap: React.FC<ParameterHeatmapProps> = ({ results, onSelectCo
                                                             <div className="font-bold border-b border-[#1F1F1F] pb-1 mb-1">
                                                                 {effectiveX}={xVal}, {effectiveY}={yVal}
                                                             </div>
-                                                            <div>Profit: <span className="font-mono text-emerald-400">{cell.res.profitPercent}%</span></div>
-                                                            <div>Sharpe: <span className="font-mono text-blue-400">{cell.res.sharpeRatio}</span></div>
-                                                            <div>Max DD: <span className="font-mono text-rose-400">-{Math.abs(cell.res.maxDrawdown || 0)}%</span></div>
+                                                            <div>Profit: <span className="font-mono text-emerald-400">{Number(cell.res.profitPercent ?? 0).toFixed(2)}%</span></div>
+                                                            <div>Sharpe: <span className="font-mono text-blue-400">{Number(cell.res.sharpeRatio ?? 0).toFixed(2)}</span></div>
+                                                            <div>Max DD: <span className="font-mono text-rose-400">-{Math.abs(Number(cell.res.maxDrawdown ?? 0)).toFixed(2)}%</span></div>
                                                             {onSelectConfig && <div className="text-[10px] text-brand-primary mt-1">Click to apply params</div>}
                                                         </div>
                                                     </>

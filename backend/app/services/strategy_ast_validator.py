@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
-ALLOWED_IMPORT_ROOTS = {
+ALLOWED_EXACT_MODULES = {
     "backtrader",
+    "backtrader.indicators",
+    "backtrader.ind",
     "math",
     "numpy",
     "pandas",
@@ -25,6 +27,19 @@ ALLOWED_IMPORT_ROOTS = {
 
 ALLOWED_APP_IMPORTS = {
     "app.strategies.base_strategy",
+}
+
+ALLOWED_BACKTRADER_FROM_NAMES = {
+    "indicators",
+    "ind",
+    "Strategy",
+    "Order",
+    "TimeFrame",
+    "Analyzer",
+    "Observer",
+    "Sizer",
+    "LineSeries",
+    "Indicator",
 }
 
 BLOCKED_CALL_NAMES = {
@@ -43,11 +58,126 @@ BLOCKED_CALL_NAMES = {
     "setattr",
     "delattr",
     "memoryview",
+    "type",
+    "object",
+    "super",  # Handled specially below (only super().__init__() allowed)
+    # File I/O, deserialization & dynamic execution methods on pandas/numpy/stdlib
+    "read_csv",
+    "read_pickle",
+    "read_json",
+    "read_excel",
+    "read_parquet",
+    "read_hdf",
+    "read_sql",
+    "read_sql_query",
+    "read_sql_table",
+    "read_table",
+    "read_fwf",
+    "read_html",
+    "read_feather",
+    "read_orc",
+    "read_stata",
+    "read_sas",
+    "read_spss",
+    "read_clipboard",
+    "read_xml",
+    "to_csv",
+    "to_pickle",
+    "to_json",
+    "to_excel",
+    "to_parquet",
+    "to_hdf",
+    "to_sql",
+    "to_html",
+    "to_feather",
+    "to_orc",
+    "to_stata",
+    "to_clipboard",
+    "to_xml",
+    "tofile",
+    "query",
+    "load",
+    "loads",
+    "loadtxt",
+    "genfromtxt",
+    "fromfile",
+    "fromregex",
+    "load_library",
+    "save",
+    "savez",
+    "savez_compressed",
+    "savetxt",
+    "memmap",
+    "HDFStore",
+    "ExcelFile",
+    "ExcelWriter",
+    "WriterFile",
+    "GenericCSVData",
+    "YahooFinanceCSVData",
+    "BacktraderCSVData",
+    "CSVDataBase",
+    "Unpickler",
+    # OS/Process helpers
+    "system",
+    "popen",
+    "spawn",
+    "execv",
+    "execve",
+    "fork",
+    "kill",
+    "remove",
+    "unlink",
+    "rmdir",
+    "mkdir",
+    "makedirs",
+    "chmod",
+    "chown",
+    "rename",
+    "listdir",
+    "walk",
+    "scandir",
+    "getenv",
+    "get_handle",
+}
+
+# Names blocked even when merely referenced (not just called)
+BLOCKED_NAME_REFS = {
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "open",
+    "input",
+    "breakpoint",
+    "globals",
+    "locals",
+    "vars",
+    "dir",
+    "getattr",
+    "setattr",
+    "delattr",
+    "memoryview",
+    "object",
+    "__builtins__",
+    "__loader__",
+    "__spec__",
+    "__file__",
+    "__package__",
+    "fromregex",
+    "HDFStore",
+    "ExcelFile",
+    "ExcelWriter",
+    "WriterFile",
+    "GenericCSVData",
+    "YahooFinanceCSVData",
+    "BacktraderCSVData",
+    "Unpickler",
 }
 
 BLOCKED_MODULES = {
     "os",
     "sys",
+    "io",
     "subprocess",
     "shutil",
     "socket",
@@ -69,7 +199,29 @@ BLOCKED_MODULES = {
     "pty",
     "fcntl",
     "signal",
+    "inspect",
+    "gc",
+    "code",
+    "codeop",
+    "runpy",
+    "pkgutil",
+    "site",
+    "sysconfig",
+    "platform",
+    "linecache",
+    "traceback",
+    "warnings",
 }
+
+BLOCKED_SUBMODULE_PREFIXES = (
+    "backtrader.utils",
+    "pandas.io",
+    "pandas.core.computation",
+    "numpy.lib",
+    "numpy.f2py",
+    "numpy.distutils",
+    "numpy.testing",
+)
 
 BLOCKED_ATTRS = {
     "__subclasses__",
@@ -84,7 +236,58 @@ BLOCKED_ATTRS = {
     "__spec__",
     "__dict__",
     "__class__",
+    "__getattribute__",
+    "__setattr__",
+    "__delattr__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__func__",
+    "__self__",
+    "__module__",
+    "__traceback__",
+    # Frame / generator / coroutine / traceback introspection
+    "tb_frame",
+    "tb_next",
+    "gi_frame",
+    "gi_code",
+    "cr_frame",
+    "cr_code",
+    "ag_frame",
+    "ag_code",
+    "f_builtins",
+    "f_globals",
+    "f_locals",
+    "f_back",
+    "f_code",
+    "func_globals",
+    "func_code",
+    "_getframe",
+    # Re-exported dangerous modules/subpackages on allowed libraries
+    "os",
+    "sys",
+    "io",
+    "subprocess",
+    "builtins",
+    "importlib",
+    "shutil",
+    "socket",
+    "ctypes",
+    "ctypeslib",
+    "compat",
+    "pickle_compat",
+    "pickle",
+    "pathlib",
+    "modules",
+    "environ",
+    "feeds",
+    "writer",
+    "writers",
+    "testing",
+    "distutils",
+    "f2py",
 }
+
+_FORMAT_ATTR_RE = re.compile(r"\{[^}]*[\.\[]")
 
 _PARAMS_BLOCK_RE = re.compile(r"#\s*@params\s*([\s\S]*?)#\s*@params_end")
 
@@ -207,19 +410,67 @@ def _is_strategy_base(base_node: ast.expr) -> bool:
     return False
 
 
-def _validate_import(module_name: str, errors: List[str], line: int) -> None:
+def _is_safe_literal_node(node: ast.AST) -> bool:
+    """Return True if node is a pure literal/container (safe for module-level constants)."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
+        return _is_safe_literal_node(node.operand)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_is_safe_literal_node(elt) for elt in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            (k is None or _is_safe_literal_node(k)) and _is_safe_literal_node(v)
+            for k, v in zip(node.keys, node.values)
+        )
+    return False
+
+
+def _validate_import(module_name: str, errors: List[str], line: int, imported_names: Optional[List[str]] = None) -> None:
     if not module_name:
+        errors.append(f"Line {line}: Relative imports are not allowed in strategy sandbox.")
         return
     if module_name in ALLOWED_APP_IMPORTS:
+        if imported_names:
+            for nm in imported_names:
+                if nm != "BaseStrategy":
+                    errors.append(
+                        f"Line {line}: Only 'BaseStrategy' may be imported from '{module_name}'."
+                    )
+        return
+    if any(module_name == p or module_name.startswith(p + ".") for p in BLOCKED_SUBMODULE_PREFIXES):
+        errors.append(
+            f"Line {line}: Import of restricted submodule '{module_name}' is blocked for sandbox safety."
+        )
         return
     root = module_name.split(".")[0]
     if root in BLOCKED_MODULES:
         errors.append(f"Line {line}: Import of restricted module '{module_name}' is blocked for sandbox safety.")
         return
-    if root not in ALLOWED_IMPORT_ROOTS:
+    if module_name not in ALLOWED_EXACT_MODULES:
         errors.append(
-            f"Line {line}: Import '{module_name}' is not allowed. Permitted libraries: backtrader, math, numpy, pandas, datetime, typing, collections, statistics, app.strategies.base_strategy."
+            f"Line {line}: Import '{module_name}' is not allowed. Permitted libraries: backtrader, backtrader.indicators, math, numpy, pandas, datetime, typing, collections, statistics, app.strategies.base_strategy."
         )
+        return
+    if imported_names:
+        for nm in imported_names:
+            if nm == "*":
+                errors.append(f"Line {line}: Wildcard imports ('from {module_name} import *') are blocked.")
+            elif nm in BLOCKED_MODULES or nm in BLOCKED_CALL_NAMES or nm in BLOCKED_ATTRS or nm.startswith("_"):
+                errors.append(f"Line {line}: Importing '{nm}' from '{module_name}' is blocked for sandbox safety.")
+            elif root == "backtrader" and module_name == "backtrader" and nm not in ALLOWED_BACKTRADER_FROM_NAMES:
+                errors.append(
+                    f"Line {line}: Importing '{nm}' from 'backtrader' is not permitted in strategy sandbox."
+                )
+
+
+def _is_super_init_attr(node: ast.Attribute) -> bool:
+    return (
+        node.attr == "__init__"
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "super"
+    )
 
 
 def validate_strategy_ast(code: str) -> ValidationResult:
@@ -241,23 +492,67 @@ def validate_strategy_ast(code: str) -> ValidationResult:
     errors: List[str] = []
     warnings: List[str] = []
 
+    # 1. Disallow arbitrary executable top-level statements (prevents code execution on module import)
+    for top in tree.body:
+        if isinstance(top, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef)):
+            continue
+        if isinstance(top, ast.Expr) and isinstance(top.value, ast.Constant) and isinstance(top.value.value, str):
+            continue  # Module docstring
+        if isinstance(top, ast.Assign) and _is_safe_literal_node(top.value):
+            continue
+        if isinstance(top, ast.AnnAssign) and (top.value is None or _is_safe_literal_node(top.value)):
+            continue
+        errors.append(
+            f"Line {getattr(top, 'lineno', 1)}: Executable top-level statement '{type(top).__name__}' is blocked. Place all runtime logic inside the Strategy class."
+        )
+
+    # 2. Deep AST security walk
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 _validate_import(alias.name, errors, node.lineno)
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            _validate_import(mod, errors, node.lineno)
+            if getattr(node, "level", 0) and node.level > 0:
+                errors.append(f"Line {node.lineno}: Relative imports are blocked in strategy sandbox.")
+            else:
+                names = [alias.name for alias in node.names]
+                _validate_import(mod, errors, node.lineno, imported_names=names)
         elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_CALL_NAMES:
-                errors.append(f"Line {node.lineno}: Builtin call '{node.func.id}()' is blocked in strategy sandbox.")
-            elif isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_CALL_NAMES:
-                errors.append(f"Line {node.lineno}: Method/call '{node.func.attr}()' is blocked in strategy sandbox.")
+            if isinstance(node.func, ast.Name):
+                fname = node.func.id
+                if fname == "super":
+                    if node.args or node.keywords:
+                        errors.append(f"Line {node.lineno}: Only zero-argument super() is permitted in strategy sandbox.")
+                elif fname in BLOCKED_CALL_NAMES:
+                    errors.append(f"Line {node.lineno}: Builtin call '{fname}()' is blocked in strategy sandbox.")
+            elif isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if attr in BLOCKED_CALL_NAMES:
+                    errors.append(f"Line {node.lineno}: Method/call '{attr}()' is blocked in strategy sandbox.")
+                elif attr in {"format", "format_map"}:
+                    recv = node.func.value
+                    if isinstance(recv, ast.Constant) and isinstance(recv.value, str):
+                        if _FORMAT_ATTR_RE.search(recv.value):
+                            errors.append(
+                                f"Line {node.lineno}: Attribute/index traversal inside '.{attr}()' format string is blocked."
+                            )
+                    else:
+                        errors.append(
+                            f"Line {node.lineno}: Dynamic '.{attr}()' calls on non-literal strings are blocked."
+                        )
         elif isinstance(node, ast.Attribute):
-            if node.attr in BLOCKED_ATTRS:
-                errors.append(f"Line {node.lineno}: Access to internal attribute '{node.attr}' is blocked.")
+            attr = node.attr
+            if _is_super_init_attr(node):
+                pass
+            elif attr in BLOCKED_ATTRS:
+                errors.append(f"Line {node.lineno}: Access to internal attribute '{attr}' is blocked.")
+            elif attr.startswith("__") and attr.endswith("__"):
+                errors.append(f"Line {node.lineno}: Access to dunder attribute '{attr}' is blocked.")
+            elif attr.startswith("_"):
+                errors.append(f"Line {node.lineno}: Access to private/internal attribute '{attr}' is blocked.")
         elif isinstance(node, ast.Name):
-            if node.id in {"__builtins__", "__loader__", "__spec__"}:
+            if node.id in BLOCKED_NAME_REFS:
                 errors.append(f"Line {node.lineno}: Access to '{node.id}' is blocked.")
 
     strategy_classes: List[ast.ClassDef] = [

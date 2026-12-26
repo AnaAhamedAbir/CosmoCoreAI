@@ -4,7 +4,7 @@ import ccxt as ccxt_sync
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, delete
 from sqlalchemy.dialects.postgresql import insert # ✅ এই ইমপোর্টটি খুব গুরুত্বপূর্ণ
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from app import models
 from app.constants import VALID_TIMEFRAMES 
 import asyncio
@@ -79,70 +79,87 @@ class MarketService:
         elif timeframe.endswith('M'): seconds = int(timeframe[:-1]) * 2592000
         return seconds * 1000
 
-    async def fetch_and_store_candles(self, db: Session, symbol: str, timeframe: str, start_date: str = None, end_date: str = None, limit: int = 1000):
-        # 1. Exchange Setup
+    @staticmethod
+    def _parse_utc_date(date_str: str, end_of_day: bool = False) -> datetime:
+        cleaned = str(date_str).strip()
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        dt = datetime.fromisoformat(cleaned)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        if end_of_day and len(str(date_str).strip()) <= 10:
+            dt = dt.replace(hour=23, minute=59, second=59)
+        return dt
+
+    async def fetch_and_store_candles(
+        self,
+        db: Session,
+        symbol: str,
+        timeframe: str,
+        start_date: str = None,
+        end_date: str = None,
+        limit: int = 1000,
+        exchange_id: str = "binance",
+    ):
+        from app.services.ccxt_service import CcxtService
+
+        norm_ex = CcxtService.normalize_exchange_id(exchange_id or "binance")
+        if norm_ex not in CcxtService.POPULAR_EXCHANGES or not hasattr(ccxt, norm_ex):
+            return {"status": "error", "message": f"Unsupported exchange '{exchange_id}'."}
+
         exchange_config = {
-            'enableRateLimit': True, 'options': {'adjustForTimeDifference': True},
-            'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+            'enableRateLimit': True,
+            'options': {'adjustForTimeDifference': True},
+            'userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
         }
-        
-        # Force public endpoint for Binance to avoid strict Timestamp sync issues in Docker/WSL
-        # if settings.BINANCE_API_KEY:
-        #     exchange_config['apiKey'] = settings.BINANCE_API_KEY
-        #     exchange_config['secret'] = settings.BINANCE_SECRET_KEY
-            
-        exchange = ccxt.binance(exchange_config)
-        
-        # ✅ সেফ সিম্বল জেনারেট করা (স্ল্যাশ ছাড়া) - ফ্রন্টএন্ডের সাথে মিল রাখার জন্য
-        safe_symbol = symbol.replace('/', '') 
+        exchange_class = getattr(ccxt, norm_ex)
+        exchange = exchange_class(exchange_config)
+
+        safe_symbol = symbol.replace('/', '')
 
         try:
-            # 2. Check if timeframe is supported
             await exchange.load_markets()
-            if timeframe not in exchange.timeframes:
+            if exchange.timeframes and timeframe not in exchange.timeframes:
                 return {
-                    "status": "error", 
-                    "message": f"Binance does not support '{timeframe}'. Please sync '15m' or '1m' instead."
+                    "status": "error",
+                    "message": f"{norm_ex.title()} does not support '{timeframe}'. Please sync '15m' or '1m' instead.",
                 }
 
-            # টাইম রেঞ্জ ক্যালকুলেশন
             since_ts = None
-            end_ts = int(datetime.utcnow().timestamp() * 1000)
+            end_ts = int(datetime.now(timezone.utc).timestamp() * 1000)
 
             if start_date:
-                start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-                since_ts = int(start_dt.timestamp() * 1000)
-            
+                try:
+                    start_dt = self._parse_utc_date(start_date, end_of_day=False)
+                    since_ts = int(start_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
+                except ValueError:
+                    return {"status": "error", "message": f"Invalid start_date format: '{start_date}'. Use YYYY-MM-DD."}
+
             if end_date:
-                end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-                end_dt = end_dt.replace(hour=23, minute=59, second=59)
-                end_ts = int(end_dt.timestamp() * 1000)
+                try:
+                    end_dt = self._parse_utc_date(end_date, end_of_day=True)
+                    end_ts = int(end_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
+                except ValueError:
+                    return {"status": "error", "message": f"Invalid end_date format: '{end_date}'. Use YYYY-MM-DD."}
 
-            # 3. Latest Data (No Loop if start_date is not provided)
+            if since_ts is not None and since_ts >= end_ts:
+                return {"status": "error", "message": "Invalid date range: start_date must be before end_date."}
+
             if not since_ts:
-                 try:
-                    # শুরুতেই একটা ০% মেসেজ পাঠানো
+                try:
                     await self._broadcast_progress(symbol, safe_symbol, 0, "Fetching latest data...")
-
                     ohlcv = await exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
-                    count = await run_in_threadpool(self._save_candles, db, ohlcv, symbol, timeframe)
-                    
-                    # শেষ হলে ১০০% মেসেজ পাঠানো
+                    count = await run_in_threadpool(self._save_candles, db, ohlcv, symbol, timeframe, norm_ex)
                     await self._broadcast_progress(symbol, safe_symbol, 100, "Latest data synced!")
-                    
                     return {"status": "success", "message": "Latest data synced", "count": count}
-                 except Exception as e:
-                     return {"status": "error", "message": f"Fetch Error: {str(e)}"}
+                except Exception as e:
+                    return {"status": "error", "message": f"Fetch Error: {str(e)}"}
 
-            # 4. Historical Data Loop with Progress Bar
             total_saved = 0
-            tf_ms = self.timeframe_to_ms(timeframe)
+            tf_ms = max(1000, self.timeframe_to_ms(timeframe))
             current_since = since_ts
-            
-            # মোট কত সময় বাকি তা হিসাব করা (প্রোগ্রেস এর জন্য)
-            total_duration = end_ts - since_ts
-            
-            # শুরুতেই একটা ০% মেসেজ পাঠানো যাতে UI রেডি হয়
+            total_duration = max(1, end_ts - since_ts)
+
             await self._broadcast_progress(symbol, safe_symbol, 0, f"Starting sync for {symbol}...")
 
             from tqdm import tqdm
@@ -152,51 +169,39 @@ class MarketService:
                         ohlcv = await exchange.fetch_ohlcv(symbol, timeframe, limit=1000, since=current_since)
                     except Exception as e:
                         print(f"Error fetching batch: {e}")
-                        break 
+                        break
 
                     if not ohlcv:
                         break
-                    
+
                     filtered_ohlcv = [c for c in ohlcv if c[0] <= end_ts]
-                    saved_count = await run_in_threadpool(self._save_candles, db, filtered_ohlcv, symbol, timeframe)
+                    saved_count = await run_in_threadpool(self._save_candles, db, filtered_ohlcv, symbol, timeframe, norm_ex)
                     total_saved += saved_count
-                    
+
                     if not filtered_ohlcv:
                         break
 
                     last_time = filtered_ohlcv[-1][0]
-                    
-                    # প্রোগ্রেস ক্যালকুলেশন
-                    progress_percent = int(((last_time - since_ts) / total_duration) * 100)
-                    progress_percent = min(100, max(0, progress_percent))
-
-                    # TQDM আপডেট
-                    pbar.update(last_time - current_since)
-
-                    # ✅ WebSocket মেসেজ পাঠানো (সব চ্যানেলে)
+                    progress_percent = min(100, max(0, int(((last_time - since_ts) / total_duration) * 100)))
+                    pbar.update(max(0, last_time - current_since))
                     await self._broadcast_progress(symbol, safe_symbol, progress_percent, f"Syncing {symbol}... {progress_percent}%")
 
-                    # পরবর্তী লুপের জন্য সময় সেট করা
-                    if last_time == current_since:
+                    if last_time <= current_since:
                         current_since += tf_ms
                     else:
                         current_since = last_time + tf_ms
-                    
-                    # ইভেন্ট লুপ ব্লক না করার জন্য ছোট বিরতি
+
                     await asyncio.sleep(0.1)
 
-            # ফাইনাল ১০০% মেসেজ পাঠানো
             await self._broadcast_progress(symbol, safe_symbol, 100, "Sync Completed Successfully!")
-
             return {
-                "status": "success", 
-                "new_candles_stored": total_saved, 
+                "status": "success",
+                "new_candles_stored": total_saved,
                 "range": f"{start_date} to {end_date or 'Now'}",
             }
 
         except Exception as e:
             print(f"Sync Error: {e}")
-            # এরর মেসেজ পাঠানো
             await self._broadcast_progress(symbol, safe_symbol, 0, f"Sync Failed: {str(e)}")
             return {"status": "error", "message": str(e)}
         finally:
@@ -398,18 +403,18 @@ class MarketService:
             await manager.broadcast_to_symbol(safe_symbol, message)
 
 
-    # ✅ আপডেটেড _save_candles মেথড (বাল্ক ইনসার্ট)
-    def _save_candles(self, db: Session, ohlcv: list, symbol: str, timeframe: str):
+    # ✅ আপডেটেড _save_candles মেথড (বাল্ক ইনসার্ট — UTC normalized)
+    def _save_candles(self, db: Session, ohlcv: list, symbol: str, timeframe: str, exchange_id: str = "binance"):
         if not ohlcv:
             return 0
             
         candles_data = []
         for candle in ohlcv:
             timestamp_ms = candle[0]
-            dt_object = datetime.fromtimestamp(timestamp_ms / 1000.0)
+            dt_object = datetime.fromtimestamp(timestamp_ms / 1000.0, tz=timezone.utc).replace(tzinfo=None)
             
             candles_data.append({
-                "exchange": "binance",
+                "exchange": exchange_id,
                 "symbol": symbol,
                 "timeframe": timeframe,
                 "timestamp": dt_object,
@@ -449,9 +454,9 @@ class MarketService:
                 
                 # ১. বেসিক কনফিগারেশন
                 config = {
-                    'enableRateLimit': True, 'options': {'adjustForTimeDifference': True},
-                    'userAgent': 'CosmoQuant/1.0',  # User Agent সরল করা হলো
-                    'options': {'adjustForTimeDifference': True}, # ✅ Fix for Timestamp recvWindow errors
+                    'enableRateLimit': True,
+                    'userAgent': 'CosmoQuant/1.0',
+                    'options': {'adjustForTimeDifference': True},
                 }
 
                 # ২. .env থেকে API Key চেক করা (Via Settings for known keys, fallback to env for others if needed)
@@ -563,7 +568,15 @@ class MarketService:
                 
         return exchange_info
             
-    def get_candles_from_db(self, db: Session, symbol: str, timeframe: str, start_date: str = None, end_date: str = None):
+    def get_candles_from_db(
+        self,
+        db: Session,
+        symbol: str,
+        timeframe: str,
+        start_date: str = None,
+        end_date: str = None,
+        limit: int = None,
+    ):
         query = db.query(
             models.MarketData.timestamp,
             models.MarketData.open,
@@ -577,17 +590,15 @@ class MarketService:
         )
 
         if start_date:
-            try:
-                start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-                query = query.filter(models.MarketData.timestamp >= start_dt)
-            except: pass
+            start_dt = self._parse_utc_date(start_date, end_of_day=False)
+            query = query.filter(models.MarketData.timestamp >= start_dt)
         if end_date:
-             try:
-                end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-                end_dt = end_dt.replace(hour=23, minute=59, second=59)
-                query = query.filter(models.MarketData.timestamp <= end_dt)
-             except: pass
-             
+            end_dt = self._parse_utc_date(end_date, end_of_day=True)
+            query = query.filter(models.MarketData.timestamp <= end_dt)
+
+        if limit is not None and limit > 0:
+            rows = query.order_by(models.MarketData.timestamp.desc()).limit(int(limit)).all()
+            return rows[::-1]
         return query.order_by(models.MarketData.timestamp.asc()).all()
 
     def cleanup_old_data(self, db: Session, retention_rules: dict = None):

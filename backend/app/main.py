@@ -1391,6 +1391,7 @@ async def websocket_block_trades(websocket: WebSocket):
 @app.websocket("/ws/system-alerts")
 async def websocket_system_alerts(websocket: WebSocket):
     """Live system alert stream with persisted history replay (Owner/Superuser only)."""
+    from starlette.websockets import WebSocketState
     from app.core.ws_auth import authenticate_websocket
     from app.db.session import SessionLocal
 
@@ -1403,35 +1404,58 @@ async def websocket_system_alerts(websocket: WebSocket):
         db.close()
 
     await manager.connect(websocket, "system_alerts")
-    # Immediately replay persisted recent alerts so page refresh / WS reconnect never loses incidents
     try:
-        from app.services.log_monitor_service import SYS_ALERTS_HISTORY_KEY, is_benign_ignored_alert
-        async_r = redis_manager.get_redis()
-        if async_r is not None:
-            raw_items = await async_r.lrange(SYS_ALERTS_HISTORY_KEY, 0, 99)
-            history = []
-            for item in raw_items or []:
-                try:
-                    parsed = json.loads(item)
-                    if is_benign_ignored_alert(parsed):
-                        continue
-                    history.append(parsed)
-                except Exception:
-                    pass
-            await websocket.send_json({
-                "type": "system_alerts_history",
-                "alerts": history,
-            })
-    except Exception:
-        pass
-    try:
-        while True: await websocket.receive_text()
+        # Immediately replay persisted recent alerts so page refresh / WS reconnect never loses incidents
+        history = None
+        try:
+            from app.services.log_monitor_service import SYS_ALERTS_HISTORY_KEY, is_benign_ignored_alert
+            async_r = redis_manager.get_redis()
+            if async_r is not None:
+                raw_items = await async_r.lrange(SYS_ALERTS_HISTORY_KEY, 0, 99)
+                history = []
+                for item in raw_items or []:
+                    try:
+                        parsed = json.loads(item)
+                        if is_benign_ignored_alert(parsed):
+                            continue
+                        history.append(parsed)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        if history is not None:
+            if (
+                websocket.client_state != WebSocketState.CONNECTED
+                or websocket.application_state != WebSocketState.CONNECTED
+            ):
+                return
+            try:
+                await websocket.send_json({
+                    "type": "system_alerts_history",
+                    "alerts": history,
+                })
+            except Exception:
+                return
+
+        while (
+            websocket.client_state == WebSocketState.CONNECTED
+            and websocket.application_state == WebSocketState.CONNECTED
+        ):
+            await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    except RuntimeError as e:
+        msg = str(e).lower()
+        if "not connected" not in msg and "disconnect" not in msg:
+            raise
+    finally:
         manager.disconnect(websocket, "system_alerts")
 
 @app.websocket("/ws/container-logs")
 async def websocket_container_logs(websocket: WebSocket):
     """Live container log stream (Owner/Superuser only)."""
+    from starlette.websockets import WebSocketState
     from app.core.ws_auth import authenticate_websocket
     from app.db.session import SessionLocal
 
@@ -1444,24 +1468,47 @@ async def websocket_container_logs(websocket: WebSocket):
         db.close()
 
     await manager.connect(websocket, "container_logs")
-    # Immediately replay cached live log snapshots from Redis so Sys Monitor Live Feed renders instantly
     try:
-        from app.utils import LIVE_CONTAINER_LOGS_KEY_PREFIX
-        async_r = redis_manager.get_redis()
-        if async_r is not None:
-            keys = await async_r.keys(f"{LIVE_CONTAINER_LOGS_KEY_PREFIX}*")
-            for k in sorted(keys or []):
-                raw = await async_r.get(k)
-                if raw:
-                    try:
-                        await websocket.send_json(json.loads(raw))
-                    except Exception:
-                        break
-    except Exception:
-        pass
-    try:
-        while True: await websocket.receive_text()
+        # Immediately replay cached live log snapshots from Redis so Sys Monitor Live Feed renders instantly
+        snapshots = []
+        try:
+            from app.utils import LIVE_CONTAINER_LOGS_KEY_PREFIX
+            async_r = redis_manager.get_redis()
+            if async_r is not None:
+                keys = await async_r.keys(f"{LIVE_CONTAINER_LOGS_KEY_PREFIX}*")
+                for k in sorted(keys or []):
+                    raw = await async_r.get(k)
+                    if raw:
+                        try:
+                            snapshots.append(json.loads(raw))
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
+        for payload in snapshots:
+            if (
+                websocket.client_state != WebSocketState.CONNECTED
+                or websocket.application_state != WebSocketState.CONNECTED
+            ):
+                return
+            try:
+                await websocket.send_json(payload)
+            except Exception:
+                return
+
+        while (
+            websocket.client_state == WebSocketState.CONNECTED
+            and websocket.application_state == WebSocketState.CONNECTED
+        ):
+            await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    except RuntimeError as e:
+        msg = str(e).lower()
+        if "not connected" not in msg and "disconnect" not in msg:
+            raise
+    finally:
         manager.disconnect(websocket, "container_logs")
 
 

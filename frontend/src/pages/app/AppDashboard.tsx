@@ -682,6 +682,17 @@ const Sidebar: React.FC<{
                             <LogoutIcon />
                             <span>Sign Out Session</span>
                         </button>
+                        <p className="mt-2.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
+                            Charts powered by{' '}
+                            <a
+                                href="https://www.tradingview.com/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-slate-500 dark:text-slate-400 hover:text-cyan-500 dark:hover:text-cyan-400 underline underline-offset-2 transition-colors"
+                            >
+                                TradingView
+                            </a>
+                        </p>
                     </div>
                 </div>
             </div>

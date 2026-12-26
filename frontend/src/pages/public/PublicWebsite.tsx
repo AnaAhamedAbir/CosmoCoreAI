@@ -707,8 +707,22 @@ const PublicFooter: React.FC<{
                     </div>
                 </div>
                 <div className="border-t border-white/5 pt-8 flex flex-col md:flex-row justify-between items-center gap-4">
-                    <p className="text-xs text-slate-500">© {new Date().getFullYear()} CosmoQuantAI. All rights reserved.</p>
-                    <div className="flex flex-wrap gap-6 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-3 gap-y-1 text-xs text-slate-500">
+                        <span>© {new Date().getFullYear()} CosmoQuantAI. All rights reserved.</span>
+                        <span className="text-slate-700" aria-hidden="true">•</span>
+                        <span>
+                            Charts powered by{' '}
+                            <a
+                                href="https://www.tradingview.com/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-slate-400 hover:text-cyan-400 underline underline-offset-2 transition-colors"
+                            >
+                                TradingView
+                            </a>
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-6 text-xs text-slate-500">
                         <button type="button" onClick={() => onOpenLegal('privacy')} className="hover:text-cyan-400 transition-colors">Privacy Policy</button>
                         <button type="button" onClick={() => onOpenLegal('terms')} className="hover:text-cyan-400 transition-colors">Terms of Service</button>
                         <button type="button" onClick={() => onOpenLegal('risk')} className="hover:text-cyan-400 transition-colors">Risk Disclaimer</button>

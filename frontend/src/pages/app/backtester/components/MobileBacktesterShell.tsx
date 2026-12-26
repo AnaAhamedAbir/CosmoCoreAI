@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
     AlertTriangle,
     BarChart3,
+    CheckCircle2,
     CheckSquare,
     Code2,
     Crown,
@@ -14,6 +15,7 @@ import {
     Layers,
     LayoutGrid,
     Play,
+    Rocket,
     SlidersHorizontal,
     Sparkles,
     Square,
@@ -84,7 +86,7 @@ export interface MobileBacktesterShellProps {
     onLoadLocalRun: (run: MobileSavedRunSnapshot) => void;
     onLoadDbRun: (item: BacktestHistoryItem) => Promise<boolean>;
     onClearLocalRuns: () => void;
-    onApplyQuickPreset: (preset: { title: string; sym: string; tf: string; sl: number; tp: number; lev: number }) => void;
+    onApplyQuickPreset: (preset: { title: string; sym: string; tf: string; strategy?: string; sl: number; tp: number; lev: number }) => void;
     formElement: React.ReactNode;
     aiLabProps: {
         aiPrompt: string;
@@ -115,10 +117,25 @@ const MODE_OPTIONS: { id: 'single' | 'batch' | 'optimization' | 'walk_forward' |
 ];
 
 const QUICK_PRESETS = [
-    { title: 'BTC 1H Swing', sym: 'BTC/USDT', tf: '1h', sl: 2.0, tp: 6.0, lev: 3 },
-    { title: 'ETH 15m Momentum', sym: 'ETH/USDT', tf: '15m', sl: 1.5, tp: 4.5, lev: 5 },
-    { title: 'SOL 4H Trend', sym: 'SOL/USDT', tf: '4h', sl: 3.0, tp: 9.0, lev: 2 },
+    { title: 'BTC 1H EMA', sym: 'BTC/USDT', tf: '1h', strategy: 'EMA Crossover', sl: 2.0, tp: 6.0, lev: 1 },
+    { title: 'ETH 4H BB', sym: 'ETH/USDT', tf: '4h', strategy: 'Bollinger Bands', sl: 3.0, tp: 9.0, lev: 1 },
+    { title: 'DOGE 1H 3x', sym: 'DOGE/USDT', tf: '1h', strategy: 'EMA Crossover', sl: 2.5, tp: 7.5, lev: 3 },
 ];
+
+const MOBILE_STAGE_STEPS: { id: string; label: string }[] = [
+    { id: 'queued', label: 'Queued' },
+    { id: 'loading_data', label: 'Data' },
+    { id: 'executing', label: 'Engine' },
+    { id: 'analyzing', label: 'Report' },
+];
+
+const getActiveStageIndex = (stage: BacktestStage): number => {
+    if (stage === 'completed') return 4;
+    if (stage === 'analyzing') return 3;
+    if (stage === 'executing' || stage === 'sandbox_executing') return 2;
+    if (stage === 'loading_data') return 1;
+    return 0;
+};
 
 export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
     activeTab,
@@ -218,6 +235,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                     : 'Run Backtest';
 
     const showActionStrip = isLoading || (mobileTab === 'setup' && activeTab !== 'editor');
+    const activeStageIdx = getActiveStageIndex(stage);
 
     return (
         <div className="h-full flex flex-col bg-slate-100 dark:bg-[#05070B] overflow-hidden relative">
@@ -243,16 +261,16 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                             <button
                                 type="button"
                                 onClick={() => !quota.unlimited && onOpenUpgrade()}
-                                className={`h-7 px-2 rounded-lg text-[9px] font-mono font-bold inline-flex items-center gap-1 border ${
+                                className={`min-h-[34px] px-2 rounded-lg text-[9.5px] font-mono font-bold inline-flex items-center gap-1 border active:scale-95 ${
                                     quota.unlimited
-                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 cursor-default'
                                         : (quota.remaining_today ?? 0) <= 1
-                                            ? 'bg-rose-500/10 border-rose-500/40 text-rose-400'
-                                            : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                            ? 'bg-rose-500/10 border-rose-500/40 text-rose-400 cursor-pointer'
+                                            : 'bg-amber-500/10 border-amber-500/30 text-amber-400 cursor-pointer'
                                 }`}
-                                title="Daily backtest quota"
+                                title={quota.unlimited ? `Plan: ${quota.plan_tier}` : 'Tap to upgrade plan'}
                             >
-                                <Crown className="w-3 h-3" />
+                                <Crown className="w-3 h-3 shrink-0" />
                                 <span>
                                     {quota.unlimited
                                         ? quota.is_superuser
@@ -265,16 +283,18 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                         <button
                             type="button"
                             onClick={onOpenMyStrategies}
-                            className="h-7 px-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                            className="min-h-[34px] px-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
                             title="My Custom Strategies"
+                            aria-label="My Custom Strategies"
                         >
-                            <FolderCode className="w-3 h-3" />
+                            <FolderCode className="w-3.5 h-3.5 shrink-0" />
+                            <span>Mine</span>
                         </button>
                         {compareIds.length >= 2 && (
                             <button
                                 type="button"
                                 onClick={onOpenCompare}
-                                className="h-7 px-2 rounded-lg bg-purple-600 text-white text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                                className="min-h-[34px] px-2 rounded-lg bg-purple-600 text-white text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
                             >
                                 <GitCompare className="w-3 h-3" />
                                 <span>{compareIds.length}</span>
@@ -283,9 +303,9 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                         <button
                             type="button"
                             onClick={onOpenDownloadData}
-                            className="h-7 px-2 rounded-lg bg-blue-500/12 border border-blue-500/30 text-blue-600 dark:text-blue-400 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                            className="min-h-[34px] px-2 rounded-lg bg-blue-500/12 border border-blue-500/30 text-blue-600 dark:text-blue-400 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
                         >
-                            <Download className="w-3 h-3" />
+                            <Download className="w-3.5 h-3.5 shrink-0" />
                             <span>Data</span>
                         </button>
                     </div>
@@ -305,7 +325,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                     if (m.id === 'editor') setMobileTab('ailab');
                                     else if (mobileTab === 'ailab') setMobileTab('setup');
                                 }}
-                                className={`shrink-0 h-7 px-2.5 rounded-lg text-[10px] font-mono font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                                className={`shrink-0 h-8 px-2.5 rounded-lg text-[10px] font-mono font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
                                     active
                                         ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40'
                                         : 'bg-slate-50 dark:bg-white/[0.03] text-slate-600 dark:text-slate-400 border-slate-200 dark:border-white/[0.08]'
@@ -325,35 +345,13 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                 className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-y-contain p-2.5 space-y-2.5 custom-scrollbar"
             >
                 {mobileTab === 'setup' && (
-                    <div className="space-y-2.5 pb-2">
-                        {/* Quick Presets Strip */}
-                        <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar">
-                            {QUICK_PRESETS.map((preset) => (
-                                <button
-                                    key={preset.title}
-                                    type="button"
-                                    onClick={() => onApplyQuickPreset(preset)}
-                                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/[0.08] text-left active:scale-95 cursor-pointer"
-                                >
-                                    <div className="flex items-center gap-1.5">
-                                        <span className="text-[10.5px] font-bold text-slate-900 dark:text-white">{preset.title}</span>
-                                        <span className="text-[9px] font-mono px-1 rounded bg-cyan-500/12 text-cyan-600 dark:text-cyan-300">
-                                            {preset.lev}x
-                                        </span>
-                                    </div>
-                                    <p className="text-[9px] font-mono text-slate-500">
-                                        {preset.sym} · {preset.tf} · SL {preset.sl}%/TP {preset.tp}%
-                                    </p>
-                                </button>
-                            ))}
-                        </div>
-
+                    <div className="space-y-2.5 pb-4">
                         {formElement}
                     </div>
                 )}
 
                 {mobileTab === 'results' && (
-                    <div className="space-y-3 pb-2">
+                    <div className="space-y-3 pb-4">
                         {errorMessage && !activeResults && (
                             <div className="p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 flex items-start gap-2 text-rose-500 dark:text-rose-300 text-xs">
                                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -398,23 +396,71 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                 />
                             )
                         ) : (
-                            <div className="rounded-2xl bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/[0.08] p-5 text-center space-y-3">
+                            <div className="rounded-2xl bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/[0.08] p-4 text-center space-y-3.5">
                                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 text-[10.5px] font-mono font-bold">
                                     <Sparkles className="w-3.5 h-3.5" /> Quant Backtesting Terminal
                                 </div>
-                                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                                    Launch Your First Quantitative Backtest
+                                <h2 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                                    Validate Your Edge Before Risking Capital
                                 </h2>
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                                    1. Pick Asset &amp; Strategy → 2. Run Engine → 3. Inspect Alpha vs HODL, Monte Carlo &amp; Deploy to BotLab.
+                                    Benchmark against Buy &amp; Hold alpha, run 1,000-path Monte Carlo risk tests, and deploy winners to BotLab in 1 tap.
                                 </p>
+
                                 <button
                                     type="button"
                                     onClick={onRunDemoBacktest}
-                                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 text-white text-xs font-mono font-extrabold uppercase tracking-wider cursor-pointer"
+                                    disabled={isLoading}
+                                    className="w-full min-h-[44px] py-2.5 rounded-xl bg-gradient-to-r from-brand-primary via-indigo-600 to-cyan-600 text-white text-xs font-mono font-extrabold uppercase tracking-wider shadow-lg shadow-brand-primary/25 inline-flex items-center justify-center gap-2 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
                                 >
-                                    ⚡ Run Demo Backtest
+                                    <Play className="w-3.5 h-3.5 fill-current" /> Run Demo Backtest (BTC 1H)
                                 </button>
+
+                                {/* 3-Step SaaS Onboarding Cards */}
+                                <div className="grid grid-cols-1 gap-2 text-left">
+                                    {[
+                                        {
+                                            step: '01',
+                                            title: 'Choose Market & Strategy',
+                                            desc: 'Pick any exchange pair or CSV, plus 30+ built-in or sandboxed Python strategies.',
+                                            icon: CheckCircle2,
+                                        },
+                                        {
+                                            step: '02',
+                                            title: 'Simulate & Stress-Test',
+                                            desc: 'Inspect Equity vs Buy & Hold Alpha, Drawdown, Monthly Heatmap & Monte Carlo.',
+                                            icon: Sparkles,
+                                        },
+                                        {
+                                            step: '03',
+                                            title: 'Deploy to BotLab',
+                                            desc: 'Carry your exact strategy, SL/TP, and leverage into Paper or Live bots in 1 tap.',
+                                            icon: Rocket,
+                                        },
+                                    ].map((card) => {
+                                        const StepIcon = card.icon;
+                                        return (
+                                            <div
+                                                key={card.step}
+                                                className="p-3 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] flex items-start gap-2.5"
+                                            >
+                                                <span className="shrink-0 text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-brand-primary/15 text-brand-primary mt-0.5">
+                                                    {card.step}
+                                                </span>
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                                        {card.title}
+                                                        <StepIcon className="w-3 h-3 text-slate-400 shrink-0" />
+                                                    </p>
+                                                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                                        {card.desc}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
                                 <div className="grid grid-cols-1 gap-2 text-left pt-1">
                                     {QUICK_PRESETS.map((preset) => (
                                         <button
@@ -424,7 +470,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                                 onApplyQuickPreset(preset);
                                                 setMobileTab('setup');
                                             }}
-                                            className="p-3 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between active:scale-95 cursor-pointer"
+                                            className="min-h-[44px] p-3 rounded-xl bg-slate-50 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between active:scale-95 cursor-pointer"
                                         >
                                             <div>
                                                 <p className="text-xs font-bold text-slate-900 dark:text-white">{preset.title}</p>
@@ -441,9 +487,9 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => setMobileTab('setup')}
-                                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 text-white text-xs font-mono font-bold uppercase tracking-wider cursor-pointer"
+                                    className="w-full min-h-[42px] py-2.5 rounded-xl bg-slate-900 dark:bg-white/[0.08] text-white text-xs font-mono font-bold uppercase tracking-wider cursor-pointer"
                                 >
-                                    Go to Setup →
+                                    Customize in Setup →
                                 </button>
                             </div>
                         )}
@@ -451,18 +497,18 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                 )}
 
                 {mobileTab === 'ailab' && (
-                    <div className="pb-2">
+                    <div className="pb-4">
                         <AIStrategyLab {...aiLabProps} />
                     </div>
                 )}
 
                 {mobileTab === 'runs' && (
-                    <div className="space-y-3 pb-2">
+                    <div className="space-y-3 pb-4">
                         {compareIds.length >= 2 && (
                             <button
                                 type="button"
                                 onClick={onOpenCompare}
-                                className="w-full py-2.5 px-3 rounded-xl bg-purple-600 text-white text-xs font-mono font-bold flex items-center justify-center gap-2 shadow-md active:scale-[0.98] cursor-pointer"
+                                className="w-full min-h-[42px] py-2.5 px-3 rounded-xl bg-purple-600 text-white text-xs font-mono font-bold flex items-center justify-center gap-2 shadow-md active:scale-[0.98] cursor-pointer"
                             >
                                 <GitCompare className="w-4 h-4" />
                                 Open A/B Comparison ({compareIds.length} Runs)
@@ -499,7 +545,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                                     <button
                                                         type="button"
                                                         onClick={() => onToggleCompareId(run.runId)}
-                                                        className="text-slate-400 shrink-0 cursor-pointer"
+                                                        className="p-1 text-slate-400 shrink-0 cursor-pointer"
                                                         aria-label="Toggle compare"
                                                     >
                                                         {checked ? (
@@ -533,7 +579,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                                             onLoadLocalRun(run);
                                                             setMobileTab('results');
                                                         }}
-                                                        className="px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[10px] font-mono font-bold cursor-pointer"
+                                                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-700 dark:text-cyan-300 text-[10px] font-mono font-bold cursor-pointer"
                                                     >
                                                         Inspect
                                                     </button>
@@ -582,7 +628,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                                             const loaded = await onLoadDbRun(h);
                                                             if (loaded) setMobileTab('results');
                                                         }}
-                                                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300 text-[10px] font-mono font-bold cursor-pointer"
+                                                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300 text-[10px] font-mono font-bold cursor-pointer"
                                                     >
                                                         Load
                                                     </button>
@@ -597,34 +643,61 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                 )}
             </div>
 
-            {/* Smart Bottom Dock: Contextual Run Bar + 4-Tab Thumb Navigation */}
-            <div className="cosmo-mobile-bottom-dock shrink-0 z-30 bg-white dark:bg-[#080C15] border-t border-slate-200 dark:border-white/[0.1] px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] space-y-1.5">
+            {/* Smart Bottom Dock: Contextual Run Bar / 4-Step Live Stage Stepper + 4-Tab Thumb Navigation */}
+            <div className="cosmo-mobile-bottom-dock shrink-0 z-30 bg-white dark:bg-[#080C15] border-t border-slate-200 dark:border-white/[0.1] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-1.5">
                 {showActionStrip && (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                         {isLoading ? (
-                            <div className="flex items-center gap-2">
-                                <div className="flex-1 min-w-0">
-                                    <div className="flex justify-between text-[9.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 mb-1">
-                                        <span className="truncate pr-2">
-                                            {stage !== 'idle' ? `[${stage.replace('_', ' ')}] ` : ''}
-                                            {statusMessage || 'Running Engine...'}
-                                        </span>
-                                        <span className="shrink-0">{progress}% · {elapsedSeconds}s</span>
+                            <div className="space-y-1.5">
+                                <div className="flex items-center gap-2">
+                                    <div className="flex-1 min-w-0">
+                                        <div className="flex justify-between text-[9.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 mb-1">
+                                            <span className="truncate pr-2">
+                                                {statusMessage || 'Running Engine...'}
+                                            </span>
+                                            <span className="shrink-0">{progress}% · {elapsedSeconds}s</span>
+                                        </div>
+                                        <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                                            <div
+                                                className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 transition-all duration-300"
+                                                style={{ width: `${progress}%` }}
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                                        <div
-                                            className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 transition-all duration-300"
-                                            style={{ width: `${progress}%` }}
-                                        />
-                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={onStop}
+                                        className="min-h-[36px] px-3 rounded-xl bg-rose-500 text-white text-[10px] font-mono font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 cursor-pointer"
+                                    >
+                                        <Square className="w-3 h-3 fill-current" /> Stop
+                                    </button>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={onStop}
-                                    className="h-8 px-3 rounded-xl bg-rose-500 text-white text-[10px] font-mono font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 cursor-pointer"
-                                >
-                                    <Square className="w-3 h-3 fill-current" /> Stop
-                                </button>
+
+                                {/* 4-Step Live Stage Progress Stepper */}
+                                <div className="grid grid-cols-4 gap-1">
+                                    {MOBILE_STAGE_STEPS.map((st, idx) => {
+                                        const done = idx < activeStageIdx;
+                                        const current = idx === activeStageIdx;
+                                        const label =
+                                            st.id === 'executing' && stage === 'sandbox_executing'
+                                                ? 'Sandbox'
+                                                : st.label;
+                                        return (
+                                            <div
+                                                key={st.id}
+                                                className={`px-1 py-0.5 rounded text-[8.5px] font-mono font-bold text-center truncate border ${
+                                                    done
+                                                        ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-500'
+                                                        : current
+                                                            ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-600 dark:text-cyan-300 animate-pulse'
+                                                            : 'bg-slate-50 dark:bg-white/[0.03] border-slate-200 dark:border-white/[0.08] text-slate-400'
+                                                }`}
+                                            >
+                                                {label}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
                             </div>
                         ) : (
                             <div className="flex items-center gap-1.5">
@@ -642,7 +715,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                     type="button"
                                     onClick={onRun}
                                     disabled={isLoading}
-                                    className="flex-1 h-9 px-3 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white text-[11px] font-mono font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                                    className="flex-1 min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white text-[11px] font-mono font-extrabold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] disabled:opacity-50 cursor-pointer"
                                 >
                                     {activeTab === 'walk_forward' ? (
                                         <GitMerge className="w-3.5 h-3.5" />
@@ -658,7 +731,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                     </div>
                 )}
 
-                {/* 4-Tab Thumb Bar */}
+                {/* 4-Tab Thumb Bar (>= 44px touch height) */}
                 <div className="grid grid-cols-4 gap-1.5">
                     {(
                         [
@@ -675,7 +748,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                 key={t.id}
                                 type="button"
                                 onClick={() => handleBottomTabClick(t.id)}
-                                className={`relative h-10 rounded-xl flex flex-col items-center justify-center gap-0.5 border transition-colors active:scale-95 cursor-pointer ${
+                                className={`relative min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 border transition-colors active:scale-95 cursor-pointer ${
                                     active
                                         ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-700 dark:text-cyan-300'
                                         : 'bg-slate-50 dark:bg-white/[0.03] border-transparent text-slate-600 dark:text-slate-400'
@@ -689,8 +762,8 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                         {t.badge}
                                     </span>
                                 )}
-                                <Icon className="w-3.5 h-3.5 shrink-0" />
-                                <span className="text-[9px] font-mono font-bold leading-none">{t.label}</span>
+                                <Icon className="w-4 h-4 shrink-0" />
+                                <span className="text-[9.5px] font-mono font-bold leading-none">{t.label}</span>
                             </button>
                         );
                     })}

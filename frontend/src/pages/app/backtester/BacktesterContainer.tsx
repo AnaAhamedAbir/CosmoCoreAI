@@ -1125,6 +1125,9 @@ export const BacktesterContainer: React.FC = () => {
                     onApplyQuickPreset={(preset) => {
                         setSymbol(preset.sym);
                         setTimeframe(preset.tf);
+                        if (preset.strategy && strategies.includes(preset.strategy)) {
+                            setStrategy(preset.strategy);
+                        }
                         setStopLoss(preset.sl);
                         setTakeProfit(preset.tp);
                         setLeverage(preset.lev);

@@ -102,6 +102,10 @@ interface TradePositionOverlayProps {
   takerFeeRate?: number;
   tradePillBoxesRef?: React.MutableRefObject<OccupiedTradePillBox[]>;
   onTradePillBoxesChange?: () => void;
+  forceCompactMobile?: boolean;
+  mobileControlTopOffset?: number;
+  mobileControlLeftOffset?: number;
+  onMobileControlBarVisibleChange?: (visible: boolean) => void;
 }
 
 type DraftDragKind = 'entry' | 'tp' | 'sl' | `tp_ladder:${string}`;
@@ -155,6 +159,10 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   takerFeeRate,
   tradePillBoxesRef,
   onTradePillBoxesChange,
+  forceCompactMobile = false,
+  mobileControlTopOffset = 8,
+  mobileControlLeftOffset = 8,
+  onMobileControlBarVisibleChange,
 }) => {
   const prevTradeBoxesSigRef = useRef<string>('');
   const onTradePillBoxesChangeRef = useRef<(() => void) | undefined>(onTradePillBoxesChange);
@@ -193,8 +201,11 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
   const [isCompactMobile, setIsCompactMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
-  const isCompactMobileRef = useRef<boolean>(isCompactMobile);
-  isCompactMobileRef.current = isCompactMobile;
+  const forceCompactMobileRef = useRef<boolean>(forceCompactMobile);
+  forceCompactMobileRef.current = forceCompactMobile;
+  const effectiveCompactMobile = Boolean(forceCompactMobile || isCompactMobile);
+  const isCompactMobileRef = useRef<boolean>(effectiveCompactMobile);
+  isCompactMobileRef.current = effectiveCompactMobile;
   const [entryActionsOpenMobile, setEntryActionsOpenMobile] = useState<boolean>(false);
   const [draftState, setDraftState] = useState<DraftBracketState | null>(() => {
     const initial = getDraftBracketState();
@@ -536,7 +547,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
 
     // Ultra-compact Binance Mobile pill labels so candles stay 100% unobstructed on phones!
     // PC & Tablet (>= 560px) keep the full detailed desktop format untouched.
-    if (isCompactMobile) {
+    if (effectiveCompactMobile) {
       if (isSL) {
         const tag = order.breakevenActivated ? 'BE' : 'SL';
         const dwell =
@@ -711,7 +722,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     prefs.netPnlMode,
     effectiveMakerFee,
     effectiveTakerFee,
-    isCompactMobile,
+    effectiveCompactMobile,
   ]);
 
   // Build Draft Preview Pill Specs (Phase 2 & 3 Pre-Trade Draggable Lines)
@@ -792,9 +803,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           kind: dragKey,
           pillKind: 'tp',
           price: px,
-          label: isCompactMobile ? tier.label : `DRAFT ${tier.label} (${tier.pctShare}%)`,
+          label: effectiveCompactMobile ? tier.label : `DRAFT ${tier.label} (${tier.pctShare}%)`,
           subLabel: pnl
-            ? isCompactMobile
+            ? effectiveCompactMobile
               ? formatMicroUsd(pnl.pnlUsd)
               : `${formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)}${rrTxt}`
             : formatShortPrice(px),
@@ -823,9 +834,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           kind: 'tp',
           pillKind: 'tp',
           price: effTp,
-          label: isCompactMobile ? 'TP' : 'DRAFT TP',
+          label: effectiveCompactMobile ? 'TP' : 'DRAFT TP',
           subLabel: pnl
-            ? isCompactMobile
+            ? effectiveCompactMobile
               ? formatMicroUsd(pnl.pnlUsd)
               : `${formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)}${rrTxt}`
             : formatShortPrice(effTp),
@@ -851,9 +862,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         kind: 'sl',
         pillKind: 'sl',
         price: effSl,
-        label: isCompactMobile ? 'SL' : 'DRAFT SL',
+        label: effectiveCompactMobile ? 'SL' : 'DRAFT SL',
         subLabel: pnl
-          ? isCompactMobile
+          ? effectiveCompactMobile
             ? formatMicroUsd(pnl.pnlUsd)
             : formatCompactPnl(pnl.pnlUsd, pnl.pnlPct)
           : formatShortPrice(effSl),
@@ -869,7 +880,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
     effectiveMakerFee,
     effectiveTakerFee,
     formatPrice,
-    isCompactMobile,
+    effectiveCompactMobile,
   ]);
 
   const applyPillVisualStyle = (
@@ -1095,11 +1106,12 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
 
       const paneHeight = containerElRef.current?.clientHeight || 600;
       const paneWidth = containerElRef.current?.clientWidth || 900;
-      const compactNow = paneWidth < 560;
-      if (isCompactMobileRef.current !== compactNow) {
-        isCompactMobileRef.current = compactNow;
-        setIsCompactMobile(compactNow);
+      const measuredCompact = paneWidth < 560;
+      if (isCompactMobile !== measuredCompact && !forceCompactMobileRef.current) {
+        setIsCompactMobile(measuredCompact);
       }
+      const compactNow = Boolean(forceCompactMobileRef.current || measuredCompact);
+      isCompactMobileRef.current = compactNow;
       const effectiveRightLaneOffsetPx = compactNow
         ? Math.round(priceScaleWidth) + 34
         : rightLaneOffsetPx;
@@ -1701,6 +1713,16 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
       (draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled))
   );
 
+  const mobileBarVisible = Boolean(effectiveCompactMobile && hasAnyContent);
+  useEffect(() => {
+    onMobileControlBarVisibleChange?.(mobileBarVisible);
+  }, [mobileBarVisible, onMobileControlBarVisibleChange]);
+  useEffect(() => {
+    return () => {
+      onMobileControlBarVisibleChange?.(false);
+    };
+  }, [onMobileControlBarVisibleChange]);
+
   useEffect(() => {
     return () => {
       if (tradePillBoxesRef && prevTradeBoxesSigRef.current !== '') {
@@ -1912,17 +1934,17 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           onMouseDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
           onClick={(e) => {
-            if (!isCompactMobile) return;
+            if (!effectiveCompactMobile) return;
             e.stopPropagation();
             setEntryActionsOpenMobile((prev) => !prev);
           }}
           title={
-            isCompactMobile
+            effectiveCompactMobile
               ? 'Tap Entry pill to show/hide +TP, +SL & BE quick handles'
               : undefined
           }
           className={`pointer-events-auto absolute flex items-center rounded-md font-mono font-bold tracking-tight border whitespace-nowrap select-none ${
-            isCompactMobile
+            effectiveCompactMobile
               ? 'gap-1 px-1.5 h-[18px] text-[8.5px] cursor-pointer'
               : 'gap-1.5 px-2 h-[24px] text-[10.5px]'
           }`}
@@ -1930,7 +1952,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
           <span ref={entryBadgeTextRef} />
 
           {/* On Mobile, +TP / +SL / BE expand cleanly when user taps the Entry pill; on PC/Tablet always visible */}
-          {(!isCompactMobile || entryActionsOpenMobile) && onStartEntryBracketDrag && (
+          {(!effectiveCompactMobile || entryActionsOpenMobile) && onStartEntryBracketDrag && (
             <button
               type="button"
               onPointerDown={(e) => {
@@ -1940,14 +1962,14 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
               onClick={(e) => e.stopPropagation()}
               title="Drag up/down from Entry Line to set a new Take Profit directly on the chart"
               className={`rounded bg-emerald-500/25 hover:bg-emerald-500 border border-emerald-400/70 text-emerald-200 hover:text-slate-950 font-black leading-none cursor-ns-resize transition-colors touch-none ${
-                isCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
+                effectiveCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
               }`}
             >
               +TP
             </button>
           )}
 
-          {(!isCompactMobile || entryActionsOpenMobile) && onStartEntryBracketDrag && (
+          {(!effectiveCompactMobile || entryActionsOpenMobile) && onStartEntryBracketDrag && (
             <button
               type="button"
               onPointerDown={(e) => {
@@ -1957,14 +1979,14 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
               onClick={(e) => e.stopPropagation()}
               title="Drag up/down from Entry Line to set a new Stop Loss directly on the chart"
               className={`rounded bg-rose-500/25 hover:bg-rose-500 border border-rose-400/70 text-rose-200 hover:text-white font-black leading-none cursor-ns-resize transition-colors touch-none ${
-                isCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
+                effectiveCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
               }`}
             >
               +SL
             </button>
           )}
 
-          {(!isCompactMobile || entryActionsOpenMobile) && entryInProfit && hasActiveSl && onMoveSlToBreakeven && (
+          {(!effectiveCompactMobile || entryActionsOpenMobile) && entryInProfit && hasActiveSl && onMoveSlToBreakeven && (
             <button
               type="button"
               disabled={isMovingBreakeven}
@@ -1974,7 +1996,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
               }}
               title="1-Click Move Stop-Loss to Breakeven (Entry + fee buffer)"
               className={`flex items-center gap-0.5 rounded bg-cyan-500/25 hover:bg-cyan-400 border border-cyan-400/70 text-cyan-200 hover:text-slate-950 font-black leading-none cursor-pointer transition-colors disabled:opacity-50 ${
-                isCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
+                effectiveCompactMobile ? 'px-1 py-[1px] text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
               }`}
             >
               <ShieldCheck className="w-2.5 h-2.5" />
@@ -2032,7 +2054,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
                   : 'Drag to move, double-click to type exact price'
             }
             className={`pointer-events-auto absolute flex items-center rounded-md font-mono font-bold tracking-tight border whitespace-nowrap select-none transition-shadow ${
-              isCompactMobile
+              effectiveCompactMobile
                 ? 'gap-0.5 px-1 h-[18px] text-[8.5px]'
                 : 'gap-1 px-1.5 h-[24px] text-[10.5px]'
             } ${
@@ -2255,7 +2277,7 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
             onTouchStart={(e) => e.stopPropagation()}
             title="Pre-Trade Draft Preview — drag up/down to adjust Manual Trade Modal in real time (Shift = Candle Wick Snap)"
             className={`pointer-events-auto absolute flex items-center rounded-md font-mono font-bold tracking-tight border whitespace-nowrap select-none touch-none ${
-              isCompactMobile
+              effectiveCompactMobile
                 ? 'gap-0.5 px-1 h-[18px] text-[8.5px]'
                 : 'gap-1 px-1.5 h-[22px] text-[10px]'
             } ${
@@ -2281,7 +2303,9 @@ export const TradePositionOverlay: React.FC<TradePositionOverlayProps> = React.m
         isDark={isDark}
         unlockedCount={unlockedOrderId ? 1 : 0}
         hasDraftPreview={Boolean(draftState && draftState.active && (draftState.tpEnabled || draftState.slEnabled))}
-        isCompactMobile={isCompactMobile}
+        isCompactMobile={effectiveCompactMobile}
+        mobileTopOffset={mobileControlTopOffset}
+        mobileLeftOffset={mobileControlLeftOffset}
       />
     </div>
   );

@@ -95,7 +95,8 @@ import { AdvancedMetricsSettings } from '@/hooks/useAdvancedMetricsSettings';
 import { CandlestickTooltip, TooltipCandleData } from '@/components/features/market/CandlestickTooltip';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { alignCandleBucketSec, alignCandleBucketMs, getNextCandleCloseMs, sanitizeAndSortCandles } from '@/utils/candleTime';
-import { CandleCountdown, CandleCountdownPriceAxisPrimitive } from './CandleCountdown';
+import { CandleCountdownPriceAxisPrimitive } from './CandleCountdown';
+import { HiddenAxisPriceTagsOverlay } from './HiddenAxisPriceTagsOverlay';
 import { parseIntervalToMs, formatDisplayPrice, startStaggeredInterval, ChartDragBracketEntry, chartDragBracketRegistry } from './orderFlowHelpers';
 
 import { useChartStructureIndicators } from './hooks/useChartStructureIndicators';
@@ -775,6 +776,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.15)',
                 timeVisible: true,
                 secondsVisible: interval.endsWith('s'),
+                rightOffset: isCompactPhoneAxis ? 2 : 4,
             },
             rightPriceScale: {
                 visible: !hidePriceScaleRef.current,
@@ -1238,10 +1240,21 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         volumeSeriesRef.current.setData(volumeData);
                     }
 
-                    if (allCandlesRef.current.length > 200) {
+                    const isPhoneZoom =
+                        deviceProfile.isPhoneMobileUI ||
+                        deviceProfile.isPhone ||
+                        (typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-phone-ui'));
+                    const defaultVisibleBars = isPhoneZoom ? 50 : 200;
+                    const totalBars = allCandlesRef.current.length;
+                    if (totalBars > defaultVisibleBars) {
                         chart.timeScale().setVisibleLogicalRange({
-                            from: allCandlesRef.current.length - 200,
-                            to: allCandlesRef.current.length - 1,
+                            from: totalBars - defaultVisibleBars,
+                            to: totalBars - 1 + (isPhoneZoom ? 2 : 3),
+                        });
+                    } else if (totalBars > 0 && isPhoneZoom) {
+                        chart.timeScale().setVisibleLogicalRange({
+                            from: Math.max(0, totalBars - defaultVisibleBars),
+                            to: totalBars - 1 + 2,
                         });
                     } else {
                         chart.timeScale().fitContent();
@@ -2679,6 +2692,8 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         isThermalGuard,
     });
 
+    const [mobileLinesBarVisible, setMobileLinesBarVisible] = useState(false);
+
     const {
         pendingModification,
         isModifyingOrder,
@@ -2825,12 +2840,13 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     position={tooltipPos}
                     chartContainerRef={chartContainerRef}
                     leftAxisOffset={axisOffsets.left}
-                    rightAxisOffset={axisOffsets.right}
+                    rightAxisOffset={hidePriceScale ? 58 : axisOffsets.right}
                     isMobileCompact={deviceProfile.isPhoneMobileUI || deviceProfile.isPhone}
                     topLeftSafeOffset={
                         (indicatorSettings.showBB && bbData.length > 0
                             ? (deviceProfile.isPhoneMobileUI || deviceProfile.isPhone ? 68 : 80)
                             : (deviceProfile.isPhoneMobileUI || deviceProfile.isPhone ? 6 : 10)) +
+                        ((deviceProfile.isPhoneMobileUI || deviceProfile.isPhone) && mobileLinesBarVisible ? 30 : 0) +
                         (showHeatmapOverlay || showFootprint
                             ? (deviceProfile.isPhoneMobileUI || deviceProfile.isPhone ? 30 : 38)
                             : 0)
@@ -2848,7 +2864,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     config={orderFlowConfig}
                     onUpdateConfig={updateOrderFlowConfig}
                     onFitFootprintZoom={handleFitFootprintZoom}
-                    topOffset={indicatorSettings.showBB && bbData.length > 0 ? 78 : 8}
+                    topOffset={(indicatorSettings.showBB && bbData.length > 0 ? 78 : 8) + ((deviceProfile.isPhoneMobileUI || deviceProfile.isPhone) && mobileLinesBarVisible ? 30 : 0)}
                     leftOffset={axisOffsets.left + 8}
                     compact={deviceProfile.isPhoneMobileUI}
                 />
@@ -2937,6 +2953,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                         candlesRef={allCandlesRef}
                         tradePillBoxesRef={tradePillBoxesRef}
                         onTradePillBoxesChange={handleTradePillBoxesChange}
+                        forceCompactMobile={deviceProfile.isPhoneMobileUI || deviceProfile.isPhone}
+                        mobileControlTopOffset={indicatorSettings.showBB && bbData.length > 0 ? 74 : 8}
+                        mobileControlLeftOffset={axisOffsets.left + 8}
+                        onMobileControlBarVisibleChange={setMobileLinesBarVisible}
                     />
                     </div>
                 <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden" style={{ right: axisOffsets.right, bottom: 26 }}>
@@ -3725,6 +3745,25 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     />
                 )}
 
+                <HiddenAxisPriceTagsOverlay
+                    visible={Boolean(hidePriceScale)}
+                    chart={chartRef.current}
+                    series={candlestickSeriesRef.current}
+                    containerRef={chartContainerRef}
+                    symbol={symbol}
+                    exchange={exchange}
+                    interval={interval}
+                    currentPrice={currentPrice}
+                    bestBid={bestBid}
+                    bestAsk={bestAsk}
+                    showLastPriceLine={showLastPriceLine}
+                    showBidAsk={showBidAsk}
+                    showMarkPrice={showMarkPrice}
+                    lastCandleRef={lastCandleRef}
+                    lastTradeSideRef={lastTradeSideRef}
+                    candlesReadyTick={candlesReadyTick}
+                />
+
                 {/* Phone Quick Edge Chip: 1-Tap Price Scale Hide/Unhide right on the chart edge */}
                 {deviceProfile.isPhoneMobileUI && onToggleHidePriceScale && (
                     <button
@@ -3817,13 +3856,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             </div>
                     )}
                     <div className="flex items-center gap-1.5">
-                        {deviceProfile.isPhoneMobileUI && hidePriceScale && (
-                            <CandleCountdown
-                                interval={interval}
-                                lastCandleRef={lastCandleRef}
-                                compact
-                            />
-                        )}
                         <LiveFeedHealthBadge
                             symbol={symbol}
                             exchange={exchange}

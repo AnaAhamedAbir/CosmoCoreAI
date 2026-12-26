@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { Activity, ChevronDown } from 'lucide-react';
 import type { IndicatorSettings, SessionSettings } from '@/types/indicatorSettings';
 
 export type { IndicatorSettings, SessionSettings };
@@ -22,7 +23,6 @@ interface IndicatorSelectorProps {
     usePortal?: boolean;
     onResetAll?: () => void;
 }
-
 
 export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     settings,
@@ -67,6 +67,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
             settings.showLiquidationHeatmap,
             settings.showSMC,
             isHeatmapActive,
+            isVPVRActive,
             isCVDActive,
             isFootprintActive,
             settings.showDualEngine,
@@ -84,15 +85,15 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
             settings.showTradingZone,
         ];
         return flags.filter(Boolean).length;
-    }, [settings, isHeatmapActive, isCVDActive, isFootprintActive]);
+    }, [settings, isHeatmapActive, isVPVRActive, isCVDActive, isFootprintActive]);
 
     const computePortalPosition = useCallback(() => {
         if (!usePortal || !triggerButtonRef.current || typeof window === 'undefined') return null;
         const rect = triggerButtonRef.current.getBoundingClientRect();
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        const menuWidth = Math.min(340, Math.max(260, vw - 24));
-        const margin = 12;
+        const menuWidth = Math.min(356, Math.max(288, vw - 16));
+        const margin = 8;
 
         let left = rect.left;
         if (left + menuWidth > vw - margin) {
@@ -102,17 +103,17 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
 
         const spaceBelow = vh - rect.bottom - margin;
         const spaceAbove = rect.top - margin;
-        const preferredHeight = Math.min(540, Math.floor(vh * 0.72));
+        const preferredHeight = Math.min(580, Math.floor(vh * 0.76));
 
         let top = rect.bottom + 6;
-        let maxHeight = Math.max(220, spaceBelow - 48);
+        let maxHeight = Math.max(220, spaceBelow - 96);
 
         if (spaceBelow < 280 && spaceAbove > spaceBelow) {
             const actualH = Math.min(preferredHeight, spaceAbove);
             top = Math.max(margin, rect.top - actualH - 6);
-            maxHeight = Math.max(200, actualH - 48);
+            maxHeight = Math.max(180, actualH - 96);
         } else {
-            maxHeight = Math.max(220, Math.min(preferredHeight, spaceBelow) - 48);
+            maxHeight = Math.max(180, Math.min(preferredHeight, spaceBelow) - 96);
         }
 
         return { top, left, width: menuWidth, maxHeight };
@@ -121,7 +122,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     const updatePortalPosition = useCallback(() => {
         const next = computePortalPosition();
         if (!next) return;
-        setPortalPos(prev => (
+        setPortalPos((prev) =>
             prev &&
             prev.top === next.top &&
             prev.left === next.left &&
@@ -129,7 +130,7 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
             prev.maxHeight === next.maxHeight
                 ? prev
                 : next
-        ));
+        );
     }, [computePortalPosition]);
 
     useLayoutEffect(() => {
@@ -188,7 +189,8 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     };
 
     useEffect(() => {
-        const handleClickOutside = (event: MouseEvent) => {
+        if (!isOpen) return;
+        const handleOutside = (event: MouseEvent | TouchEvent) => {
             const target = event.target as Node;
             const inTrigger = dropdownRef.current?.contains(target);
             const inPortal = portalMenuRef.current?.contains(target);
@@ -196,9 +198,18 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
                 setIsOpen(false);
             }
         };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsOpen(false);
+        };
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('touchstart', handleOutside, { passive: true });
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('touchstart', handleOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen]);
 
     const dropdownMenu = isOpen ? (
         <Suspense fallback={null}>
@@ -225,55 +236,70 @@ export const IndicatorSelector: React.FC<IndicatorSelectorProps> = ({
     ) : null;
 
     return (
-        <div className="relative" ref={dropdownRef}>
+        <div className="relative shrink-0" ref={dropdownRef}>
             <button
                 ref={triggerButtonRef}
                 type="button"
+                aria-haspopup="true"
+                aria-expanded={isOpen}
                 onClick={(e) => {
                     if (compact) e.stopPropagation();
                     if (!isOpen && usePortal) {
                         const pos = computePortalPosition();
                         if (pos) setPortalPos(pos);
                     }
-                    setIsOpen(prev => !prev);
+                    setIsOpen((prev) => !prev);
                 }}
-                title={chartLabel ? `Indicators for ${chartLabel}` : 'Indicators'}
-                className={compact
-                    ? `flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-semibold transition-colors cursor-pointer ${isOpen
-                        ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border-slate-900 dark:border-slate-200'
-                        : activeCount > 0
-                            ? 'bg-slate-100 dark:bg-white/[0.08] border-slate-300 dark:border-white/[0.15] text-slate-900 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/[0.12]'
-                            : 'bg-slate-50 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.08]'
-                    }`
-                    : `flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${isOpen
-                        ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-950 border-slate-900 dark:border-slate-200'
-                        : activeCount > 0
-                            ? 'bg-slate-100 dark:bg-white/[0.08] text-slate-900 dark:text-slate-100 border-slate-300 dark:border-white/[0.15] hover:bg-slate-200/70 dark:hover:bg-white/[0.12]'
-                            : 'bg-slate-50 dark:bg-[#050810] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
-                    }`
+                title={chartLabel ? `Indicators for ${chartLabel}` : 'Indicators & Overlays'}
+                className={
+                    compact
+                        ? `px-2 py-1 rounded-lg border text-[10px] font-mono font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors active:scale-95 ${
+                              isOpen || activeCount > 0
+                                  ? 'bg-white dark:bg-[#0B1120] border-slate-300 dark:border-white/[0.18] text-slate-900 dark:text-white'
+                                  : 'bg-white dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                          }`
+                        : `flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                              isOpen || activeCount > 0
+                                  ? 'bg-slate-900/5 dark:bg-white/[0.1] border-slate-300 dark:border-white/20 text-slate-900 dark:text-slate-100'
+                                  : 'bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/15 hover:text-slate-900 dark:hover:text-white'
+                          }`
                 }
             >
-                <svg className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0 opacity-80'} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
-                </svg>
+                <Activity
+                    className={
+                        compact
+                            ? `w-3 h-3 shrink-0 ${activeCount > 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`
+                            : `w-3.5 h-3.5 shrink-0 ${activeCount > 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`
+                    }
+                />
                 <span>{compact ? 'Ind' : 'Indicators'}</span>
                 {!compact && chartLabel && (
-                    <span className="text-[9.5px] px-1.5 py-[2px] rounded bg-slate-200/80 dark:bg-white/[0.1] text-slate-700 dark:text-slate-200 font-semibold leading-none">
+                    <span className="text-[9.5px] px-1.5 py-[2px] rounded-md bg-slate-200/80 dark:bg-white/[0.1] text-slate-700 dark:text-slate-200 font-semibold leading-none">
                         {chartLabel}
                     </span>
                 )}
                 {activeCount > 0 && (
-                    <span className={`rounded-md font-mono tabular-nums font-bold leading-none ${compact ? 'text-[9px] px-1 py-[2px] bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : 'text-[9.5px] px-1.5 py-[2px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'}`}>
+                    <span
+                        className={
+                            compact
+                                ? 'px-1 py-[1px] rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-mono font-bold tabular-nums leading-none'
+                                : 'px-1.5 py-[2px] rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-[9.5px] font-mono font-bold tabular-nums leading-none'
+                        }
+                    >
                         {activeCount}
                     </span>
                 )}
-                <svg className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3 opacity-70'} transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
+                <ChevronDown
+                    className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 shrink-0 transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                    }`}
+                />
             </button>
 
             {usePortal && typeof document !== 'undefined'
-                ? (dropdownMenu ? createPortal(dropdownMenu, document.body) : null)
+                ? dropdownMenu
+                    ? createPortal(dropdownMenu, document.body)
+                    : null
                 : dropdownMenu}
         </div>
     );

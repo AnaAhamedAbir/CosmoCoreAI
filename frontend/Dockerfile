@@ -1,7 +1,7 @@
 # ==========================================
 # Stage 1: Build the React app (Node.js)
 # ==========================================
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 
 # Set working directory
 WORKDIR /app
@@ -20,7 +20,7 @@ RUN npm run build
 # ==========================================
 # Stage 2: Serve the app with Nginx
 # ==========================================
-FROM nginx:alpine
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 
 # Remove default nginx static assets
 RUN rm -rf /usr/share/nginx/html/*

@@ -104,7 +104,7 @@ export const FootprintInspectorCard: React.FC<FootprintInspectorCardProps> = ({
 
     return (
         <div
-            className={`absolute z-30 right-2 ${compact ? 'bottom-9 w-[232px]' : 'bottom-10 w-[268px]'} rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#070b14]/95 shadow-xl pointer-events-auto p-2.5 font-mono text-[10.5px]`}
+            className={`absolute z-30 right-2 ${compact ? 'bottom-9 w-[232px] bg-white dark:bg-[#161A25]' : 'bottom-10 w-[268px] bg-white/95 dark:bg-[#070b14]/95'} rounded-xl border border-slate-200 dark:border-white/15 shadow-xl pointer-events-auto p-2.5 font-mono text-[10.5px]`}
         >
             <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-white/10">
                 <div className="flex items-center gap-1.5 min-w-0">

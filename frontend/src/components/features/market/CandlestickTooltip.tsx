@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '@/context/ThemeContext';
+import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { isThermalGuardActive } from '@/utils/deviceProfile';
+import { MobileCandlestickTooltip } from '@/components/features/market/orderflow/MobileWallHunterShell';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import type { SpikeNewsMarker } from '../../../utils/spikeHazardEngine';
 
@@ -30,9 +32,12 @@ interface CandlestickTooltipProps {
     chartContainerRef: React.RefObject<HTMLDivElement | null>;
     leftAxisOffset?: number;
     rightAxisOffset?: number;
+    isMobileCompact?: boolean;
+    topLeftSafeOffset?: number;
+    topRightSafeOffset?: number;
 }
 
-export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
+const DesktopCandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
     candle,
     position,
     chartContainerRef,
@@ -334,4 +339,30 @@ export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
             )}
         </AnimatePresence>
     );
+};
+
+export const CandlestickTooltip: React.FC<CandlestickTooltipProps> = ({
+    isMobileCompact,
+    topLeftSafeOffset,
+    topRightSafeOffset,
+    ...rest
+}) => {
+    const deviceProfile = useDeviceProfile();
+    const useMobileCompact = isMobileCompact ?? (deviceProfile.isPhoneMobileUI || deviceProfile.isPhone);
+
+    if (useMobileCompact) {
+        return (
+            <MobileCandlestickTooltip
+                candle={rest.candle}
+                position={rest.position}
+                chartContainerRef={rest.chartContainerRef}
+                leftAxisOffset={rest.leftAxisOffset}
+                rightAxisOffset={rest.rightAxisOffset}
+                topLeftSafeOffset={topLeftSafeOffset}
+                topRightSafeOffset={topRightSafeOffset}
+            />
+        );
+    }
+
+    return <DesktopCandlestickTooltip {...rest} />;
 };

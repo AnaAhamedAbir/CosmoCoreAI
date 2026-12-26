@@ -2826,6 +2826,9 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     chartContainerRef={chartContainerRef}
                     leftAxisOffset={axisOffsets.left}
                     rightAxisOffset={axisOffsets.right}
+                    isMobileCompact={deviceProfile.isPhoneMobileUI || deviceProfile.isPhone}
+                    topLeftSafeOffset={(indicatorSettings.showBB && bbData.length > 0 ? 68 : 6) + (showHeatmapOverlay || showFootprint ? 30 : 0)}
+                    topRightSafeOffset={onToggleHidePriceScale ? 34 : 6}
                 />
                 <OrderFlowControlsBar
                     showHeatmap={showHeatmapOverlay}

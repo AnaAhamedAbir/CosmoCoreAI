@@ -52,6 +52,17 @@ const saveLastReadTimestamp = (ts: number) => {
   }
 };
 
+const isLatencyGuardIncident = (raw: Record<string, unknown> | SystemAlert): boolean => {
+  const container = String(raw.container || '').toLowerCase();
+  const source = String(raw.source || '').toLowerCase();
+  const category = String(raw.category || '').toUpperCase();
+  return (
+    container === 'network_latency' ||
+    source === 'latency_guard' ||
+    category === 'NETWORK_LATENCY'
+  );
+};
+
 const normalizeAlert = (data: Partial<SystemAlertRecord> & Record<string, unknown>, markRead: boolean): SystemAlert => {
   const rawSev = String(data.severity || 'ERROR').toUpperCase();
   const severity: AlertSeverity =
@@ -126,11 +137,13 @@ export function useSystemAlerts() {
       if (!aliveRef.current) return;
       if (res.capture_mode) setCaptureMode(res.capture_mode);
       const lastReadTs = getLastReadTimestamp();
-      const hydrated = (res.alerts || []).map((item) => {
-        const itemTs = new Date(item.timestamp).getTime();
-        const isRead = Boolean(item.acknowledged) || (lastReadTs > 0 && itemTs <= lastReadTs);
-        return normalizeAlert(item as unknown as Record<string, unknown>, isRead);
-      });
+      const hydrated = (res.alerts || [])
+        .filter((item) => !isLatencyGuardIncident(item as unknown as Record<string, unknown>))
+        .map((item) => {
+          const itemTs = new Date(item.timestamp).getTime();
+          const isRead = Boolean(item.acknowledged) || (lastReadTs > 0 && itemTs <= lastReadTs);
+          return normalizeAlert(item as unknown as Record<string, unknown>, isRead);
+        });
       setAlerts((prev) => mergeAlerts(prev, hydrated));
     } catch {
       // ignore if user is not superuser or backend restarting
@@ -189,17 +202,20 @@ export function useSystemAlerts() {
           const data = JSON.parse(event.data);
           if (data.type === 'system_alerts_history' && Array.isArray(data.alerts)) {
             const lastReadTs = getLastReadTimestamp();
-            const replayed = data.alerts.map((raw: Record<string, unknown>) => {
-              const itemTs = new Date(String(raw.timestamp || '')).getTime();
-              const isRead = Boolean(raw.acknowledged) || (lastReadTs > 0 && itemTs <= lastReadTs);
-              return normalizeAlert(raw, isRead);
-            });
+            const replayed = data.alerts
+              .filter((raw: Record<string, unknown>) => !isLatencyGuardIncident(raw))
+              .map((raw: Record<string, unknown>) => {
+                const itemTs = new Date(String(raw.timestamp || '')).getTime();
+                const isRead = Boolean(raw.acknowledged) || (lastReadTs > 0 && itemTs <= lastReadTs);
+                return normalizeAlert(raw, isRead);
+              });
             setAlerts((prev) => mergeAlerts(prev, replayed));
             setLoadingHistory(false);
             return;
           }
 
           if (data.type !== 'system_alert') return;
+          if (isLatencyGuardIncident(data)) return;
 
           const alert = normalizeAlert(data, false);
           setAlerts((prev) => mergeAlerts(prev, [alert]));

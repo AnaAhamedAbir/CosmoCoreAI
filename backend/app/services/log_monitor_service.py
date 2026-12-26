@@ -437,9 +437,15 @@ def is_benign_ignored_line(line: str) -> bool:
 
 
 def is_benign_ignored_alert(alert: dict) -> bool:
-    """Return True if a persisted system alert matches any known-benign ignore pattern."""
+    """Return True if a persisted system alert matches any known-benign ignore pattern or Latency Guard noise."""
     if not isinstance(alert, dict):
         return False
+    if (
+        str(alert.get("container") or "").lower() == "network_latency"
+        or str(alert.get("source") or "").lower() == "latency_guard"
+        or str(alert.get("category") or "").upper() == "NETWORK_LATENCY"
+    ):
+        return True
     candidates = [
         str(alert.get("logger") or ""),
         str(alert.get("message") or ""),

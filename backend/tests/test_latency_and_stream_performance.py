@@ -661,7 +661,8 @@ class TestLatencyWarningAndExecutionGuard(unittest.IsolatedAsyncioTestCase):
         SystemService._latency_guard_config_cache["guard_enabled"] = False
         await SystemService.enforce_latency_guard(allow_probe=False, action_label="guard paused")
 
-    async def test_latency_transition_emits_deduplicated_system_alert(self):
+    async def test_latency_transition_stays_silent_in_system_alerts(self):
+        from app.services.log_monitor_service import is_benign_ignored_alert
         from app.services.system_service import SystemService
 
         SystemService._latency_guard_config_cache = {
@@ -681,20 +682,24 @@ class TestLatencyWarningAndExecutionGuard(unittest.IsolatedAsyncioTestCase):
         fake_redis.publish.side_effect = lambda ch, msg: published.append((ch, json.loads(msg)))
 
         with patch("app.services.system_service.get_redis_client", return_value=fake_redis):
-            # 1st spike (>= 1200ms) -> emits CRITICAL NETWORK_LATENCY alert
+            # 1st spike (>= 1200ms) -> tracks critical state quietly without publishing incident
             SystemService._maybe_publish_latency_alert({
                 "binance_spot_ms": 1280.0,
                 "binance_futures_ms": 1120.0,
                 "binance_ws_ms": 1350.0,
                 "status": "degraded",
             })
-            # Repeat same critical state within 60s cooldown -> suppressed
+            self.assertEqual(SystemService._last_published_latency_state, "critical")
+
+            # Repeat critical state -> remains silent
             SystemService._maybe_publish_latency_alert({
                 "binance_spot_ms": 1290.0,
                 "binance_futures_ms": 1130.0,
                 "binance_ws_ms": 1300.0,
                 "status": "degraded",
             })
+            self.assertEqual(SystemService._last_published_latency_state, "critical")
+
             # Recovery (<= 500ms) -> resets tracked state quietly
             SystemService._maybe_publish_latency_alert({
                 "binance_spot_ms": 420.0,
@@ -702,22 +707,37 @@ class TestLatencyWarningAndExecutionGuard(unittest.IsolatedAsyncioTestCase):
                 "binance_ws_ms": 410.0,
                 "status": "optimal",
             })
-            # Subsequent new spike (>= 1000ms) after recovery -> emits a new WARNING alert cleanly
+            self.assertEqual(SystemService._last_published_latency_state, "optimal")
+
+            # Subsequent warning spike (>= 1000ms) -> updates state silently without emitting incident
             SystemService._maybe_publish_latency_alert({
                 "binance_spot_ms": 1020.0,
                 "binance_futures_ms": 1050.0,
                 "binance_ws_ms": 1010.0,
                 "status": "degraded",
             })
+            self.assertEqual(SystemService._last_published_latency_state, "warning")
 
-        self.assertEqual(len(published), 2)
-        self.assertEqual(published[0][0], "system_alerts")
-        self.assertEqual(published[0][1]["type"], "system_alert")
-        self.assertEqual(published[0][1]["container"], "network_latency")
-        self.assertEqual(published[0][1]["display_name"], "Network & Exchange Latency")
-        self.assertEqual(published[0][1]["severity"], "CRITICAL")
-        self.assertIsInstance(published[0][1]["snippet"], list)
-        self.assertEqual(published[1][1]["severity"], "WARNING")
+        self.assertEqual(len(published), 0)
+        fake_redis.lpush.assert_not_called()
+
+        # Legacy persisted Latency Guard alerts are ignored; real backend errors remain visible
+        self.assertTrue(
+            is_benign_ignored_alert({
+                "container": "network_latency",
+                "source": "latency_guard",
+                "category": "NETWORK_LATENCY",
+                "message": "High Exchange Latency Detected",
+            })
+        )
+        self.assertFalse(
+            is_benign_ignored_alert({
+                "container": "cosmoquant_backend",
+                "source": "live_handler",
+                "category": "APPLICATION",
+                "message": "Unhandled RuntimeError in order executor",
+            })
+        )
 
     async def test_exchange_pool_uses_ipv4_and_edit_gtx_uses_parallel_1rtt(self):
         """

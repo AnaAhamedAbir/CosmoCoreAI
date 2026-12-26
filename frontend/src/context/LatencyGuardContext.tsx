@@ -91,6 +91,9 @@ const formatMs = (ms: number | null | undefined): string => {
   return `${Math.round(ms)} ms`;
 };
 
+const EMPTY_LATENCY_ALERTS: SystemAlert[] = [];
+const NOOP = () => {};
+
 const LatencyGuardContext = createContext<LatencyGuardContextValue | null>(null);
 
 export const LatencyGuardProvider: React.FC<{
@@ -101,17 +104,12 @@ export const LatencyGuardProvider: React.FC<{
   const [clientToVpsJitterMs, setClientToVpsJitterMs] = useState<number | null>(null);
   const [network, setNetwork] = useState<NetworkLatencySnapshot | null>(null);
   const [guardConfig, setGuardConfig] = useState<LatencyGuardConfig>(loadLocalGuardConfig);
-  const [latencyAlerts, setLatencyAlerts] = useState<SystemAlert[]>([]);
-  const [unreadLatencyCount, setUnreadLatencyCount] = useState(0);
-  const [latestTransitionAlert, setLatestTransitionAlert] = useState<SystemAlert | null>(null);
   const [lastSampledAt, setLastSampledAt] = useState<number | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
 
   const rttHistoryRef = useRef<number[]>([]);
   const lastPanelSampleTsRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
-  const prevAlertSeverityRef = useRef<LatencySeverity>('optimal');
-  const lastAlertEmitTsRef = useRef<number>(0);
   const pendingConfirmRef = useRef<PendingConfirmState | null>(null);
 
   const pushClientRttSample = useCallback((rttMs: number | null) => {
@@ -277,57 +275,6 @@ export const LatencyGuardProvider: React.FC<{
     };
   }, [network, clientToVpsMs, clientToVpsJitterMs, guardConfig]);
 
-  // Record deduplicated transition alerts into Sys Monitor alert feed & toast banner
-  useEffect(() => {
-    const sev: LatencySeverity = evaluation.severity;
-    const prev = prevAlertSeverityRef.current;
-    const now = Date.now();
-
-    if (sev === 'warning' || sev === 'critical' || sev === 'unreachable') {
-      const escalated =
-        prev === 'optimal' ||
-        prev === 'good' ||
-        (prev === 'warning' && (sev === 'critical' || sev === 'unreachable'));
-      const cooldownDone = now - lastAlertEmitTsRef.current >= 90000;
-      if (escalated || cooldownDone) {
-        prevAlertSeverityRef.current = sev;
-        lastAlertEmitTsRef.current = now;
-        const detailsStr = evaluation.reasons.join(' • ') || `Status: ${sev.toUpperCase()}`;
-        const alertObj: SystemAlert = {
-          id: `lat_ui_${now}`,
-          timestamp: new Date(now).toISOString(),
-          container: 'network_latency',
-          display_name: 'Network & Exchange Latency',
-          severity: sev === 'warning' ? 'WARNING' : 'CRITICAL',
-          message: `High Latency Warning (${sev.toUpperCase()}): ${detailsStr}`,
-          snippet: [
-            `Device <-> VPS: ${formatMs(clientToVpsMs)} (Jitter ${clientToVpsJitterMs !== null ? `${clientToVpsJitterMs}ms` : '--'})`,
-            `VPS -> Spot REST: ${formatMs(network?.binance_spot_ms)}`,
-            `VPS -> Futures REST: ${formatMs(network?.binance_futures_ms)}`,
-            `VPS -> Binance WS: ${formatMs(network?.binance_ws_ms)}`,
-          ],
-          read: false,
-        };
-        setLatencyAlerts((list) => [alertObj, ...list].slice(0, 30));
-        setUnreadLatencyCount((c) => c + 1);
-        setLatestTransitionAlert(alertObj);
-      }
-    } else if (prev === 'warning' || prev === 'critical' || prev === 'unreachable') {
-      prevAlertSeverityRef.current = sev;
-      lastAlertEmitTsRef.current = now;
-    } else {
-      prevAlertSeverityRef.current = sev;
-    }
-  }, [
-    evaluation.severity,
-    evaluation.reasons,
-    clientToVpsMs,
-    clientToVpsJitterMs,
-    network?.binance_spot_ms,
-    network?.binance_futures_ms,
-    network?.binance_ws_ms,
-  ]);
-
   const updateGuardConfig = useCallback(
     async (updates: Partial<LatencyGuardConfig>) => {
       const merged = { ...guardConfig, ...updates };
@@ -386,16 +333,13 @@ export const LatencyGuardProvider: React.FC<{
       shouldProtect: evaluation.shouldProtect,
       reasons: evaluation.reasons,
       guardConfig,
-      latencyAlerts,
-      unreadLatencyCount,
-      latestTransitionAlert,
+      latencyAlerts: EMPTY_LATENCY_ALERTS,
+      unreadLatencyCount: 0,
+      latestTransitionAlert: null,
       lastSampledAt,
-      markLatencyAlertsRead: () => setUnreadLatencyCount(0),
-      clearLatencyAlerts: () => {
-        setLatencyAlerts([]);
-        setUnreadLatencyCount(0);
-      },
-      dismissTransitionAlert: () => setLatestTransitionAlert(null),
+      markLatencyAlertsRead: NOOP,
+      clearLatencyAlerts: NOOP,
+      dismissTransitionAlert: NOOP,
       updateGuardConfig,
       refreshLatencyNow: () => fetchSample(true),
       confirmIfHighLatency,
@@ -406,9 +350,6 @@ export const LatencyGuardProvider: React.FC<{
       network,
       evaluation,
       guardConfig,
-      latencyAlerts,
-      unreadLatencyCount,
-      latestTransitionAlert,
       lastSampledAt,
       updateGuardConfig,
       fetchSample,

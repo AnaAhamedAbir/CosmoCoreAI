@@ -633,70 +633,15 @@ class SystemService:
 
     @classmethod
     def _maybe_publish_latency_alert(cls, network_data: Dict[str, Any]) -> None:
-        """Emit deduplicated latency spike / recovery events to the Sys Monitor `system_alerts` pubsub."""
+        """
+        Track the latest evaluated latency state silently for Latency Guard without
+        writing network_latency alerts into Redis history or the System Monitor
+        Incidents pubsub stream.
+        """
         try:
             health = cls.evaluate_latency_health(network_data)
-            sev = health["severity"]
-            prev = cls._last_published_latency_state
-            now_m = time.monotonic()
-
-            if sev in ("warning", "critical", "unreachable"):
-                is_worse = prev in ("optimal", "good") or (prev == "warning" and sev in ("critical", "unreachable"))
-                cooldown_elapsed = (now_m - cls._last_latency_alert_ts) >= 60.0
-                if not is_worse and not cooldown_elapsed:
-                    return
-                cls._last_published_latency_state = sev
-                cls._last_latency_alert_ts = now_m
-
-                level = "CRITICAL" if sev in ("critical", "unreachable") else "WARNING"
-                metrics_str = ", ".join(health["reasons"]) if health["reasons"] else f"Status={network_data.get('status')}"
-                msg = f"High Exchange Latency Detected ({sev.upper()}): {metrics_str}"
-            elif prev in ("warning", "critical", "unreachable"):
-                # Reset tracked state so any subsequent spike re-triggers immediately,
-                # without emitting an 'INFO' severity into the CRITICAL/ERROR/WARNING alert stream.
-                cls._last_published_latency_state = sev
-                cls._last_latency_alert_ts = now_m
-                return
-            else:
-                cls._last_published_latency_state = sev
-                return
-
-            def _fmt_ms(val: Any) -> str:
-                return f"{val} ms" if val is not None else "Unreachable"
-
-            snippet = [
-                f"Spot REST: {_fmt_ms(network_data.get('binance_spot_ms'))}",
-                f"Futures REST: {_fmt_ms(network_data.get('binance_futures_ms'))}",
-                f"Binance WS: {_fmt_ms(network_data.get('binance_ws_ms'))}",
-                f"Status: {network_data.get('status')}",
-            ]
-            payload_dict = {
-                "type": "system_alert",
-                "id": f"lat_{int(time.time() * 1000)}",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "container": "network_latency",
-                "display_name": "Network & Exchange Latency",
-                "severity": level,
-                "category": "NETWORK_LATENCY",
-                "source": "latency_guard",
-                "message": msg,
-                "snippet": snippet,
-                "acknowledged": False,
-            }
-            payload = json.dumps(payload_dict)
-            r = get_redis_client()
-            try:
-                from app.services.log_monitor_service import (
-                    SYS_ALERTS_HISTORY_KEY,
-                    SYS_ALERTS_HISTORY_MAX,
-                    SYS_ALERTS_HISTORY_TTL_SEC,
-                )
-                r.lpush(SYS_ALERTS_HISTORY_KEY, payload)
-                r.ltrim(SYS_ALERTS_HISTORY_KEY, 0, SYS_ALERTS_HISTORY_MAX - 1)
-                r.expire(SYS_ALERTS_HISTORY_KEY, SYS_ALERTS_HISTORY_TTL_SEC)
-            except Exception:
-                pass
-            r.publish("system_alerts", payload)
+            cls._last_published_latency_state = health["severity"]
+            cls._last_latency_alert_ts = time.monotonic()
         except Exception:
             pass
 

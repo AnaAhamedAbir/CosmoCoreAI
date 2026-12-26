@@ -1119,16 +1119,13 @@ const SystemAlertWidget: React.FC = () => {
   } = useSystemAlerts();
 
   const {
-    latencyAlerts,
     unreadLatencyCount,
-    latestTransitionAlert,
     severity: latencySeverity,
     shouldWarn: isLatencyWarning,
     shouldProtect: isLatencyGuarded,
     clientToVpsMs,
     markLatencyAlertsRead,
     clearLatencyAlerts,
-    dismissTransitionAlert,
   } = useLatencyGuard();
 
   const { theme } = useTheme();
@@ -1199,19 +1196,17 @@ const SystemAlertWidget: React.FC = () => {
   const floatingWindowRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
-  // Merge WS persisted alerts + local latency alerts cleanly
+  // Keep Incidents strictly focused on server/service errors (exclude Latency Guard noise)
   const alerts = useMemo(() => {
-    const wsNetworkTs = wsAlerts
-      .filter((a) => a.container === 'network_latency')
-      .map((a) => new Date(a.timestamp).getTime());
-    const dedupedLatency = latencyAlerts.filter((la) => {
-      const laTs = new Date(la.timestamp).getTime();
-      return !wsNetworkTs.some((wt) => Math.abs(wt - laTs) < 20000);
-    });
-    const combined = [...wsAlerts, ...dedupedLatency];
-    combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    return combined.slice(0, 150);
-  }, [wsAlerts, latencyAlerts]);
+    const filtered = wsAlerts.filter(
+      (a) =>
+        a.container !== 'network_latency' &&
+        a.source !== 'latency_guard' &&
+        a.category !== 'NETWORK_LATENCY'
+    );
+    filtered.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    return filtered.slice(0, 150);
+  }, [wsAlerts]);
 
   // Show actionable toast ONLY for newly arriving live CRITICAL/ERROR alerts (never historical replays)
   useEffect(() => {
@@ -1223,14 +1218,6 @@ const SystemAlertWidget: React.FC = () => {
     }
     dismissLiveAlert();
   }, [latestLiveAlert, dismissLiveAlert]);
-
-  useEffect(() => {
-    if (!latestTransitionAlert) return;
-    setToasts((prev) =>
-      prev.some((t) => t.id === latestTransitionAlert.id) ? prev : [latestTransitionAlert, ...prev].slice(0, 3)
-    );
-    dismissTransitionAlert();
-  }, [latestTransitionAlert, dismissTransitionAlert]);
 
   // Fetch system health bar when panel is open (properly parses 503 degraded/unhealthy payloads!)
   const [healthError, setHealthError] = useState(false);

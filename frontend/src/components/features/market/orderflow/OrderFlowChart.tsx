@@ -3787,12 +3787,21 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 )}
 
                 <div
+                    style={{
+                        left: axisOffsets.left + (deviceProfile.isPhoneMobileUI ? 8 : 10),
+                    }}
+                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[28px]' : 'bottom-[30px]'} z-20 pointer-events-none`}
+                >
+                    <ChartCornerLogo compact={deviceProfile.isPhoneMobileUI} />
+                </div>
+
+                <div
                     style={
                         deviceProfile.isPhoneMobileUI
                             ? { right: hidePriceScale ? 8 : Math.max(40, axisOffsets.right + 4) }
                             : { right: Math.max(75, axisOffsets.right + 10) }
                     }
-                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[28px] gap-1' : 'bottom-[30px] gap-1.5'} z-20 pointer-events-none flex flex-col items-end`}
+                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] gap-1' : 'bottom-[40px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}
                 >
                     {dontAskDragConfirm && (
                         <button
@@ -3866,10 +3875,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             isThermalGuard={isThermalGuard}
                         />
                     </div>
-                    <ChartCornerLogo
-                        compact={deviceProfile.isPhoneMobileUI}
-                        isThermalGuard={isThermalGuard}
-                    />
                     </div>
             </div>
             {showFootprint && orderFlowConfig.showBottomMatrix && (
@@ -3916,7 +3921,6 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             meta={cvdMeta}
                             loading={orderFlowLoading}
                             interval={interval}
-                            rightAxisOffset={axisOffsets.right}
                         />
                         </div>
                 </>

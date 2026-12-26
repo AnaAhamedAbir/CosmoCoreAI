@@ -19,7 +19,7 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
     return (
         <div
             aria-hidden="true"
-            className="absolute inset-0 z-[1] pointer-events-none select-none flex items-end justify-start overflow-hidden pl-3 pb-2.5 sm:pl-5 sm:pb-3.5"
+            className="absolute inset-0 z-[1] pointer-events-none select-none flex items-end justify-start overflow-hidden pl-[74px] pb-2.5 sm:pl-[88px] sm:pb-3.5"
             style={{
                 left: leftAxisOffset,
                 right: rightAxisOffset,
@@ -67,45 +67,30 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
 
 interface ChartCornerLogoProps {
     compact?: boolean;
-    isThermalGuard?: boolean;
     className?: string;
 }
 
 /**
- * Compact bottom-right CosmoQuantAI brand badge replacing the default
- * Lightweight Charts TradingView attribution logo on Order Flow & CVD panes.
+ * Bottom-left CosmoQuantAI emblem replacing the default Lightweight Charts
+ * TradingView attribution logo on Order Flow & CVD panes.
  */
 export const ChartCornerLogo: React.FC<ChartCornerLogoProps> = React.memo(({
     compact = false,
-    isThermalGuard = false,
     className = '',
 }) => {
     return (
         <div
             aria-hidden="true"
-            className={`pointer-events-none select-none inline-flex items-center rounded-md border shadow-sm transition-colors ${
-                isThermalGuard
-                    ? 'bg-white/90 dark:bg-[#070B14]/85'
-                    : 'bg-white/80 dark:bg-[#070B14]/75 backdrop-blur-md'
-            } border-slate-200/80 dark:border-white/10 ${
-                compact ? 'gap-1 px-1.5 py-0.5' : 'gap-1.5 px-2 py-0.5'
-            } ${className}`}
+            className={`pointer-events-none select-none inline-flex items-center justify-center ${className}`}
         >
             <img
                 src="/logo-nav.webp"
                 alt="CosmoQuantAI"
                 decoding="async"
-                className={`object-contain shrink-0 drop-shadow-[0_0_6px_rgba(99,102,241,0.45)] ${
-                    compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
+                className={`object-contain shrink-0 opacity-90 drop-shadow-[0_2px_10px_rgba(99,102,241,0.45)] ${
+                    compact ? 'h-14 w-14' : 'h-16 w-16'
                 }`}
             />
-            <span
-                className={`font-sans font-extrabold tracking-tight whitespace-nowrap text-slate-800 dark:text-white/90 ${
-                    compact ? 'text-[9.5px]' : 'text-[11px]'
-                }`}
-            >
-                CosmoQuantAI
-            </span>
         </div>
     );
 });

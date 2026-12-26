@@ -36,7 +36,6 @@ interface CVDChartProps {
     meta?: CVDMeta | null;
     loading?: boolean;
     interval?: string;
-    rightAxisOffset?: number;
 }
 
 export const CVDChart: React.FC<CVDChartProps> = ({
@@ -46,7 +45,6 @@ export const CVDChart: React.FC<CVDChartProps> = ({
     meta,
     loading = false,
     interval = '1m',
-    rightAxisOffset = 74,
 }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
@@ -624,10 +622,9 @@ export const CVDChart: React.FC<CVDChartProps> = ({
                 )}
             </div>
 
-            {/* Bottom-right CosmoQuantAI brand badge */}
+            {/* Bottom-left CosmoQuantAI emblem */}
             <div
-                style={{ right: rightAxisOffset > 0 ? rightAxisOffset + 8 : 8 }}
-                className={`absolute ${isSyncLocked ? 'bottom-1.5' : 'bottom-[30px]'} z-10 pointer-events-none`}
+                className={`absolute left-2.5 ${isSyncLocked ? 'bottom-1.5' : 'bottom-[30px]'} z-10 pointer-events-none`}
             >
                 <ChartCornerLogo compact />
             </div>

@@ -11,7 +11,7 @@ import pandas as pd
 from app import models, schemas, utils
 from app.api import deps
 from app.celery_app import celery_app
-from app.core.quotas import check_and_increment_backtest_quota
+from app.core.quotas import check_and_increment_backtest_quota, get_backtest_quota_status
 from app.core.rate_limiter import rate_limit_by_ip
 from app.core.storage_isolation import (
     ensure_within_directory,
@@ -19,8 +19,12 @@ from app.core.storage_isolation import (
     resolve_user_file_path,
     sanitize_filename,
 )
-from app.core.task_ownership import register_task_owner, verify_task_access
-from app.services.backtest_engine import count_grid_combinations
+from app.core.task_ownership import get_task_owner, register_task_owner, verify_task_access
+from app.services.backtest_engine import (
+    MAX_GRID_COMBINATIONS,
+    count_grid_combinations,
+    decompress_backtest_snapshot,
+)
 from app.services.report_generator import (
     REPORT_DIR,
     build_report_filename,
@@ -95,6 +99,14 @@ def _safe_custom_data_file(custom_data_file: Optional[str]) -> Optional[str]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.get("/quota")
+def get_backtest_quota(
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """Non-destructively read the authenticated user's daily backtest quota status."""
+    return get_backtest_quota_status(current_user, max_grid_combinations=MAX_GRID_COMBINATIONS)
+
+
 @router.post(
     "/run",
     dependencies=[Depends(rate_limit_by_ip("backtest_run", max_requests=20, window_seconds=60))],
@@ -135,6 +147,7 @@ def run_backtest(
         ),
         queue="heavy",
     )
+    publish_task_status("BACKTEST", task_id, "processing", 0, user_id=current_user.id, stage="queued")
     return {"task_id": task_id, "status": "Processing"}
 
 
@@ -233,6 +246,7 @@ def run_batch_backtest(
         ),
         queue="heavy",
     )
+    publish_task_status("BACKTEST", task_id, "processing", 0, user_id=current_user.id, stage="queued")
     return {"task_id": task_id, "status": "Processing"}
 
 
@@ -257,16 +271,42 @@ def get_backtest_status(
     task_result = AsyncResult(task_id)
 
     if task_result.state == 'PENDING':
-        return {"status": "Pending", "percent": 0, "result": None}
+        # Fall back to persistent DB snapshot when Redis 1h result TTL has expired
+        q = db.query(models.Backtest).filter(models.Backtest.task_id == task_id)
+        if not current_user.is_superuser:
+            q = q.filter(models.Backtest.owner_id == current_user.id)
+        row = q.first()
+        if row is not None and row.result_snapshot_gz is not None:
+            snap = decompress_backtest_snapshot(row.result_snapshot_gz)
+            if snap is not None:
+                return {
+                    "task_id": task_id,
+                    "status": "Completed",
+                    "percent": 100,
+                    "stage": "completed",
+                    "result": snap,
+                }
+        if row is not None and row.status == "FAILED":
+            return {
+                "task_id": task_id,
+                "status": "Failed",
+                "percent": 0,
+                "stage": "failed",
+                "error": "Backtest failed",
+                "result": None,
+            }
+        return {"task_id": task_id, "status": "Pending", "percent": 0, "stage": "queued", "result": None}
 
     elif task_result.state == 'PROGRESS':
         info = task_result.info if isinstance(task_result.info, dict) else {}
         return {
+            "task_id": task_id,
             "status": "Processing",
             "percent": info.get('percent', 0),
             "current": info.get('current', 0),
             "total": info.get('total', 0),
             "message": info.get('status', ''),
+            "stage": info.get('stage'),
             "result": None,
         }
 
@@ -274,19 +314,19 @@ def get_backtest_status(
         res = task_result.result
         if isinstance(res, dict):
             if res.get("status") == "Revoked":
-                return {"status": "Revoked", "percent": 0, "message": res.get("message", "Stopped by user"), "result": res}
+                return {"task_id": task_id, "status": "Revoked", "percent": 0, "message": res.get("message", "Stopped by user"), "result": res}
             if res.get("status") == "error" or ("error" in res and res.get("status") != "success"):
                 err_msg = res.get("error") or res.get("message") or "Backtest failed"
-                return {"status": "Failed", "percent": 0, "error": str(err_msg), "result": res}
-        return {"status": "Completed", "percent": 100, "result": res}
+                return {"task_id": task_id, "status": "Failed", "percent": 0, "stage": "failed", "error": str(err_msg), "result": res}
+        return {"task_id": task_id, "status": "Completed", "percent": 100, "stage": "completed", "result": res}
 
     elif task_result.state == 'FAILURE':
-        return {"status": "Failed", "percent": 0, "error": str(task_result.result)}
+        return {"task_id": task_id, "status": "Failed", "percent": 0, "stage": "failed", "error": str(task_result.result)}
 
     elif task_result.state == 'REVOKED':
-        return {"status": "Revoked", "percent": 0, "message": "Task revoked"}
+        return {"task_id": task_id, "status": "Revoked", "percent": 0, "message": "Task revoked"}
 
-    return {"status": task_result.state}
+    return {"task_id": task_id, "status": task_result.state}
 
 
 @router.post(
@@ -343,6 +383,7 @@ def run_optimization(
         ),
         queue="heavy",
     )
+    publish_task_status("BACKTEST", task_id, "processing", 0, user_id=current_user.id, stage="queued")
     return {"task_id": task_id, "status": "Processing"}
 
 
@@ -648,13 +689,22 @@ def download_backtest_report(
     if existing_path:
         return FileResponse(existing_path, media_type=media_type, filename=os.path.basename(existing_path))
 
-    # 2. Otherwise generate on-demand from Celery result if still cached in Redis
+    # 2. Otherwise generate on-demand from Celery result or persisted DB snapshot
+    result_data = None
     task_result = AsyncResult(task_id)
-    if task_result.state != 'SUCCESS':
-        raise HTTPException(status_code=400, detail="Backtest not completed yet or result cache expired.")
+    if task_result.state == 'SUCCESS' and isinstance(task_result.result, dict):
+        result_data = task_result.result
+    else:
+        q = db.query(models.Backtest).filter(models.Backtest.task_id == task_id)
+        if not current_user.is_superuser:
+            q = q.filter(models.Backtest.owner_id == current_user.id)
+        row = q.first()
+        if row is not None and row.result_snapshot_gz is not None:
+            result_data = decompress_backtest_snapshot(row.result_snapshot_gz)
 
-    result_data = task_result.result
-    if not isinstance(result_data, dict) or not result_data.get("daily_returns"):
+    if not isinstance(result_data, dict):
+        raise HTTPException(status_code=400, detail="Backtest not completed yet or result cache expired.")
+    if not result_data.get("daily_returns"):
         raise HTTPException(status_code=404, detail="Return data not found for report generation.")
 
     symbol = result_data.get("symbol", "Unknown")
@@ -682,7 +732,24 @@ def get_backtest_history(
     current_user: models.User = Depends(deps.get_current_user),
 ):
     rows = (
-        db.query(models.Backtest)
+        db.query(
+            models.Backtest.id,
+            models.Backtest.task_id,
+            models.Backtest.strategy,
+            models.Backtest.symbol,
+            models.Backtest.timeframe,
+            models.Backtest.start_date,
+            models.Backtest.end_date,
+            models.Backtest.initial_cash,
+            models.Backtest.final_equity,
+            models.Backtest.profit_percent,
+            models.Backtest.max_drawdown,
+            models.Backtest.win_rate,
+            models.Backtest.sharpe_ratio,
+            models.Backtest.status,
+            models.Backtest.created_at,
+            models.Backtest.result_snapshot_gz.isnot(None).label("has_snapshot"),
+        )
         .filter(models.Backtest.owner_id == current_user.id)
         .order_by(models.Backtest.created_at.desc())
         .limit(max(1, min(limit, 100)))
@@ -704,7 +771,49 @@ def get_backtest_history(
             "win_rate": r.win_rate,
             "sharpe_ratio": r.sharpe_ratio,
             "status": r.status,
+            "has_snapshot": bool(r.has_snapshot),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in rows
     ]
+
+
+@router.get("/history/{task_id}/result")
+def get_backtest_history_result(
+    task_id: str,
+    db: Session = Depends(deps.get_db),
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """
+    Return the full persisted backtest result JSON for `task_id`, even after the
+    1-hour Celery Redis TTL expires. Strictly enforces per-tenant ownership.
+    """
+    row = (
+        db.query(models.Backtest)
+        .filter(models.Backtest.task_id == task_id)
+        .first()
+    )
+
+    if row is not None:
+        if row.owner_id != current_user.id and not current_user.is_superuser:
+            raise HTTPException(status_code=403, detail="Not authorized to access this backtest result")
+        if row.result_snapshot_gz is not None:
+            snap = decompress_backtest_snapshot(row.result_snapshot_gz)
+            if snap is not None:
+                return snap
+        task_result = AsyncResult(task_id)
+        if task_result.state == "SUCCESS" and isinstance(task_result.result, dict):
+            return task_result.result
+        raise HTTPException(status_code=404, detail="Backtest snapshot not found")
+
+    # No DB row yet: verify Redis task ownership before falling back to Celery result
+    redis_owner = get_task_owner(task_id)
+    if redis_owner is not None and int(redis_owner) != int(current_user.id) and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="Not authorized to access this backtest result")
+
+    if redis_owner is not None or current_user.is_superuser:
+        task_result = AsyncResult(task_id)
+        if task_result.state == "SUCCESS" and isinstance(task_result.result, dict):
+            return task_result.result
+
+    raise HTTPException(status_code=404, detail="Backtest result not found")

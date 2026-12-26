@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Index
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Index, LargeBinary
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.db.base_class import Base
@@ -29,7 +29,8 @@ class Backtest(Base):
     
     status = Column(String, default="PENDING") # PENDING, COMPLETED, FAILED
     task_id = Column(String, unique=True, index=True) # Celery Task ID
-    
+    result_snapshot_gz = Column(LargeBinary, nullable=True) # zlib-compressed JSON result snapshot
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
     owner = relationship("User")

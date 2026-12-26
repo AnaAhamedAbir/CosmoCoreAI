@@ -8,7 +8,7 @@ import { useToast } from '@/context/ToastContext';
 import { useLatencyGuard } from '@/context/LatencyGuardContext';
 import { botService, type BotLiveStateSnapshot } from '@/services/botService';
 import BotSettingsModal from './BotSettingsModal';
-import BotLabModal from './BotLabModal';
+import BotLabModal, { type BotLabDeployDraft } from './BotLabModal';
 import { runBacktestApi, getBacktestStatus } from '@/services/backtester';
 import BotCard from '@/components/features/bots/BotCard';
 import BotDetailsModal from '@/components/features/bots/BotDetailsModal';
@@ -29,6 +29,7 @@ const BotLab: React.FC = () => {
     const navigate = useNavigate();
     const { isPhoneMobileUI } = useDeviceProfile();
     const [isCreating, setIsCreating] = useState(false);
+    const [deployDraft, setDeployDraft] = useState<BotLabDeployDraft | null>(null);
     const { globalSymbol, setGlobalSymbol, setGlobalExchange } = useMarketStore();
     const { setActiveWallHunterId } = useBotStore();
     const [isVisualBuilderOpen, setIsVisualBuilderOpen] = useState(false);
@@ -56,7 +57,26 @@ const BotLab: React.FC = () => {
 
     const [stats, setStats] = useState({ total_pnl: 0, average_win_rate: 0, active_bots: 0, total_bots: 0 });
 
-    useEffect(() => { loadBots(false); }, []);
+    useEffect(() => {
+        loadBots(false);
+        try {
+            const rawDraft = sessionStorage.getItem('cosmo_botlab_deploy_draft');
+            if (rawDraft) {
+                sessionStorage.removeItem('cosmo_botlab_deploy_draft');
+                const parsed = JSON.parse(rawDraft) as BotLabDeployDraft;
+                if (parsed && typeof parsed === 'object') {
+                    setDeployDraft(parsed);
+                    setIsCreating(true);
+                    showToast(
+                        `Prefilled Bot deployment from Backtester: ${parsed.strategy || 'Strategy'} on ${parsed.symbol || 'Pair'}`,
+                        'success'
+                    );
+                }
+            }
+        } catch {
+            // ignore malformed draft
+        }
+    }, []);
 
     const loadBots = async (isLoadMore = false) => {
         try {
@@ -343,7 +363,21 @@ const BotLab: React.FC = () => {
 
     const sharedModals = (
         <>
-            {isCreating && <BotLabModal isOpen={isCreating} onClose={() => setIsCreating(false)} onSuccess={() => { loadBots(false); setIsCreating(false); }} />}
+            {isCreating && (
+                <BotLabModal
+                    isOpen={isCreating}
+                    initialDraft={deployDraft}
+                    onClose={() => {
+                        setIsCreating(false);
+                        setDeployDraft(null);
+                    }}
+                    onSuccess={() => {
+                        loadBots(false);
+                        setIsCreating(false);
+                        setDeployDraft(null);
+                    }}
+                />
+            )}
             {isVisualBuilderOpen && <VisualStrategyBuilderModal onClose={() => setIsVisualBuilderOpen(false)} onSave={handleSaveVisualStrategy} />}
 
             {isDeFiOpen && (

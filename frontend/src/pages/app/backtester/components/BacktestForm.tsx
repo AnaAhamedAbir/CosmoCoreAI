@@ -6,7 +6,7 @@ import 'react-datepicker/dist/react-datepicker.css';
 import {
     UploadCloud, RefreshCw, ShieldCheck, ShieldAlert, History,
     ChevronLeft, ChevronRight, ChevronDown, PlusCircle, CheckSquare, Square,
-    Globe, Cpu, Sliders, Crosshair
+    Globe, Cpu, Sliders, Sparkles, FolderCode
 } from 'lucide-react';
 import { StrategyBuilderModal } from './StrategyBuilderModal';
 import { StrategyParams } from './StrategyParams';
@@ -89,6 +89,8 @@ interface BacktestFormProps {
     selectedIndicatorId: number | null;
     setSelectedIndicatorId: (id: number | null) => void;
     onStrategyCreated?: () => void;
+    onOpenMyStrategies?: () => void;
+    onApplyQuickPreset?: (preset: { title: string; sym: string; tf: string; strategy?: string; sl: number; tp: number; lev: number }) => void;
 }
 
 const AccordionSection: React.FC<{
@@ -188,6 +190,8 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
     selectedIndicatorId,
     setSelectedIndicatorId,
     onStrategyCreated,
+    onOpenMyStrategies,
+    onApplyQuickPreset,
 }) => {
     const {
         commission, setCommission,
@@ -208,13 +212,18 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
     const [openSections, setOpenSections] = useState({
         market: true,
         strategy: true,
-        execution: false,
-        risk: true,
+        riskExecution: false,
     });
 
     const toggleSection = (key: keyof typeof openSections) => {
         setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
     };
+
+    const quickFormPresets = [
+        { title: 'BTC 1H EMA', sym: 'BTC/USDT', tf: '1h', strategy: 'EMA Crossover', sl: 2.0, tp: 6.0, lev: 1 },
+        { title: 'ETH 4H BB', sym: 'ETH/USDT', tf: '4h', strategy: 'Bollinger Bands', sl: 3.0, tp: 9.0, lev: 1 },
+        { title: 'DOGE 1H 3x', sym: 'DOGE/USDT', tf: '1h', strategy: 'EMA Crossover', sl: 2.5, tp: 7.5, lev: 3 },
+    ];
 
     useEffect(() => {
         const fetchTimeframes = async () => {
@@ -286,9 +295,45 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
     };
 
     const riskRewardRatio = stopLoss > 0 && takeProfit > 0 ? (takeProfit / stopLoss).toFixed(2) : null;
+    const feePctLabel = `${Number((commission * 100).toFixed(2))}% fee`;
+    const riskExecSummary = `${leverage}x • ${direction.charAt(0).toUpperCase() + direction.slice(1)} • ${feePctLabel}`;
 
     return (
         <div className="flex flex-col space-y-2.5 pb-4">
+            {/* Quick Start Presets Strip */}
+            <div className="bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                        <Sparkles size={11} className="text-brand-primary" /> Quick Start Presets
+                    </span>
+                    <span className="text-[9.5px] font-mono text-slate-400">1-click</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                    {quickFormPresets.map((p) => (
+                        <button
+                            key={p.title}
+                            type="button"
+                            onClick={() => {
+                                if (onApplyQuickPreset) {
+                                    onApplyQuickPreset(p);
+                                } else {
+                                    setSymbol(p.sym);
+                                    setTimeframe(p.tf);
+                                    if (p.strategy && safeStrategies.includes(p.strategy)) setStrategy(p.strategy);
+                                    setStopLoss(p.sl);
+                                    setTakeProfit(p.tp);
+                                    setLeverage(p.lev);
+                                }
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-[#111] border border-slate-200 dark:border-[#1F1F1F] hover:border-brand-primary text-[10.5px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:text-brand-primary transition-colors truncate"
+                            title={`${p.sym} • ${p.tf} • ${p.strategy} • ${p.lev}x • SL ${p.sl}% / TP ${p.tp}%`}
+                        >
+                            {p.title}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
             {/* 1. Market & Horizon */}
             <AccordionSection
                 title="1. Market & Horizon"
@@ -356,20 +401,11 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                     </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
-                    <div>
-                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Primary TF {isLoadingTimeframes && '*'}</label>
-                        <select className={inputBaseClasses} value={timeframe} onChange={(e) => setTimeframe(e.target.value)} disabled={isLoadingTimeframes}>
-                            {availableTimeframes.map((t) => <option key={t} value={t}>{t}</option>)}
-                        </select>
-                    </div>
-                    <div>
-                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">MTF Confirm</label>
-                        <select className={inputBaseClasses} value={secondaryTimeframe} onChange={(e) => setSecondaryTimeframe(e.target.value)}>
-                            <option value="">None</option>
-                            {availableTimeframes.map((t) => <option key={t} value={t}>{t}</option>)}
-                        </select>
-                    </div>
+                <div>
+                    <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Primary Timeframe {isLoadingTimeframes && '*'}</label>
+                    <select className={inputBaseClasses} value={timeframe} onChange={(e) => setTimeframe(e.target.value)} disabled={isLoadingTimeframes}>
+                        {availableTimeframes.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
                 </div>
 
                 <div className="space-y-2 bg-slate-50 dark:bg-[#111] p-2.5 rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
@@ -427,11 +463,22 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                         </div>
 
                         <div className={`space-y-1.5 transition-opacity ${mode === 'backtest' && selectedIndicatorId ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
-                            <div className="flex justify-between items-center">
+                            <div className="flex justify-between items-center gap-2">
                                 <label className="text-[10px] font-bold text-slate-500 uppercase">Strategy</label>
-                                <button type="button" onClick={() => setIsBuilderOpen(true)} className="text-[10px] text-brand-primary flex items-center gap-1 font-bold hover:underline">
-                                    <PlusCircle size={11} /> Builder
-                                </button>
+                                <div className="flex items-center gap-2.5">
+                                    {onOpenMyStrategies && (
+                                        <button
+                                            type="button"
+                                            onClick={onOpenMyStrategies}
+                                            className="text-[10px] text-cyan-500 flex items-center gap-1 font-bold hover:underline"
+                                        >
+                                            <FolderCode size={11} /> My Strategies
+                                        </button>
+                                    )}
+                                    <button type="button" onClick={() => setIsBuilderOpen(true)} className="text-[10px] text-brand-primary flex items-center gap-1 font-bold hover:underline">
+                                        <PlusCircle size={11} /> Builder
+                                    </button>
+                                </div>
                             </div>
                             <select className={inputBaseClasses} value={strategy} onChange={(e) => setStrategy(e.target.value)}>
                                 <optgroup label="Library">{safeStrategies.map((s) => <option key={`lib-${s}`} value={s}>{s}</option>)}</optgroup>
@@ -542,24 +589,33 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                 )}
             </AccordionSection>
 
-            {/* 3. Execution & Position Sizing */}
+            {/* 3. Risk & Execution (Consolidated Collapsible Accordion) */}
             <AccordionSection
-                title="3. Execution & Sizing"
-                badge={`$${initialCash.toLocaleString()} • ${leverage}x`}
+                title="3. Risk & Execution"
+                badge={riskExecSummary}
                 icon={<Sliders size={14} />}
-                isOpen={openSections.execution}
-                onToggle={() => toggleSection('execution')}
+                isOpen={openSections.riskExecution}
+                onToggle={() => toggleSection('riskExecution')}
             >
-                <div>
-                    <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Initial Capital ($)</label>
-                    <input
-                        type="number"
-                        min={1}
-                        step={100}
-                        value={initialCash}
-                        onChange={(e) => setInitialCash(Number(e.target.value))}
-                        className={`${inputBaseClasses} text-sm font-mono font-bold text-emerald-500`}
-                    />
+                <div className="grid grid-cols-2 gap-2">
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Initial Capital ($)</label>
+                        <input
+                            type="number"
+                            min={1}
+                            step={100}
+                            value={initialCash}
+                            onChange={(e) => setInitialCash(Number(e.target.value))}
+                            className={`${inputBaseClasses} font-mono font-bold text-emerald-500`}
+                        />
+                    </div>
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">MTF Confirm</label>
+                        <select className={inputBaseClasses} value={secondaryTimeframe} onChange={(e) => setSecondaryTimeframe(e.target.value)}>
+                            <option value="">None</option>
+                            {availableTimeframes.map((t) => <option key={t} value={t}>{t}</option>)}
+                        </select>
+                    </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -649,74 +705,68 @@ export const BacktestForm: React.FC<BacktestFormProps> = ({
                         ))}
                     </div>
                 </div>
-            </AccordionSection>
 
-            {/* 4. Risk & Protective Stops */}
-            <AccordionSection
-                title="4. Risk & Stops"
-                badge={enableRiskManagement ? (stopLoss || takeProfit ? `SL ${stopLoss}% / TP ${takeProfit}%` : 'Active') : 'Off'}
-                icon={<Crosshair size={14} />}
-                isOpen={openSections.risk}
-                onToggle={() => toggleSection('risk')}
-            >
-                <div className="flex items-center justify-between p-2 bg-slate-50 dark:bg-[#111] rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
-                        {enableRiskManagement ? <ShieldCheck size={14} className="text-emerald-500" /> : <ShieldAlert size={14} className="text-slate-400" />}
-                        Protective Stops
-                    </label>
-                    <input
-                        type="checkbox"
-                        checked={enableRiskManagement}
-                        onChange={(e) => setEnableRiskManagement(e.target.checked)}
-                        className="w-4 h-4 accent-brand-primary cursor-pointer"
-                    />
-                </div>
-
-                <div className={`space-y-2.5 transition-opacity ${enableRiskManagement ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-                    <div className="grid grid-cols-3 gap-2">
-                        <div>
-                            <label className="text-[10px] font-bold text-rose-400 uppercase block mb-1">Stop Loss %</label>
-                            <input
-                                type="number"
-                                step="0.25"
-                                min="0"
-                                value={stopLoss}
-                                onChange={(e) => setStopLoss(parseFloat(e.target.value) || 0)}
-                                className={`${inputBaseClasses} font-mono`}
-                                placeholder="0"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-[10px] font-bold text-emerald-400 uppercase block mb-1">Take Profit %</label>
-                            <input
-                                type="number"
-                                step="0.5"
-                                min="0"
-                                value={takeProfit}
-                                onChange={(e) => setTakeProfit(parseFloat(e.target.value) || 0)}
-                                className={`${inputBaseClasses} font-mono`}
-                                placeholder="0"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-[10px] font-bold text-amber-400 uppercase block mb-1">Trailing %</label>
-                            <input
-                                type="number"
-                                step="0.25"
-                                min="0"
-                                value={trailingStop}
-                                onChange={(e) => setTrailingStop(parseFloat(e.target.value) || 0)}
-                                className={`${inputBaseClasses} font-mono`}
-                                placeholder="0"
-                            />
-                        </div>
+                {/* Protective Stops */}
+                <div className="pt-2 border-t border-slate-200 dark:border-[#1F1F1F] space-y-2.5">
+                    <div className="flex items-center justify-between p-2 bg-slate-50 dark:bg-[#111] rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
+                            {enableRiskManagement ? <ShieldCheck size={14} className="text-emerald-500" /> : <ShieldAlert size={14} className="text-slate-400" />}
+                            Protective Stops
+                        </label>
+                        <input
+                            type="checkbox"
+                            checked={enableRiskManagement}
+                            onChange={(e) => setEnableRiskManagement(e.target.checked)}
+                            className="w-4 h-4 accent-brand-primary cursor-pointer"
+                        />
                     </div>
 
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
-                        <span>0 = Strategy default exit</span>
-                        {riskRewardRatio && (
-                            <span className="font-mono font-bold text-brand-primary">Planned R:R = 1 : {riskRewardRatio}</span>
-                        )}
+                    <div className={`space-y-2 transition-opacity ${enableRiskManagement ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+                        <div className="grid grid-cols-3 gap-2">
+                            <div>
+                                <label className="text-[10px] font-bold text-rose-400 uppercase block mb-1">Stop Loss %</label>
+                                <input
+                                    type="number"
+                                    step="0.25"
+                                    min="0"
+                                    value={stopLoss}
+                                    onChange={(e) => setStopLoss(parseFloat(e.target.value) || 0)}
+                                    className={`${inputBaseClasses} font-mono`}
+                                    placeholder="0"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-[10px] font-bold text-emerald-400 uppercase block mb-1">Take Profit %</label>
+                                <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={takeProfit}
+                                    onChange={(e) => setTakeProfit(parseFloat(e.target.value) || 0)}
+                                    className={`${inputBaseClasses} font-mono`}
+                                    placeholder="0"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-[10px] font-bold text-amber-400 uppercase block mb-1">Trailing %</label>
+                                <input
+                                    type="number"
+                                    step="0.25"
+                                    min="0"
+                                    value={trailingStop}
+                                    onChange={(e) => setTrailingStop(parseFloat(e.target.value) || 0)}
+                                    className={`${inputBaseClasses} font-mono`}
+                                    placeholder="0"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
+                            <span>0 = Strategy default exit</span>
+                            {riskRewardRatio && (
+                                <span className="font-mono font-bold text-brand-primary">Planned R:R = 1 : {riskRewardRatio}</span>
+                            )}
+                        </div>
                     </div>
                 </div>
             </AccordionSection>

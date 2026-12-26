@@ -1,6 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, File, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, File, UploadFile
 from pydantic import BaseModel
+from typing import Optional
+from datetime import datetime, timezone
 from urllib.parse import unquote
+import ast
 import json
 import os
 import shutil
@@ -44,7 +47,61 @@ class SaveCustomStrategyRequest(BaseModel):
     code: str
 
 
+class UpdateCustomStrategyRequest(BaseModel):
+    new_name: Optional[str] = None
+    code: Optional[str] = None
+
+
+class DuplicateCustomStrategyRequest(BaseModel):
+    new_name: Optional[str] = None
+
+
 MAX_CUSTOM_STRATEGY_BYTES = 256 * 1024  # 256 KB
+
+
+def _normalize_custom_strategy_name(raw_name: str) -> str:
+    """Validate and normalize a user strategy name (rejects traversal/separators)."""
+    decoded = unquote(raw_name or "").strip()
+    if not decoded or "\x00" in decoded or ".." in decoded or "/" in decoded or "\\" in decoded:
+        raise HTTPException(status_code=400, detail="Invalid strategy name.")
+    stem = decoded.removesuffix(".py")
+    try:
+        safe_name = sanitize_identifier(stem.replace(" ", "_"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not safe_name or not safe_name.isidentifier():
+        if safe_name and safe_name[0].isdigit():
+            safe_name = f"Strategy_{safe_name}"
+        else:
+            raise HTTPException(status_code=400, detail="Strategy name must be a valid identifier.")
+    try:
+        sanitize_filename(f"{safe_name}.py", allowed_extensions=(".py",))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return safe_name
+
+
+def _assert_strategy_class_inheritance(code_str: str) -> None:
+    """Ensure the Python source defines at least one Backtrader Strategy subclass."""
+    try:
+        tree = ast.parse(code_str)
+    except SyntaxError as exc:
+        raise HTTPException(status_code=400, detail=f"Syntax error in strategy code: {exc}")
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                base_name = ""
+                if isinstance(base, ast.Name):
+                    base_name = base.id
+                elif isinstance(base, ast.Attribute):
+                    base_name = base.attr
+                if base_name in ("BaseStrategy", "Strategy") or base_name.endswith("Strategy"):
+                    return
+    raise HTTPException(
+        status_code=400,
+        detail="Strategy code must define a class inheriting from BaseStrategy or bt.Strategy.",
+    )
 
 
 HIDDEN_PARAMS = ['ind_name', 'verbose', 'plot', 'name']
@@ -180,6 +237,184 @@ async def upload_strategy(
         "filename": final_filename,
         "strategy_key": f"user_{current_user.id}/{safe_stem}",
         "message": f"Strategy '{safe_stem}' uploaded successfully.",
+    }
+
+
+@router.get("/my-custom")
+def list_my_custom_strategies(
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """List ONLY the authenticated user's custom `.py` strategies, sorted newest first."""
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id, create=False)
+    if not os.path.isdir(user_dir):
+        return []
+
+    items = []
+    for fname in os.listdir(user_dir):
+        if not fname.endswith(".py") or fname == "__init__.py":
+            continue
+        try:
+            safe_fname = sanitize_filename(fname, allowed_extensions=(".py",))
+            full_path = ensure_within_directory(user_dir, os.path.join(user_dir, safe_fname))
+            if not os.path.isfile(full_path):
+                continue
+            stat = os.stat(full_path)
+            stem = safe_fname[:-3]
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                raw_text = f.read(600)
+            preview_lines = [line.rstrip() for line in raw_text.splitlines()[:6]]
+            code_preview = "\n".join(preview_lines)[:240]
+            items.append({
+                "name": stem,
+                "strategy_key": f"user_{current_user.id}/{stem}",
+                "filename": safe_fname,
+                "size_bytes": int(stat.st_size),
+                "updated_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                "code_preview": code_preview,
+                "_mtime": stat.st_mtime,
+            })
+        except Exception:
+            continue
+
+    items.sort(key=lambda x: x["_mtime"], reverse=True)
+    for it in items:
+        it.pop("_mtime", None)
+    return items
+
+
+@router.put("/my-custom/{name}")
+def update_my_custom_strategy(
+    name: str,
+    body: UpdateCustomStrategyRequest,
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """Rename and/or update code of a strategy strictly inside `custom/user_<id>/`."""
+    safe_name = _normalize_custom_strategy_name(name)
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id, create=False)
+    src_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{safe_name}.py"))
+    if not os.path.isfile(src_path):
+        raise HTTPException(status_code=404, detail=f"Strategy '{safe_name}' not found.")
+
+    if body.code is None and (body.new_name is None or not body.new_name.strip()):
+        raise HTTPException(status_code=400, detail="Provide 'new_name' and/or 'code' to update.")
+
+    final_name = safe_name
+    target_path = src_path
+
+    if body.new_name is not None and body.new_name.strip():
+        candidate_name = _normalize_custom_strategy_name(body.new_name)
+        if candidate_name != safe_name:
+            candidate_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{candidate_name}.py"))
+            if os.path.exists(candidate_path):
+                raise HTTPException(status_code=409, detail=f"Strategy '{candidate_name}' already exists.")
+            final_name = candidate_name
+            target_path = candidate_path
+
+    if body.code is not None:
+        check_custom_python_strategy_access(current_user)
+        code_str = body.code
+        if len(code_str.encode("utf-8")) > MAX_CUSTOM_STRATEGY_BYTES:
+            raise HTTPException(status_code=413, detail="Strategy file exceeds 256 KB limit.")
+        validation = validate_strategy_ast(code_str)
+        if not validation.valid:
+            raise HTTPException(status_code=400, detail="; ".join(validation.errors))
+        _assert_strategy_class_inheritance(code_str)
+        try:
+            with open(target_path, "w", encoding="utf-8") as f:
+                f.write(code_str.rstrip() + "\n")
+            if target_path != src_path and os.path.isfile(src_path):
+                os.remove(src_path)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not update strategy: {str(exc)}")
+    elif target_path != src_path:
+        try:
+            os.rename(src_path, target_path)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not rename strategy: {str(exc)}")
+
+    return {
+        "status": "success",
+        "name": final_name,
+        "strategy_key": f"user_{current_user.id}/{final_name}",
+        "message": f"Strategy '{final_name}' updated successfully.",
+    }
+
+
+@router.post("/my-custom/{name}/duplicate")
+def duplicate_my_custom_strategy(
+    name: str,
+    body: Optional[DuplicateCustomStrategyRequest] = Body(default=None),
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """Duplicate one of the current user's custom strategies inside `custom/user_<id>/`."""
+    safe_name = _normalize_custom_strategy_name(name)
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id, create=False)
+    src_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{safe_name}.py"))
+    if not os.path.isfile(src_path):
+        raise HTTPException(status_code=404, detail=f"Strategy '{safe_name}' not found.")
+
+    requested_name = body.new_name.strip() if (body and body.new_name and body.new_name.strip()) else None
+    if requested_name:
+        copy_name = _normalize_custom_strategy_name(requested_name)
+        target_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{copy_name}.py"))
+        if os.path.exists(target_path):
+            raise HTTPException(status_code=409, detail=f"Strategy '{copy_name}' already exists.")
+    else:
+        base_copy = _normalize_custom_strategy_name(f"{safe_name}_copy")
+        copy_name = base_copy
+        target_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{copy_name}.py"))
+        suffix = 2
+        while os.path.exists(target_path) and suffix <= 999:
+            copy_name = _normalize_custom_strategy_name(f"{safe_name}_copy_{suffix}")
+            target_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{copy_name}.py"))
+            suffix += 1
+        if os.path.exists(target_path):
+            raise HTTPException(status_code=409, detail="Too many copies of this strategy exist.")
+
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as f:
+        code_str = f.read()
+
+    if len(code_str.encode("utf-8")) > MAX_CUSTOM_STRATEGY_BYTES:
+        raise HTTPException(status_code=413, detail="Strategy file exceeds 256 KB limit.")
+    validation = validate_strategy_ast(code_str)
+    if not validation.valid:
+        raise HTTPException(status_code=400, detail="; ".join(validation.errors))
+
+    try:
+        with open(target_path, "w", encoding="utf-8") as f:
+            f.write(code_str)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not duplicate strategy: {str(exc)}")
+
+    return {
+        "status": "success",
+        "name": copy_name,
+        "strategy_key": f"user_{current_user.id}/{copy_name}",
+        "message": f"Strategy duplicated as '{copy_name}'.",
+    }
+
+
+@router.delete("/my-custom/{name}")
+def delete_my_custom_strategy(
+    name: str,
+    current_user: models.User = Depends(deps.get_current_user),
+):
+    """Delete ONLY a strategy inside `custom/user_<id>/{safe_name}.py`."""
+    safe_name = _normalize_custom_strategy_name(name)
+    user_dir = get_user_scoped_dir(UPLOAD_DIR, current_user.id, create=False)
+    target_path = ensure_within_directory(user_dir, os.path.join(user_dir, f"{safe_name}.py"))
+    if not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail=f"Strategy '{safe_name}' not found.")
+
+    try:
+        os.remove(target_path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not delete strategy: {str(exc)}")
+
+    return {
+        "status": "deleted",
+        "name": safe_name,
+        "message": f"Strategy '{safe_name}' deleted.",
     }
 
 

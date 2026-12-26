@@ -38,7 +38,9 @@ interface BacktestChartProps {
     trades: TradeMarker[];
     closedTrades?: ClosedTrade[];
     focusedTrade?: ClosedTrade | null;
+    focusTrade?: { id: number; entryTime: number; exitTime?: number } | null;
     onClearFocus?: () => void;
+    onClearFocusTrade?: () => void;
     height?: number;
 }
 
@@ -180,9 +182,15 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
     trades = [],
     closedTrades = [],
     focusedTrade = null,
+    focusTrade = null,
     onClearFocus,
+    onClearFocusTrade,
     height = 420,
 }) => {
+    const effectiveFocusId = focusedTrade?.id ?? focusTrade?.id ?? null;
+    const effectiveFocusEntry = focusedTrade?.entry_time ?? focusTrade?.entryTime ?? null;
+    const effectiveFocusExit = focusedTrade?.exit_time ?? focusTrade?.exitTime ?? effectiveFocusEntry;
+    const clearFocusCallback = onClearFocus || onClearFocusTrade;
     const chartContainerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const candlestickSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -439,34 +447,36 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
             focusSeriesRef.current = null;
         }
 
-        if (!focusedTrade) return;
+        if (effectiveFocusEntry == null) return;
 
-        const entryCandle = findClosestCandle(formattedData, normalizeTs(focusedTrade.entry_time));
-        const exitCandle = findClosestCandle(formattedData, normalizeTs(focusedTrade.exit_time));
+        const entryCandle = findClosestCandle(formattedData, normalizeTs(effectiveFocusEntry));
+        const exitCandle = findClosestCandle(formattedData, normalizeTs(effectiveFocusExit ?? effectiveFocusEntry));
         if (!entryCandle || !exitCandle) return;
 
-        const isWin = focusedTrade.pnl_net >= 0;
-        const lineSeries = chart.addSeries(LineSeries, {
-            color: isWin ? '#10B981' : '#EF4444',
-            lineWidth: 2,
-            lineStyle: LineStyle.Dashed,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            title: `#${focusedTrade.id} ${focusedTrade.side}`,
-        });
+        if (focusedTrade) {
+            const isWin = focusedTrade.pnl_net >= 0;
+            const lineSeries = chart.addSeries(LineSeries, {
+                color: isWin ? '#10B981' : '#EF4444',
+                lineWidth: 2,
+                lineStyle: LineStyle.Dashed,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                title: `#${focusedTrade.id} ${focusedTrade.side}`,
+            });
 
-        const points = entryCandle.time === exitCandle.time
-            ? [{ time: entryCandle.time as Time, value: focusedTrade.entry_price }]
-            : [
-                { time: entryCandle.time as Time, value: focusedTrade.entry_price },
-                { time: exitCandle.time as Time, value: focusedTrade.exit_price },
-            ].sort((a, b) => (a.time as number) - (b.time as number));
+            const points = entryCandle.time === exitCandle.time
+                ? [{ time: entryCandle.time as Time, value: focusedTrade.entry_price }]
+                : [
+                    { time: entryCandle.time as Time, value: focusedTrade.entry_price },
+                    { time: exitCandle.time as Time, value: focusedTrade.exit_price },
+                ].sort((a, b) => (a.time as number) - (b.time as number));
 
-        lineSeries.setData(points);
-        focusSeriesRef.current = lineSeries;
+            lineSeries.setData(points);
+            focusSeriesRef.current = lineSeries;
+        }
 
-        const span = Math.max(3600 * 6, Math.abs(exitCandle.time - entryCandle.time));
-        const padding = Math.round(span * 0.45);
+        const span = Math.max(3600 * 12, Math.abs(exitCandle.time - entryCandle.time));
+        const padding = Math.round(span * 0.5);
         try {
             chart.timeScale().setVisibleRange({
                 from: (Math.min(entryCandle.time, exitCandle.time) - padding) as Time,
@@ -475,14 +485,14 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
         } catch {
             chart.timeScale().fitContent();
         }
-    }, [focusedTrade, formattedData]);
+    }, [focusedTrade, effectiveFocusEntry, effectiveFocusExit, formattedData]);
 
     const toggleIndicator = (id: string) => {
         setIndicators((prev) => prev.map((ind) => (ind.id === id ? { ...ind, visible: !ind.visible } : ind)));
     };
 
     const handleResetZoom = () => {
-        onClearFocus?.();
+        clearFocusCallback?.();
         chartRef.current?.timeScale().fitContent();
     };
 
@@ -547,18 +557,27 @@ const BacktestChart: React.FC<BacktestChartProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                    {focusedTrade && (
-                        <div className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-brand-primary/10 border border-brand-primary/30 text-[11px] font-mono">
+                    {effectiveFocusId != null && (
+                        <button
+                            type="button"
+                            onClick={handleResetZoom}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-primary/15 hover:bg-brand-primary/25 border border-brand-primary/40 text-[11px] font-mono transition-colors"
+                            title="Reset chart zoom and clear trade focus"
+                        >
                             <Crosshair size={12} className="text-brand-primary" />
-                            <span className="text-slate-800 dark:text-slate-200 font-bold">
-                                #{focusedTrade.id} {focusedTrade.side}
+                            <span className="text-slate-900 dark:text-white font-bold">
+                                Focused: Trade #{effectiveFocusId}
                             </span>
-                            <span className={focusedTrade.pnl_net >= 0 ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
-                                {focusedTrade.pnl_net >= 0 ? '+' : ''}${focusedTrade.pnl_net.toFixed(2)} ({focusedTrade.return_pct}%)
-                            </span>
-                        </div>
+                            {focusedTrade && (
+                                <span className={focusedTrade.pnl_net >= 0 ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
+                                    {focusedTrade.pnl_net >= 0 ? '+' : ''}${focusedTrade.pnl_net.toFixed(2)}
+                                </span>
+                            )}
+                            <span className="text-brand-primary font-sans font-bold">• Reset Zoom</span>
+                        </button>
                     )}
                     <button
+                        type="button"
                         onClick={handleResetZoom}
                         className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-[#1F1F1F] transition-colors"
                         title="Fit All Candles"

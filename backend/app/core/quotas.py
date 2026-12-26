@@ -6,7 +6,7 @@ AI Strategy/Sentiment calls, and ML Model Training.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -104,6 +104,11 @@ def _backtest_month_key(user_id: int) -> str:
     return f"quota:backtest:{int(user_id)}:{month_tag}"
 
 
+def _backtest_day_key(user_id: int) -> str:
+    day_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return f"quota:backtest_day:{int(user_id)}:{day_tag}"
+
+
 def _ai_day_key(user_id: int) -> str:
     day_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return f"quota:ai:{int(user_id)}:{day_tag}"
@@ -120,14 +125,61 @@ def _redis_counter_decrement(key: str) -> None:
 
 def check_and_increment_backtest_quota(user: models.User) -> None:
     limits = get_plan_limits(user)
+    day_key = _backtest_day_key(user.id)
+
     if limits.max_backtests_per_month is None:
+        # Unlimited tiers still track daily usage count non-blocking for quota UI
+        _redis_counter_increment(day_key, ttl_seconds=2 * 86400)
         return
 
-    key = _backtest_month_key(user.id)
-    new_count = _redis_counter_increment(key, ttl_seconds=35 * 86400)
+    month_key = _backtest_month_key(user.id)
+    new_count = _redis_counter_increment(month_key, ttl_seconds=35 * 86400)
     if new_count > limits.max_backtests_per_month:
-        _redis_counter_decrement(key)
+        _redis_counter_decrement(month_key)
         _raise_quota_exceeded("backtests per month", limits.max_backtests_per_month, limits.tier)
+
+    day_limit = limits.max_backtests_per_day
+    day_count = _redis_counter_increment(day_key, ttl_seconds=2 * 86400)
+    if day_limit is not None and day_limit > 0 and day_count > day_limit:
+        _redis_counter_decrement(day_key)
+        _redis_counter_decrement(month_key)
+        _raise_quota_exceeded("backtests per day", day_limit, limits.tier)
+
+
+def get_backtest_quota_status(user: models.User, max_grid_combinations: int = 500) -> Dict[str, Any]:
+    """
+    Non-destructively inspect the user's daily backtest quota (NEVER increments counters).
+    """
+    limits = get_plan_limits(user)
+    tier = resolve_user_plan_tier(user)
+    is_superuser = bool(getattr(user, "is_superuser", False))
+
+    used_today = max(0, _redis_counter_get(_backtest_day_key(user.id)))
+    raw_daily_limit = limits.max_backtests_per_day
+    is_unlimited = is_superuser or raw_daily_limit is None or int(raw_daily_limit) <= 0
+
+    if is_unlimited:
+        daily_limit = None
+        remaining_today = None
+    else:
+        daily_limit = int(raw_daily_limit)
+        remaining_today = max(0, daily_limit - used_today)
+
+    now_utc = datetime.now(timezone.utc)
+    next_midnight_utc = (now_utc.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+    reset_at_utc = next_midnight_utc.isoformat().replace("+00:00", "Z")
+
+    return {
+        "plan_tier": tier,
+        "is_superuser": is_superuser,
+        "daily_limit": daily_limit,
+        "used_today": used_today,
+        "remaining_today": remaining_today,
+        "unlimited": is_unlimited,
+        "custom_python_enabled": bool(limits.custom_python_strategies_enabled),
+        "max_grid_combinations": int(max_grid_combinations),
+        "reset_at_utc": reset_at_utc,
+    }
 
 
 def check_and_increment_ai_quota(user: models.User) -> None:

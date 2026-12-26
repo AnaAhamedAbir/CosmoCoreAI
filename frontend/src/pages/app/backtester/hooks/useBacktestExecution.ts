@@ -8,10 +8,27 @@ import {
 import { useToast } from '@/context/ToastContext';
 import { useBacktestSocket, SocketMessage } from '@/hooks/useBacktestSocket';
 
-export const useBacktestExecution = () => {
+export type BacktestStage =
+    | 'idle'
+    | 'queued'
+    | 'loading_data'
+    | 'executing'
+    | 'sandbox_executing'
+    | 'analyzing'
+    | 'completed'
+    | 'failed';
+
+export interface ExecutionOptions {
+    onQuotaExceeded?: (detail: string, statusCode: number) => void;
+    onSettled?: () => void;
+}
+
+export const useBacktestExecution = (options?: ExecutionOptions) => {
     const [isLoading, setIsLoading] = useState(false);
     const [progress, setProgress] = useState(0);
     const [statusMessage, setStatusMessage] = useState('');
+    const [stage, setStage] = useState<BacktestStage>('idle');
+    const [elapsedSeconds, setElapsedSeconds] = useState(0);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [results, setResults] = useState<any>(null);
     const [mode, setMode] = useState<'backtest' | 'optimization' | 'walk_forward' | 'batch'>('backtest');
@@ -22,6 +39,19 @@ export const useBacktestExecution = () => {
 
     const settledTaskIdRef = useRef<string | null>(null);
     const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const optionsRef = useRef(options);
+    optionsRef.current = options;
+
+    // Live elapsed timer while running
+    useEffect(() => {
+        if (!isLoading) return;
+        const startedAt = Date.now();
+        setElapsedSeconds(0);
+        const timer = setInterval(() => {
+            setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [isLoading]);
 
     const stopPolling = useCallback(() => {
         if (pollTimerRef.current) {
@@ -29,6 +59,25 @@ export const useBacktestExecution = () => {
             pollTimerRef.current = null;
         }
     }, []);
+
+    const inferStageFromProgress = (pct: number, rawStage?: string): BacktestStage => {
+        const s = String(rawStage ?? '').trim().toLowerCase();
+        if (
+            s === 'queued' ||
+            s === 'loading_data' ||
+            s === 'executing' ||
+            s === 'sandbox_executing' ||
+            s === 'analyzing' ||
+            s === 'completed' ||
+            s === 'failed'
+        ) {
+            return s;
+        }
+        if (pct >= 90) return 'analyzing';
+        if (pct >= 15) return 'executing';
+        if (pct >= 1) return 'loading_data';
+        return 'queued';
+    };
 
     const applyTerminalPayload = useCallback(
         (id: string, normalizedStatus: string, payload: any) => {
@@ -48,15 +97,19 @@ export const useBacktestExecution = () => {
                     setErrorMessage(String(errText));
                     setResults(null);
                     setProgress(0);
+                    setStage('failed');
                     setStatusMessage('');
                     showToast(String(errText), 'error');
+                    optionsRef.current?.onSettled?.();
                     return;
                 }
                 setErrorMessage(null);
                 setResults(payload);
                 setProgress(100);
+                setStage('completed');
                 setStatusMessage('');
                 showToast('Analysis Completed Successfully!', 'success');
+                optionsRef.current?.onSettled?.();
             } else if (
                 normalizedStatus === 'FAILED' ||
                 normalizedStatus === 'FAILURE' ||
@@ -64,19 +117,23 @@ export const useBacktestExecution = () => {
             ) {
                 setIsLoading(false);
                 setProgress(0);
+                setStage('failed');
                 setStatusMessage('');
                 const errText =
                     (typeof payload === 'string' ? payload : payload?.message || payload?.error) ||
                     'Analysis Failed';
                 setErrorMessage(String(errText));
                 showToast(String(errText), 'error');
+                optionsRef.current?.onSettled?.();
             } else if (normalizedStatus === 'REVOKED') {
                 setIsLoading(false);
                 setProgress(0);
                 setResults(null);
                 setErrorMessage(null);
+                setStage('idle');
                 setStatusMessage('');
                 showToast('Analysis Stopped by User', 'info');
+                optionsRef.current?.onSettled?.();
             }
         },
         [showToast, stopPolling]
@@ -87,11 +144,24 @@ export const useBacktestExecution = () => {
             if (!msg || !taskId || msg.task_id !== taskId) return;
             if (settledTaskIdRef.current === taskId) return;
 
+            const pct =
+                typeof msg.progress === 'number' && Number.isFinite(msg.progress)
+                    ? Math.max(0, Math.min(100, msg.progress))
+                    : progress;
+
             if (typeof msg.progress === 'number' && Number.isFinite(msg.progress)) {
-                setProgress(Math.max(0, Math.min(100, msg.progress)));
+                setProgress(pct);
             }
 
             const metaData = msg.payload ?? msg.data;
+            const rawStage =
+                msg.stage ||
+                (metaData && typeof metaData === 'object' && !Array.isArray(metaData)
+                    ? metaData.stage
+                    : undefined);
+
+            const normalizedStatus = String(msg.status ?? '').trim().toUpperCase();
+
             if (
                 metaData &&
                 typeof metaData === 'object' &&
@@ -104,7 +174,6 @@ export const useBacktestExecution = () => {
                 setStatusMessage(`Processing Iteration ${metaData.current} / ${metaData.total}`);
             }
 
-            const normalizedStatus = String(msg.status ?? '').trim().toUpperCase();
             if (
                 normalizedStatus === 'COMPLETED' ||
                 normalizedStatus === 'SUCCESS' ||
@@ -114,9 +183,11 @@ export const useBacktestExecution = () => {
                 normalizedStatus === 'REVOKED'
             ) {
                 applyTerminalPayload(taskId, normalizedStatus, metaData);
+            } else {
+                setStage(inferStageFromProgress(pct, rawStage));
             }
         },
-        [taskId, mode, applyTerminalPayload]
+        [taskId, mode, progress, applyTerminalPayload]
     );
 
     // Process live WS frames
@@ -146,8 +217,12 @@ export const useBacktestExecution = () => {
                 const st = await backtestService.getStatus(taskId);
                 consecutivePollErrors = 0;
                 const status = String(st?.status ?? '').trim().toUpperCase();
+                const pct =
+                    typeof st?.percent === 'number' && Number.isFinite(st.percent)
+                        ? Math.max(0, Math.min(100, st.percent))
+                        : 0;
                 if (typeof st?.percent === 'number' && Number.isFinite(st.percent)) {
-                    setProgress((prev) => Math.max(prev, Math.min(100, st.percent)));
+                    setProgress((prev) => Math.max(prev, pct));
                 }
                 if (st?.current && st?.total && mode === 'optimization') {
                     setStatusMessage(`Processing Iteration ${st.current} / ${st.total}`);
@@ -163,6 +238,14 @@ export const useBacktestExecution = () => {
                     applyTerminalPayload(taskId, 'FAILED', { error: st.error || st.message });
                 } else if (status === 'REVOKED') {
                     applyTerminalPayload(taskId, 'REVOKED', null);
+                } else {
+                    setStage((prev) => {
+                        const inferred = inferStageFromProgress(pct, st?.stage);
+                        if (prev === 'sandbox_executing' && !st?.stage && inferred === 'executing') {
+                            return prev;
+                        }
+                        return inferred;
+                    });
                 }
             } catch (err: any) {
                 consecutivePollErrors += 1;
@@ -175,7 +258,6 @@ export const useBacktestExecution = () => {
             }
         };
 
-        // Immediate check to catch ultra-fast tasks, then fallback every 2.5s
         pollStatus();
         pollTimerRef.current = setInterval(pollStatus, 2500);
 
@@ -189,6 +271,7 @@ export const useBacktestExecution = () => {
         stopPolling();
         setIsLoading(false);
         setProgress(0);
+        setStage('idle');
         setStatusMessage('');
     }, [taskId, stopPolling]);
 
@@ -203,7 +286,9 @@ export const useBacktestExecution = () => {
             setResults(null);
             setErrorMessage(null);
             setProgress(0);
-            setStatusMessage('Initializing...');
+            setStage('queued');
+            setElapsedSeconds(0);
+            setStatusMessage('Queued on engine...');
             setMode(currentMode);
             setTaskId(null);
 
@@ -221,19 +306,27 @@ export const useBacktestExecution = () => {
 
                 if (response?.task_id) {
                     setTaskId(response.task_id);
+                    optionsRef.current?.onSettled?.();
                 } else {
                     setIsLoading(false);
+                    setStage('failed');
                     setErrorMessage('Failed to start task');
                     showToast('Failed to start task', 'error');
                 }
             } catch (error: any) {
                 setIsLoading(false);
+                setStage('failed');
+                const httpStatus = Number(error?.response?.status || 0);
                 const rawDetail = error?.response?.data?.detail;
                 const detail = Array.isArray(rawDetail)
                     ? rawDetail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ')
                     : rawDetail || 'Execution Error';
-                setErrorMessage(String(detail));
-                showToast(String(detail), 'error');
+                const detailStr = String(detail);
+                setErrorMessage(detailStr);
+                showToast(detailStr, 'error');
+                if (httpStatus === 403 || httpStatus === 429) {
+                    optionsRef.current?.onQuotaExceeded?.(detailStr, httpStatus);
+                }
                 console.error(error);
             }
         },
@@ -245,6 +338,8 @@ export const useBacktestExecution = () => {
         markStopped,
         isLoading,
         progress,
+        stage,
+        elapsedSeconds,
         statusMessage,
         errorMessage,
         results,

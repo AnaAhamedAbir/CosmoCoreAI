@@ -33,6 +33,7 @@ interface AIStrategyLabProps {
     setCustomStrategyName: (name: string) => void;
     handleSaveCustomStrategy: () => void;
     isSavingStrategy: boolean;
+    onRequirePro?: (reason: string) => void;
     onDownloadCode?: () => void;
 }
 
@@ -52,6 +53,7 @@ export const AIStrategyLab: React.FC<AIStrategyLabProps> = ({
     setCustomStrategyName,
     handleSaveCustomStrategy,
     isSavingStrategy,
+    onRequirePro,
     onDownloadCode,
 }) => {
     const { userProfile } = useSettings();
@@ -92,7 +94,9 @@ export const AIStrategyLab: React.FC<AIStrategyLabProps> = ({
 
     const handleSaveClick = () => {
         if (!hasCustomPythonAccess) {
-            showToast('Custom Python strategies require a Pro or Enterprise plan.', 'info');
+            const msg = 'Custom Python strategies require a Pro or Enterprise plan.';
+            showToast(msg, 'info');
+            onRequirePro?.(msg);
             return;
         }
         handleSaveCustomStrategy();
@@ -100,7 +104,9 @@ export const AIStrategyLab: React.FC<AIStrategyLabProps> = ({
 
     const handleUploadClick = () => {
         if (!hasCustomPythonAccess) {
-            showToast('Custom Python uploads require a Pro or Enterprise plan.', 'info');
+            const msg = 'Custom Python uploads require a Pro or Enterprise plan.';
+            showToast(msg, 'info');
+            onRequirePro?.(msg);
             return;
         }
         handleUpload();
@@ -195,7 +201,9 @@ export const AIStrategyLab: React.FC<AIStrategyLabProps> = ({
                             }`}
                             onClick={() => {
                                 if (!hasCustomPythonAccess) {
-                                    showToast('Custom Python uploads require a Pro or Enterprise plan.', 'info');
+                                    const msg = 'Custom Python uploads require a Pro or Enterprise plan.';
+                                    showToast(msg, 'info');
+                                    onRequirePro?.(msg);
                                     return;
                                 }
                                 fileInputRef.current?.click();

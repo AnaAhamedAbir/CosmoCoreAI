@@ -1,4 +1,5 @@
 import apiClient from './client';
+import type { BacktestQuotaStatus, CustomStrategyItem } from '@/types';
 
 export interface BacktestRequest {
     symbol: string;
@@ -265,13 +266,57 @@ export const fetchBacktestHistory = async (limit = 30) => {
     return response.data;
 };
 
+export const fetchBacktestQuota = async (): Promise<BacktestQuotaStatus> => {
+    const response = await apiClient.get<BacktestQuotaStatus>('/backtest/quota');
+    return response.data;
+};
+
+export const fetchHistorySnapshot = async (taskId: string) => {
+    const response = await apiClient.get(`/backtest/history/${encodeURIComponent(taskId)}/result`);
+    return response.data;
+};
+
+export const fetchMyCustomStrategies = async (): Promise<CustomStrategyItem[]> => {
+    const response = await apiClient.get<CustomStrategyItem[]>('/strategies/my-custom');
+    return Array.isArray(response.data) ? response.data : [];
+};
+
+export const updateMyCustomStrategy = async (
+    name: string,
+    payload: { new_name?: string; code?: string }
+): Promise<SaveCustomStrategyResponse> => {
+    const response = await apiClient.put<SaveCustomStrategyResponse>(
+        `/strategies/my-custom/${encodeURIComponent(name)}`,
+        payload
+    );
+    return response.data;
+};
+
+export const duplicateMyCustomStrategy = async (
+    name: string,
+    newName?: string
+): Promise<SaveCustomStrategyResponse> => {
+    const response = await apiClient.post<SaveCustomStrategyResponse>(
+        `/strategies/my-custom/${encodeURIComponent(name)}/duplicate`,
+        newName ? { new_name: newName } : {}
+    );
+    return response.data;
+};
+
+export const deleteMyCustomStrategy = async (name: string): Promise<{ status: string; name: string; message: string }> => {
+    const response = await apiClient.delete(`/strategies/my-custom/${encodeURIComponent(name)}`);
+    return response.data;
+};
+
 export const backtestService = {
     runBacktest: runBacktestApi,
     runOptimization: runOptimizationApi,
     runWalkForward: runWalkForwardApi,
-    runBatchBacktest: runBatchBacktest, // ✅ Added Batch
+    runBatchBacktest: runBatchBacktest,
     getStatus: getTaskStatus,
     revokeTask: revokeBacktestTask,
     downloadReport: downloadBacktestReportApi,
     getHistory: fetchBacktestHistory,
+    getQuota: fetchBacktestQuota,
+    getHistorySnapshot: fetchHistorySnapshot,
 };

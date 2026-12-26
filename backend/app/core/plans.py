@@ -20,6 +20,7 @@ class PlanLimits:
     ml_training_enabled: bool
     live_trading_enabled: bool
     custom_python_strategies_enabled: bool = False
+    max_backtests_per_day: Optional[int] = 10
     # Sentinels (server-side market alerts & watchlists)
     max_active_sentinels: Optional[int] = 5          # active (armed) alert rules; None = unlimited
     max_watchlists: Optional[int] = 3
@@ -61,6 +62,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         ml_training_enabled=False,
         live_trading_enabled=True,
         custom_python_strategies_enabled=False,
+        max_backtests_per_day=10,
         max_active_sentinels=5,
         max_watchlists=3,
         max_watchlist_symbols=30,
@@ -88,6 +90,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         ml_training_enabled=True,
         live_trading_enabled=True,
         custom_python_strategies_enabled=True,
+        max_backtests_per_day=None,
         max_active_sentinels=100,
         max_watchlists=20,
         max_watchlist_symbols=100,
@@ -115,6 +118,7 @@ PLAN_CATALOG: Dict[str, PlanLimits] = {
         ml_training_enabled=True,
         live_trading_enabled=True,
         custom_python_strategies_enabled=True,
+        max_backtests_per_day=None,
         max_active_sentinels=None,
         max_watchlists=None,
         max_watchlist_symbols=200,

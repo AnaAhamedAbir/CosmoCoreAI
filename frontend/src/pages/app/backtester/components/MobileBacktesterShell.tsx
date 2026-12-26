@@ -4,7 +4,10 @@ import {
     BarChart3,
     CheckSquare,
     Code2,
+    Crown,
+    Database,
     Download,
+    FolderCode,
     GitCompare,
     GitMerge,
     History,
@@ -16,7 +19,8 @@ import {
     Square,
     Trash2,
 } from 'lucide-react';
-import { BacktestResult, BacktestHistoryItem } from '@/types';
+import { BacktestResult, BacktestHistoryItem, BacktestQuotaStatus } from '@/types';
+import type { BacktestStage } from '../hooks/useBacktestExecution';
 import { ResultsPanel } from './ResultsPanel';
 import { BatchResults } from './BatchResults';
 import { WalkForwardResults } from './WalkForwardResults';
@@ -48,8 +52,15 @@ export interface MobileBacktesterShellProps {
     strategy: string;
     isLoading: boolean;
     progress: number;
+    stage: BacktestStage;
+    elapsedSeconds: number;
     statusMessage: string;
     errorMessage: string | null;
+    quota: BacktestQuotaStatus | null;
+    onOpenUpgrade: (reason?: string) => void;
+    onOpenMyStrategies: () => void;
+    onDeployToBotLab: (mode: 'paper' | 'live') => void;
+    onRunDemoBacktest: () => void;
     activeResults: any;
     liveResultsVersion: number;
     resultsTab: string;
@@ -91,6 +102,7 @@ export interface MobileBacktesterShellProps {
         setCustomStrategyName: (name: string) => void;
         handleSaveCustomStrategy: () => void;
         isSavingStrategy: boolean;
+        onRequirePro?: (reason: string) => void;
     };
 }
 
@@ -123,8 +135,15 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
     strategy,
     isLoading,
     progress,
+    stage,
+    elapsedSeconds,
     statusMessage,
     errorMessage,
+    quota,
+    onOpenUpgrade,
+    onOpenMyStrategies,
+    onDeployToBotLab,
+    onRunDemoBacktest,
     activeResults,
     liveResultsVersion,
     resultsTab,
@@ -220,6 +239,37 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                        {quota && (
+                            <button
+                                type="button"
+                                onClick={() => !quota.unlimited && onOpenUpgrade()}
+                                className={`h-7 px-2 rounded-lg text-[9px] font-mono font-bold inline-flex items-center gap-1 border ${
+                                    quota.unlimited
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                        : (quota.remaining_today ?? 0) <= 1
+                                            ? 'bg-rose-500/10 border-rose-500/40 text-rose-400'
+                                            : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                }`}
+                                title="Daily backtest quota"
+                            >
+                                <Crown className="w-3 h-3" />
+                                <span>
+                                    {quota.unlimited
+                                        ? quota.is_superuser
+                                            ? 'Admin'
+                                            : String(quota.plan_tier || 'Pro').toUpperCase()
+                                        : `${quota.remaining_today ?? 0}/${quota.daily_limit ?? 0}`}
+                                </span>
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={onOpenMyStrategies}
+                            className="h-7 px-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 text-[9.5px] font-mono font-bold inline-flex items-center gap-1 active:scale-95 cursor-pointer"
+                            title="My Custom Strategies"
+                        >
+                            <FolderCode className="w-3 h-3" />
+                        </button>
                         {compareIds.length >= 2 && (
                             <button
                                 type="button"
@@ -344,6 +394,7 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                     onPinToCompare={onPinToCompare}
                                     isPinnedForCompare={isPinnedForCompare}
                                     onCopyConfig={onCopyConfig}
+                                    onDeployToBotLab={onDeployToBotLab}
                                 />
                             )
                         ) : (
@@ -352,11 +403,18 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                     <Sparkles className="w-3.5 h-3.5" /> Quant Backtesting Terminal
                                 </div>
                                 <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                                    No Simulation Loaded Yet
+                                    Launch Your First Quantitative Backtest
                                 </h2>
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                                    Configure parameters in Setup or tap a quick preset below to launch a simulation with equity curve, Monte Carlo, and MAE/MFE analytics.
+                                    1. Pick Asset &amp; Strategy → 2. Run Engine → 3. Inspect Alpha vs HODL, Monte Carlo &amp; Deploy to BotLab.
                                 </p>
+                                <button
+                                    type="button"
+                                    onClick={onRunDemoBacktest}
+                                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 text-white text-xs font-mono font-extrabold uppercase tracking-wider cursor-pointer"
+                                >
+                                    ⚡ Run Demo Backtest
+                                </button>
                                 <div className="grid grid-cols-1 gap-2 text-left pt-1">
                                     {QUICK_PRESETS.map((preset) => (
                                         <button
@@ -499,9 +557,16 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                                     {dbHistory.map((h) => (
                                         <div key={h.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
                                             <div className="min-w-0">
-                                                <p className="font-bold text-[11px] text-slate-800 dark:text-slate-200 truncate">
-                                                    {h.symbol} · {h.strategy} ({h.timeframe})
-                                                </p>
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="font-bold text-[11px] text-slate-800 dark:text-slate-200 truncate">
+                                                        {h.symbol} · {h.strategy} ({h.timeframe})
+                                                    </p>
+                                                    {h.has_snapshot && (
+                                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-[8.5px] font-mono font-bold shrink-0">
+                                                            <Database className="w-2.5 h-2.5" /> Snapshot
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <p className="text-[9.5px] font-mono text-slate-500">
                                                     {h.created_at ? new Date(h.created_at).toLocaleString() : ''}
                                                 </p>
@@ -540,8 +605,11 @@ export const MobileBacktesterShell: React.FC<MobileBacktesterShellProps> = ({
                             <div className="flex items-center gap-2">
                                 <div className="flex-1 min-w-0">
                                     <div className="flex justify-between text-[9.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 mb-1">
-                                        <span className="truncate pr-2">{statusMessage || 'Running Engine...'}</span>
-                                        <span className="shrink-0">{progress}%</span>
+                                        <span className="truncate pr-2">
+                                            {stage !== 'idle' ? `[${stage.replace('_', ' ')}] ` : ''}
+                                            {statusMessage || 'Running Engine...'}
+                                        </span>
+                                        <span className="shrink-0">{progress}% · {elapsedSeconds}s</span>
                                     </div>
                                     <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
                                         <div

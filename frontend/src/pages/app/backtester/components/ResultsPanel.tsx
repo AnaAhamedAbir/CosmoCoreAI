@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Activity, Layers, Trophy, BarChart2, Download, TrendingUp,
     Flame, LineChart as LineChartIcon, SplitSquareVertical, Search,
-    Copy, GitCompare, PlayCircle, Calendar, Clock, ShieldCheck
+    Copy, GitCompare, PlayCircle, Calendar, Clock, ShieldCheck, Rocket
 } from 'lucide-react';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell
@@ -12,6 +12,7 @@ import UnderwaterChart from '@/components/features/backtest/UnderwaterChart';
 import EquityChart from '@/components/features/backtest/EquityChart';
 import MonthlyReturnsHeatmap from '@/components/features/backtest/MonthlyReturnsHeatmap';
 import ParameterHeatmap from '@/components/features/backtest/ParameterHeatmap';
+import InfoTooltip from '@/components/common/InfoTooltip';
 import MonteCarloCard from './MonteCarloCard';
 import { BacktestResult, ClosedTrade } from '@/types';
 import { downloadBacktestReportApi } from '@/services/backtester';
@@ -61,7 +62,8 @@ const MetricCard: React.FC<{
     suffix?: string;
     positive?: boolean;
     subtext?: string;
-}> = ({ label, value, decimals = 2, prefix = '', suffix = '', positive, subtext }) => {
+    tooltip?: string;
+}> = ({ label, value, decimals = 2, prefix = '', suffix = '', positive, subtext, tooltip }) => {
     const numericValue = typeof value === 'number' ? value : parseFloat(value as string);
     const isPositive = positive !== undefined ? positive : numericValue >= 0;
     const colorClass = positive !== undefined
@@ -70,7 +72,10 @@ const MetricCard: React.FC<{
 
     return (
         <div className="bg-white dark:bg-[#0A0A0A] p-3.5 rounded-xl border border-slate-200 dark:border-[#1F1F1F]">
-            <p className="text-[10px] text-slate-500 uppercase font-bold tracking-wider mb-1">{label}</p>
+            <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider mb-1 flex items-center">
+                <span>{label}</span>
+                {tooltip && <InfoTooltip text={tooltip} />}
+            </div>
             <p className={`text-lg font-bold font-mono tabular-nums ${colorClass}`}>
                 {typeof value === 'number'
                     ? <AnimatedNumber value={value} decimals={decimals} prefix={prefix} suffix={suffix} />
@@ -146,6 +151,7 @@ interface ResultsPanelProps {
     onPinToCompare?: (res: BacktestResult) => void;
     isPinnedForCompare?: boolean;
     onCopyConfig?: () => void;
+    onDeployToBotLab?: (mode: 'paper' | 'live') => void;
 }
 
 export const ResultsPanel: React.FC<ResultsPanelProps> = ({
@@ -157,9 +163,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     onPinToCompare,
     isPinnedForCompare,
     onCopyConfig,
+    onDeployToBotLab,
 }) => {
     const { showToast } = useToast();
     const { isPhoneMobileUI } = useDeviceProfile();
+    const chartDeckRef = useRef<HTMLDivElement | null>(null);
     const [isDownloading, setIsDownloading] = useState(false);
     const [chartView, setChartView] = useState<'split' | 'price' | 'equity' | 'drawdown'>('split');
     const [focusedTrade, setFocusedTrade] = useState<ClosedTrade | null>(null);
@@ -236,6 +244,18 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                     : typeof d.name === 'number'
                         ? d.name
                         : Math.floor(new Date(d.name).getTime() / 1000),
+            value: Number(d.value),
+        }));
+    }, [singleResult]);
+
+    const normalizedBenchmark = useMemo(() => {
+        if (!singleResult || Array.isArray(singleResult)) return [];
+        const raw =
+            (Array.isArray(singleResult.benchmark_equity_curve) && singleResult.benchmark_equity_curve.length > 0
+                ? singleResult.benchmark_equity_curve
+                : singleResult.benchmark_curve) || [];
+        return raw.map((d: any) => ({
+            time: Number(d.time),
             value: Number(d.value),
         }));
     }, [singleResult]);
@@ -418,11 +438,36 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     const initCash = safeNum(singleResult.initial_cash, 0);
     const netProfit = safeNum(ta?.net_profit, finalVal - initCash);
 
+    const benchmarkReturnPct = useMemo(() => {
+        if (singleResult.benchmark_return_pct !== undefined && Number.isFinite(Number(singleResult.benchmark_return_pct))) {
+            return Number(singleResult.benchmark_return_pct);
+        }
+        if (normalizedBenchmark.length > 1 && normalizedBenchmark[0].value > 0) {
+            return (
+                ((normalizedBenchmark[normalizedBenchmark.length - 1].value - normalizedBenchmark[0].value) /
+                    normalizedBenchmark[0].value) *
+                100
+            );
+        }
+        return null;
+    }, [singleResult.benchmark_return_pct, normalizedBenchmark]);
+
+    const alphaPct = useMemo(() => {
+        if (singleResult.alpha_pct !== undefined && Number.isFinite(Number(singleResult.alpha_pct))) {
+            return Number(singleResult.alpha_pct);
+        }
+        return benchmarkReturnPct !== null ? profitPct - benchmarkReturnPct : null;
+    }, [singleResult.alpha_pct, benchmarkReturnPct, profitPct]);
+
     const handleInspectTrade = (trade: ClosedTrade) => {
         setFocusedTrade(trade);
         if (chartView === 'equity' || chartView === 'drawdown') {
             setChartView('split');
         }
+        setResultsTab('overview');
+        requestAnimationFrame(() => {
+            chartDeckRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
     };
 
     const availableAnalyticsTabs = [
@@ -489,6 +534,27 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                         </button>
                     )}
 
+                    {onDeployToBotLab && (
+                        <div className="inline-flex items-center rounded-lg overflow-hidden border border-emerald-500/40 bg-emerald-500/10">
+                            <button
+                                type="button"
+                                onClick={() => onDeployToBotLab('paper')}
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold text-emerald-500 hover:bg-emerald-500 hover:text-white transition-colors"
+                                title="Prefill and deploy this strategy in BotLab (Paper Trading)"
+                            >
+                                <Rocket size={13} /> Deploy to BotLab
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onDeployToBotLab('live')}
+                                className="px-2 py-1.5 text-[10px] font-mono font-bold uppercase border-l border-emerald-500/30 text-amber-400 hover:bg-amber-500 hover:text-black transition-colors"
+                                title="Deploy directly in Live Trading mode"
+                            >
+                                Live
+                            </button>
+                        </div>
+                    )}
+
                     {(taskId || singleResult.report_file) && (
                         <button
                             onClick={handleDownloadReport}
@@ -503,7 +569,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
             </div>
 
             {/* TOP PANE: Unified Chart Deck */}
-            <div className={`bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl ${isPhoneMobileUI ? 'p-2.5' : 'p-3'} space-y-3`}>
+            <div ref={chartDeckRef} className={`bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] rounded-xl ${isPhoneMobileUI ? 'p-2.5' : 'p-3'} space-y-3`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex max-w-full overflow-x-auto hide-scrollbar bg-slate-100 dark:bg-[#111] p-1 rounded-lg border border-slate-200 dark:border-[#1F1F1F]">
                         {[
@@ -551,7 +617,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                             <EquityChart
                                 data={normalizedEquity}
-                                benchmarkData={singleResult.benchmark_curve || []}
+                                benchmarkData={normalizedBenchmark}
                                 height={isPhoneMobileUI ? 160 : 190}
                             />
                             <UnderwaterChart data={underwaterData} height={isPhoneMobileUI ? 150 : 190} />
@@ -573,7 +639,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                 {chartView === 'equity' && (
                     <EquityChart
                         data={normalizedEquity}
-                        benchmarkData={singleResult.benchmark_curve || []}
+                        benchmarkData={normalizedBenchmark}
                         height={isPhoneMobileUI ? 260 : 400}
                     />
                 )}
@@ -602,20 +668,83 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                 {/* OVERVIEW TAB */}
                 {currentAnalyticsTab === 'overview' && (
                     <div className="p-4 space-y-5 animate-fade-in">
-                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
-                            <MetricCard label="Net P&L" value={netProfit} prefix="$" positive={netProfit >= 0} subtext={`Final: $${finalVal.toLocaleString()}`} />
-                            <MetricCard label="CAGR" value={safeNum(adv?.cagr)} suffix="%" positive={safeNum(adv?.cagr) >= 0} />
-                            <MetricCard label="Sharpe" value={safeNum(singleResult.sharpeRatio ?? adv?.sharpe)} positive={safeNum(singleResult.sharpeRatio ?? adv?.sharpe) >= 1} />
-                            <MetricCard label="Sortino" value={safeNum(adv?.sortino)} positive={safeNum(adv?.sortino) >= 1} />
-                            <MetricCard label="Max Drawdown" value={-Math.abs(safeNum(singleResult.maxDrawdown ?? adv?.max_drawdown))} suffix="%" positive={false} />
-                            <MetricCard label="Profit Factor" value={safeNum(adv?.profit_factor)} positive={safeNum(adv?.profit_factor) >= 1.2} />
-                            <MetricCard label="Win Rate" value={safeNum(singleResult.winRate ?? ta?.win_rate ?? adv?.win_rate)} suffix="%" />
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+                            <MetricCard
+                                label="Net P&L"
+                                value={netProfit}
+                                prefix="$"
+                                positive={netProfit >= 0}
+                                subtext={`Final: $${finalVal.toLocaleString()}`}
+                            />
+                            <MetricCard
+                                label="Alpha vs HODL"
+                                value={alphaPct !== null ? alphaPct : '-'}
+                                prefix={alphaPct !== null && alphaPct > 0 ? '+' : ''}
+                                suffix={alphaPct !== null ? '%' : ''}
+                                positive={alphaPct !== null ? alphaPct >= 0 : undefined}
+                                subtext={
+                                    benchmarkReturnPct !== null
+                                        ? `Buy & Hold: ${benchmarkReturnPct >= 0 ? '+' : ''}${benchmarkReturnPct.toFixed(2)}%`
+                                        : 'No benchmark curve'
+                                }
+                                tooltip="Excess return of your strategy compared to simply buying and holding the asset over the same period."
+                            />
+                            <MetricCard
+                                label="Buy & Hold"
+                                value={benchmarkReturnPct !== null ? benchmarkReturnPct : '-'}
+                                prefix={benchmarkReturnPct !== null && benchmarkReturnPct > 0 ? '+' : ''}
+                                suffix={benchmarkReturnPct !== null ? '%' : ''}
+                                positive={benchmarkReturnPct !== null ? benchmarkReturnPct >= 0 : undefined}
+                                subtext="Passive HODL return"
+                                tooltip="Return achieved by buying the asset on bar 1 and holding until the end of the backtest."
+                            />
+                            <MetricCard
+                                label="Sharpe"
+                                value={safeNum(singleResult.sharpeRatio ?? adv?.sharpe)}
+                                positive={safeNum(singleResult.sharpeRatio ?? adv?.sharpe) >= 1}
+                                subtext={`Calmar: ${safeNum(adv?.calmar).toFixed(2)}`}
+                                tooltip="Risk-adjusted return per unit of total volatility. >1.0 is solid; >2.0 is institutional grade."
+                            />
+                            <MetricCard
+                                label="Sortino"
+                                value={safeNum(adv?.sortino)}
+                                positive={safeNum(adv?.sortino) >= 1}
+                                subtext={`CAGR: ${safeNum(adv?.cagr).toFixed(2)}%`}
+                                tooltip="Like Sharpe, but penalizes only downside volatility instead of upside gains."
+                            />
+                            <MetricCard
+                                label="Max Drawdown"
+                                value={-Math.abs(safeNum(singleResult.maxDrawdown ?? adv?.max_drawdown))}
+                                suffix="%"
+                                positive={false}
+                                tooltip="Largest peak-to-trough percentage drop in equity experienced during the simulation."
+                            />
+                            <MetricCard
+                                label="Profit Factor"
+                                value={safeNum(adv?.profit_factor)}
+                                positive={safeNum(adv?.profit_factor) >= 1.2}
+                                tooltip="Gross winning profits divided by gross losing losses. Above 1.5 indicates a healthy edge."
+                            />
+                            <MetricCard
+                                label="Win Rate"
+                                value={safeNum(singleResult.winRate ?? ta?.win_rate ?? adv?.win_rate)}
+                                suffix="%"
+                                subtext={`${singleResult.total_trades ?? 0} closed trades`}
+                            />
                             <MetricCard
                                 label="Expectancy"
                                 value={safeNum(breakdown?.expectancy ?? adv?.expectancy)}
                                 prefix="$"
                                 positive={safeNum(breakdown?.expectancy ?? adv?.expectancy) >= 0}
                                 subtext={breakdown ? `SQN: ${safeNum(breakdown.sqn).toFixed(2)}` : undefined}
+                                tooltip="Average expected net dollar profit per trade based on win rate, average win, and average loss."
+                            />
+                            <MetricCard
+                                label="SQN / Calmar"
+                                value={safeNum(breakdown?.sqn ?? adv?.calmar)}
+                                positive={safeNum(breakdown?.sqn ?? adv?.calmar) >= 1.5}
+                                subtext={`Calmar: ${safeNum(adv?.calmar).toFixed(2)}`}
+                                tooltip="System Quality Number (SQN) measures trade consistency & expectancy; Calmar equals CAGR divided by Max Drawdown."
                             />
                         </div>
 

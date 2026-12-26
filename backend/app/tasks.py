@@ -117,7 +117,7 @@ def sync_sentiment_analysis_heavy(symbol: str, enable_ner: bool, model: str):
 
     return loop.run_until_complete(_run())
 
-def publish_task_status(task_type, task_id, status, progress, data=None, user_id=None):
+def publish_task_status(task_type, task_id, status, progress, data=None, user_id=None, stage=None):
     try:
         r = utils.get_redis_client()
         resolved_uid = user_id
@@ -135,6 +135,8 @@ def publish_task_status(task_type, task_id, status, progress, data=None, user_id
             "data": data,
             "user_id": resolved_uid,
         }
+        if stage is not None:
+            message["stage"] = stage
         r.publish("task_updates", json.dumps(message, default=str))
         # Mirror key background job milestones into the owning user's dedicated live logs
         if resolved_uid is not None:
@@ -259,24 +261,54 @@ def _parse_iso_dt_safe(val):
 
 @celery_app.task(bind=True, soft_time_limit=300, time_limit=360)
 def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, initial_cash: float, params: dict, start_date: str = None, end_date: str = None, custom_data_file: str = None, commission: float = 0.001, slippage: float = 0.0, leverage: float = 1.0, secondary_timeframe: str = None, stop_loss: float = 0.0, take_profit: float = 0.0, trailing_stop: float = 0.0, indicator_id: int = None, position_sizing: str = "percent", position_size_value: float = 90.0, direction: str = "both", user_id: int = None):
-    from app.services.backtest_engine import BacktestEngine, sanitize_json_value
+    import os
+    from app.services.backtest_engine import (
+        BacktestEngine,
+        compress_backtest_snapshot,
+        sanitize_json_value,
+    )
     from app.services.report_generator import generate_report
     db = _new_db()
     engine = BacktestEngine()
-    
+
+    _STAGE_LABELS = {
+        "queued": "Queued...",
+        "loading_data": "Loading market data...",
+        "executing": "Running strategy engine...",
+        "sandbox_executing": "Running strategy in isolated sandbox...",
+        "analyzing": "Computing analytics & report...",
+        "completed": "Completed",
+        "failed": "Failed",
+    }
+
     last_percent = -1
+    current_stage = "loading_data"
+
+    def on_stage(stage: str, pct=None):
+        nonlocal current_stage, last_percent
+        current_stage = stage
+        resolved_pct = int(pct) if pct is not None else max(0, last_percent)
+        last_percent = max(last_percent, resolved_pct)
+        label = _STAGE_LABELS.get(stage, "Running Strategy...")
+        self.update_state(
+            state='PROGRESS',
+            meta={'percent': resolved_pct, 'status': label, 'stage': stage}
+        )
+        publish_task_status('BACKTEST', self.request.id, 'processing', resolved_pct, user_id=user_id, stage=stage)
+
     def on_progress(percent):
         nonlocal last_percent
         if percent != last_percent:
             last_percent = percent
+            label = _STAGE_LABELS.get(current_stage, 'Running Strategy...')
             self.update_state(
                 state='PROGRESS',
-                meta={'percent': percent, 'status': 'Running Strategy...'}
+                meta={'percent': percent, 'status': label, 'stage': current_stage}
             )
-            publish_task_status('BACKTEST', self.request.id, 'processing', percent, user_id=user_id)
+            publish_task_status('BACKTEST', self.request.id, 'processing', percent, user_id=user_id, stage=current_stage)
 
     try:
-        publish_task_status('BACKTEST', self.request.id, 'processing', 0, user_id=user_id)
+        on_stage("loading_data", 5)
         result = engine.run(
             db=db,
             symbol=symbol,
@@ -288,6 +320,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
             end_date=end_date,
             custom_data_file=custom_data_file,
             progress_callback=on_progress,
+            stage_callback=on_stage,
             commission=commission,
             slippage=slippage,
             leverage=leverage,
@@ -305,6 +338,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
         is_ok = isinstance(result, dict) and result.get("status") == "success"
 
         if is_ok:
+            on_stage("analyzing", 92)
             if result.get("daily_returns"):
                 report_path = generate_report(
                     self.request.id,
@@ -321,6 +355,11 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
                 try:
                     from app.models.backtest import Backtest
                     adv = result.get("advanced_metrics") or {}
+                    snapshot_blob = None
+                    try:
+                        snapshot_blob = compress_backtest_snapshot(result)
+                    except Exception as snap_err:
+                        print(f"⚠️ Backtest snapshot compression failed: {snap_err}")
                     rec = Backtest(
                         owner_id=user_id,
                         strategy=strategy_name,
@@ -336,6 +375,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
                         sharpe_ratio=float(adv.get("sharpe") or 0),
                         status="COMPLETED",
                         task_id=self.request.id,
+                        result_snapshot_gz=snapshot_blob,
                     )
                     db.add(rec)
                     db.commit()
@@ -370,9 +410,9 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
 
         print_pretty_result(result)
         if is_ok:
-            publish_task_status('BACKTEST', self.request.id, 'completed', 100, result, user_id=user_id)
+            publish_task_status('BACKTEST', self.request.id, 'completed', 100, result, user_id=user_id, stage='completed')
         else:
-            publish_task_status('BACKTEST', self.request.id, 'failed', 0, result, user_id=user_id)
+            publish_task_status('BACKTEST', self.request.id, 'failed', 0, result, user_id=user_id, stage='failed')
 
         profit_pct = result.get("profit_percent", 0)
         _emit_backtest_notification(
@@ -393,7 +433,7 @@ def run_backtest_task(self, symbol: str, timeframe: str, strategy_name: str, ini
         import traceback
         print(f"❌ Backtest Error Traceback:\n{traceback.format_exc()}", flush=True)
         err_payload = {"status": "error", "error": str(e), "message": str(e)}
-        publish_task_status('BACKTEST', self.request.id, 'failed', 0, err_payload, user_id=user_id)
+        publish_task_status('BACKTEST', self.request.id, 'failed', 0, err_payload, user_id=user_id, stage='failed')
         _emit_backtest_notification(
             user_id=user_id,
             title=f"Backtest Failed: {symbol}",

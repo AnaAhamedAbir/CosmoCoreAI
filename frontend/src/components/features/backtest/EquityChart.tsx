@@ -199,13 +199,14 @@ const EquityChart: React.FC<EquityChartProps> = ({
                         <button
                             type="button"
                             onClick={() => setShowBenchmark((v) => !v)}
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
                                 showBenchmark
-                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                                    : 'text-slate-500 border-[#1F1F1F] hover:text-slate-300'
+                                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/40'
+                                    : 'text-slate-500 border-slate-200 dark:border-[#1F1F1F] hover:text-slate-300'
                             }`}
                         >
-                            Buy &amp; Hold
+                            <span className="w-2.5 h-0.5 border-t-2 border-dashed border-amber-400 inline-block" />
+                            vs Buy &amp; Hold
                         </button>
                     )}
                     <button
@@ -214,7 +215,7 @@ const EquityChart: React.FC<EquityChartProps> = ({
                         className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
                             isLogScale
                                 ? 'bg-blue-500/15 text-blue-400 border-blue-500/40'
-                                : 'text-slate-500 border-[#1F1F1F] hover:text-slate-300'
+                                : 'text-slate-500 border-slate-200 dark:border-[#1F1F1F] hover:text-slate-300'
                         }`}
                     >
                         {isLogScale ? 'LOG' : 'LIN'}

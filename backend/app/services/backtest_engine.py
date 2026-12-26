@@ -6,6 +6,7 @@ import random
 import itertools
 import logging
 import warnings
+import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 import backtrader as bt
@@ -35,6 +36,45 @@ market_service = MarketService()
 
 DATA_FEED_DIR = "app/data_feeds"
 MAX_GRID_COMBINATIONS = 500
+MAX_SNAPSHOT_CANDLES = 5000
+
+
+def compress_backtest_snapshot(result: Dict[str, Any], max_candles: int = MAX_SNAPSHOT_CANDLES) -> bytes:
+    """
+    Serialize and zlib-compress a sanitized backtest result for persistent DB storage.
+    Caps huge `candle_data` arrays (> max_candles) inside the DB copy only, preserving
+    full equity_curve, benchmark_equity_curve, closed_trades, trades_log, monte_carlo,
+    advanced_metrics, trade_analysis, sandboxed, report_file, and daily_returns.
+    """
+    snap = dict(result or {})
+    candles = snap.get("candle_data")
+    if isinstance(candles, list) and len(candles) > max_candles and max_candles >= 2:
+        n = len(candles)
+        # Evenly sample indices while preserving first and last candle
+        indices = np.linspace(0, n - 1, num=max_candles, dtype=int)
+        seen = set()
+        sampled = []
+        for idx in indices:
+            i = int(idx)
+            if i not in seen:
+                seen.add(i)
+                sampled.append(candles[i])
+        snap["candle_data"] = sampled
+    clean = sanitize_json_value(snap)
+    raw = json.dumps(clean, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    return zlib.compress(raw, level=6)
+
+
+def decompress_backtest_snapshot(blob: Optional[bytes]) -> Optional[Dict[str, Any]]:
+    """Decompress a persisted backtest snapshot blob back into a JSON-safe dict."""
+    if not blob:
+        return None
+    try:
+        raw = zlib.decompress(bytes(blob))
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
 
 # Backward-compatible aliases for deduplicated built-in strategies
 _LEGACY_STRATEGY_ALIASES = {
@@ -456,7 +496,15 @@ class BacktestEngine:
         direction: str = "both",
         df_data: pd.DataFrame = None,
         user_id: int = None,
+        stage_callback=None,
     ):
+        def _notify_stage(stage: str, pct: Optional[int] = None):
+            if stage_callback:
+                try:
+                    stage_callback(stage, pct)
+                except Exception:
+                    pass
+
         initial_cash = _safe_float(initial_cash, 0.0)
         if initial_cash <= 0:
             return _error_payload("initial_cash must be greater than 0.")
@@ -468,6 +516,7 @@ class BacktestEngine:
         base_timeframe = timeframe
         df = None
 
+        _notify_stage("loading_data", 5)
         if df_data is not None:
             df = df_data.copy()
             if not isinstance(df.index, pd.DatetimeIndex):
@@ -582,6 +631,7 @@ class BacktestEngine:
                     position_size_value=position_size_value,
                     direction=direction,
                     progress_callback=progress_callback,
+                    stage_callback=stage_callback,
                 )
 
             # 2. Trusted built-in library strategy (runs natively in-process)
@@ -633,6 +683,7 @@ class BacktestEngine:
         cerebro.addanalyzer(EquityAnalyzer, _name='equity_curve')
 
         start_value = cerebro.broker.getvalue()
+        _notify_stage("executing", 20)
         try:
             results = cerebro.run()
             first_strat = results[0]
@@ -648,6 +699,7 @@ class BacktestEngine:
                 )
             return _error_payload(f"Backtest execution failed: {str(e)}")
 
+        _notify_stage("analyzing", 85)
         end_value = _safe_float(cerebro.broker.getvalue(), start_value)
         profit_value = end_value - start_value
         profit_percent = round((profit_value / start_value) * 100.0, 2) if start_value > 0 else 0.0
@@ -698,7 +750,9 @@ class BacktestEngine:
         except Exception:
             daily_returns_json = None
 
-        benchmark_curve = self._compute_benchmark_curve(df, initial_cash)
+        benchmark_equity_curve, benchmark_return_pct, alpha_pct = self._compute_benchmark_metrics(
+            df, initial_cash, profit_percent, equity_curve
+        )
         closed_trades, analytics_breakdown = self._extract_closed_trades_and_breakdown(
             first_strat, df, initial_cash, stop_loss
         )
@@ -713,6 +767,8 @@ class BacktestEngine:
             "leverage": leverage,
             "final_value": round(end_value, 2),
             "profit_percent": profit_percent,
+            "benchmark_return_pct": benchmark_return_pct,
+            "alpha_pct": alpha_pct,
             "total_candles": total_candles,
             "total_trades": detailed_trade_analysis.get('total_closed', 0),
             "advanced_metrics": qs_metrics["metrics"],
@@ -726,26 +782,67 @@ class BacktestEngine:
             "candle_data": chart_candles,
             "trade_analysis": detailed_trade_analysis,
             "equity_curve": equity_curve,
-            "benchmark_curve": benchmark_curve,
+            "benchmark_equity_curve": benchmark_equity_curve,
+            "benchmark_curve": benchmark_equity_curve,
             "daily_returns": daily_returns_json,
             "monte_carlo": monte_carlo_results,
         }
         return sanitize_json_value(payload)
 
-    def _compute_benchmark_curve(self, df: pd.DataFrame, initial_cash: float):
-        """Build a Buy & Hold equity curve aligned with candle timestamps."""
+    def _compute_benchmark_metrics(
+        self,
+        df: pd.DataFrame,
+        initial_cash: float,
+        profit_percent: float,
+        equity_curve: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[List[Dict[str, Any]], float, float]:
+        """
+        Compute Buy & Hold benchmark equity curve aligned to `equity_curve` timestamps
+        plus `benchmark_return_pct` and `alpha_pct = profit_percent - benchmark_return_pct`.
+        """
         try:
             if df is None or df.empty or 'close' not in df.columns:
-                return []
+                return [], 0.0, round(_safe_float(profit_percent, 0.0), 2)
             first_close = _safe_float(df['close'].iloc[0], 0.0)
+            last_close = _safe_float(df['close'].iloc[-1], 0.0)
             if first_close <= 0:
-                return []
+                return [], 0.0, round(_safe_float(profit_percent, 0.0), 2)
+
+            benchmark_return_pct = round(((last_close - first_close) / first_close) * 100.0, 2)
+            alpha_pct = round(_safe_float(profit_percent, 0.0) - benchmark_return_pct, 2)
             scale = initial_cash / first_close
-            times = (df.index.astype('int64') // 10**9).tolist()
-            closes = df['close'].tolist()
-            return [{"time": int(t), "value": round(_safe_float(c, 0.0) * scale, 2)} for t, c in zip(times, closes)]
+
+            ts_arr = (df.index.astype('int64') // 10**9).to_numpy()
+            close_arr = df['close'].to_numpy(dtype=float)
+
+            aligned_curve: List[Dict[str, Any]] = []
+            if equity_curve:
+                for pt in equity_curve:
+                    if not isinstance(pt, dict) or "time" not in pt:
+                        continue
+                    t = int(pt["time"])
+                    pos = int(np.searchsorted(ts_arr, t, side="right")) - 1
+                    pos = max(0, min(pos, len(close_arr) - 1))
+                    c_val = _safe_float(close_arr[pos], first_close)
+                    aligned_curve.append({"time": t, "value": round(c_val * scale, 2)})
+            else:
+                n = len(ts_arr)
+                step = max(1, n // 1000)
+                indices = list(range(0, n, step))
+                if indices and indices[-1] != n - 1:
+                    indices.append(n - 1)
+                for idx in indices:
+                    c_val = _safe_float(close_arr[idx], first_close)
+                    aligned_curve.append({"time": int(ts_arr[idx]), "value": round(c_val * scale, 2)})
+
+            return aligned_curve, benchmark_return_pct, alpha_pct
         except Exception:
-            return []
+            return [], 0.0, round(_safe_float(profit_percent, 0.0), 2)
+
+    def _compute_benchmark_curve(self, df: pd.DataFrame, initial_cash: float):
+        """Legacy helper: build Buy & Hold equity curve aligned with candle timestamps."""
+        curve, _, _ = self._compute_benchmark_metrics(df, initial_cash, 0.0, equity_curve=None)
+        return curve
 
     def _extract_closed_trades_and_breakdown(self, strategy, df: pd.DataFrame, initial_cash: float, stop_loss: float = 0.0):
         """Extract round-trip closed trades with MAE/MFE/R-multiple and session/streak breakdown."""
@@ -1846,8 +1943,14 @@ class BacktestEngine:
         position_size_value: float,
         direction: str,
         progress_callback=None,
+        stage_callback=None,
     ) -> Dict[str, Any]:
         """Execute a custom user Python strategy strictly inside the isolated sandbox microservice."""
+        if stage_callback:
+            try:
+                stage_callback("sandbox_executing", 25)
+            except Exception:
+                pass
         if progress_callback:
             try:
                 progress_callback(15)
@@ -1890,6 +1993,11 @@ class BacktestEngine:
             )
             return _error_payload(str(err_msg))
 
+        if stage_callback:
+            try:
+                stage_callback("analyzing", 85)
+            except Exception:
+                pass
         if progress_callback:
             try:
                 progress_callback(85)
@@ -1911,7 +2019,11 @@ class BacktestEngine:
 
         qs_metrics = self._calculate_metrics_from_returns(returns_series, trade_analysis=detailed_trade_analysis)
         monte_carlo_results = self.perform_monte_carlo_from_pnls(sb_res.get("trade_pnls") or [], initial_cash)
-        benchmark_curve = self._compute_benchmark_curve(df, initial_cash)
+        equity_curve = sb_res.get("equity_curve") or [{"time": int(df.index[0].timestamp()), "value": round(initial_cash, 2)}]
+        profit_percent = round(_safe_float(sb_res.get("profit_percent"), 0.0), 2)
+        benchmark_equity_curve, benchmark_return_pct, alpha_pct = self._compute_benchmark_metrics(
+            df, initial_cash, profit_percent, equity_curve
+        )
 
         if progress_callback:
             try:
@@ -1928,7 +2040,9 @@ class BacktestEngine:
             "initial_cash": initial_cash,
             "leverage": leverage,
             "final_value": round(_safe_float(sb_res.get("final_value"), initial_cash), 2),
-            "profit_percent": round(_safe_float(sb_res.get("profit_percent"), 0.0), 2),
+            "profit_percent": profit_percent,
+            "benchmark_return_pct": benchmark_return_pct,
+            "alpha_pct": alpha_pct,
             "total_candles": len(df),
             "total_trades": int(detailed_trade_analysis.get("total_closed", sb_res.get("total_trades", 0)) or 0),
             "advanced_metrics": qs_metrics["metrics"],
@@ -1941,8 +2055,9 @@ class BacktestEngine:
             "analytics_breakdown": sb_res.get("analytics_breakdown") or {},
             "candle_data": chart_candles,
             "trade_analysis": detailed_trade_analysis,
-            "equity_curve": sb_res.get("equity_curve") or [{"time": int(df.index[0].timestamp()), "value": round(initial_cash, 2)}],
-            "benchmark_curve": benchmark_curve,
+            "equity_curve": equity_curve,
+            "benchmark_equity_curve": benchmark_equity_curve,
+            "benchmark_curve": benchmark_equity_curve,
             "daily_returns": daily_returns_json,
             "monte_carlo": monte_carlo_results,
         }

@@ -216,6 +216,7 @@ async def subscribe_to_task_updates():
                             data=data.get("data"),
                             features=data.get("features", []),
                             user_id=data.get("user_id"),
+                            stage=data.get("stage"),
                         )
                     except Exception as e:
                         print(f"Task Update Forward Error: {e}")

@@ -180,6 +180,28 @@ export interface BacktestHistoryItem {
   sharpe_ratio: number;
   status: string;
   created_at?: string | null;
+  has_snapshot?: boolean;
+}
+
+export interface BacktestQuotaStatus {
+  plan_tier: 'free' | 'pro' | 'enterprise' | string;
+  is_superuser: boolean;
+  daily_limit: number | null;
+  used_today: number;
+  remaining_today: number | null;
+  unlimited: boolean;
+  custom_python_enabled: boolean;
+  max_grid_combinations: number;
+  reset_at_utc?: string | null;
+}
+
+export interface CustomStrategyItem {
+  name: string;
+  strategy_key: string;
+  filename: string;
+  size_bytes: number;
+  updated_at: string;
+  code_preview?: string;
 }
 
 // 1. নতুন ইন্টারফেস যোগ করুন
@@ -231,6 +253,9 @@ export interface BacktestResult {
   trade_analysis?: TradeAnalysisMetrics;
   equity_curve?: { time?: number; name?: string; value: number }[]; // ✅ Updated for Recharts & Lightweight Charts
   benchmark_curve?: { time: number; value: number }[];
+  benchmark_equity_curve?: { time: number; value: number }[];
+  benchmark_return_pct?: number;
+  alpha_pct?: number;
   closed_trades?: ClosedTrade[];
   analytics_breakdown?: AnalyticsBreakdown;
 

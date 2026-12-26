@@ -41,13 +41,29 @@ const getInitialParams = (strategy: string): StrategyParams => {
     }
 };
 
+export interface BotLabDeployDraft {
+    symbol?: string;
+    exchange?: string;
+    strategy?: string;
+    timeframe?: string;
+    params?: Record<string, any>;
+    leverage?: number;
+    stop_loss?: number;
+    take_profit?: number;
+    trailing_stop?: number;
+    direction?: string;
+    initial_cash?: number;
+    is_paper_trading?: boolean;
+}
+
 interface BotLabModalProps {
     isOpen: boolean;
     onClose: () => void;
     onSuccess: () => void;
+    initialDraft?: BotLabDeployDraft | null;
 }
 
-const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess }) => {
+const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess, initialDraft }) => {
     const { showToast } = useToast();
     const { isPhoneMobileUI } = useDeviceProfile();
     const { apiKeys } = useSettings();
@@ -110,8 +126,62 @@ const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess })
     const updateScalp = (key: string, value: any) => setScalpConfig(prev => ({ ...prev, [key]: value }));
     const [feeRate, setFeeRate] = useState(0.1);
     const [isPaperTrading, setIsPaperTrading] = useState(true);
+    const pendingDraftSymbolRef = React.useRef<string | null>(null);
+
+    const strategyOptions = useMemo(() => {
+        if (strategy && !STRATEGY_OPTIONS.some((opt) => opt.value === strategy)) {
+            return [{ value: strategy, label: `${strategy} (From Backtester)` }, ...STRATEGY_OPTIONS];
+        }
+        return STRATEGY_OPTIONS;
+    }, [strategy]);
 
     const availableApiKeys = useMemo(() => apiKeys.filter(k => k.isEnabled), [apiKeys]);
+
+    // Prefill form when opened via Backtester "Deploy to BotLab" draft handoff
+    useEffect(() => {
+        if (!isOpen || !initialDraft) return;
+        const sym = initialDraft.symbol || 'BTC/USDT';
+        const strat = initialDraft.strategy || 'RSI Strategy';
+        const tf = initialDraft.timeframe || '1h';
+        setBotName(`${sym.split('/')[0]} ${strat}`.slice(0, 48));
+        setDescription(`Deployed from Quant Backtester (${strat} on ${sym} ${tf})`);
+        if (initialDraft.exchange) setExchange(initialDraft.exchange);
+        if (initialDraft.symbol) {
+            pendingDraftSymbolRef.current = initialDraft.symbol;
+            setAssetPair(initialDraft.symbol);
+        }
+        setTimeframe(tf);
+        setStrategy(strat);
+        if (initialDraft.params && typeof initialDraft.params === 'object') {
+            setStrategyParams((prev) => ({ ...prev, ...initialDraft.params } as StrategyParams));
+        }
+        const lev = Number(initialDraft.leverage || 1);
+        if (lev > 1) {
+            setDeploymentTarget('Futures');
+            setLeverage(lev);
+        } else {
+            setDeploymentTarget('Spot');
+            setLeverage(1);
+        }
+        if (initialDraft.initial_cash && Number(initialDraft.initial_cash) > 0) {
+            setTradeValue(String(Math.min(Number(initialDraft.initial_cash), 1000)));
+        }
+        setRiskParams((prev) => ({
+            ...prev,
+            stopLoss: Number(initialDraft.stop_loss ?? prev.stopLoss) || prev.stopLoss,
+            takeProfit: Number(initialDraft.take_profit ?? prev.takeProfit) || prev.takeProfit,
+        }));
+        if (initialDraft.trailing_stop && Number(initialDraft.trailing_stop) > 0) {
+            setAdvanced((prev) => ({
+                ...prev,
+                trailingSl: true,
+                trailingSlVal: Number(initialDraft.trailing_stop) / 100,
+            }));
+        }
+        if (typeof initialDraft.is_paper_trading === 'boolean') {
+            setIsPaperTrading(initialDraft.is_paper_trading);
+        }
+    }, [isOpen, initialDraft]);
 
     useEffect(() => {
         if (isOpen) {
@@ -137,7 +207,13 @@ const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess })
                 try {
                     const pairs = await marketDataService.getExchangePairs(exchange);
                     setAvailablePairs(pairs);
-                    if (pairs.length > 0) setAssetPair(pairs[0]);
+                    const draftSym = pendingDraftSymbolRef.current;
+                    if (draftSym && pairs.includes(draftSym)) {
+                        setAssetPair(draftSym);
+                        pendingDraftSymbolRef.current = null;
+                    } else if (pairs.length > 0 && !pairs.includes(assetPair)) {
+                        setAssetPair(pairs[0]);
+                    }
                 } catch (error) {
                     console.error("Failed to load pairs", error);
                 } finally {
@@ -149,8 +225,11 @@ const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess })
     }, [exchange]);
 
     useEffect(() => {
+        if (initialDraft?.strategy && strategy === initialDraft.strategy && initialDraft.params && Object.keys(initialDraft.params).length > 0) {
+            return;
+        }
         setStrategyParams(getInitialParams(strategy));
-    }, [strategy]);
+    }, [strategy, initialDraft]);
 
     const addPartialTP = () => {
         const target = Number(newTP.target);
@@ -395,7 +474,7 @@ const BotLabModal: React.FC<BotLabModalProps> = ({ isOpen, onClose, onSuccess })
                                         <div>
                                             <label className={labelClasses}>Strategy Core</label>
                                             <select className={inputClasses} value={strategy} onChange={e => setStrategy(e.target.value)}>
-                                                {STRATEGY_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                                                {strategyOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                                             </select>
                                         </div>
                                         <div>

@@ -12,6 +12,7 @@ import {
     Bar,
 } from 'recharts';
 import { ShieldAlert, ShieldCheck, Shuffle } from 'lucide-react';
+import InfoTooltip from '@/components/common/InfoTooltip';
 import { MonteCarloMetrics } from '../../../../types';
 
 interface MonteCarloCardProps {
@@ -66,8 +67,9 @@ const MonteCarloCard: React.FC<MonteCarloCardProps> = ({ metrics }) => {
                         <Shuffle size={16} />
                     </div>
                     <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center">
                             Monte Carlo Sequence Risk Analysis
+                            <InfoTooltip text="Bootstraps your net trade returns across 1,000 randomized paths to stress-test drawdowns and sequence risk." />
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                             {simulations.toLocaleString()} bootstrap trade-path simulations
@@ -104,7 +106,10 @@ const MonteCarloCard: React.FC<MonteCarloCardProps> = ({ metrics }) => {
                     <p className="text-lg font-mono font-bold text-rose-500 mt-0.5">{worstDD95.toFixed(2)}%</p>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111] border border-slate-200 dark:border-[#1F1F1F]">
-                    <p className="text-[10px] font-bold uppercase text-slate-500">Worst 5% Equity</p>
+                    <p className="text-[10px] font-bold uppercase text-slate-500 flex items-center">
+                        VaR 95% Equity
+                        <InfoTooltip text="5th-percentile ending equity (Value at Risk 95%): 95% of simulated runs finished above this value." />
+                    </p>
                     <p className="text-lg font-mono font-bold text-amber-400 mt-0.5">${worstEq95.toLocaleString()}</p>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111] border border-slate-200 dark:border-[#1F1F1F]">

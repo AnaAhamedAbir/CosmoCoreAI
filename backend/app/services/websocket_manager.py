@@ -70,6 +70,7 @@ class ConnectionManager:
         data: dict = None,
         features: list = None,
         user_id: int = None,
+        stage: str = None,
     ):
         """Unified method to broadcast task status to the owning user's channel (fallback: 'backtest')."""
         from app.core.task_ownership import resolve_user_channel
@@ -82,6 +83,8 @@ class ConnectionManager:
             "payload": data,        # Result data (optional)
             "features": features or []
         }
+        if stage is not None:
+            message["stage"] = stage
 
         target_channel = resolve_user_channel(user_id)
         await self.broadcast(message, target_channel)

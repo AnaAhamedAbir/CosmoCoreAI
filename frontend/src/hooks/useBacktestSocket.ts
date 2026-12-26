@@ -5,6 +5,7 @@ export interface SocketMessage {
     type?: 'BACKTEST' | 'DOWNLOAD' | 'OPTIMIZE' | 'BATCH' | 'WFA' | 'Task' | string;
     task_id?: string;
     status?: string;
+    stage?: string;
     progress?: number;
     payload?: any;
     data?: any;

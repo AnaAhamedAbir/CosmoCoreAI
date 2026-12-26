@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useBacktest } from '@/context/BacktestContext';
 import { useToast } from '@/context/ToastContext';
 import { MOCK_STRATEGY_PARAMS } from '@/constants';
@@ -12,18 +13,22 @@ import {
     revokeBacktestTask,
     uploadBacktestDataFile,
     fetchBacktestHistory,
+    fetchBacktestQuota,
+    fetchHistorySnapshot,
     getBacktestStatus,
 } from '@/services/backtester';
 import { indicatorService } from '@/services/indicatorService';
-import { SavedIndicator, BacktestResult, BacktestHistoryItem } from '@/types';
+import { SavedIndicator, BacktestResult, BacktestHistoryItem, BacktestQuotaStatus } from '@/types';
 import { useMarketData } from './hooks/useMarketData';
-import { useBacktestExecution } from './hooks/useBacktestExecution';
+import { useBacktestExecution, type BacktestStage } from './hooks/useBacktestExecution';
 
 import { BacktestForm } from './components/BacktestForm';
 import { ResultsPanel } from './components/ResultsPanel';
 import { BatchResults } from './components/BatchResults';
 import { AIStrategyLab } from './components/AIStrategyLab';
 import { DownloadDataModal } from './components/DownloadDataModal';
+import { UpgradeProModal } from './components/UpgradeProModal';
+import { MyStrategiesModal } from './components/MyStrategiesModal';
 import { useDownloadData } from './hooks/useDownloadData';
 import { WalkForwardResults } from './components/WalkForwardResults';
 import { MobileBacktesterShell } from './components/MobileBacktesterShell';
@@ -32,9 +37,25 @@ import EquityChart from '@/components/features/backtest/EquityChart';
 
 import {
     PlayIcon, CodeIcon, Download, GitMerge, Square, LayoutGrid,
-    Layers, History, PanelLeftClose, PanelLeftOpen, GitCompare, X, Trash2, Sparkles, CheckSquare, AlertTriangle
+    Layers, History, PanelLeftClose, PanelLeftOpen, GitCompare, X, Trash2, Sparkles, CheckSquare, AlertTriangle,
+    Crown, Database, FolderCode, CheckCircle2, Rocket
 } from 'lucide-react';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
+
+const STAGE_STEPS: { id: string; label: string }[] = [
+    { id: 'queued', label: 'Queued' },
+    { id: 'loading_data', label: 'Market Data' },
+    { id: 'executing', label: 'Engine / Sandbox' },
+    { id: 'analyzing', label: 'Analytics & Report' },
+];
+
+const getActiveStageIndex = (stage: BacktestStage): number => {
+    if (stage === 'completed') return 4;
+    if (stage === 'analyzing') return 3;
+    if (stage === 'executing' || stage === 'sandbox_executing') return 2;
+    if (stage === 'loading_data') return 1;
+    return 0;
+};
 
 interface SavedRunSnapshot {
     runId: string;
@@ -108,9 +129,30 @@ const parseParamsFromCode = (code: string): Record<string, any> => {
 };
 
 export const BacktesterContainer: React.FC = () => {
+    const navigate = useNavigate();
     const { showToast } = useToast();
     const deviceProfile = useDeviceProfile();
     const isPhoneMobileUI = deviceProfile.isPhoneMobileUI;
+
+    const [quota, setQuota] = useState<BacktestQuotaStatus | null>(null);
+    const [upgradeModalState, setUpgradeModalState] = useState<{ open: boolean; reason: string | null }>({
+        open: false,
+        reason: null,
+    });
+    const [isMyStrategiesOpen, setIsMyStrategiesOpen] = useState(false);
+
+    const openUpgradeModal = useCallback((reason?: string) => {
+        setUpgradeModalState({ open: true, reason: reason || null });
+    }, []);
+
+    const loadQuota = useCallback(async () => {
+        try {
+            const q = await fetchBacktestQuota();
+            if (q && typeof q === 'object') setQuota(q);
+        } catch {
+            // Non-blocking
+        }
+    }, []);
 
     const {
         exchanges, markets, selectedExchange, setSelectedExchange,
@@ -130,7 +172,23 @@ export const BacktesterContainer: React.FC = () => {
         isConverting: isDlConverting,
     } = useDownloadData();
 
-    const { execute, markStopped, isLoading, progress, statusMessage, errorMessage, results: liveResults, taskId } = useBacktestExecution();
+    const {
+        execute,
+        markStopped,
+        isLoading,
+        progress,
+        stage,
+        elapsedSeconds,
+        statusMessage,
+        errorMessage,
+        results: liveResults,
+        taskId,
+    } = useBacktestExecution({
+        onQuotaExceeded: (detail) => openUpgradeModal(detail),
+        onSettled: () => {
+            void loadQuota();
+        },
+    });
     const {
         commission, setCommission,
         slippage, setSlippage,
@@ -281,7 +339,8 @@ export const BacktesterContainer: React.FC = () => {
     useEffect(() => {
         loadStrategies();
         loadDbHistory();
-    }, [loadStrategies, loadDbHistory]);
+        loadQuota();
+    }, [loadStrategies, loadDbHistory, loadQuota]);
 
     // Persist completed single runs into local snapshot history (fires ONLY when a new live result arrives)
     useEffect(() => {
@@ -453,6 +512,9 @@ export const BacktesterContainer: React.FC = () => {
         } catch (err: any) {
             const detail = err?.response?.data?.detail || 'Strategy upload failed.';
             showToast(String(detail), 'error');
+            if (err?.response?.status === 403) {
+                openUpgradeModal(String(detail));
+            }
         }
     };
 
@@ -481,6 +543,9 @@ export const BacktesterContainer: React.FC = () => {
         } catch (err: any) {
             const detail = err?.response?.data?.detail || 'Failed to save custom strategy.';
             showToast(String(detail), 'error');
+            if (err?.response?.status === 403) {
+                openUpgradeModal(String(detail));
+            }
         } finally {
             setIsSavingStrategy(false);
         }
@@ -691,7 +756,13 @@ export const BacktesterContainer: React.FC = () => {
     ]);
 
     // Ctrl+Enter / Cmd+Enter to run backtest (disabled while any modal/drawer is open)
-    const isAnyOverlayOpen = isDownloadModalOpen || isHistoryOpen || isCompareOpen || Boolean(selectedBatchResult);
+    const isAnyOverlayOpen =
+        isDownloadModalOpen ||
+        isHistoryOpen ||
+        isCompareOpen ||
+        isMyStrategiesOpen ||
+        upgradeModalState.open ||
+        Boolean(selectedBatchResult);
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeTab !== 'editor' && !isLoading && !isAnyOverlayOpen) {
@@ -702,6 +773,88 @@ export const BacktesterContainer: React.FC = () => {
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
     }, [onRun, activeTab, isLoading, isAnyOverlayOpen]);
+
+    const handleDeployToBotLab = useCallback(
+        (deployMode: 'paper' | 'live' = 'paper') => {
+            const activeSymbol = activeResults?.symbol || activeResults?.market || symbol;
+            const activeStrat = activeResults?.strategy || strategy;
+            const activeTf = activeResults?.timeframe || timeframe;
+            const draft = {
+                symbol: activeSymbol,
+                exchange: selectedExchange || 'binance',
+                strategy: activeStrat,
+                timeframe: activeTf,
+                params,
+                leverage: activeResults?.leverage ?? leverage,
+                stop_loss: enableRiskManagement ? (stopLoss || 0) : 0,
+                take_profit: enableRiskManagement ? (takeProfit || 0) : 0,
+                trailing_stop: enableRiskManagement ? (trailingStop || 0) : 0,
+                direction,
+                initial_cash: activeResults?.initial_cash ?? initialCash,
+                is_paper_trading: deployMode === 'paper',
+            };
+            try {
+                sessionStorage.setItem('cosmo_botlab_deploy_draft', JSON.stringify(draft));
+                showToast(`Preparing ${deployMode === 'paper' ? 'Paper' : 'Live'} BotLab deployment for ${activeStrat}...`, 'info');
+                navigate('/bot-lab');
+            } catch {
+                showToast('Could not save deployment draft.', 'error');
+            }
+        },
+        [
+            activeResults, symbol, strategy, timeframe, selectedExchange, params, leverage,
+            enableRiskManagement, stopLoss, takeProfit, trailingStop, direction, initialCash,
+            navigate, showToast,
+        ]
+    );
+
+    const handleRunDemoBacktest = useCallback(() => {
+        const demoStrategy = strategies.includes('EMA Crossover') ? 'EMA Crossover' : strategies[0] || strategy || 'EMA Crossover';
+        const demoSymbol = markets.includes('BTC/USDT') ? 'BTC/USDT' : symbol || 'BTC/USDT';
+        const demoStart = getDefaultStartDate(90);
+        const demoEnd = formatLocalDateISO(new Date());
+
+        setDataSource('database');
+        setSymbol(demoSymbol);
+        setStrategy(demoStrategy);
+        setTimeframe('1h');
+        setStartDate(demoStart);
+        setEndDate(demoEnd);
+        setLeverage(1);
+        setStopLoss(2.0);
+        setTakeProfit(6.0);
+        setEnableRiskManagement(true);
+        setActiveTabState('single');
+        setMode('backtest');
+        setLoadedSnapshotResult(null);
+        setLoadedSnapshotTaskId(null);
+
+        execute(
+            {
+                symbol: demoSymbol,
+                timeframe: '1h',
+                strategy: demoStrategy,
+                initial_cash: initialCash || 10000,
+                params: {},
+                start_date: demoStart,
+                end_date: demoEnd,
+                commission,
+                slippage,
+                leverage: 1,
+                stop_loss: 2.0,
+                take_profit: 6.0,
+                trailing_stop: 0,
+                position_sizing: positionSizing,
+                position_size_value: positionSizeValue,
+                direction: 'both',
+            },
+            'backtest'
+        );
+    }, [
+        strategies, strategy, markets, symbol, initialCash, commission, slippage,
+        positionSizing, positionSizeValue, setSymbol, setLeverage, setStopLoss,
+        setTakeProfit, execute,
+    ]);
 
     const handleApplyParamsAndRun = (nextParams: Record<string, any>) => {
         setParams((prev) => ({ ...prev, ...nextParams }));
@@ -781,6 +934,21 @@ export const BacktesterContainer: React.FC = () => {
             return true;
         }
         if (!h.task_id) return false;
+        try {
+            // Try persistent DB snapshot endpoint first (works even after 1h Redis expiry)
+            const snap = await fetchHistorySnapshot(h.task_id);
+            const resolved = snap?.result ?? snap;
+            if (resolved && resolved.status !== 'error' && !resolved.error) {
+                setLoadedSnapshotResult(resolved);
+                setLoadedSnapshotTaskId(h.task_id);
+                setActiveTabState('single');
+                setMode('backtest');
+                setIsHistoryOpen(false);
+                return true;
+            }
+        } catch {
+            // Fall back to Celery task status cache
+        }
         try {
             const st = await getBacktestStatus(h.task_id);
             if (st?.status === 'Completed' && st?.result && st.result.status !== 'error' && !st.result.error) {
@@ -863,6 +1031,18 @@ export const BacktesterContainer: React.FC = () => {
             selectedIndicatorId={selectedIndicatorId}
             setSelectedIndicatorId={setSelectedIndicatorId}
             onStrategyCreated={loadStrategies}
+            onOpenMyStrategies={() => setIsMyStrategiesOpen(true)}
+            onApplyQuickPreset={(preset) => {
+                setSymbol(preset.sym);
+                setTimeframe(preset.tf);
+                if (preset.strategy && strategies.includes(preset.strategy)) {
+                    setStrategy(preset.strategy);
+                }
+                setStopLoss(preset.sl);
+                setTakeProfit(preset.tp);
+                setLeverage(preset.lev);
+                showToast(`Loaded preset: ${preset.title}`, 'info');
+            }}
         />
     );
 
@@ -906,8 +1086,15 @@ export const BacktesterContainer: React.FC = () => {
                     strategy={strategy}
                     isLoading={isLoading}
                     progress={progress}
+                    stage={stage}
+                    elapsedSeconds={elapsedSeconds}
                     statusMessage={statusMessage}
                     errorMessage={errorMessage}
+                    quota={quota}
+                    onOpenUpgrade={openUpgradeModal}
+                    onOpenMyStrategies={() => setIsMyStrategiesOpen(true)}
+                    onDeployToBotLab={handleDeployToBotLab}
+                    onRunDemoBacktest={handleRunDemoBacktest}
                     activeResults={activeResults}
                     liveResultsVersion={liveResultsVersion}
                     resultsTab={resultsTab}
@@ -962,6 +1149,7 @@ export const BacktesterContainer: React.FC = () => {
                         setCustomStrategyName,
                         handleSaveCustomStrategy,
                         isSavingStrategy,
+                        onRequirePro: openUpgradeModal,
                     }}
                 />
             ) : (
@@ -1011,6 +1199,38 @@ export const BacktesterContainer: React.FC = () => {
 
                 {/* Right Utility Buttons */}
                 <div className="flex items-center gap-2">
+                    {quota && (
+                        <button
+                            type="button"
+                            onClick={() => !quota.unlimited && openUpgradeModal()}
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-colors ${
+                                quota.unlimited
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 cursor-default'
+                                    : (quota.remaining_today ?? 0) <= 1
+                                        ? 'bg-rose-500/10 border-rose-500/40 text-rose-400 hover:bg-rose-500/20'
+                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:bg-amber-500/20'
+                            }`}
+                            title={
+                                quota.unlimited
+                                    ? `Plan: ${quota.plan_tier}`
+                                    : `Resets at ${quota.reset_at_utc ? new Date(quota.reset_at_utc).toLocaleTimeString() : 'UTC midnight'} — click to upgrade`
+                            }
+                        >
+                            <Crown size={12} />
+                            {quota.unlimited
+                                ? `Unlimited • ${quota.is_superuser ? 'Admin' : String(quota.plan_tier || 'Pro').replace(/^./, (c) => c.toUpperCase())}`
+                                : `${quota.remaining_today ?? 0} / ${quota.daily_limit ?? 0} ${String(quota.plan_tier || 'Free').replace(/^./, (c) => c.toUpperCase())} left`}
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => setIsMyStrategiesOpen(true)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#1F1F1F] hover:border-cyan-500/60 text-slate-700 dark:text-slate-300 hover:text-cyan-400 text-xs font-semibold transition-colors"
+                    >
+                        <FolderCode size={13} /> My Strategies
+                    </button>
+
                     {compareIds.length >= 2 && (
                         <button
                             onClick={() => setIsCompareOpen(true)}
@@ -1056,6 +1276,7 @@ export const BacktesterContainer: React.FC = () => {
                             setCustomStrategyName={setCustomStrategyName}
                             handleSaveCustomStrategy={handleSaveCustomStrategy}
                             isSavingStrategy={isSavingStrategy}
+                            onRequirePro={openUpgradeModal}
                         />
                     </div>
                 ) : (
@@ -1077,13 +1298,38 @@ export const BacktesterContainer: React.FC = () => {
                                     </div>
 
                                     {isLoading && (
-                                        <div className="w-full animate-fade-in">
-                                            <div className="flex justify-between text-[10px] text-blue-400 mb-1 font-mono uppercase font-bold">
+                                        <div className="w-full animate-fade-in space-y-2">
+                                            <div className="flex justify-between text-[10px] text-blue-400 font-mono uppercase font-bold">
                                                 <span className="truncate pr-2">{statusMessage || 'Processing...'}</span>
-                                                <span>{progress}%</span>
+                                                <span className="shrink-0">{progress}% • {elapsedSeconds}s</span>
                                             </div>
                                             <div className="h-1.5 w-full bg-slate-100 dark:bg-[#111] rounded-full overflow-hidden">
                                                 <div className="h-full bg-brand-primary transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
+                                            </div>
+                                            <div className="grid grid-cols-4 gap-1">
+                                                {STAGE_STEPS.map((st, idx) => {
+                                                    const activeIdx = getActiveStageIndex(stage);
+                                                    const done = idx < activeIdx;
+                                                    const current = idx === activeIdx;
+                                                    const label =
+                                                        st.id === 'executing' && stage === 'sandbox_executing'
+                                                            ? 'Sandbox'
+                                                            : st.label;
+                                                    return (
+                                                        <div
+                                                            key={st.id}
+                                                            className={`px-1.5 py-1 rounded text-[9px] font-mono font-bold text-center truncate border ${
+                                                                done
+                                                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                                                    : current
+                                                                        ? 'bg-brand-primary/15 border-brand-primary/50 text-brand-primary animate-pulse'
+                                                                        : 'bg-slate-50 dark:bg-[#111] border-slate-200 dark:border-[#1F1F1F] text-slate-400'
+                                                            }`}
+                                                        >
+                                                            {label}
+                                                        </div>
+                                                    );
+                                                })}
                                             </div>
                                         </div>
                                     )}
@@ -1149,21 +1395,80 @@ export const BacktesterContainer: React.FC = () => {
                                         onPinToCompare={handlePinCurrentResult}
                                         isPinnedForCompare={isCurrentPinned}
                                         onCopyConfig={handleCopyConfig}
+                                        onDeployToBotLab={handleDeployToBotLab}
                                     />
                                 )
                             ) : (
-                                /* Pro Empty State: Quick-Start Templates + Recent Runs */
+                                /* Pro Onboarding Empty State: 3-Step Guide + Demo Backtest + Quick-Start Templates + Recent Runs */
                                 <div className="max-w-4xl mx-auto py-8 space-y-6">
-                                    <div className="text-center space-y-2">
+                                    <div className="text-center space-y-3">
                                         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-primary/10 text-brand-primary text-xs font-bold">
                                             <Sparkles size={13} /> Quant Backtesting Terminal
                                         </div>
-                                        <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                                            Configure Parameters or Pick a Quick Preset
+                                        <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                                            Validate Your Trading Edge Before Risking Capital
                                         </h2>
-                                        <p className="text-xs text-slate-500 max-w-lg mx-auto">
-                                            Test strategies with custom position sizing, protective SL/TP stops, Buy & Hold alpha benchmarking, 1,000-run Monte Carlo fan charts, and trade-level MAE/MFE inspection.
+                                        <p className="text-xs text-slate-500 max-w-xl mx-auto leading-relaxed">
+                                            Benchmark against Buy &amp; Hold alpha, run 1,000-path Monte Carlo stress tests, inspect trade-level MAE/MFE, and deploy winning strategies to BotLab in 1 click.
                                         </p>
+                                        <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+                                            <button
+                                                type="button"
+                                                onClick={handleRunDemoBacktest}
+                                                disabled={isLoading}
+                                                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-primary via-indigo-600 to-cyan-600 hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-brand-primary/25 inline-flex items-center gap-2 transition-all disabled:opacity-50"
+                                            >
+                                                <PlayIcon size={14} /> Run Demo Backtest (BTC/USDT 1h)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleTabChange('editor')}
+                                                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#1F1F1F] bg-white dark:bg-[#0A0A0A] hover:border-brand-primary text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                                            >
+                                                <CodeIcon size={14} className="text-purple-400" /> Open AI Strategy Lab
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* 3-Step SaaS Onboarding Cards */}
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                        {[
+                                            {
+                                                step: '01',
+                                                title: 'Choose Market & Strategy',
+                                                desc: 'Pick any exchange pair or upload CSV OHLCV, then choose from 30+ built-in or sandboxed Python strategies.',
+                                                icon: CheckCircle2,
+                                            },
+                                            {
+                                                step: '02',
+                                                title: 'Simulate & Stress-Test',
+                                                desc: 'Analyze Equity vs Buy & Hold Alpha, Underwater Drawdown, Monthly Heatmap, and 1,000-run Monte Carlo risk.',
+                                                icon: Sparkles,
+                                            },
+                                            {
+                                                step: '03',
+                                                title: 'Deploy to BotLab',
+                                                desc: 'Click Deploy to BotLab to carry your exact parameters, SL/TP, and leverage straight into Paper or Live bots.',
+                                                icon: Rocket,
+                                            },
+                                        ].map((card) => {
+                                            const StepIcon = card.icon;
+                                            return (
+                                                <div
+                                                    key={card.step}
+                                                    className="p-4 rounded-xl bg-white dark:bg-[#0A0A0A] border border-slate-200 dark:border-[#1F1F1F] space-y-1.5"
+                                                >
+                                                    <div className="flex items-center justify-between">
+                                                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-brand-primary/10 text-brand-primary">
+                                                            STEP {card.step}
+                                                        </span>
+                                                        <StepIcon size={14} className="text-slate-400" />
+                                                    </div>
+                                                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">{card.title}</h3>
+                                                    <p className="text-[11px] text-slate-500 leading-relaxed">{card.desc}</p>
+                                                </div>
+                                            );
+                                        })}
                                     </div>
 
                                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1320,7 +1625,14 @@ export const BacktesterContainer: React.FC = () => {
                                     {dbHistory.map((h) => (
                                         <div key={h.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-[#1F1F1F] flex items-center justify-between gap-2 text-xs">
                                             <div className="min-w-0">
-                                                <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">{h.symbol} • {h.strategy} ({h.timeframe})</p>
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">{h.symbol} • {h.strategy} ({h.timeframe})</p>
+                                                    {h.has_snapshot && (
+                                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-[9px] font-mono font-bold shrink-0">
+                                                            <Database size={9} /> Snapshot
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <p className="text-[10px] font-mono text-slate-500">
                                                     {h.created_at ? new Date(h.created_at).toLocaleString() : ''}
                                                 </p>
@@ -1470,6 +1782,34 @@ export const BacktesterContainer: React.FC = () => {
                 </div>,
                 document.body
             )}
+
+            <UpgradeProModal
+                isOpen={upgradeModalState.open}
+                onClose={() => setUpgradeModalState({ open: false, reason: null })}
+                reason={upgradeModalState.reason}
+                currentPlan={quota?.plan_tier}
+            />
+
+            <MyStrategiesModal
+                isOpen={isMyStrategiesOpen}
+                onClose={() => setIsMyStrategiesOpen(false)}
+                onLoadAndBacktest={(stratName) => {
+                    setStrategy(stratName);
+                    setSelectedIndicatorId(null);
+                    setActiveTabState('single');
+                    setMode('backtest');
+                    showToast(`Selected "${stratName}" for backtesting.`, 'success');
+                }}
+                onEditInAiLab={(stratName, code) => {
+                    setCustomStrategyName(stratName);
+                    setCurrentStrategyCode(code);
+                    setStrategy(stratName);
+                    setActiveTabState('editor');
+                    showToast(`Loaded "${stratName}" into AI Strategy Lab.`, 'info');
+                }}
+                onStrategiesMutated={loadStrategies}
+                onRequirePro={openUpgradeModal}
+            />
 
             <DownloadDataModal
                 isOpen={isDownloadModalOpen}

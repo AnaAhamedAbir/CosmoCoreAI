@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Crosshair, PanelRightClose, PanelRightOpen, 
 import { VolumeFilterControl } from './VolumeFilterControl';
 import { AdvancedMetricsDropdown } from './AdvancedMetricsDropdown';
 import { MLIndicatorsDropdown } from './MLIndicatorsDropdown';
+import { ChartOverlaysDropdown, type ChartLayersBatchUpdates } from './ChartOverlaysDropdown';
 import { AdvancedMetricsSettings } from '../../../hooks/useAdvancedMetricsSettings';
 
 export type HeatmapWorkspacePreset = 'scalping' | 'wallhunter' | 'breakout_pro' | 'clean' | 'custom';
@@ -38,6 +39,7 @@ interface HeatmapSubNavProps {
     onToggleBidAsk?: () => void;
     onToggleMarkPrice?: () => void;
     onToggleCrosshairDelta?: () => void;
+    onBatchUpdateChartLayers?: (updates: ChartLayersBatchUpdates) => void;
     workspacePreset?: HeatmapWorkspacePreset;
     onApplyWorkspacePreset?: (preset: Exclude<HeatmapWorkspacePreset, 'custom'>) => void;
     onOpenQuickStart?: () => void;
@@ -75,6 +77,7 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
     onToggleBidAsk,
     onToggleMarkPrice,
     onToggleCrosshairDelta,
+    onBatchUpdateChartLayers,
     workspacePreset = 'custom',
     onApplyWorkspacePreset,
     onOpenQuickStart,
@@ -504,10 +507,33 @@ export const HeatmapSubNav: React.FC<HeatmapSubNavProps> = ({
 
     return (
         <div className="cosmo-heatmap-subnav flex flex-nowrap items-center justify-between bg-white dark:bg-[#090D16] border-b border-slate-200 dark:border-white/[0.08] px-3 py-1.5 gap-2">
-            {/* Left: 1-Click Workspace Presets + Core L2 Overlay Toggles + OrderFlow Suite + ML Engine */}
+            {/* Left: 1-Click Workspace Presets + Smart Chart Layers Dropdown + OrderFlow Suite + ML Engine */}
             <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
                 {workspacePresetBar}
-                {overlayPills}
+
+                <div className="shrink-0">
+                    <ChartOverlaysDropdown
+                        showHeatmap={isHeatmapOn}
+                        showVPVR={showVPVR}
+                        hasIndependentVpvr={hasIndependentVpvr}
+                        showFootprint={showFootprint}
+                        showCVD={showCVD}
+                        showLastPriceLine={showLastPriceLine}
+                        showBidAsk={showBidAsk}
+                        showMarkPrice={showMarkPrice}
+                        hasMarkPrice={Boolean(onToggleMarkPrice)}
+                        showCrosshairDelta={showCrosshairDelta}
+                        onToggleHeatmap={handleHeatmapClick}
+                        onToggleVPVR={onToggleVPVR}
+                        onToggleFootprint={onToggleFootprint}
+                        onToggleCVD={onToggleCVD}
+                        onToggleLastPriceLine={onToggleLastPriceLine}
+                        onToggleBidAsk={onToggleBidAsk}
+                        onToggleMarkPrice={onToggleMarkPrice}
+                        onToggleCrosshairDelta={onToggleCrosshairDelta}
+                        onBatchUpdate={onBatchUpdateChartLayers}
+                    />
+                </div>
 
                 <div className="shrink-0">
                     <AdvancedMetricsDropdown

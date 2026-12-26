@@ -8,6 +8,7 @@ import { LiveChangeBadge } from '@/components/features/market/LiveChangeBadge';
 import { TimeframeSelector } from '@/components/features/market/TimeframeSelector';
 import { IndicatorSelector, IndicatorSettings } from '@/components/features/market/IndicatorSelector';
 import { HeatmapSubNav, HeatmapWorkspacePreset } from '@/components/features/market/HeatmapSubNav';
+import type { ChartLayersBatchUpdates } from '@/components/features/market/ChartOverlaysDropdown';
 import type { BotLiveStateSnapshot } from '@/services/botService';
 import { OrderbookWall } from '@/utils/liquidityWallMagnet';
 import { FloatingTVChartButton } from '@/components/features/market/FloatingTVChartButton';
@@ -1666,6 +1667,39 @@ const OrderFlowHeatmap: React.FC = () => {
         });
     }, [activeChartSettings, handleActiveChartSettingsChange]);
 
+    const handleBatchUpdateChartLayers = useCallback((updates: ChartLayersBatchUpdates) => {
+        const chartPatch: Partial<IndicatorSettings> = {};
+        if (updates.showHeatmap !== undefined) chartPatch.showHeatmap = updates.showHeatmap;
+        if (updates.showVPVR !== undefined) chartPatch.showVPVR = updates.showVPVR;
+        if (updates.showFootprint !== undefined) chartPatch.showFootprint = updates.showFootprint;
+        if (updates.showCVD !== undefined) chartPatch.showCVD = updates.showCVD;
+
+        if (Object.keys(chartPatch).length > 0) {
+            setWorkspacePreset('custom');
+            try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+            handleActiveChartSettingsChange({
+                ...activeChartSettings,
+                ...chartPatch,
+            });
+        }
+        if (updates.showLastPriceLine !== undefined) {
+            setShowLastPriceLine(updates.showLastPriceLine);
+            try { localStorage.setItem('orderflow_show_last_price_line', JSON.stringify(updates.showLastPriceLine)); } catch {}
+        }
+        if (updates.showBidAsk !== undefined) {
+            setShowBidAsk(updates.showBidAsk);
+            try { localStorage.setItem('orderflow_show_bid_ask', JSON.stringify(updates.showBidAsk)); } catch {}
+        }
+        if (updates.showMarkPrice !== undefined) {
+            setShowMarkPrice(updates.showMarkPrice);
+            try { localStorage.setItem('orderflow_show_mark_price', JSON.stringify(updates.showMarkPrice)); } catch {}
+        }
+        if (updates.showCrosshairDelta !== undefined) {
+            setShowCrosshairDelta(updates.showCrosshairDelta);
+            try { localStorage.setItem('orderflow_show_crosshair_delta', JSON.stringify(updates.showCrosshairDelta)); } catch {}
+        }
+    }, [activeChartSettings, handleActiveChartSettingsChange]);
+
     return (
         <div
             data-viewport-lock={!isPhoneMobileUI ? 'true' : undefined}
@@ -2307,6 +2341,7 @@ const OrderFlowHeatmap: React.FC = () => {
                     onToggleBidAsk={handleToggleBidAsk}
                     onToggleMarkPrice={allCharts.some(c => c.symbol.includes(':')) ? handleToggleMarkPrice : undefined}
                     onToggleCrosshairDelta={handleToggleCrosshairDelta}
+                    onBatchUpdateChartLayers={handleBatchUpdateChartLayers}
                     workspacePreset={workspacePreset}
                     onApplyWorkspacePreset={handleApplyWorkspacePreset}
                     onOpenQuickStart={() => setIsQuickStartOpen(true)}

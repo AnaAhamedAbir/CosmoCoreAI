@@ -67,6 +67,7 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
 
 interface ChartCornerLogoProps {
     compact?: boolean;
+    isThermalGuard?: boolean;
     className?: string;
 }
 
@@ -76,6 +77,7 @@ interface ChartCornerLogoProps {
  */
 export const ChartCornerLogo: React.FC<ChartCornerLogoProps> = React.memo(({
     compact = false,
+    isThermalGuard = false,
     className = '',
 }) => {
     return (
@@ -87,9 +89,9 @@ export const ChartCornerLogo: React.FC<ChartCornerLogoProps> = React.memo(({
                 src="/logo-nav.webp"
                 alt="CosmoQuantAI"
                 decoding="async"
-                className={`object-contain shrink-0 opacity-90 drop-shadow-[0_2px_10px_rgba(99,102,241,0.45)] ${
-                    compact ? 'h-14 w-14' : 'h-16 w-16'
-                }`}
+                className={`object-contain shrink-0 opacity-90 ${
+                    isThermalGuard ? '' : 'drop-shadow-[0_2px_10px_rgba(99,102,241,0.45)]'
+                } ${compact ? 'h-14 w-14' : 'h-16 w-16'}`}
             />
         </div>
     );

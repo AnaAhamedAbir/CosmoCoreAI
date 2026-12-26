@@ -10,6 +10,7 @@ import {
 } from '@/hooks/useLevel2MarketData';
 import { formatOrderFlowCountdown } from './CandleCountdown';
 import { formatDisplayPrice } from './orderFlowHelpers';
+import { isThermalGuardActive } from '@/utils/deviceProfile';
 
 export interface HiddenAxisPriceTagsOverlayProps {
     visible: boolean;
@@ -91,9 +92,27 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
         const seriesRef = useRef(series);
         seriesRef.current = series;
         const containerHeightRef = useRef<number>(320);
+        const lastDomCacheRef = useRef<{
+            lastTransform?: string;
+            lastBg?: string;
+            lastText?: string;
+            lastCdBg?: string;
+            lastCdColor?: string;
+            lastCdText?: string;
+            standaloneTransform?: string;
+            standaloneBg?: string;
+            standaloneColor?: string;
+            standaloneText?: string;
+            askTransform?: string;
+            askText?: string;
+            bidTransform?: string;
+            bidText?: string;
+            markTransform?: string;
+            markText?: string;
+        }>({});
 
         const hideEl = (el: HTMLDivElement | null) => {
-            if (el) {
+            if (el && el.style.visibility !== 'hidden') {
                 el.style.opacity = '0';
                 el.style.visibility = 'hidden';
             }
@@ -151,16 +170,35 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
             };
 
             // 1. LAST PRICE + STACKED COUNTDOWN (or standalone countdown if Last Line hidden)
+            const domCache = lastDomCacheRef.current;
             if (showLastRef.current && anchorLastPx > 0 && lastEl && lastPriceTextEl && lastCountdownEl) {
                 const y = toCoord(anchorLastPx);
                 if (y !== null) {
                     const bg = isSell ? '#dc2626' : '#16a34a';
                     const cdBg = countdown.urgent ? '#b45309' : isSell ? '#991b1b' : '#166534';
-                    lastEl.style.backgroundColor = bg;
-                    lastPriceTextEl.textContent = formatDisplayPrice(anchorLastPx);
-                    lastCountdownEl.style.backgroundColor = cdBg;
-                    lastCountdownEl.style.color = countdown.urgent ? '#fef3c7' : '#ffffff';
-                    lastCountdownEl.textContent = countdown.text || '--:--';
+                    const cdColor = countdown.urgent ? '#fef3c7' : '#ffffff';
+                    const pxText = formatDisplayPrice(anchorLastPx);
+                    const cdText = countdown.text || '--:--';
+                    if (domCache.lastBg !== bg) {
+                        lastEl.style.backgroundColor = bg;
+                        domCache.lastBg = bg;
+                    }
+                    if (domCache.lastText !== pxText) {
+                        lastPriceTextEl.textContent = pxText;
+                        domCache.lastText = pxText;
+                    }
+                    if (domCache.lastCdBg !== cdBg) {
+                        lastCountdownEl.style.backgroundColor = cdBg;
+                        domCache.lastCdBg = cdBg;
+                    }
+                    if (domCache.lastCdColor !== cdColor) {
+                        lastCountdownEl.style.color = cdColor;
+                        domCache.lastCdColor = cdColor;
+                    }
+                    if (domCache.lastCdText !== cdText) {
+                        lastCountdownEl.textContent = cdText;
+                        domCache.lastCdText = cdText;
+                    }
                     rows.push({ el: lastEl, rawY: y, height: 30, priority: 3 });
                 } else {
                     hideEl(lastEl);
@@ -171,13 +209,20 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
                 if (anchorLastPx > 0 && standaloneCountdownEl && countdown.text) {
                     const y = toCoord(anchorLastPx);
                     if (y !== null) {
-                        standaloneCountdownEl.style.backgroundColor = countdown.urgent
-                            ? '#b45309'
-                            : isSell
-                              ? '#991b1b'
-                              : '#166534';
-                        standaloneCountdownEl.style.color = countdown.urgent ? '#fef3c7' : '#ffffff';
-                        standaloneCountdownEl.textContent = countdown.text;
+                        const sBg = countdown.urgent ? '#b45309' : isSell ? '#991b1b' : '#166534';
+                        const sColor = countdown.urgent ? '#fef3c7' : '#ffffff';
+                        if (domCache.standaloneBg !== sBg) {
+                            standaloneCountdownEl.style.backgroundColor = sBg;
+                            domCache.standaloneBg = sBg;
+                        }
+                        if (domCache.standaloneColor !== sColor) {
+                            standaloneCountdownEl.style.color = sColor;
+                            domCache.standaloneColor = sColor;
+                        }
+                        if (domCache.standaloneText !== countdown.text) {
+                            standaloneCountdownEl.textContent = countdown.text;
+                            domCache.standaloneText = countdown.text;
+                        }
                         rows.push({ el: standaloneCountdownEl, rawY: y, height: 16, priority: 3 });
                     } else {
                         hideEl(standaloneCountdownEl);
@@ -191,7 +236,11 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
             if (showBidAskRef.current && askPriceRef.current > 0 && askEl) {
                 const y = toCoord(askPriceRef.current);
                 if (y !== null) {
-                    askEl.textContent = `A ${formatDisplayPrice(askPriceRef.current)}`;
+                    const askTxt = `A ${formatDisplayPrice(askPriceRef.current)}`;
+                    if (domCache.askText !== askTxt) {
+                        askEl.textContent = askTxt;
+                        domCache.askText = askTxt;
+                    }
                     rows.push({ el: askEl, rawY: y, height: 16, priority: 2 });
                 } else {
                     hideEl(askEl);
@@ -204,7 +253,11 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
             if (showBidAskRef.current && bidPriceRef.current > 0 && bidEl) {
                 const y = toCoord(bidPriceRef.current);
                 if (y !== null) {
-                    bidEl.textContent = `B ${formatDisplayPrice(bidPriceRef.current)}`;
+                    const bidTxt = `B ${formatDisplayPrice(bidPriceRef.current)}`;
+                    if (domCache.bidText !== bidTxt) {
+                        bidEl.textContent = bidTxt;
+                        domCache.bidText = bidTxt;
+                    }
                     rows.push({ el: bidEl, rawY: y, height: 16, priority: 2 });
                 } else {
                     hideEl(bidEl);
@@ -217,7 +270,11 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
             if (showMarkRef.current && isFuturesRef.current && markPriceRef.current > 0 && markEl) {
                 const y = toCoord(markPriceRef.current);
                 if (y !== null) {
-                    markEl.textContent = `M ${formatDisplayPrice(markPriceRef.current)}`;
+                    const markTxt = `M ${formatDisplayPrice(markPriceRef.current)}`;
+                    if (domCache.markText !== markTxt) {
+                        markEl.textContent = markTxt;
+                        domCache.markText = markTxt;
+                    }
                     rows.push({ el: markEl, rawY: y, height: 16, priority: 1 });
                 } else {
                     hideEl(markEl);
@@ -264,9 +321,14 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
 
             for (const item of placed) {
                 const topPx = Math.round(item.centerY - item.row.height / 2);
-                item.row.el.style.transform = `translate3d(0, ${topPx}px, 0)`;
-                item.row.el.style.visibility = 'visible';
-                item.row.el.style.opacity = '1';
+                const nextTransform = `translate3d(0, ${topPx}px, 0)`;
+                if (item.row.el.style.transform !== nextTransform) {
+                    item.row.el.style.transform = nextTransform;
+                }
+                if (item.row.el.style.visibility !== 'visible') {
+                    item.row.el.style.visibility = 'visible';
+                    item.row.el.style.opacity = '1';
+                }
             }
         };
 
@@ -374,7 +436,7 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
 
             const countdownTimer = window.setInterval(() => {
                 if (!document.hidden) renderTagsRef.current();
-            }, 250);
+            }, isThermalGuardActive() ? 1000 : 250);
 
             return () => {
                 if (rafId !== null) cancelAnimationFrame(rafId);
@@ -403,8 +465,9 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
 
         if (!visible) return null;
 
+        const thermalGuard = isThermalGuardActive();
         const baseSingleTagClass =
-            'absolute top-0 right-0 z-[25] pointer-events-none select-none h-[16px] px-1.5 rounded-l-[4px] flex items-center text-[9px] font-mono font-bold tabular-nums text-white shadow-sm leading-none whitespace-nowrap will-change-transform';
+            `absolute top-0 right-0 z-[25] pointer-events-none select-none h-[16px] px-1.5 rounded-l-[4px] flex items-center text-[9px] font-mono font-bold tabular-nums text-white shadow-sm leading-none whitespace-nowrap ${thermalGuard ? '' : 'will-change-transform'}`;
 
         return (
             <div className="pointer-events-none absolute inset-0 overflow-hidden z-[25]">
@@ -412,7 +475,7 @@ export const HiddenAxisPriceTagsOverlay: React.FC<HiddenAxisPriceTagsOverlayProp
                 <div
                     ref={lastElRef}
                     style={{ opacity: 0, visibility: 'hidden' }}
-                    className="absolute top-0 right-0 z-[27] pointer-events-none select-none rounded-l-[4px] overflow-hidden shadow-md will-change-transform"
+                    className={`absolute top-0 right-0 z-[27] pointer-events-none select-none rounded-l-[4px] overflow-hidden shadow-md ${thermalGuard ? '' : 'will-change-transform'}`}
                 >
                     <div className="h-[16px] px-1.5 flex items-center justify-end text-[9px] font-mono font-extrabold tabular-nums text-white leading-none whitespace-nowrap">
                         <span ref={lastPriceTextRef} />

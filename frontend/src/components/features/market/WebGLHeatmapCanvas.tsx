@@ -269,7 +269,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
 
     const requestCappedRepaint = useCallback(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
-        const minFrameMs = isThermalGuardActive() ? 34 : 16.6;
+        const minFrameMs = isThermalGuardActive() ? 110 : 16.6;
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const elapsed = now - lastRepaintAtRef.current;
         if (elapsed >= minFrameMs) {
@@ -530,9 +530,10 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         };
     }, [symbol, exchange, showVolumeDots, absorptionHalo]);
 
-    // Initialize offscreen WebGL2 GPU instanced quad pipeline
+    // Initialize offscreen WebGL2 GPU instanced quad pipeline (Desktop only; Mobile/Tablet Thermal Guard
+    // renders directly onto Lightweight Charts' 2D canvas to avoid WebGL2->2D texture readbacks & GPU heat).
     useEffect(() => {
-        if (renderEngine !== 'webgl2') {
+        if (renderEngine !== 'webgl2' || isThermalGuardActive()) {
             glStateRef.current = null;
             setGlReady(false);
             return;
@@ -638,6 +639,12 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
         };
     }, [renderEngine, onFallback2D]);
 
+    // Cache P98 normCap across high-frequency price ticks & pan frames when heatmap levels haven't changed
+    const normCapCacheRef = useRef<{
+        key: string;
+        normCap: number;
+    }>({ key: '', normCap: 1 });
+
     /**
      * Executes synchronously INSIDE Lightweight Charts' own pane draw pass (`useMediaCoordinateSpace`),
      * guaranteeing 0-frame / 0-pixel lag during mouse panning, wheel zoom, pinch, and Y-axis auto-scale.
@@ -655,6 +662,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const logicalRange = timeScale.getVisibleLogicalRange();
                 if (!logicalRange) return;
 
+                const thermal = isThermalGuardActive();
                 const points = dataRef.current;
                 const activeMode = modeRef.current;
                 const activePalette = paletteRef.current;
@@ -667,7 +675,6 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const barSpacing = timeWidth / visibleBars;
 
                 const visiblePoints: { pt: HeatmapDataPoint; x: number }[] = [];
-                const allVols: number[] = [];
 
                 if (points && points.length > 0) {
                     for (let i = 0; i < points.length; i++) {
@@ -679,38 +686,47 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 }
 
                 // Calibrate P98 normalization strictly from the active display window (Live / Fade / Full)
-                const maxFadeBars = 48;
+                const maxFadeBars = thermal ? 28 : 48;
                 const normStartIdx =
                     activeHistoryMode === 'live'
                         ? Math.max(0, visiblePoints.length - 1)
                         : activeHistoryMode === 'fade'
                           ? Math.max(0, visiblePoints.length - maxFadeBars)
                           : 0;
-                for (let i = normStartIdx; i < visiblePoints.length; i++) {
-                    const lvs = visiblePoints[i].pt.levels;
-                    for (let j = 0; j < lvs.length; j++) {
-                        if (lvs[j].volume > 0) allVols.push(lvs[j].volume);
-                    }
-                }
-
                 const slices = activeMode === 'bookmap' ? bookmapSlicesRef.current : [];
-                for (let s = 0; s < slices.length; s++) {
-                    for (let j = 0; j < slices[s].levels.length; j++) {
-                        const v = slices[s].levels[j].volume;
-                        if (v > 0) allVols.push(v);
-                    }
-                }
-
                 const liveBookLvs = liveLevelsRef.current || [];
-                for (let j = 0; j < liveBookLvs.length; j++) {
-                    if (liveBookLvs[j].volume > 0) allVols.push(liveBookLvs[j].volume);
+
+                const lastVisTime = visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1].pt.time : 0;
+                const firstVisTime = visiblePoints.length > normStartIdx ? visiblePoints[normStartIdx].pt.time : 0;
+                const lastVisLen = visiblePoints.length > 0 ? visiblePoints[visiblePoints.length - 1].pt.levels.length : 0;
+                const normKey = `${points?.length || 0}:${firstVisTime}:${lastVisTime}:${lastVisLen}:${slices.length}:${liveBookLvs.length}:${liveBookLvs[0]?.volume || 0}:${activeHistoryMode}`;
+
+                let normCap = normCapCacheRef.current.normCap;
+                if (normCapCacheRef.current.key !== normKey) {
+                    const allVols: number[] = [];
+                    for (let i = normStartIdx; i < visiblePoints.length; i++) {
+                        const lvs = visiblePoints[i].pt.levels;
+                        for (let j = 0; j < lvs.length; j++) {
+                            if (lvs[j].volume > 0) allVols.push(lvs[j].volume);
+                        }
+                    }
+                    for (let s = 0; s < slices.length; s++) {
+                        for (let j = 0; j < slices[s].levels.length; j++) {
+                            const v = slices[s].levels[j].volume;
+                            if (v > 0) allVols.push(v);
+                        }
+                    }
+                    for (let j = 0; j < liveBookLvs.length; j++) {
+                        if (liveBookLvs[j].volume > 0) allVols.push(liveBookLvs[j].volume);
+                    }
+                    if (allVols.length === 0) return;
+                    allVols.sort((a, b) => a - b);
+                    const p98Idx = Math.min(allVols.length - 1, Math.floor(allVols.length * 0.98));
+                    normCap = Math.max(allVols[p98Idx], allVols[allVols.length - 1] * 0.25, 1e-9);
+                    normCapCacheRef.current = { key: normKey, normCap };
+                } else if (visiblePoints.length === 0 && slices.length === 0 && liveBookLvs.length === 0) {
+                    return;
                 }
-
-                if (allVols.length === 0) return;
-
-                allVols.sort((a, b) => a - b);
-                const p98Idx = Math.min(allVols.length - 1, Math.floor(allVols.length * 0.98));
-                const normCap = Math.max(allVols[p98Idx], allVols[allVols.length - 1] * 0.25, 1e-9);
 
                 const sampleLv =
                     visiblePoints.length > 0
@@ -748,7 +764,8 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 const baseCutoff = Math.max(0.02, Math.min(0.75, (minIntensityRef.current ?? 18) / 100));
                 const zoomPenalty = barSpacing < 2.5 ? 0.14 : barSpacing < 5 ? 0.06 : 0;
                 const minIntensity = Math.min(0.8, baseCutoff + zoomPenalty);
-                const maxLevelsPerCol = barSpacing < 3 ? 8 : barSpacing < 6 ? 12 : barSpacing < 12 ? 18 : 28;
+                const rawMaxLevels = barSpacing < 3 ? 8 : barSpacing < 6 ? 12 : barSpacing < 12 ? 18 : 28;
+                const maxLevelsPerCol = thermal ? Math.min(14, rawMaxLevels) : rawMaxLevels;
 
                 // Coalesce raw levels into non-overlapping zoom-aware bands & keep top-N strongest per column
                 const coalesceLevels = (
@@ -815,7 +832,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                 };
                 const effNormCap = normCap * (mergeFactor > 1 ? Math.pow(mergeFactor, 0.78) : 1);
 
-                const glState = engineRef.current === 'webgl2' ? glStateRef.current : null;
+                const glState = engineRef.current === 'webgl2' && !thermal ? glStateRef.current : null;
                 const glCanvas = glCanvasRef.current;
                 if (glState && glCanvas) {
                     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1041,7 +1058,7 @@ export const WebGLHeatmapCanvas: React.FC<WebGLHeatmapCanvasProps> = ({
                           : latestVis
                             ? latestVis.pt.levels
                             : [];
-                const ladderLevels = coalesceLevels(rawLadderLevels, 36);
+                const ladderLevels = coalesceLevels(rawLadderLevels, thermal ? 22 : 36);
                 const labelCandidates: Array<{
                     y: number;
                     intensity: number;

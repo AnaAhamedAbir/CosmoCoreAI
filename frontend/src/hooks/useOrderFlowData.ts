@@ -91,7 +91,7 @@ export const useOrderFlowData = (
         let orderFlowThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
         const cloneFootprintsForState = (bars: FootprintCandleData[]): FootprintCandleData[] =>
-            bars.slice(-200).map((c) => ({
+            bars.slice(isThermalGuardActive() ? -80 : -200).map((c) => ({
                 ...c,
                 ticks: c.ticks.map((t) => ({ ...t })),
             }));
@@ -153,7 +153,7 @@ export const useOrderFlowData = (
         const scheduleOrderFlowFlush = () => {
             if (!orderFlowThrottleTimer) {
                 const flushDelayMs = isThermalGuardActive()
-                    ? 1000
+                    ? 2000
                     : backgroundCvdOnlyRef.current
                         ? 1000
                         : 220;

@@ -562,7 +562,7 @@ export const CandleCountdown = React.memo<CandleCountdownProps>(({ interval, las
         };
 
         tick();
-        const timerId = window.setInterval(tick, 250);
+        const timerId = window.setInterval(tick, isThermalGuardActive() ? 1000 : 250);
         const handleVisibility = () => {
             if (!document.hidden) tick();
         };

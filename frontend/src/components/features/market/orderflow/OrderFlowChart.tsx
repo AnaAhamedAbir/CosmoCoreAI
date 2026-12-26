@@ -1087,6 +1087,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
         countdownPrimitiveRef.current = countdownPrimitive;
 
         const syncCountdownAxis = (forceRepaint = false) => {
+            if (!forceRepaint && isCompactPhoneAxis && hidePriceScaleRef.current) return;
             const prim = countdownPrimitiveRef.current;
             if (!prim) return;
             const liveBar = lastCandleRef.current as any;
@@ -1108,7 +1109,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             });
             prim.tick(Date.now(), forceRepaint);
         };
-        const countdownTickTimer = window.setInterval(() => syncCountdownAxis(false), 250);
+        const countdownTickTimer = window.setInterval(
+            () => syncCountdownAxis(false),
+            isThermalGuardActive() ? 1000 : 250
+        );
         const handleCountdownVisibility = () => {
             if (!document.hidden) syncCountdownAxis(true);
         };
@@ -1118,8 +1122,11 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
             reconcileAxisLabelCollisionsRef.current();
             countdownPrimitiveRef.current?.tick(Date.now(), true);
         };
+        let priceAxisGestureRafId: number | null = null;
         const handlePriceAxisGesture = () => {
-            requestAnimationFrame(() => {
+            if (priceAxisGestureRafId !== null) return;
+            priceAxisGestureRafId = requestAnimationFrame(() => {
+                priceAxisGestureRafId = null;
                 reconcileAxisLabelCollisionsRef.current();
                 countdownPrimitiveRef.current?.tick(Date.now(), true);
             });
@@ -1828,6 +1835,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 chartDragBracketRegistry.delete(registryKey);
             }
             resizeObserver.disconnect();
+            if (priceAxisGestureRafId !== null) {
+                cancelAnimationFrame(priceAxisGestureRafId);
+                priceAxisGestureRafId = null;
+            }
             containerEl?.removeEventListener('wheel', handlePriceAxisGesture);
             containerEl?.removeEventListener('pointerup', handlePriceAxisGesture);
             containerEl?.removeEventListener('touchmove', handlePriceAxisGesture);
@@ -3805,7 +3816,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                     }}
                     className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[28px]' : 'bottom-[30px]'} z-20 pointer-events-none`}
                 >
-                    <ChartCornerLogo compact={deviceProfile.isPhoneMobileUI} />
+                    <ChartCornerLogo compact={deviceProfile.isPhoneMobileUI} isThermalGuard={isThermalGuard} />
                 </div>
 
                 <div

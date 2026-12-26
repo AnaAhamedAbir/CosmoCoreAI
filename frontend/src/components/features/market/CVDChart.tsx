@@ -9,6 +9,7 @@ import {
 } from 'lightweight-charts';
 import { Link2, Unlink2, Maximize2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
+import { isThermalGuardActive } from '@/utils/deviceProfile';
 import { ChartCornerLogo } from '@/components/features/market/ChartWatermark';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import { attachChartPaneSync, ChartPaneSyncController } from '../../../utils/chartPaneSync';
@@ -626,7 +627,7 @@ export const CVDChart: React.FC<CVDChartProps> = ({
             <div
                 className={`absolute left-2.5 ${isSyncLocked ? 'bottom-1.5' : 'bottom-[30px]'} z-10 pointer-events-none`}
             >
-                <ChartCornerLogo compact />
+                <ChartCornerLogo compact isThermalGuard={isThermalGuardActive()} />
             </div>
         </div>
     );

@@ -53,18 +53,18 @@ const DESKTOP_TIMINGS: ThermalTimings = {
 };
 
 const MOBILE_THERMAL_TIMINGS: ThermalTimings = {
-  l2FlushMs: 200,
-  tradeTickChartMs: 40,
-  indicatorIntervalMs: 2000,
-  bracketOpenPollMs: 1800,
-  bracketActivePollMs: 1200,
+  l2FlushMs: 500,
+  tradeTickChartMs: 110,
+  indicatorIntervalMs: 2200,
+  bracketOpenPollMs: 2500,
+  bracketActivePollMs: 1800,
   bracketClosedPollMs: 12000,
-  balancePollMs: 6500,
+  balancePollMs: 7500,
   mlWarmupMs: 15000,
-  openOrdersPollMs: 4000,
-  liquidationFps: 10,
-  modalPriceThrottleMs: 120,
-  marketTradeFlushMs: 500,
+  openOrdersPollMs: 5500,
+  liquidationFps: 8,
+  modalPriceThrottleMs: 250,
+  marketTradeFlushMs: 800,
 };
 
 export function getStoredThermalMode(): ThermalMode {

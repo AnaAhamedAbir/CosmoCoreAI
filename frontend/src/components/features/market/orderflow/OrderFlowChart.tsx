@@ -17,7 +17,7 @@ import { useMLSetupEvents } from '@/hooks/useMLSetupEvents';
 import { marketDepthService } from '@/services/marketDepthService';
 import { CrosshairDeltaOverlay } from '@/components/features/market/CrosshairDeltaOverlay';
 import { LiquidityHeatmapRenderer } from '@/components/features/market/LiquidityHeatmapRenderer';
-import { ChartWatermark } from '@/components/features/market/ChartWatermark';
+import { ChartWatermark, ChartCornerLogo } from '@/components/features/market/ChartWatermark';
 import { VolumeProfileWidget } from '@/components/features/market/VolumeProfileWidget';
 import { CVDChart } from '@/components/features/market/CVDChart';
 import { FootprintRenderer, FootprintCandleData } from '@/components/features/market/FootprintRenderer';
@@ -767,6 +767,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                 } as any,
                 textColor: isDark ? '#94a3b8' : '#334155',
                 fontSize: isCompactPhoneAxis ? 10.5 : 14, // ~25% slimmer price-scale column on phones; full 14px on Desktop/Tablet
+                attributionLogo: false,
             },
             grid: {
                 vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.06)' },
@@ -3791,7 +3792,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             ? { right: hidePriceScale ? 8 : Math.max(40, axisOffsets.right + 4) }
                             : { right: Math.max(75, axisOffsets.right + 10) }
                     }
-                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[30px] gap-1' : 'bottom-[40px] gap-2'} z-20 pointer-events-none flex flex-col items-end`}
+                    className={`absolute ${deviceProfile.isPhoneMobileUI ? 'bottom-[28px] gap-1' : 'bottom-[30px] gap-1.5'} z-20 pointer-events-none flex flex-col items-end`}
                 >
                     {dontAskDragConfirm && (
                         <button
@@ -3865,6 +3866,10 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             isThermalGuard={isThermalGuard}
                         />
                     </div>
+                    <ChartCornerLogo
+                        compact={deviceProfile.isPhoneMobileUI}
+                        isThermalGuard={isThermalGuard}
+                    />
                     </div>
             </div>
             {showFootprint && orderFlowConfig.showBottomMatrix && (
@@ -3911,6 +3916,7 @@ export const OrderFlowChart = React.memo<{ chartId?: string; exchange: string; s
                             meta={cvdMeta}
                             loading={orderFlowLoading}
                             interval={interval}
+                            rightAxisOffset={axisOffsets.right}
                         />
                         </div>
                 </>

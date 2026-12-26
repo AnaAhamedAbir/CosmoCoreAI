@@ -64,3 +64,48 @@ export const ChartWatermark: React.FC<ChartWatermarkProps> = React.memo(({
         </div>
     );
 });
+
+interface ChartCornerLogoProps {
+    compact?: boolean;
+    isThermalGuard?: boolean;
+    className?: string;
+}
+
+/**
+ * Compact bottom-right CosmoQuantAI brand badge replacing the default
+ * Lightweight Charts TradingView attribution logo on Order Flow & CVD panes.
+ */
+export const ChartCornerLogo: React.FC<ChartCornerLogoProps> = React.memo(({
+    compact = false,
+    isThermalGuard = false,
+    className = '',
+}) => {
+    return (
+        <div
+            aria-hidden="true"
+            className={`pointer-events-none select-none inline-flex items-center rounded-md border shadow-sm transition-colors ${
+                isThermalGuard
+                    ? 'bg-white/90 dark:bg-[#070B14]/85'
+                    : 'bg-white/80 dark:bg-[#070B14]/75 backdrop-blur-md'
+            } border-slate-200/80 dark:border-white/10 ${
+                compact ? 'gap-1 px-1.5 py-0.5' : 'gap-1.5 px-2 py-0.5'
+            } ${className}`}
+        >
+            <img
+                src="/logo-nav.webp"
+                alt="CosmoQuantAI"
+                decoding="async"
+                className={`object-contain shrink-0 drop-shadow-[0_0_6px_rgba(99,102,241,0.45)] ${
+                    compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
+                }`}
+            />
+            <span
+                className={`font-sans font-extrabold tracking-tight whitespace-nowrap text-slate-800 dark:text-white/90 ${
+                    compact ? 'text-[9.5px]' : 'text-[11px]'
+                }`}
+            >
+                CosmoQuantAI
+            </span>
+        </div>
+    );
+});

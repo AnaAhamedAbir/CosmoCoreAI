@@ -9,6 +9,7 @@ import {
 } from 'lightweight-charts';
 import { Link2, Unlink2, Maximize2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
+import { ChartCornerLogo } from '@/components/features/market/ChartWatermark';
 import { formatCompactOrderflowNumber } from '../../../utils/orderflowMath';
 import { attachChartPaneSync, ChartPaneSyncController } from '../../../utils/chartPaneSync';
 
@@ -35,6 +36,7 @@ interface CVDChartProps {
     meta?: CVDMeta | null;
     loading?: boolean;
     interval?: string;
+    rightAxisOffset?: number;
 }
 
 export const CVDChart: React.FC<CVDChartProps> = ({
@@ -44,6 +46,7 @@ export const CVDChart: React.FC<CVDChartProps> = ({
     meta,
     loading = false,
     interval = '1m',
+    rightAxisOffset = 74,
 }) => {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
@@ -80,6 +83,7 @@ export const CVDChart: React.FC<CVDChartProps> = ({
                 background: { type: 'solid', color: isDark ? '#000000' : '#ffffff' } as any,
                 textColor: isDark ? '#94a3b8' : '#475569',
                 fontSize: 11,
+                attributionLogo: false,
             },
             grid: {
                 vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.05)' },
@@ -618,6 +622,14 @@ export const CVDChart: React.FC<CVDChartProps> = ({
                         <span>Fit</span>
                     </button>
                 )}
+            </div>
+
+            {/* Bottom-right CosmoQuantAI brand badge */}
+            <div
+                style={{ right: rightAxisOffset > 0 ? rightAxisOffset + 8 : 8 }}
+                className={`absolute ${isSyncLocked ? 'bottom-1.5' : 'bottom-[30px]'} z-10 pointer-events-none`}
+            >
+                <ChartCornerLogo compact />
             </div>
         </div>
     );

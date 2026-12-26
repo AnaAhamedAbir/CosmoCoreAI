@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTheme } from '@/context/ThemeContext';
 import { CandlestickTooltip, type TooltipCandleData } from '@/components/features/market/CandlestickTooltip';
 import {
     Activity,
@@ -107,6 +108,440 @@ interface MobileWallHunterHeaderProps {
     onToggleRadarRibbon: () => void;
     onSnapWallPrice: (price: number, label: string) => void;
 }
+
+interface MobileChartLayersDropdownProps {
+    isTradingViewMode: boolean;
+    onToggleTradingViewMode: (tv: boolean) => void;
+    activeChartSettings: IndicatorSettings;
+    onActiveChartSettingsChange: (next: IndicatorSettings) => void;
+    showTradingZone: boolean;
+    showHeatmap: boolean;
+    showVPVR: boolean;
+    showFootprint: boolean;
+    showCVD: boolean;
+    showBidAsk: boolean;
+    showRadarRibbon: boolean;
+    totalWalls: number;
+    onToggleTradingZone?: () => void;
+    onToggleHeatmap: () => void;
+    onToggleVPVR: () => void;
+    onToggleFootprint: () => void;
+    onToggleCVD: () => void;
+    onToggleBidAsk: () => void;
+    onToggleRadarRibbon: () => void;
+}
+
+const MobileChartLayersDropdown: React.FC<MobileChartLayersDropdownProps> = ({
+    isTradingViewMode,
+    onToggleTradingViewMode,
+    activeChartSettings,
+    onActiveChartSettingsChange,
+    showTradingZone,
+    showHeatmap,
+    showVPVR,
+    showFootprint,
+    showCVD,
+    showBidAsk,
+    showRadarRibbon,
+    totalWalls,
+    onToggleTradingZone,
+    onToggleHeatmap,
+    onToggleVPVR,
+    onToggleFootprint,
+    onToggleCVD,
+    onToggleBidAsk,
+    onToggleRadarRibbon,
+}) => {
+    const { theme } = useTheme();
+    const isDark = theme === 'dark';
+    const [isOpen, setIsOpen] = useState(false);
+    const triggerRef = useRef<HTMLDivElement>(null);
+    const portalRef = useRef<HTMLDivElement>(null);
+    const [portalPos, setPortalPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+
+    const computePortalPos = useCallback(() => {
+        if (!triggerRef.current || typeof window === 'undefined') return;
+        const rect = triggerRef.current.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const width = Math.min(308, vw - 16);
+        const left = Math.max(8, Math.min(rect.right - width, vw - width - 8));
+        const maxTop = Math.max(12, vh - 330);
+        const top = Math.max(8, Math.min(rect.bottom + 6, maxTop));
+        const maxHeight = Math.max(170, vh - top - 12);
+        setPortalPos({ top, left, width, maxHeight });
+    }, []);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        computePortalPos();
+
+        const handleOutside = (event: MouseEvent | TouchEvent) => {
+            const target = event.target as Node;
+            if (triggerRef.current?.contains(target) || portalRef.current?.contains(target)) {
+                return;
+            }
+            setIsOpen(false);
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsOpen(false);
+        };
+        const handleReposition = () => computePortalPos();
+
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('touchstart', handleOutside, { passive: true });
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', handleReposition, true);
+        window.addEventListener('resize', handleReposition);
+        return () => {
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('touchstart', handleOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', handleReposition, true);
+            window.removeEventListener('resize', handleReposition);
+        };
+    }, [isOpen, computePortalPos]);
+
+    const overlayTiles = [
+        ...(onToggleTradingZone
+            ? [
+                  {
+                      key: 'zone',
+                      label: 'Zone',
+                      subtitle: 'Auto S/R',
+                      active: showTradingZone,
+                      dot: 'bg-rose-500',
+                      activeCard: 'bg-rose-500/12 border-rose-500/35 text-rose-700 dark:text-rose-200',
+                      onClick: onToggleTradingZone,
+                  },
+              ]
+            : []),
+        {
+            key: 'heatmap',
+            label: 'Heatmap',
+            subtitle: '250-Lvl Book',
+            active: showHeatmap,
+            dot: 'bg-amber-500',
+            activeCard: 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-200',
+            onClick: onToggleHeatmap,
+        },
+        {
+            key: 'vpvr',
+            label: 'VPVR',
+            subtitle: 'Vol Profile',
+            active: showVPVR,
+            dot: 'bg-sky-500',
+            activeCard: 'bg-sky-500/12 border-sky-500/35 text-sky-700 dark:text-sky-200',
+            onClick: onToggleVPVR,
+        },
+        {
+            key: 'footprint',
+            label: 'Footprint',
+            subtitle: 'Bid×Ask',
+            active: showFootprint,
+            dot: 'bg-amber-400',
+            activeCard: 'bg-amber-400/12 border-amber-400/35 text-amber-700 dark:text-amber-200',
+            onClick: onToggleFootprint,
+        },
+        {
+            key: 'cvd',
+            label: 'CVD',
+            subtitle: 'Delta Pane',
+            active: showCVD,
+            dot: 'bg-emerald-500',
+            activeCard: 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-200',
+            onClick: onToggleCVD,
+        },
+        {
+            key: 'bbo',
+            label: 'BBO',
+            subtitle: 'Spread',
+            active: showBidAsk,
+            dot: 'bg-cyan-400',
+            activeCard: 'bg-cyan-500/12 border-cyan-500/35 text-cyan-700 dark:text-cyan-200',
+            onClick: onToggleBidAsk,
+        },
+    ];
+
+    const activeTiles = overlayTiles.filter((t) => t.active);
+    const activeCount = activeTiles.length + (showRadarRibbon ? 1 : 0);
+    const triggerActiveCount = isTradingViewMode ? (showRadarRibbon ? 1 : 0) : activeCount;
+    const spanRadarFullWidth = overlayTiles.length % 2 === 0;
+
+    const handleOverlayTileTap = (tile: (typeof overlayTiles)[number]) => {
+        if (!tile.active && isTradingViewMode) {
+            onToggleTradingViewMode(false);
+        }
+        tile.onClick();
+    };
+
+    const handleApplyDefault = () => {
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        onToggleTradingViewMode(false);
+        onActiveChartSettingsChange({
+            ...activeChartSettings,
+            showTradingZone: false,
+            showHeatmap: true,
+            showVPVR: false,
+            showFootprint: false,
+            showCVD: false,
+        });
+        if (showBidAsk) onToggleBidAsk();
+        if (!showRadarRibbon) onToggleRadarRibbon();
+    };
+
+    const handleClearAll = () => {
+        try { localStorage.setItem('cosmo_orderflow_workspace_preset_v1', 'custom'); } catch {}
+        onActiveChartSettingsChange({
+            ...activeChartSettings,
+            showTradingZone: false,
+            showHeatmap: false,
+            showVPVR: false,
+            showFootprint: false,
+            showCVD: false,
+        });
+        if (showBidAsk) onToggleBidAsk();
+        if (showRadarRibbon) onToggleRadarRibbon();
+    };
+
+    const popoverNode =
+        isOpen && portalPos && typeof document !== 'undefined'
+            ? createPortal(
+                  <div
+                      ref={portalRef}
+                      style={{
+                          position: 'fixed',
+                          top: portalPos.top,
+                          left: portalPos.left,
+                          width: portalPos.width,
+                          zIndex: 100060,
+                          backgroundColor: isDark ? '#090D16' : '#FFFFFF',
+                          backdropFilter: 'none',
+                          WebkitBackdropFilter: 'none',
+                      }}
+                      className="rounded-2xl border border-slate-200 dark:border-white/[0.12] shadow-[0_18px_45px_-6px_rgba(15,23,42,0.25)] dark:shadow-[0_22px_55px_-6px_rgba(0,0,0,0.92)] overflow-hidden"
+                  >
+                      {/* Top Accent Strip */}
+                      <div className="h-[2px] w-full bg-gradient-to-r from-cyan-400 via-amber-400 to-emerald-400" />
+
+                      {/* Header */}
+                      <div className="px-3 py-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#050810] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[10.5px] font-mono font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide truncate">
+                                  Chart View &amp; Layers
+                              </span>
+                              <span className="px-1.5 py-[2px] rounded bg-slate-200/80 dark:bg-white/[0.08] text-[8.5px] font-mono font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0 leading-none">
+                                  {activeCount} ON
+                              </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                  type="button"
+                                  onClick={handleApplyDefault}
+                                  className="text-[9.5px] font-mono font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                              >
+                                  Default
+                              </button>
+                              {activeCount > 0 && (
+                                  <button
+                                      type="button"
+                                      onClick={handleClearAll}
+                                      className="text-[9.5px] font-mono font-semibold text-rose-500 hover:underline cursor-pointer"
+                                  >
+                                      Clear
+                                  </button>
+                              )}
+                          </div>
+                      </div>
+
+                      <div
+                          className="p-2.5 space-y-2.5 overflow-y-auto custom-scrollbar"
+                          style={{ maxHeight: `${Math.max(130, portalPos.maxHeight - 40)}px` }}
+                      >
+                          {/* Segmented L2 OrderFlow / TradingView Switch */}
+                          <div className="p-1 rounded-xl bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] grid grid-cols-2 gap-1">
+                              <button
+                                  type="button"
+                                  onClick={() => onToggleTradingViewMode(false)}
+                                  className={`py-1.5 rounded-lg text-[10px] font-mono font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                      !isTradingViewMode
+                                          ? 'bg-slate-900 text-white dark:bg-cyan-500/20 dark:text-cyan-300 border border-transparent dark:border-cyan-500/35 shadow-sm'
+                                          : 'text-slate-500 dark:text-slate-400 border border-transparent'
+                                  }`}
+                              >
+                                  <Activity className="w-3.5 h-3.5 shrink-0" />
+                                  <span>L2 OrderFlow</span>
+                              </button>
+                              <button
+                                  type="button"
+                                  onClick={() => onToggleTradingViewMode(true)}
+                                  className={`py-1.5 rounded-lg text-[10px] font-mono font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                      isTradingViewMode
+                                          ? 'bg-slate-900 text-white dark:bg-indigo-500/25 dark:text-indigo-200 border border-transparent dark:border-indigo-400/40 shadow-sm'
+                                          : 'text-slate-500 dark:text-slate-400 border border-transparent'
+                                  }`}
+                              >
+                                  <CandlestickChart className="w-3.5 h-3.5 shrink-0" />
+                                  <span>TradingView</span>
+                              </button>
+                          </div>
+
+                          {/* 2-Column Cute Mini-Tile Grid */}
+                          {isTradingViewMode && (
+                              <div className="text-[9px] font-mono text-indigo-600 dark:text-indigo-300 px-1">
+                                  Tap any L2 tile to switch back to L2 OrderFlow
+                              </div>
+                          )}
+                          <div className="grid grid-cols-2 gap-1.5">
+                              {overlayTiles.map((tile) => (
+                                  <button
+                                      key={tile.key}
+                                      type="button"
+                                      onClick={() => handleOverlayTileTap(tile)}
+                                      className={`px-2.5 py-2 rounded-xl border text-left transition-colors active:scale-[0.97] cursor-pointer flex items-center justify-between gap-1.5 ${
+                                          tile.active
+                                              ? tile.activeCard
+                                              : 'bg-slate-50 dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.07] text-slate-600 dark:text-slate-300'
+                                      }`}
+                                  >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                          <span
+                                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                                  tile.active ? tile.dot : 'bg-slate-300 dark:bg-slate-600'
+                                              }`}
+                                          />
+                                          <div className="min-w-0">
+                                              <div className="text-[10.5px] font-mono font-bold leading-tight truncate">
+                                                  {tile.label}
+                                              </div>
+                                              <div className="text-[8.5px] font-sans opacity-75 leading-tight truncate">
+                                                  {tile.subtitle}
+                                              </div>
+                                          </div>
+                                      </div>
+                                      <span
+                                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                              tile.active ? tile.dot : 'bg-transparent'
+                                          }`}
+                                      />
+                                  </button>
+                              ))}
+
+                              {/* Whale Wall Radar Toggle */}
+                              <button
+                                  type="button"
+                                  onClick={onToggleRadarRibbon}
+                                  className={`${
+                                      spanRadarFullWidth ? 'col-span-2' : 'col-span-1'
+                                  } px-2.5 py-2 rounded-xl border text-left transition-colors active:scale-[0.98] cursor-pointer flex items-center justify-between gap-2 ${
+                                      showRadarRibbon
+                                          ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-200'
+                                          : 'bg-slate-50 dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.07] text-slate-600 dark:text-slate-300'
+                                  }`}
+                              >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                      <Radar
+                                          className={`w-3.5 h-3.5 shrink-0 ${
+                                              showRadarRibbon
+                                                  ? 'text-amber-500 dark:text-amber-400'
+                                                  : 'text-slate-400 dark:text-slate-500'
+                                          }`}
+                                      />
+                                      <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5">
+                                              <span className="text-[10.5px] font-mono font-bold leading-tight truncate">
+                                                  {spanRadarFullWidth ? 'Whale Wall Radar' : 'Radar'}
+                                              </span>
+                                              {spanRadarFullWidth && (
+                                                  <span className="px-1.5 py-[1px] rounded bg-amber-500/15 border border-amber-500/30 text-[8px] font-mono font-bold tabular-nums leading-none shrink-0">
+                                                      {totalWalls} {totalWalls === 1 ? 'Wall' : 'Walls'}
+                                                  </span>
+                                              )}
+                                          </div>
+                                          <div className="text-[8.5px] font-sans opacity-75 leading-tight truncate">
+                                              {spanRadarFullWidth ? 'Top bid/ask imbalance & snap strip' : 'Wall Strip'}
+                                          </div>
+                                      </div>
+                                  </div>
+
+                                  <span
+                                      aria-hidden="true"
+                                      className={`relative inline-flex items-center w-7 h-4 rounded-full shrink-0 p-[2px] transition-colors ${
+                                          showRadarRibbon ? 'bg-amber-500' : 'bg-slate-200 dark:bg-slate-700'
+                                      }`}
+                                  >
+                                      <span
+                                          className={`w-3 h-3 rounded-full bg-white shadow-sm transform transition-transform ${
+                                              showRadarRibbon ? 'translate-x-3' : 'translate-x-0'
+                                          }`}
+                                      />
+                                  </span>
+                              </button>
+                          </div>
+                      </div>
+                  </div>,
+                  document.body
+              )
+            : null;
+
+    return (
+        <div className="relative shrink-0" ref={triggerRef}>
+            <button
+                type="button"
+                aria-haspopup="true"
+                aria-expanded={isOpen}
+                onClick={() => {
+                    if (!isOpen) computePortalPos();
+                    setIsOpen((prev) => !prev);
+                }}
+                title="Chart Mode (L2/TV), Overlays & Radar"
+                className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors active:scale-95 ${
+                    isOpen || triggerActiveCount > 0 || isTradingViewMode
+                        ? isTradingViewMode
+                            ? 'bg-indigo-500/12 border-indigo-500/35 text-indigo-700 dark:text-indigo-200'
+                            : 'bg-white dark:bg-[#0B1120] border-slate-300 dark:border-white/[0.18] text-slate-900 dark:text-white'
+                        : 'bg-white dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                }`}
+            >
+                {isTradingViewMode ? (
+                    <CandlestickChart className="w-3 h-3 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                ) : (
+                    <Layers className="w-3 h-3 text-cyan-500 dark:text-cyan-400 shrink-0" />
+                )}
+                <span>{isTradingViewMode ? 'TV' : 'L2'}</span>
+
+                {!isTradingViewMode && activeTiles.length > 0 && (
+                    <span className="inline-flex items-center gap-0.5">
+                        {activeTiles.slice(0, 3).map((t) => (
+                            <span key={t.key} className={`w-1.5 h-1.5 rounded-full shrink-0 ${t.dot}`} />
+                        ))}
+                    </span>
+                )}
+
+                {triggerActiveCount > 0 ? (
+                    <span
+                        className={`px-1 py-[1px] rounded text-[9px] font-mono font-bold tabular-nums leading-none ${
+                            isTradingViewMode
+                                ? 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                                : 'bg-slate-900 text-white dark:bg-cyan-500/20 dark:text-cyan-300'
+                        }`}
+                    >
+                        {triggerActiveCount}
+                    </span>
+                ) : (
+                    <span className="text-[9.5px] opacity-75">Layers</span>
+                )}
+                <ChevronDown
+                    className={`w-3 h-3 opacity-70 shrink-0 transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                    }`}
+                />
+            </button>
+
+            {popoverNode}
+        </div>
+    );
+};
 
 export const MobileWallHunterHeader: React.FC<MobileWallHunterHeaderProps> = ({
     symbol,
@@ -227,113 +662,63 @@ export const MobileWallHunterHeader: React.FC<MobileWallHunterHeaderProps> = ({
                 </div>
             </div>
 
-            {/* Row 2: Active Timeframe Picker + Direct Quick Pills + Indicators + L2/TV + Overlays */}
-            <div className="flex items-center gap-1.5 px-2 py-1 border-t border-slate-100 dark:border-white/[0.06] bg-slate-50/70 dark:bg-[#060911] overflow-x-auto hide-scrollbar">
-                {/* Full Timeframe Selector Anchor (shows any custom TF like 5s / 30m) */}
-                <div className="shrink-0">
-                    <TimeframeSelector compact interval={interval} onIntervalChange={onIntervalChange} />
+            {/* Row 2: Single-Screen Timeframe + Quick TFs + Indicators + Cute Layers Popover */}
+            <div className="flex items-center justify-between gap-1 px-2 py-1 border-t border-slate-100 dark:border-white/[0.06] bg-slate-50/70 dark:bg-[#060911] overflow-x-auto hide-scrollbar">
+                {/* Left: Active Timeframe Picker + Direct Quick Pills */}
+                <div className="flex items-center gap-1 shrink-0">
+                    <div className="shrink-0">
+                        <TimeframeSelector compact interval={interval} onIntervalChange={onIntervalChange} />
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0 bg-white dark:bg-[#0B1120] p-0.5 rounded-lg border border-slate-200 dark:border-white/[0.08]">
+                        {MOBILE_QUICK_TIMEFRAMES.filter((tf) => tf !== interval).map((tf) => (
+                            <button
+                                key={tf}
+                                type="button"
+                                onClick={() => onIntervalChange(tf)}
+                                className="px-1.5 py-1 rounded-md text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white active:bg-slate-200/70 dark:active:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                                {tf}
+                            </button>
+                        ))}
+                    </div>
                 </div>
 
-                {/* Direct 1-Tap Quick Timeframes (excludes current TF already shown in anchor to avoid duplication) */}
-                <div className="flex items-center gap-0.5 shrink-0 bg-white dark:bg-[#0B1120] p-0.5 rounded-lg border border-slate-200 dark:border-white/[0.08]">
-                    {MOBILE_QUICK_TIMEFRAMES.filter((tf) => tf !== interval).map((tf) => (
-                        <button
-                            key={tf}
-                            type="button"
-                            onClick={() => onIntervalChange(tf)}
-                            className="px-2 py-1 rounded-md text-[10.5px] font-mono font-bold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white active:bg-slate-200/70 dark:active:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                            {tf}
-                        </button>
-                    ))}
-                </div>
+                {/* Right: Indicators + Smart Bento-Grid L2/TV & Layers Dropdown */}
+                <div className="flex items-center gap-1 shrink-0">
+                    <div className="shrink-0">
+                        <IndicatorSelector
+                            compact
+                            usePortal
+                            chartLabel={activeChartLabel}
+                            settings={activeChartSettings}
+                            onSettingsChange={onActiveChartSettingsChange}
+                            onResetAll={onActiveChartReset}
+                        />
+                    </div>
 
-                {/* Compact Indicators Trigger */}
-                <div className="shrink-0">
-                    <IndicatorSelector
-                        compact
-                        usePortal
-                        chartLabel={activeChartLabel}
-                        settings={activeChartSettings}
-                        onSettingsChange={onActiveChartSettingsChange}
-                        onResetAll={onActiveChartReset}
+                    <MobileChartLayersDropdown
+                        isTradingViewMode={isTradingViewMode}
+                        onToggleTradingViewMode={onToggleTradingViewMode}
+                        activeChartSettings={activeChartSettings}
+                        onActiveChartSettingsChange={onActiveChartSettingsChange}
+                        showTradingZone={showTradingZone}
+                        showHeatmap={showHeatmap}
+                        showVPVR={showVPVR}
+                        showFootprint={showFootprint}
+                        showCVD={showCVD}
+                        showBidAsk={showBidAsk}
+                        showRadarRibbon={showRadarRibbon}
+                        totalWalls={l2Radar.totalWalls}
+                        onToggleTradingZone={onToggleTradingZone}
+                        onToggleHeatmap={onToggleHeatmap}
+                        onToggleVPVR={onToggleVPVR}
+                        onToggleFootprint={onToggleFootprint}
+                        onToggleCVD={onToggleCVD}
+                        onToggleBidAsk={onToggleBidAsk}
+                        onToggleRadarRibbon={onToggleRadarRibbon}
                     />
                 </div>
-
-                {/* L2 OrderFlow / TradingView Mode Pill */}
-                <div className="flex items-center shrink-0 bg-white dark:bg-[#0B1120] p-0.5 rounded-lg border border-slate-200 dark:border-white/[0.08]">
-                    <button
-                        type="button"
-                        onClick={() => onToggleTradingViewMode(false)}
-                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                            !isTradingViewMode
-                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-                                : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                    >
-                        <Activity className="w-3 h-3 shrink-0" />
-                        <span>L2</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => onToggleTradingViewMode(true)}
-                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                            isTradingViewMode
-                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-                                : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                    >
-                        <CandlestickChart className="w-3 h-3 shrink-0" />
-                        <span>TV</span>
-                    </button>
-                </div>
-
-                {/* Quick Overlay Toggles */}
-                <div className="flex items-center gap-1 shrink-0">
-                    {[
-                        ...(onToggleTradingZone
-                            ? [{ label: 'Zone', active: showTradingZone, dot: 'bg-rose-500', onClick: onToggleTradingZone }]
-                            : []),
-                        { label: 'Heatmap', active: showHeatmap, dot: 'bg-amber-500', onClick: onToggleHeatmap },
-                        { label: 'VPVR', active: showVPVR, dot: 'bg-sky-500', onClick: onToggleVPVR },
-                        { label: 'Footprint', active: showFootprint, dot: 'bg-amber-400', onClick: onToggleFootprint },
-                        { label: 'CVD', active: showCVD, dot: 'bg-emerald-500', onClick: onToggleCVD },
-                        { label: 'BBO', active: showBidAsk, dot: 'bg-cyan-400', onClick: onToggleBidAsk },
-                    ].map((pill) => (
-                        <button
-                            key={pill.label}
-                            type="button"
-                            onClick={pill.onClick}
-                            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors active:scale-95 ${
-                                pill.active
-                                    ? 'bg-slate-900/10 dark:bg-white/[0.12] border-slate-300 dark:border-white/[0.2] text-slate-900 dark:text-white'
-                                    : 'bg-white dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400'
-                            }`}
-                        >
-                            <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    pill.active ? pill.dot : 'bg-slate-300 dark:bg-slate-600'
-                                }`}
-                            />
-                            <span>{pill.label}</span>
-                        </button>
-                    ))}
-                </div>
-
-                {/* Toggle Wall Radar Ribbon */}
-                <button
-                    type="button"
-                    onClick={onToggleRadarRibbon}
-                    title={showRadarRibbon ? 'Hide Whale Wall Radar Strip' : 'Show Whale Wall Radar Strip'}
-                    className={`shrink-0 px-2 py-1 rounded-lg border text-[10px] font-mono font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                        showRadarRibbon
-                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
-                            : 'bg-white dark:bg-[#0B1120] border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400'
-                    }`}
-                >
-                    <Radar className="w-3 h-3 shrink-0" />
-                    <span>Radar</span>
-                </button>
             </div>
 
             {/* Row 3: Slim Live L2 Imbalance & 1-Tap Whale Wall Snap Strip (Collapsible) */}

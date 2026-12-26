@@ -28,6 +28,7 @@ import {
 import { useMarketStore } from '../store/marketStore';
 import { useFloatingModalDrag } from '../hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '../hooks/useDeviceProfile';
+import { MobileCenteredModal } from './features/market/orderflow/MobileWallHunterShell';
 
 interface TopTokensModalProps {
     isOpen: boolean;
@@ -154,6 +155,7 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
         defaultHeight: 740,
         maxCapHeight: 800,
         compactMaxCapHeight: 700,
+        disabled: isPhoneMobileUI,
     });
 
     const data = useBinanceMarketData(isOpen, baseMarket);
@@ -824,65 +826,32 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
         );
     };
 
-    const modalContent = (
+    const innerModalContent = (
         <>
-            {isPhoneMobileUI && (
-                <div
-                    className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/60 z-[99998]"
-                    onClick={onClose}
-                    aria-hidden="true"
-                />
-            )}
-            <div
-                ref={modalContainerRef}
-                style={
-                    isPhoneMobileUI
-                        ? {
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              top: 'auto',
-                              transform: 'none',
-                              height: '86dvh',
-                              maxHeight: '88dvh',
-                          }
-                        : containerStyle
-                }
-                className={`cosmo-theme-modal fixed ${
-                    isPhoneMobileUI
-                        ? 'cosmo-phone-glass-sheet w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
-                        : 'w-[740px] max-w-[calc(100vw-12px)] h-[740px] rounded-2xl border'
-                } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
-                    isThermalGuardActive
-                        ? 'bg-white dark:bg-[#090D16] border-slate-200 dark:border-white/[0.11] shadow-[0_14px_36px_rgba(0,0,0,0.85)]'
-                        : 'bg-white/95 dark:bg-[#080C15]/95 dark:bg-gradient-to-b dark:from-[#101726]/95 dark:via-[#0a0f1b]/[0.98] dark:to-[#060911]/[0.99] border-slate-200 dark:border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
-                }`}
-            >
-                {isPhoneMobileUI && (
-                    <div className="pt-2 pb-0.5 bg-slate-50/90 dark:bg-[#050810]/90 flex justify-center shrink-0">
-                        <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
-                    </div>
+                {/* Institutional Hairline Sheen (Desktop; MobileCenteredModal renders its own hairline accent) */}
+                {!isPhoneMobileUI && (
+                    <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-500/60 to-transparent shrink-0" />
                 )}
-                {/* Institutional Hairline Sheen */}
-                <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-500/60 to-transparent shrink-0" />
 
                 {/* Draggable Header */}
                 <div
                     onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
                     onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
                     style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
-                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#050810]/90 ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                    className={`flex items-center justify-between gap-2 ${isPhoneMobileUI ? 'px-3 py-2' : 'px-3.5 py-2.5'} border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#050810]/90 ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
                     title={isPhoneMobileUI ? undefined : 'Drag to move Market Intelligence Scanner'}
                 >
                     <div className="flex items-center gap-2 pointer-events-none min-w-0">
-                        <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                        {!isPhoneMobileUI && (
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                        )}
                         <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
                             <Flame className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                         </div>
                         <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                                <h2 className="text-[12.5px] sm:text-[13.5px] font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-                                    Market Intelligence Scanner
+                            <div className="flex items-center gap-1.5">
+                                <h2 className="text-[12px] sm:text-[13.5px] font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                                    {isPhoneMobileUI ? 'Market Scanner' : 'Market Intelligence Scanner'}
                                 </h2>
                                 {renderStatusPill()}
                                 {targetChartLabel && (
@@ -894,7 +863,7 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                         <button
                             type="button"
                             onClick={(e) => {
@@ -929,18 +898,20 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
                             <RefreshCw className={`w-3.5 h-3.5 ${data.isLoading ? 'animate-spin text-cyan-500' : ''}`} />
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                resetPosition();
-                            }}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            className="p-1.5 rounded-lg bg-white dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                            title="Center Window Position"
-                        >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                        </button>
+                        {!isPhoneMobileUI && (
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    resetPosition();
+                                }}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                className="p-1.5 rounded-lg bg-white dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                                title="Center Window Position"
+                            >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                        )}
 
                         <button
                             type="button"
@@ -1020,7 +991,7 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
                         </div>
 
                         {/* Quote Market Segmented Pills */}
-                        <div className="flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08]">
+                        <div className="flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#050810] border border-slate-200 dark:border-white/[0.08] overflow-x-auto no-scrollbar max-w-full">
                             {MARKET_QUOTES.map((q) => (
                                 <button
                                     key={q}
@@ -1366,9 +1337,11 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
                 </div>
 
                 {/* Subtle Footer Hint Bar */}
-                <div className="px-3.5 py-1.5 border-t border-slate-200 dark:border-white/[0.07] bg-slate-50/90 dark:bg-[#050810] flex items-center justify-between text-[9.5px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                    <span>Click any pair to load chart · Hold row for 2.2x Inspector</span>
-                    <span>
+                <div className="px-3.5 py-1.5 border-t border-slate-200 dark:border-white/[0.07] bg-slate-50/90 dark:bg-[#050810] flex items-center justify-between gap-2 text-[9.5px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                    <span className="truncate">
+                        {isPhoneMobileUI ? 'Tap pair to load · Hold for 2.2x Lens' : 'Click any pair to load chart · Hold row for 2.2x Inspector'}
+                    </span>
+                    <span className="shrink-0">
                         {data.lastUpdated
                             ? `Updated ${new Date(data.lastUpdated).toLocaleTimeString([], {
                                   hour: '2-digit',
@@ -1378,10 +1351,43 @@ export const TopTokensModal: React.FC<TopTokensModalProps> = ({
                             : 'Waiting for stream...'}
                     </span>
                 </div>
-            </div>
-            {renderMagnifierOverlay()}
         </>
     );
 
-    return createPortal(modalContent, document.body);
+    if (isPhoneMobileUI) {
+        return (
+            <>
+                <MobileCenteredModal
+                    isOpen={isOpen}
+                    onClose={onClose}
+                    width="min(94vw, 420px)"
+                    height="78dvh"
+                    maxHeight="80dvh"
+                    accentGradientClass="from-amber-400 via-cyan-400 to-emerald-400"
+                    ariaLabel="Market Intelligence Scanner"
+                >
+                    {innerModalContent}
+                </MobileCenteredModal>
+                {renderMagnifierOverlay()}
+            </>
+        );
+    }
+
+    return createPortal(
+        <>
+            <div
+                ref={modalContainerRef}
+                style={containerStyle}
+                className={`cosmo-theme-modal fixed w-[740px] max-w-[calc(100vw-12px)] h-[740px] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
+                    isThermalGuardActive
+                        ? 'bg-white dark:bg-[#090D16] border-slate-200 dark:border-white/[0.11] shadow-[0_14px_36px_rgba(0,0,0,0.85)]'
+                        : 'bg-white/95 dark:bg-[#080C15]/95 dark:bg-gradient-to-b dark:from-[#101726]/95 dark:via-[#0a0f1b]/[0.98] dark:to-[#060911]/[0.99] border-slate-200 dark:border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl'
+                }`}
+            >
+                {innerModalContent}
+            </div>
+            {renderMagnifierOverlay()}
+        </>,
+        document.body
+    );
 };

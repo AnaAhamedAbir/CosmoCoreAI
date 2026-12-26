@@ -1896,3 +1896,93 @@ export interface MobileCandlestickTooltipProps {
 export const MobileCandlestickTooltip: React.FC<MobileCandlestickTooltipProps> = (props) => (
     <CandlestickTooltip {...props} isMobileCompact={true} />
 );
+
+/* ============================================================================
+   7. PRO SAAS CENTERED COMPACT MOBILE MODAL SHELL (Replaces bottom-clipped sheets)
+   ============================================================================ */
+export interface MobileCenteredModalProps {
+    isOpen: boolean;
+    onClose: () => void;
+    /** CSS width for the compact centered card on phones (default: min(93vw, 412px)) */
+    width?: string;
+    /** Optional fixed height (useful for flex-scroll lists like L2 Book, Logs, Scanner) */
+    height?: string;
+    /** Maximum viewport height cap on phones (default: 78dvh) */
+    maxHeight?: string;
+    /** Optional top 2px gradient accent bar classes (e.g. 'from-cyan-400 via-teal-400 to-emerald-400') */
+    accentGradientClass?: string;
+    /** Optional extra classes for the modal card (borders, glows, etc.) */
+    cardClassName?: string;
+    /** Optional backdrop/overlay z-index class (default: 'z-[99999]') */
+    zIndexClass?: string;
+    /** Accessible dialog label */
+    ariaLabel?: string;
+    children: React.ReactNode;
+}
+
+/**
+ * Reusable centered compact SaaS modal shell for dedicated phone UI.
+ * Avoids bottom-sheet overflow and desktop translate3d transform collisions.
+ */
+export const MobileCenteredModal: React.FC<MobileCenteredModalProps> = ({
+    isOpen,
+    onClose,
+    width = 'min(93vw, 412px)',
+    height,
+    maxHeight = '78dvh',
+    accentGradientClass,
+    cardClassName = '',
+    zIndexClass = 'z-[99999]',
+    ariaLabel,
+    children,
+}) => {
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, onClose]);
+
+    if (!isOpen || typeof document === 'undefined') return null;
+
+    return createPortal(
+        <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={ariaLabel}
+            style={{
+                paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+                paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+            }}
+            className={`fixed inset-0 ${zIndexClass} flex items-center justify-center px-3`}
+        >
+            {/* Frosted Glass Scrim */}
+            <div
+                className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/68"
+                onClick={onClose}
+                aria-hidden="true"
+            />
+
+            {/* Compact Centered SaaS Card */}
+            <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                    width,
+                    height: height || 'auto',
+                    maxHeight,
+                }}
+                className={`cosmo-theme-modal cosmo-phone-glass-sheet relative z-10 w-full rounded-2xl border border-slate-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#090D16]/95 overflow-hidden flex flex-col select-none animate-cosmo-modal-fast shadow-[0_24px_64px_-10px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.06),inset_0_1px_0_rgba(255,255,255,0.1)] ${cardClassName}`}
+            >
+                {accentGradientClass && (
+                    <div
+                        className={`h-[2px] w-full bg-gradient-to-r shrink-0 ${accentGradientClass}`}
+                    />
+                )}
+                {children}
+            </div>
+        </div>,
+        document.body
+    );
+};

@@ -8,6 +8,7 @@ import { useLatencyGuard } from '@/context/LatencyGuardContext';
 import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
+import { MobileCenteredModal } from '@/components/features/market/orderflow/MobileWallHunterShell';
 import { CustomMLModel } from '@/types';
 import { toast } from 'react-hot-toast';
 
@@ -42,6 +43,7 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
         defaultHeight: 540,
         maxCapHeight: 720,
         compactMaxCapHeight: 660,
+        disabled: isPhoneMobileUI,
     });
 
     useEffect(() => {
@@ -130,64 +132,28 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
 
     if (!isOpen || typeof document === 'undefined') return null;
 
-    return createPortal(
+    const modalBody = (
         <>
-        {isPhoneMobileUI && (
-            <div
-                className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/60 z-[99998]"
-                onClick={onClose}
-                aria-hidden="true"
-            />
-        )}
-        <div
-            ref={modalContainerRef}
-            style={
-                isPhoneMobileUI
-                    ? {
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        top: 'auto',
-                        transform: 'none',
-                        maxHeight: '86dvh',
-                    }
-                    : containerStyle
-            }
-            className={`cosmo-theme-modal fixed ${
-                isPhoneMobileUI
-                    ? 'cosmo-phone-glass-sheet w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
-                    : 'w-[500px] max-w-[calc(100vw-12px)] rounded-2xl border'
-            } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
-                isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-purple'
-            } ${
-                isThermalGuardActive
-                    ? 'bg-[#080c16] border-purple-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
-                    : 'bg-white dark:bg-[#0A0A0A] border-gray-200 dark:border-white/10 shadow-2xl backdrop-blur-2xl'
-            }`}
-        >
             <FloatingModalCyberFX color="purple" isThermalGuard={isThermalGuardActive} />
-            {isPhoneMobileUI && (
-                <div className="pt-2 pb-0.5 flex justify-center shrink-0">
-                    <span className="w-10 h-1 rounded-full bg-white/20" />
-                </div>
-            )}
 
             {/* Header */}
             <div
                 onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
                 onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
                 style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
-                className={`p-4 border-b border-gray-200 dark:border-white/10 flex items-center justify-between bg-gradient-to-r from-brand-primary/10 to-transparent ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                className={`${isPhoneMobileUI ? 'px-3.5 py-2.5' : 'p-4'} border-b border-gray-200 dark:border-white/10 flex items-center justify-between bg-gradient-to-r from-brand-primary/10 to-transparent ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
                 title={isPhoneMobileUI ? undefined : 'Drag to move modal'}
             >
                 <div className="flex items-center gap-2.5 pointer-events-none min-w-0">
-                    <GripVertical className="w-4 h-4 text-purple-400/80 shrink-0" />
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/30 shrink-0">
-                        <BrainCircuit className="w-5 h-5 text-white" />
+                    {!isPhoneMobileUI && (
+                        <GripVertical className="w-4 h-4 text-purple-400/80 shrink-0" />
+                    )}
+                    <div className={`${isPhoneMobileUI ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'} bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/30 shrink-0`}>
+                        <BrainCircuit className={`${isPhoneMobileUI ? 'w-4 h-4' : 'w-5 h-5'} text-white`} />
                     </div>
                     <div className="min-w-0">
-                        <h2 className="text-base font-bold text-slate-800 dark:text-white leading-tight truncate">Deploy AI Model</h2>
-                        <p className="text-xs text-slate-500 font-medium truncate">{symbol} • {exchange}</p>
+                        <h2 className={`${isPhoneMobileUI ? 'text-sm' : 'text-base'} font-bold text-slate-800 dark:text-white leading-tight truncate`}>Deploy AI Model</h2>
+                        <p className="text-[11px] text-slate-500 font-medium truncate">{symbol} • {exchange}</p>
                     </div>
                 </div>
                 <button
@@ -197,7 +163,7 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
                         onClose();
                     }}
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="p-2 text-gray-500 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-xl transition-colors cursor-pointer shrink-0"
+                    className="p-1.5 text-gray-500 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-xl transition-colors cursor-pointer shrink-0"
                 >
                     <X className="w-4 h-4" />
                 </button>
@@ -206,7 +172,7 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
             {/* Content */}
             <div
                 style={{ touchAction: 'pan-y' }}
-                className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5 custom-scrollbar"
+                className={`flex-1 min-h-0 overflow-y-auto ${isPhoneMobileUI ? 'p-3.5 space-y-3.5' : 'p-5 space-y-5'} custom-scrollbar`}
             >
                         {isLoading ? (
                             <div className="flex flex-col items-center justify-center py-10">
@@ -302,11 +268,11 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
                     </div>
 
             {/* Footer */}
-            <div className="p-4 border-t border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#050505] flex gap-3 shrink-0">
+            <div className={`${isPhoneMobileUI ? 'p-3 gap-2.5' : 'p-4 gap-3'} border-t border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#050505] flex shrink-0`}>
                 <button 
                     type="button"
                     onClick={onClose}
-                    className="flex-1 py-2.5 font-bold rounded-xl border border-gray-300 dark:border-white/10 text-slate-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition-all cursor-pointer"
+                    className="flex-1 py-2.5 text-xs sm:text-sm font-bold rounded-xl border border-gray-300 dark:border-white/10 text-slate-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition-all cursor-pointer"
                 >
                     Cancel
                 </button>
@@ -314,14 +280,45 @@ export const AIModelDeploymentModal: React.FC<AIModelDeploymentModalProps> = ({ 
                     type="button"
                     onClick={handleDeploy}
                     disabled={isDeploying || models.length === 0}
-                    className="flex-1 py-2.5 font-bold rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-500/30 hover:shadow-blue-500/50 hover:-translate-y-0.5 transition-all disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                    className="flex-1 py-2.5 text-xs sm:text-sm font-bold rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-500/30 hover:shadow-blue-500/50 hover:-translate-y-0.5 transition-all disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                    {isDeploying ? <Loader2 className="w-5 h-5 animate-spin" /> : <Play className="w-5 h-5 fill-current" />}
+                    {isDeploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
                     {isDeploying ? 'Deploying...' : 'Deploy AI Bot'}
                 </button>
             </div>
-        </div>
-        </>,
+        </>
+    );
+
+    if (isPhoneMobileUI) {
+        return (
+            <MobileCenteredModal
+                isOpen={isOpen}
+                onClose={onClose}
+                width="min(93vw, 408px)"
+                maxHeight="78dvh"
+                accentGradientClass="from-purple-400 via-indigo-400 to-blue-400"
+                cardClassName="border-purple-500/35"
+                ariaLabel="Deploy AI Model"
+            >
+                {modalBody}
+            </MobileCenteredModal>
+        );
+    }
+
+    return createPortal(
+        <div
+            ref={modalContainerRef}
+            style={containerStyle}
+            className={`cosmo-theme-modal fixed w-[500px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
+                isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-purple'
+            } ${
+                isThermalGuardActive
+                    ? 'bg-[#080c16] border-purple-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+                    : 'bg-white dark:bg-[#0A0A0A] border-gray-200 dark:border-white/10 shadow-2xl backdrop-blur-2xl'
+            }`}
+        >
+            {modalBody}
+        </div>,
         document.body
     );
 };

@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import apiClient from '../../../services/client';
 import { useFloatingModalDrag } from '../../../hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '../../../hooks/useDeviceProfile';
+import { MobileCenteredModal } from '@/components/features/market/orderflow/MobileWallHunterShell';
 
 export interface PredictionResult {
     model_id: string;
@@ -57,6 +58,7 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
         defaultHeight: 620,
         maxCapHeight: 760,
         compactMaxCapHeight: 700,
+        disabled: isPhoneMobileUI,
     });
 
     // Fetch models and set initial price when opened
@@ -123,89 +125,45 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
         }
     };
 
-    return (
+    const modalContent = (
         <>
-            {/* Floating Button */}
-            <button
-                onClick={() => setIsOpen(true)}
-                className={`relative shrink-0 ${size === 'sm' ? 'w-[42px] h-[42px] shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)]' : 'w-16 h-16 shadow-lg dark:shadow-[0_0_24px_rgba(99,102,241,0.5)]'} rounded-full flex items-center justify-center bg-gradient-to-br from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border border-slate-900/15 dark:border-indigo-400/30 text-white z-[999] transition-all opacity-100 hover:scale-110 focus:outline-none group cursor-pointer`}
-                title="Algo Predictor"
+            {/* Header */}
+            <div
+                onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
+                onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
+                style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
+                className={`flex items-center justify-between ${isPhoneMobileUI ? 'px-3.5 py-2.5' : 'px-4 py-3'} border-b border-white/10 bg-black/20 backdrop-blur-md ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+                title={isPhoneMobileUI ? undefined : 'Drag to move Algo Predictor'}
             >
-                <BrainCircuit className={`${size === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform bg-transparent`} />
-            </button>
-
-            {/* Floating Draggable Modal (Bottom Sheet on Phones; Draggable Window on Desktop/Tablet) */}
-            {isOpen && typeof document !== 'undefined' && createPortal(
-                <>
-                {isPhoneMobileUI && (
-                    <div
-                        className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/60 z-[99998]"
-                        onClick={() => setIsOpen(false)}
-                        aria-hidden="true"
-                    />
-                )}
-                <div
-                    ref={modalContainerRef}
-                    style={
-                        isPhoneMobileUI
-                            ? {
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                top: 'auto',
-                                transform: 'none',
-                                maxHeight: '85dvh',
-                            }
-                            : containerStyle
-                    }
-                    className={`cosmo-theme-modal fixed ${
-                        isPhoneMobileUI
-                            ? 'cosmo-phone-glass-sheet w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
-                            : 'w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border'
-                    } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
-                        isThermalGuardActive
-                            ? 'bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
-                            : 'bg-white/95 dark:bg-[#080c15]/95 backdrop-blur-2xl border-slate-200 dark:border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)]'
-                    }`}
-                >
-                    {isPhoneMobileUI && (
-                        <div className="pt-2 pb-0.5 bg-black/20 flex justify-center shrink-0">
-                            <span className="w-10 h-1 rounded-full bg-white/20" />
-                        </div>
+                <div className="flex items-center gap-2 pointer-events-none min-w-0">
+                    {!isPhoneMobileUI && (
+                        <GripVertical className="w-4 h-4 text-indigo-400/80 shrink-0" />
                     )}
-                    {/* Header */}
-                    <div
-                        onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
-                        onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
-                        style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
-                        className={`flex items-center justify-between px-4 py-3 border-b border-white/10 bg-black/20 backdrop-blur-md ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
-                        title={isPhoneMobileUI ? undefined : 'Drag to move Algo Predictor'}
-                    >
-                        <div className="flex items-center gap-2.5 pointer-events-none min-w-0">
-                            <GripVertical className="w-4 h-4 text-indigo-400/80 shrink-0" />
-                            <div className="p-1.5 bg-indigo-500/20 rounded-lg text-indigo-400 shrink-0">
-                                <BrainCircuit className="w-4 h-4" />
-                            </div>
-                            <h2 className="text-base font-semibold text-white truncate">ML Model Inference</h2>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setIsOpen(false);
-                            }}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-                        >
-                            <X className="w-4 h-4" />
-                        </button>
+                    <div className="p-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-lg text-indigo-400 shrink-0">
+                        <BrainCircuit className="w-4 h-4" />
                     </div>
+                    <h2 className={`${isPhoneMobileUI ? 'text-sm' : 'text-base'} font-semibold text-white truncate`}>
+                        ML Model Inference
+                    </h2>
+                </div>
+                <button
+                    type="button"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        setIsOpen(false);
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                    <X className="w-4 h-4" />
+                </button>
+            </div>
 
-                    {/* Body */}
-                    <div
-                        style={{ touchAction: 'pan-y' }}
-                        className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4 custom-scrollbar"
-                    >
+            {/* Body */}
+            <div
+                style={{ touchAction: 'pan-y' }}
+                className={`flex-1 min-h-0 overflow-y-auto ${isPhoneMobileUI ? 'p-3.5 space-y-3' : 'p-4 sm:p-5 space-y-4'} custom-scrollbar`}
+            >
                                 {/* Crosshair AI Predict Button Toggle */}
                                 <div className="flex items-center justify-between p-3.5 bg-black/30 backdrop-blur-sm border border-white/10 rounded-xl hover:bg-black/40 transition-colors">
                                     <div className="flex flex-col gap-0.5">
@@ -358,8 +316,46 @@ export const ModelPredictorModal: React.FC<ModelPredictorModalProps> = ({
                                     )}
                                 </AnimatePresence>
                             </div>
-                </div>
-                </>,
+        </>
+    );
+
+    return (
+        <>
+            {/* Floating Button */}
+            <button
+                onClick={() => setIsOpen(true)}
+                className={`relative shrink-0 ${size === 'sm' ? 'w-[42px] h-[42px] shadow-md dark:shadow-[0_0_12px_rgba(99,102,241,0.5)]' : 'w-16 h-16 shadow-lg dark:shadow-[0_0_24px_rgba(99,102,241,0.5)]'} rounded-full flex items-center justify-center bg-gradient-to-br from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border border-slate-900/15 dark:border-indigo-400/30 text-white z-[999] transition-all opacity-100 hover:scale-110 focus:outline-none group cursor-pointer`}
+                title="Algo Predictor"
+            >
+                <BrainCircuit className={`${size === 'sm' ? 'w-5 h-5' : 'w-8 h-8'} group-hover:scale-110 transition-transform bg-transparent`} />
+            </button>
+
+            {isOpen && isPhoneMobileUI && (
+                <MobileCenteredModal
+                    isOpen={isOpen}
+                    onClose={() => setIsOpen(false)}
+                    width="min(93vw, 408px)"
+                    maxHeight="76dvh"
+                    accentGradientClass="from-indigo-400 via-purple-400 to-fuchsia-400"
+                    cardClassName="border-indigo-500/35"
+                    ariaLabel="ML Model Inference"
+                >
+                    {modalContent}
+                </MobileCenteredModal>
+            )}
+
+            {isOpen && !isPhoneMobileUI && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={modalContainerRef}
+                    style={containerStyle}
+                    className={`cosmo-theme-modal fixed w-[460px] max-w-[calc(100vw-12px)] rounded-2xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col animate-cosmo-modal-fast ${
+                        isThermalGuardActive
+                            ? 'bg-[#090d16]/95 border-white/[0.12] shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+                            : 'bg-white/95 dark:bg-[#080c15]/95 backdrop-blur-2xl border-slate-200 dark:border-white/[0.11] shadow-[0_20px_52px_-8px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.04),inset_0_1px_0_rgba(255,255,255,0.08)]'
+                    }`}
+                >
+                    {modalContent}
+                </div>,
                 document.body
             )}
         </>

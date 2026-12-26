@@ -10,6 +10,7 @@ export interface UseFloatingModalDragOptions {
   initialPlacement?: 'center' | 'top-right';
   initialOffset?: { top?: number; right?: number };
   minClampHeight?: number;
+  disabled?: boolean;
 }
 
 interface DragState {
@@ -99,6 +100,7 @@ export function useFloatingModalDrag({
   initialPlacement = 'center',
   initialOffset,
   minClampHeight = 220,
+  disabled = false,
 }: UseFloatingModalDragOptions) {
   const modalContainerRef = useRef<HTMLDivElement>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -188,6 +190,13 @@ export function useFloatingModalDrag({
     const modalEl = modalContainerRef.current;
     if (!modalEl) return;
 
+    if (disabled) {
+      // Never overwrite mobile/responsive CSS positioning with desktop translate3d offsets
+      modalEl.style.transform = '';
+      modalEl.style.willChange = '';
+      return;
+    }
+
     const applyClamp = () => {
       if (dragRef.current.isDragging) return;
       if (!hasUserDraggedRef.current) {
@@ -231,7 +240,7 @@ export function useFloatingModalDrag({
       window.removeEventListener('resize', applyClamp);
       window.visualViewport?.removeEventListener('resize', applyClamp);
     };
-  }, [isOpen, clampPos, computeDefaultPos, defaultWidth, defaultHeight]);
+  }, [isOpen, disabled, clampPos, computeDefaultPos, defaultWidth, defaultHeight]);
 
   // Safety cleanup on close or unmount
   useEffect(() => {
@@ -247,6 +256,7 @@ export function useFloatingModalDrag({
 
   const handleStartDrag = useCallback(
     (e: React.MouseEvent | React.TouchEvent) => {
+      if (disabled) return;
       const isTouch = 'touches' in e;
       if (!isTouch && (e as React.MouseEvent).button !== 0) return;
 
@@ -360,10 +370,11 @@ export function useFloatingModalDrag({
       window.addEventListener('touchcancel', onUp);
       window.addEventListener('blur', onUp);
     },
-    [modalPos, defaultWidth, defaultHeight, minClampHeight, storageKey]
+    [disabled, modalPos, defaultWidth, defaultHeight, minClampHeight, storageKey]
   );
 
   const resetPosition = useCallback(() => {
+    if (disabled) return;
     hasUserDraggedRef.current = false;
     try {
       localStorage.removeItem(storageKey);
@@ -381,7 +392,7 @@ export function useFloatingModalDrag({
       modalEl.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
     }
     setModalPos(next);
-  }, [storageKey, defaultWidth, defaultHeight, clampPos, computeDefaultPos]);
+  }, [disabled, storageKey, defaultWidth, defaultHeight, clampPos, computeDefaultPos]);
 
   const { width: vw, height: vh } = getViewportSize();
   const isSmall = vh < 920 || vw < 1200;
@@ -394,15 +405,17 @@ export function useFloatingModalDrag({
     modalContainerRef,
     handleStartDrag,
     resetPosition,
-    containerStyle: {
-      left: 0,
-      top: 0,
-      transform: `translate3d(${modalPos.x}px, ${modalPos.y}px, 0)`,
-      maxHeight: `${maxHeightPx}px`,
-      willChange: 'transform',
-      contain: 'layout paint style',
-      backfaceVisibility: 'hidden',
-    } as React.CSSProperties,
+    containerStyle: (disabled
+      ? undefined
+      : {
+          left: 0,
+          top: 0,
+          transform: `translate3d(${modalPos.x}px, ${modalPos.y}px, 0)`,
+          maxHeight: `${maxHeightPx}px`,
+          willChange: 'transform',
+          contain: 'layout paint style',
+          backfaceVisibility: 'hidden',
+        }) as React.CSSProperties,
   };
 }
 

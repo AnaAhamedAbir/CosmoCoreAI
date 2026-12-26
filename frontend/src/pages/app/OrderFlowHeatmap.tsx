@@ -2931,11 +2931,7 @@ const OrderFlowHeatmap: React.FC = () => {
                         onOpenScanner={() => setIsTopTokensModalOpen(true)}
                         onOpenAIBot={() => setIsAIDeploymentModalOpen(true)}
                         onOpenPredict={() => setExternalAIOpenTrigger(Date.now())}
-                        onOpenLogs={() => {
-                            setMobileSplitTab('logs');
-                            setIsMobileSplitOpen(true);
-                            try { localStorage.setItem('cosmo_mobile_split_open_v1', 'true'); } catch {}
-                        }}
+                        onOpenLogs={() => setIsBotLogsModalOpen(true)}
                         onOpenOrderBookSheet={() => setIsOrderBookModalOpen(true)}
                         onOpenMiniChart={() => setMobileMiniChartTrigger(Date.now())}
                         onAddChart={addChart}

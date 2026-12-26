@@ -17,6 +17,7 @@ import { useFloatingModalDrag } from '@/hooks/useFloatingModalDrag';
 import { useDeviceProfile } from '@/hooks/useDeviceProfile';
 import { useSettings } from '@/context/SettingsContext';
 import { FloatingModalCyberFX } from '@/components/common/FloatingModalCyberFX';
+import { MobileCenteredModal } from '@/components/features/market/orderflow/MobileWallHunterShell';
 import {
   GaugeTimeframe,
   formatAdaptivePrice,
@@ -102,6 +103,7 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
     defaultHeight: 760,
     maxCapHeight: 820,
     compactMaxCapHeight: 740,
+    disabled: isPhoneMobileUI,
   });
 
   if (!isOpen || typeof document === 'undefined') return null;
@@ -109,62 +111,27 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
   const displayPrice = currentPrice ?? tradeSetup?.current_price ?? null;
   const top3Performers = topPerformers.slice(0, 3);
 
-  return createPortal(
+  const modalBody = (
     <>
-    {isPhoneMobileUI && (
-      <div
-        className="cosmo-phone-glass-backdrop fixed inset-0 bg-slate-950/60 z-[99998]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-    )}
-    <div
-      ref={modalContainerRef}
-      style={
-        isPhoneMobileUI
-          ? {
-              left: 0,
-              right: 0,
-              bottom: 0,
-              top: 'auto',
-              transform: 'none',
-              height: '86dvh',
-              maxHeight: '88dvh',
-            }
-          : containerStyle
-      }
-      className={`cosmo-theme-modal fixed ${
-        isPhoneMobileUI
-          ? 'cosmo-phone-glass-sheet w-full max-w-full rounded-t-3xl rounded-b-none border-t border-x-0 border-b-0'
-          : 'w-[700px] max-w-[calc(100vw-12px)] h-[760px] rounded-xl border'
-      } z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
-        isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-teal'
-      } ${
-        isThermalGuardActive
-          ? 'bg-[#080c16] border-teal-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
-          : 'bg-[#070b14] bg-gradient-to-b from-[#0c1220]/95 via-[#080d1a]/[0.98] to-[#050811]/[0.98] border-teal-500/35 shadow-[0_14px_40px_rgba(0,0,0,0.85),0_0_20px_rgba(20,184,166,0.18),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-2xl'
-      }`}
-    >
       <FloatingModalCyberFX color="teal" isThermalGuard={isThermalGuardActive} />
-      {isPhoneMobileUI && (
-        <div className="pt-2 pb-0.5 flex justify-center shrink-0">
-          <span className="w-10 h-1 rounded-full bg-white/20" />
-        </div>
-      )}
 
-      {/* Top Neon Accent Line */}
-      <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-teal-400 to-emerald-500 opacity-85 shrink-0" />
+      {/* Top Neon Accent Line (Desktop window; MobileCenteredModal renders its own hairline accent) */}
+      {!isPhoneMobileUI && (
+        <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-teal-400 to-emerald-500 opacity-85 shrink-0" />
+      )}
 
       {/* Draggable Header */}
       <div
         onMouseDown={isPhoneMobileUI ? undefined : handleStartDrag}
         onTouchStart={isPhoneMobileUI ? undefined : handleStartDrag}
         style={{ touchAction: isPhoneMobileUI ? 'auto' : 'none' }}
-        className={`flex items-center justify-between px-3.5 py-2.5 border-b border-white/10 bg-white/[0.03] ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
+        className={`flex items-center justify-between ${isPhoneMobileUI ? 'px-3 py-2' : 'px-3.5 py-2.5'} border-b border-white/10 bg-white/[0.03] ${isPhoneMobileUI ? '' : 'cursor-grab active:cursor-grabbing'} select-none shrink-0`}
         title={isPhoneMobileUI ? undefined : 'Drag to move Technical Analysis'}
       >
-        <div className="flex items-center gap-2.5 pointer-events-none min-w-0">
-          <GripVertical className="w-3.5 h-3.5 text-teal-400/80 shrink-0" />
+        <div className="flex items-center gap-2 pointer-events-none min-w-0">
+          {!isPhoneMobileUI && (
+            <GripVertical className="w-3.5 h-3.5 text-teal-400/80 shrink-0" />
+          )}
           <div className="p-1.5 bg-teal-500/20 border border-teal-500/30 rounded-lg text-teal-400 shrink-0">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
@@ -176,12 +143,12 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
             </svg>
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[13.5px] sm:text-[15px] font-black text-white tracking-tight truncate">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[13px] sm:text-[15px] font-black text-white tracking-tight truncate">
                 Technical Analysis
               </h2>
               <span
-                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${
+                className={`px-1.5 py-0.5 rounded text-[8.5px] sm:text-[9px] font-black uppercase tracking-wider border shrink-0 ${
                   isPro
                     ? 'bg-teal-500/20 text-teal-300 border-teal-400/40'
                     : 'bg-amber-500/15 text-amber-300 border-amber-400/35'
@@ -204,7 +171,7 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
             onClose();
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="p-1.5 rounded-md bg-white/[0.04] hover:bg-rose-500/20 border border-white/[0.08] hover:border-rose-500/40 text-gray-400 hover:text-rose-300 transition-all cursor-pointer shrink-0"
+          className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 border border-white/[0.08] hover:border-rose-500/40 text-gray-400 hover:text-rose-300 transition-all cursor-pointer shrink-0"
           title="Close Technical Analysis"
         >
           <X className="w-3.5 h-3.5" />
@@ -214,7 +181,7 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
       {/* Scrollable Body */}
       <div
         style={{ touchAction: 'pan-y' }}
-        className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 custom-scrollbar select-text"
+        className={`flex-1 min-h-0 overflow-y-auto ${isPhoneMobileUI ? 'p-3' : 'p-3.5 sm:p-4'} custom-scrollbar select-text`}
       >
         {/* 1. Market Regime & Strategy Advisor Banner */}
         <MarketRegimeBanner regime={regime} />
@@ -421,8 +388,40 @@ export const TechnicalIndicatorModal: React.FC<TechnicalIndicatorModalProps> = (
           )}
         </div>
       </div>
-    </div>
-    </>,
+    </>
+  );
+
+  if (isPhoneMobileUI) {
+    return (
+      <MobileCenteredModal
+        isOpen={isOpen}
+        onClose={onClose}
+        width="min(94vw, 420px)"
+        height="78dvh"
+        maxHeight="80dvh"
+        accentGradientClass="from-teal-400 via-emerald-400 to-cyan-400"
+        cardClassName="border-teal-500/35"
+        ariaLabel="Technical Analysis"
+      >
+        {modalBody}
+      </MobileCenteredModal>
+    );
+  }
+
+  return createPortal(
+    <div
+      ref={modalContainerRef}
+      style={containerStyle}
+      className={`cosmo-theme-modal fixed w-[700px] max-w-[calc(100vw-12px)] h-[760px] rounded-xl border z-[99999] overflow-hidden transition-colors duration-200 select-none flex flex-col ${
+        isThermalGuardActive ? 'animate-cosmo-modal-fast' : 'animate-cosmo-modal-teal'
+      } ${
+        isThermalGuardActive
+          ? 'bg-[#080c16] border-teal-500/45 shadow-[0_14px_36px_rgba(0,0,0,0.92)]'
+          : 'bg-[#070b14] bg-gradient-to-b from-[#0c1220]/95 via-[#080d1a]/[0.98] to-[#050811]/[0.98] border-teal-500/35 shadow-[0_14px_40px_rgba(0,0,0,0.85),0_0_20px_rgba(20,184,166,0.18),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-2xl'
+      }`}
+    >
+      {modalBody}
+    </div>,
     document.body
   );
 };

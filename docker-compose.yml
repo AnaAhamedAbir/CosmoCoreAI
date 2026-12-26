@@ -2,6 +2,7 @@ services:
   # 1. Backend Service (FastAPI)
   backend:
     build: ./backend
+    image: cosmocoreai-backend:latest
     container_name: cosmoquant_backend
     command: bash -c "sed 's/\\r$$//' prestart.sh > /tmp/prestart.sh && bash /tmp/prestart.sh && uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 65"
     restart: always
@@ -41,9 +42,7 @@ services:
 
   # 2a. Celery Worker Default (Light Tasks)
   celery_worker_default:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: cosmocoreai-backend:latest
     container_name: cosmo_celery_worker_default
     command: celery -A app.core.celery_app worker -Q celery --loglevel=warning --concurrency=2 --max-tasks-per-child=50 --max-memory-per-child=200000
     volumes:
@@ -77,9 +76,7 @@ services:
 
   # 2b. Celery Worker Heavy (Backtest & ML)
   celery_worker_heavy:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: cosmocoreai-backend:latest
     container_name: cosmo_celery_worker_heavy
     command: celery -A app.core.celery_app worker -Q heavy --loglevel=warning --concurrency=1 --max-tasks-per-child=1
     volumes:
@@ -118,7 +115,7 @@ services:
 
   # 2b. Celery Beat (Scheduler) - NEW
   celery_beat:
-    build: ./backend
+    image: cosmocoreai-backend:latest
     container_name: cosmo_celery_beat
     command: celery -A app.core.celery_app beat --loglevel=warning
     volumes:
@@ -145,7 +142,7 @@ services:
 
   # 2c. Telegram Master Bot Listener - NEW
   telegram_bot:
-    build: ./backend
+    image: cosmocoreai-backend:latest
     container_name: cosmo_telegram_bot
     command: python scripts/telegram_master_bot.py
     volumes:
@@ -239,7 +236,7 @@ services:
       - clickhouse_data:/var/lib/clickhouse
 
   orderflow_ingestor:
-    build: ./backend
+    image: cosmocoreai-backend:latest
     container_name: cosmo_orderflow_ingestor
     profiles: ["scale"]
     command: python ingestor_worker.py

@@ -71,7 +71,10 @@ if [ -f backend/.last_dockerfile_sha256 ]; then
 fi
 
 NEED_BACKEND_BUILD=0
-if [ -n "$DOCKERFILE_HASH" ] && [ "$DOCKERFILE_HASH" != "$PREV_DOCKERFILE_HASH" ]; then
+if ! docker image inspect cosmocoreai-backend:latest >/dev/null 2>&1; then
+  echo "    cosmocoreai-backend:latest image not found locally -> building backend image..."
+  NEED_BACKEND_BUILD=1
+elif [ -n "$DOCKERFILE_HASH" ] && [ "$DOCKERFILE_HASH" != "$PREV_DOCKERFILE_HASH" ]; then
   echo "    Detected backend/Dockerfile change -> rebuilding backend image (cached layers keep it fast)..."
   NEED_BACKEND_BUILD=1
 elif ! docker compose $COMPOSE_FILES exec -T backend sh -c "command -v pg_dump >/dev/null 2>&1"; then
@@ -143,6 +146,16 @@ for svc in celery_worker_default celery_beat celery_worker_heavy telegram_bot; d
   docker compose $COMPOSE_FILES up -d --no-build --no-deps --force-recreate "$svc"
   sleep 4
 done
+
+echo "    Cleaning up unused legacy per-worker images & dangling layers..."
+docker rmi \
+  cosmocoreai-celery_worker_default \
+  cosmocoreai-celery_worker_heavy \
+  cosmocoreai-celery_beat \
+  cosmocoreai-telegram_bot \
+  cosmocoreai-orderflow_ingestor \
+  2>/dev/null || true
+docker image prune -f >/dev/null 2>&1 || true
 
 echo "5/5 Starting/reloading edge Nginx & Auto-SSL Certbot (if prod compose active) & clearing update banner..."
 if [ "$USE_PROD" -eq 1 ] && [ -f docker-compose.prod.yml ]; then

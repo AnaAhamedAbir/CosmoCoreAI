@@ -20,6 +20,7 @@ export interface ManualTradeModalProps {
   onApiKeyChange?: (apiKeyId: string) => void;
   clickedPrice?: number | null;
   openTrigger?: number;
+  closeTrigger?: number;
   buttonSize?: 'sm' | 'md';
   onClose?: () => void;
   onOpenChange?: (isOpen: boolean) => void;

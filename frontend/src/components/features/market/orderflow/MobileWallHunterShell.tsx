@@ -948,6 +948,7 @@ interface MobileBottomCommandBarProps {
     totalWalls: number;
     selectedHudBotId: number | null;
     isManualTradeOpen: boolean;
+    isWallBotModalOpen?: boolean;
     onOpenManualTrade: () => void;
     onOpenWallBot: () => void;
     isToolsSheetOpen: boolean;
@@ -962,6 +963,7 @@ export const MobileBottomCommandBar: React.FC<MobileBottomCommandBarProps> = ({
     totalWalls,
     selectedHudBotId,
     isManualTradeOpen,
+    isWallBotModalOpen = false,
     onOpenManualTrade,
     onOpenWallBot,
     isToolsSheetOpen,
@@ -971,6 +973,7 @@ export const MobileBottomCommandBar: React.FC<MobileBottomCommandBarProps> = ({
     const isBookActive = isSplitOpen && activeSplitTab === 'book';
     const isWallsActive = isSplitOpen && activeSplitTab === 'walls';
     const isBotActive = isSplitOpen && activeSplitTab === 'bot';
+    const isWallBotActive = Boolean(isWallBotModalOpen) || isBotActive;
 
     return (
         <nav
@@ -1011,16 +1014,18 @@ export const MobileBottomCommandBar: React.FC<MobileBottomCommandBarProps> = ({
                     <span className="text-[9.5px] font-mono font-bold leading-none">Walls</span>
                 </button>
 
-                {/* 3. Primary Trade CTA */}
+                {/* 3. Trade */}
                 <button
                     type="button"
                     onClick={onOpenManualTrade}
-                    className={`h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-md active:scale-95 cursor-pointer border border-emerald-400/30 ${
-                        isManualTradeOpen ? 'ring-2 ring-emerald-400/60' : ''
+                    className={`h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors active:scale-95 cursor-pointer border ${
+                        isManualTradeOpen
+                            ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-50 dark:bg-white/[0.03] border-transparent text-slate-600 dark:text-slate-400'
                     }`}
                 >
                     <Zap className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-mono font-extrabold uppercase tracking-wide leading-none">
+                    <span className="text-[9.5px] font-mono font-bold leading-none">
                         Trade
                     </span>
                 </button>
@@ -1030,16 +1035,11 @@ export const MobileBottomCommandBar: React.FC<MobileBottomCommandBarProps> = ({
                     type="button"
                     onClick={onOpenWallBot}
                     className={`relative h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors active:scale-95 cursor-pointer border ${
-                        selectedHudBotId
-                            ? isBotActive
-                                ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                        isWallBotActive
+                            ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-50 dark:bg-white/[0.03] border-transparent text-slate-600 dark:text-slate-400'
                     }`}
                 >
-                    {selectedHudBotId && (
-                        <span className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-emerald-400" />
-                    )}
                     <Bot className="w-4 h-4 shrink-0" />
                     <span className="text-[9.5px] font-mono font-bold leading-none">
                         {selectedHudBotId ? `Bot #${selectedHudBotId}` : 'WallBot'}

@@ -27,6 +27,7 @@ export const useManualTradeModal = ({
   onApiKeyChange,
   clickedPrice,
   openTrigger,
+  closeTrigger,
   buttonSize = 'md',
   onClose,
   onOpenChange,
@@ -2912,6 +2913,19 @@ export const useManualTradeModal = ({
       lastTriggerRef.current = 0;
     }
   }, [clickedPrice, openTrigger]);
+
+  const lastCloseTriggerRef = React.useRef<number>(0);
+
+  React.useEffect(() => {
+    if (closeTrigger && closeTrigger > 0 && closeTrigger !== lastCloseTriggerRef.current) {
+      lastCloseTriggerRef.current = closeTrigger;
+      setIsOpen(false);
+      setIsMinimized(true);
+      onClose?.();
+    } else if (!closeTrigger || closeTrigger === 0) {
+      lastCloseTriggerRef.current = 0;
+    }
+  }, [closeTrigger, onClose]);
 
   // Update limit price placeholder when currentPrice changes if user hasn't typed
   React.useEffect(() => {

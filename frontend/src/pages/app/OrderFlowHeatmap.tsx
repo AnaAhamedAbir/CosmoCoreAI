@@ -717,6 +717,7 @@ const OrderFlowHeatmap: React.FC = () => {
 
     // Isolate ManualTradeModal from high-frequency parent price churn on mobile/tablet thermal guard
     const [isManualTradeOpen, setIsManualTradeOpen] = useState(false);
+    const [manualTradeCloseTrigger, setManualTradeCloseTrigger] = useState<number>(0);
     const chartWallsMapRef = useRef<Record<string, OrderbookWall[]>>({});
     const [chartWallsTick, setChartWallsTick] = useState(0);
     const lastWallsFlushRef = useRef<number>(0);
@@ -1093,6 +1094,7 @@ const OrderFlowHeatmap: React.FC = () => {
                     onApiKeyChange={setSelectedApiKeyId}
                     clickedPrice={manualTradePrice}
                     openTrigger={manualTradeTrigger}
+                    closeTrigger={manualTradeCloseTrigger}
                     onClose={handleModalClose}
                     onOpenChange={setIsManualTradeOpen}
                     onChartDragBracketStart={handleModalDragBracketStart}
@@ -2824,12 +2826,19 @@ const OrderFlowHeatmap: React.FC = () => {
                         totalWalls={l2RadarTelemetry.totalWalls || walls.length}
                         selectedHudBotId={selectedHudBotId}
                         isManualTradeOpen={isManualTradeOpen}
+                        isWallBotModalOpen={isWallHunterOpen}
                         onOpenManualTrade={() => {
-                            setManualTradePrice(null);
-                            setManualTradeTrigger(Date.now());
+                            if (isManualTradeOpen) {
+                                setManualTradeCloseTrigger(Date.now());
+                            } else {
+                                setManualTradePrice(null);
+                                setManualTradeTrigger(Date.now());
+                            }
                         }}
                         onOpenWallBot={() => {
-                            if (selectedHudBotId) {
+                            if (isWallHunterOpen) {
+                                setIsWallHunterOpen(false);
+                            } else if (selectedHudBotId) {
                                 handleOpenMobileSplitTab('bot');
                             } else {
                                 setIsWallHunterOpen(true);
